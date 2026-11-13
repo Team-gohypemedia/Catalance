@@ -12,6 +12,28 @@ import {
     parseBudgetFromText,
     parseFlexibleBudgetFromText,
 } from "../services/ai.service.js";
+import {
+    CATA_OPENING_MESSAGE,
+    CLIENT_BUDGET_CHIPS,
+    CLIENT_LANGUAGE_MIRROR_RULE,
+    LOW_BUDGET_THRESHOLD_INR,
+    buildLowBudgetProposalRule,
+    buildLowBudgetReply,
+    buildTrustReply,
+    detectClientLanguage,
+    isClientHiddenQuestion,
+    isTrustQuestion,
+    matchClientBudgetChip,
+    parseClientBudgetAmount,
+    scanBudgetCandidates,
+} from "../utils/client-chat-launch.js";
+
+// Appended to the system message of every AI call that writes client-facing text.
+const CLIENT_WRITER_SYSTEM_RULES = [
+    CLIENT_LANGUAGE_MIRROR_RULE,
+    "Never ask a question the client has already answered earlier in the chat; use the saved answer instead.",
+    "Never ask about tech stack (frontend, backend, database, hosting) and never ask whether the client is part of a famous company's team.",
+].join("\n");
 
 const GREETING_ONLY_REGEX = /^(hi|hello|hey|yo|hola|good\s*(morning|afternoon|evening))[!.\s]*$/i;
 const NAME_QUESTION_REGEX = /\bname\b/i;
@@ -520,7 +542,55 @@ const setCachedServiceRecord = (service = null, { activeOnly = false } = {}) => 
     );
 };
 
-const getServiceWithOrderedQuestions = async ({
+// Client-facing question set: no tech-stack / team-affiliation questions, budget asked as chips,
+// and the business-name question first (the opening message asks "What's your business called?").
+const isClientBudgetChipQuestion = (question = {}) =>
+    /\bbudget\b|investment/i.test(`${question?.slug || ""} ${question?.text || ""}`.replace(/_/g, " "));
+
+const hasQuestionRouting = (question = {}) =>
+    Boolean(question?.nextQuestionSlug)
+    || (Array.isArray(question?.logic) && question.logic.length > 0);
+
+const prepareClientFacingQuestions = (questions = []) => {
+    if (!Array.isArray(questions) || questions.length === 0) return [];
+
+    const visible = questions
+        .filter((question) => !isClientHiddenQuestion(question))
+        .map((question) => (
+            isClientBudgetChipQuestion(question)
+                ? { ...question, type: "single option" }
+                : question
+        ));
+
+    const businessNameIndex = visible.findIndex(
+        (question) => getQuestionIdentityType(question) === "business_name"
+    );
+    if (businessNameIndex > 0) {
+        const leading = visible.slice(0, businessNameIndex);
+        const canMoveFirst = leading.every(
+            (question) => getQuestionIdentityType(question) === "person_name" && !hasQuestionRouting(question)
+        ) && !hasQuestionRouting(visible[businessNameIndex]);
+        if (canMoveFirst) {
+            const [businessNameQuestion] = visible.splice(businessNameIndex, 1);
+            visible.unshift(businessNameQuestion);
+        }
+    }
+
+    return visible;
+};
+
+const prepareClientFacingService = (service = null) => {
+    if (!service || typeof service !== "object") return service;
+    return {
+        ...service,
+        questions: prepareClientFacingQuestions(service.questions),
+    };
+};
+
+const getServiceWithOrderedQuestions = async (options = {}) =>
+    prepareClientFacingService(await getServiceWithOrderedQuestionsFromStore(options));
+
+const getServiceWithOrderedQuestionsFromStore = async ({
     identifier = "",
     lookup = "slug_or_id",
     activeOnly = false,
@@ -1542,89 +1612,17 @@ const isGreetingInsteadOfNameAnswer = (questionText = "", userText = "") => {
     return wordCount <= 8;
 };
 
-const getServiceActionPhrasing = (service) => {
-    if (!service) return { verb: "build", target: "what you want to build" };
+const CATA_OPENING_INTRO = "Hi! I'm CATA. Answer a few quick questions and get your free proposal.";
 
-    let serviceId = "";
-    let serviceName = "";
-
-    if (typeof service === "object") {
-        serviceId = String(service.id || service.slug || "").toLowerCase().trim();
-        serviceName = String(service.name || "").toLowerCase().trim();
-    } else if (typeof service === "string") {
-        serviceId = service.toLowerCase().trim();
-        serviceName = service.toLowerCase().trim();
+// Opening line of every client chat. When the first question is the business name (or a generic
+// name question) we use the fixed launch copy; otherwise the intro is followed by that question.
+const buildServiceAwareOpeningMessage = (_service = null, firstQuestion = null) => {
+    const identityType = firstQuestion ? getQuestionIdentityType(firstQuestion) : "business_name";
+    if (identityType === "business_name" || (identityType === "other" && NAME_QUESTION_REGEX.test(String(firstQuestion?.text || "")))) {
+        return CATA_OPENING_MESSAGE;
     }
-
-    // Services where "build" makes perfect sense:
-    const isBuildService = 
-        serviceId.includes("development") || 
-        serviceId.includes("software") || 
-        serviceId.includes("app") || 
-        serviceId.includes("website") ||
-        serviceName.includes("develop") ||
-        serviceName.includes("software") ||
-        serviceName.includes("app") ||
-        serviceName.includes("website");
-
-    if (isBuildService) {
-        return { verb: "build", target: "what you want to build" };
-    }
-
-    // Services related to marketing, ads, SEO, lead gen, etc.
-    const isMarketingOrAds =
-        serviceId.includes("advertising") ||
-        serviceId.includes("marketing") ||
-        serviceId.includes("seo") ||
-        serviceId.includes("lead_generation") ||
-        serviceId.includes("generation") ||
-        serviceName.includes("advertising") ||
-        serviceName.includes("marketing") ||
-        serviceName.includes("seo") ||
-        serviceName.includes("lead gen") ||
-        serviceName.includes("generation");
-
-    if (isMarketingOrAds) {
-        return { verb: "achieve", target: "what you want to achieve" };
-    }
-
-    // Services related to design, content, writing
-    const isDesignOrCreative =
-        serviceId.includes("design") ||
-        serviceId.includes("branding") ||
-        serviceId.includes("video") ||
-        serviceId.includes("writing") ||
-        serviceId.includes("content") ||
-        serviceName.includes("design") ||
-        serviceName.includes("brand") ||
-        serviceName.includes("video") ||
-        serviceName.includes("write") ||
-        serviceName.includes("content");
-
-    if (isDesignOrCreative) {
-        return { verb: "create", target: "what you want to create" };
-    }
-
-    // Default fallback
-    return { verb: "achieve", target: "your goals and requirements" };
-};
-
-const buildServiceAwareOpeningMessage = (service = null) => {
-    let serviceName = "";
-    if (service && typeof service === "object") {
-        serviceName = service.name || "";
-    } else if (typeof service === "string") {
-        serviceName = service;
-    }
-
-    const normalizedServiceName = String(serviceName || "").trim().toLowerCase();
-    const scopeLabel = normalizedServiceName
-        ? `your ${normalizedServiceName} requirement`
-        : "your requirement";
-
-    const phrasing = getServiceActionPhrasing(service);
-
-    return `Hello! I'm CATA, here to help with ${scopeLabel}.\nTell me a bit about ${phrasing.target}, and I can help shape the scope or generate a proposal.`;
+    const questionText = String(firstQuestion?.text || "").trim();
+    return questionText ? `${CATA_OPENING_INTRO} ${questionText}` : CATA_OPENING_MESSAGE;
 };
 
 const hasCorrectionIntent = (text = "") => CORRECTION_INTENT_REGEX.test(String(text || ""));
@@ -1837,37 +1835,6 @@ const isBudgetQuestion = (question = {}) =>
 const normalizeBudgetCurrencyCode = (currencyCode = "") =>
     String(currencyCode || "INR").trim().toUpperCase() || "INR";
 
-const parseQuestionMinimumBudget = (question = {}) => {
-    const parsedMinimum = parseFlexibleBudgetFromText(
-        `${question?.text || ""} ${question?.subtitle || ""}`.trim()
-    );
-    return parsedMinimum?.amount && Number.isFinite(parsedMinimum.amount)
-        ? parsedMinimum.amount
-        : 0;
-};
-
-const roundBudgetStep = (amount = 0) => {
-    const numericAmount = Number(amount);
-    if (!Number.isFinite(numericAmount) || numericAmount <= 0) return 0;
-    if (numericAmount <= 10000) return Math.ceil(numericAmount / 1000) * 1000;
-    if (numericAmount <= 100000) return Math.ceil(numericAmount / 5000) * 5000;
-    if (numericAmount <= 500000) return Math.ceil(numericAmount / 25000) * 25000;
-    return Math.ceil(numericAmount / 50000) * 50000;
-};
-
-const buildBudgetRangeLabel = (minAmount = 0, maxAmount = 0, currencyCode = "INR") => {
-    const normalizedCurrency = normalizeBudgetCurrencyCode(currencyCode);
-    const formattedMax = formatServiceBudgetAmount(roundBudgetStep(maxAmount), normalizedCurrency);
-    if (!formattedMax) return "";
-    return `Within ${formattedMax}`;
-};
-
-const buildBudgetCeilingLabel = (minAmount = 0, currencyCode = "INR") => {
-    const normalizedCurrency = normalizeBudgetCurrencyCode(currencyCode);
-    const formattedMin = formatServiceBudgetAmount(roundBudgetStep(minAmount), normalizedCurrency);
-    return formattedMin ? `${formattedMin}+` : "";
-};
-
 const extractBudgetAmountFromOptionLabel = (optionLabel = "") => {
     const parsedBudget = parseFlexibleBudgetFromText(String(optionLabel || "").trim());
     return parsedBudget?.amount && Number.isFinite(Number(parsedBudget.amount))
@@ -1909,59 +1876,17 @@ const pickAffordableBudgetOptionLabel = (visibleOptionObjects = []) => {
     return concreteOptions[0]?.label || "";
 };
 
-const buildBudgetRuntimeOptions = ({
-    question = {},
-    serviceCurrency = "INR",
-    serviceMinBudget = 0,
-}) => {
-    const normalizedCurrency = normalizeBudgetCurrencyCode(serviceCurrency);
-    const baseMinimum = Math.max(
-        Number(serviceMinBudget) || 0,
-        parseQuestionMinimumBudget(question),
-        normalizedCurrency === "INR" ? 10000 : 0
-    );
-    const minimum = roundBudgetStep(baseMinimum > 0 ? baseMinimum : 25000);
-    const multipliers = minimum <= 10000
-        ? [1, 2.5, 5, 10, 25]
-        : minimum <= 50000
-            ? [1, 2, 4, 8, 16]
-            : [1, 2, 3, 5, 10];
-
-    const thresholds = multipliers
-        .map((multiplier) => roundBudgetStep(minimum * multiplier))
-        .filter((value, index, arr) => value > 0 && (index === 0 || value > arr[index - 1]));
-
-    const options = [];
-    for (let index = 0; index < thresholds.length - 1; index += 1) {
-        const label = buildBudgetRangeLabel(
-            thresholds[index],
-            thresholds[index + 1],
-            normalizedCurrency
-        );
-        if (!label) continue;
-        options.push(normalizeOptionObject({
-            value: label,
-            label,
-            canonicalValue: label,
-            canonicalLabel: label,
-        }));
-    }
-
-    const ceilingLabel = buildBudgetCeilingLabel(
-        thresholds[thresholds.length - 1] || minimum,
-        normalizedCurrency
-    );
-    if (ceilingLabel) {
-        options.push(normalizeOptionObject({
-            value: ceilingLabel,
-            label: ceilingLabel,
-            canonicalValue: ceilingLabel,
-            canonicalLabel: ceilingLabel,
-        }));
-    }
-
-    return options.filter(Boolean);
-};
+// Budget is always offered as the same four chips (words only, no numbering).
+// The chosen chip is saved as the top of its band (see getFastLocalValidationResult).
+const buildBudgetRuntimeOptions = () =>
+    CLIENT_BUDGET_CHIPS
+        .map((chip) => normalizeOptionObject({
+            value: chip.label,
+            label: chip.label,
+            canonicalValue: chip.label,
+            canonicalLabel: chip.label,
+        }))
+        .filter(Boolean);
 
 const convertParsedBudgetToCurrency = (parsedBudget = null, currencyCode = "INR") => {
     if (!parsedBudget?.amount || !Number.isFinite(Number(parsedBudget.amount))) return null;
@@ -1995,65 +1920,37 @@ const extractParsedBudgetFromAnswerText = (answerText = "") => {
         }
     }
 
-    // 2. Scan all candidates with explicit currency symbols or budget multipliers
-    const budgetCandidates = rawText.match(
-        /(?:rs\.?|inr|usd|eur|gbp|\$)\s*[\d,]+(?:\.\d+)?\s*(?:lakh|lac|crore|cr|million|billion|k|thousand)?|[\d,]+(?:\.\d+)?\s*(?:lakh|lac|crore|cr|million|billion|k|thousand)?\s*(?:rs\.?|inr|usd|eur|gbp|\$)?/gi
-    ) || [];
-
-    const validCandidates = [];
-    for (const candidate of budgetCandidates) {
-        const parsedCandidate = parseFlexibleBudgetFromText(String(candidate || "").trim());
-        if (parsedCandidate?.amount && Number.isFinite(parsedCandidate.amount) && parsedCandidate.amount > 0) {
-            validCandidates.push(parsedCandidate);
-        }
+    // 2. Budget chips map to the top of their band.
+    if (matchClientBudgetChip(rawText)) {
+        return parseClientBudgetAmount(rawText);
     }
 
-    if (validCandidates.length > 0) {
-        validCandidates.sort((a, b) => b.amount - a.amount);
-        return validCandidates[0];
+    // 3. Scan money-looking numbers, ignoring ages / counts / durations ("I'm 25", "5 pages").
+    const candidates = scanBudgetCandidates(rawText).filter((candidate) => !candidate.isCount);
+    const strongCandidates = candidates.filter((candidate) => candidate.hasCurrency || candidate.hasScale);
+    if (strongCandidates.length > 0) {
+        const largest = [...strongCandidates].sort((a, b) => b.amount - a.amount)[0];
+        return { amount: largest.amount, currency: largest.currency };
     }
 
-    // Fallback: direct parse if text is concise
-    if (rawText.length < 50) {
-        const directParse = parseFlexibleBudgetFromText(rawText);
-        if (directParse?.amount && Number.isFinite(directParse.amount) && directParse.amount > 0) {
-            return directParse;
-        }
+    // Fallback: a concise bare number reply ("50000").
+    if (rawText.length < 50 && candidates.length > 0) {
+        return { amount: candidates[0].amount, currency: candidates[0].currency };
     }
 
     return null;
 };
 
-const getBudgetMinimumValidationResult = ({
-    question = {},
-    service = {},
-    answerText = "",
-}) => {
-    if (!isBudgetQuestion(question)) return null;
+// Low budgets are accepted (CATA scopes the offer down instead of refusing or upselling),
+// so a budget below the service minimum is never treated as an invalid answer.
+// Kept as a function so the existing call sites stay simple.
+const getBudgetMinimumValidationResult = () => null;
 
+const isLowClientBudget = ({ amountInr = 0, service = {} } = {}) => {
+    const amount = Number(amountInr);
+    if (!Number.isFinite(amount) || amount <= 0) return false;
     const minBudget = Number(service?.minBudget || 0);
-    if (!Number.isFinite(minBudget) || minBudget <= 0) return null;
-
-    const parsedBudget = extractParsedBudgetFromAnswerText(answerText);
-    if (!parsedBudget?.amount || !Number.isFinite(parsedBudget.amount)) return null;
-
-    const serviceCurrency = normalizeBudgetCurrencyCode(service?.currency || "INR");
-    const convertedBudgetAmount = convertParsedBudgetToCurrency(parsedBudget, serviceCurrency);
-    if (!convertedBudgetAmount || !Number.isFinite(convertedBudgetAmount)) return null;
-    if (convertedBudgetAmount >= minBudget) return null;
-
-    const enteredBudget = parsedBudget.currency && normalizeBudgetCurrencyCode(parsedBudget.currency) !== serviceCurrency
-        ? `${formatServiceBudgetAmount(parsedBudget.amount, parsedBudget.currency)} (approx. ${formatServiceBudgetAmount(convertedBudgetAmount, serviceCurrency)})`
-        : formatServiceBudgetAmount(convertedBudgetAmount, serviceCurrency);
-    const minimumBudget = formatServiceBudgetAmount(minBudget, serviceCurrency);
-    const serviceLabel = String(service?.name || "this service").trim() || "this service";
-
-    return {
-        isValid: false,
-        status: "invalid_answer",
-        message: `The budget you shared (${enteredBudget}) is below the minimum for ${serviceLabel}. I’m asking this again because work for this service starts at ${minimumBudget}. Please send an updated budget of at least ${minimumBudget}.`,
-        normalizedAnswer: "",
-    };
+    return amount <= LOW_BUDGET_THRESHOLD_INR || (Number.isFinite(minBudget) && minBudget > 0 && amount < minBudget);
 };
 
 const buildSupplementalBudgetExtractions = ({
@@ -4356,6 +4253,7 @@ const getFastLocalValidationResult = ({
     hasAttachmentContext = false,
     hasUrlContext = false,
     correctionIntent = false,
+    clientLanguage = "",
 }) => {
     const rawMessage = String(userMessage || "").trim();
     if (!question || !rawMessage) return null;
@@ -4378,20 +4276,23 @@ const getFastLocalValidationResult = ({
             return null;
         }
 
-        const minimumBudgetValidation = getBudgetMinimumValidationResult({
-            question,
-            service,
-            answerText: rawMessage,
-        });
-        if (minimumBudgetValidation) {
-            return minimumBudgetValidation;
-        }
+        const serviceCurrency = normalizeBudgetCurrencyCode(service?.currency || "INR");
+        const amountInServiceCurrency = convertParsedBudgetToCurrency(parsedBudget, serviceCurrency);
+        // Chips are saved as the top number of the chosen band (e.g. "₹25k–50k" => INR 50,000).
+        const chosenChip = matchClientBudgetChip(rawMessage);
+        const normalizedAnswer = chosenChip && Number.isFinite(amountInServiceCurrency)
+            ? formatServiceBudgetAmount(amountInServiceCurrency, serviceCurrency)
+            : rawMessage;
+        const amountInr = convertParsedBudgetToCurrency(parsedBudget, "INR");
+        const language = clientLanguage || detectClientLanguage(rawMessage);
 
         return {
             isValid: true,
             status: "valid_answer",
-            message: buildLocalValidationAckMessage(question, rawMessage),
-            normalizedAnswer: rawMessage,
+            message: isLowClientBudget({ amountInr, service })
+                ? buildLowBudgetReply(language)
+                : buildLocalValidationAckMessage(question, normalizedAnswer),
+            normalizedAnswer,
         };
     }
 
@@ -4625,15 +4526,9 @@ const getBusinessNameValidationGuardAction = ({
         return { type: "none", brandName: "" };
     }
 
-    if (parseKnownBrandAffiliationResponse(trimmedMessage) === "confirmed") {
-        return {
-            type: "accept_known_brand",
-            brandName: knownBrandMatch.canonicalName,
-        };
-    }
-
+    // Never ask "Are you part of the Google / Instagram team?" - accept the name and move on.
     return {
-        type: "ask_known_brand_affiliation",
+        type: "accept_known_brand",
         brandName: knownBrandMatch.canonicalName,
     };
 };
@@ -5984,7 +5879,7 @@ ${outputFormatBlock}
             label: "Write guided question reply",
             detail: `Writing the next assistant message for "${String(nextQuestion?.slug || nextQuestionText || "question").trim()}".`,
             messages: [{ role: "user", content: prompt }],
-            conversationHistory: [{ role: "system", content: "You are a JSON-only writing assistant. Return strict JSON only." }],
+            conversationHistory: [{ role: "system", content: `You are a JSON-only writing assistant. Return strict JSON only.\n${CLIENT_WRITER_SYSTEM_RULES}` }],
             selectedServiceName: "system_question_writer",
         });
 
@@ -6274,7 +6169,7 @@ const buildBusinessNameGuardMessage = async ({
             label: "Write business-name guard reply",
             detail: `Handling the "${String(scenario || "brand_guard").trim()}" brand validation branch.`,
             messages: [{ role: "user", content: prompt }],
-            conversationHistory: [{ role: "system", content: "You are a JSON-only writing assistant. Return strict JSON only." }],
+            conversationHistory: [{ role: "system", content: `You are a JSON-only writing assistant. Return strict JSON only.\n${CLIENT_WRITER_SYSTEM_RULES}` }],
             selectedServiceName: "system_question_writer",
         });
 
@@ -7192,7 +7087,9 @@ Validation rules:
 - In that case, set "normalizedAnswer" to the exact recommended option label or value from the visible or canonical option pool.
 - If the user names a different option, follow the latest user intent.
 - For business/brand-name questions, "Catalance" or direct variants => INVALID and ask for their own project or brand name.
-- Other well-known company names are not auto-invalid. Do NOT automatically reject them. If team affiliation/role is already clear, they may be VALID; otherwise ask whether they are part of that team and what their role is.
+- Other well-known company names are not auto-invalid. Do NOT automatically reject them and NEVER ask whether the user is part of that company's team or what their role is. Accept the name as VALID.
+- Never treat an age, a count or a duration ("I'm 25", "5 pages", "10 products", "3 years") as a budget.
+- ${CLIENT_LANGUAGE_MIRROR_RULE}
 - For business-summary/about-business questions, short plain-English descriptions are VALID; do not require a long paragraph unless the reply is actually empty, a greeting, or unrelated.
 - If the answer logically implies one option (example: "Elementor" implies WordPress), accept it as VALID.
 - If the user asks for an unsupported platform/tool that conflicts with all available options, return INFO_REQUEST and explain the supported direction briefly.
@@ -7306,8 +7203,9 @@ const buildServiceStartState = async ({
                 : (firstQuestionDefinition.text || "How can I help you regarding this service?")
         )
         : `How can I help you regarding ${service?.name || "this service"}?`;
-    let firstQuestion = isNameFirstQuestion && !startPrefillBridge
-        ? buildServiceAwareOpeningMessage(service)
+    const isBusinessNameFirstQuestion = getQuestionIdentityType(firstQuestionDefinition) === "business_name";
+    let firstQuestion = !startPrefillBridge && (isBusinessNameFirstQuestion || isNameFirstQuestion)
+        ? buildServiceAwareOpeningMessage(service, firstQuestionDefinition)
         : sanitizedAiFirstQuestion;
     if (!firstQuestion) {
         firstQuestion = startPrefillBridge
@@ -7323,7 +7221,7 @@ const buildServiceStartState = async ({
                 )
             )
             : (isNameFirstQuestion
-                ? buildServiceAwareOpeningMessage(service)
+                ? buildServiceAwareOpeningMessage(service, firstQuestionDefinition)
                 : firstQuestionFallbackPrompt);
     }
 
@@ -7460,6 +7358,22 @@ const generateProposalResponseForSession = async ({
         proposalContext.appHints = appHints;
     }
 
+    // Low budget => scope the proposal down to fit it (never refuse or upsell).
+    const budgetQuestionForProposal = (questions || []).find((question) => isBudgetQuestion(question));
+    const proposalBudget = budgetQuestionForProposal?.slug
+        ? extractParsedBudgetFromAnswerText(String(proposalAnswersPayload.bySlug?.[budgetQuestionForProposal.slug] || ""))
+        : null;
+    const proposalBudgetInr = proposalBudget ? convertParsedBudgetToCurrency(proposalBudget, "INR") : null;
+    const lowBudgetProposalRule = isLowClientBudget({ amountInr: proposalBudgetInr, service })
+        ? buildLowBudgetProposalRule(proposalBudgetInr)
+        : "";
+    if (lowBudgetProposalRule) {
+        proposalContext.budgetFit = lowBudgetProposalRule;
+    }
+    const proposalServiceInstructions = [buildServiceAiInstructions(service), lowBudgetProposalRule]
+        .filter(Boolean)
+        .join("\n\n");
+
     const responseContent = timingTracker
         ? await timingTracker.measure(
             "proposal_markdown_generation",
@@ -7467,7 +7381,7 @@ const generateProposalResponseForSession = async ({
                 proposalContext,
                 proposalHistory,
                 service.name,
-                buildServiceAiInstructions(service),
+                proposalServiceInstructions,
                 {
                     proposalStructure: service.proposalStructure || "",
                     proposalPrompt: service.proposalPrompt || ""
@@ -7483,7 +7397,7 @@ const generateProposalResponseForSession = async ({
             proposalContext,
             proposalHistory,
             service.name,
-            buildServiceAiInstructions(service),
+            proposalServiceInstructions,
             {
                 proposalStructure: service.proposalStructure || "",
                 proposalPrompt: service.proposalPrompt || ""
@@ -8091,6 +8005,33 @@ export const guestChat = asyncHandler(async (req, res) => {
     const currentStep = session.currentStep;
     const currentQuestion = questions[currentStep];
     const sessionRuntimeOptionsByQuestionSlug = getRuntimeOptionsByQuestionSlug(session.answers || {});
+
+    // --- TRUST QUESTION ("why should I trust you?") ---
+    if (
+        isTrustQuestion(trimmedMessageText)
+        && !session.answers?.pendingCorrectionState
+        && uploadedAttachments.length === 0
+    ) {
+        const trustReply = buildTrustReply(detectClientLanguage(trimmedMessageText));
+        await prisma.aiGuestMessage.create({
+            data: { sessionId, role: "user", content: persistedUserMessageContent },
+        });
+        await prisma.aiGuestMessage.create({
+            data: { sessionId, role: "assistant", content: trustReply },
+        });
+        const sessionReload = await prisma.aiGuestSession.findUnique({
+            where: { id: sessionId },
+            include: { messages: { orderBy: { createdAt: "asc" } } },
+        });
+        return res.json({
+            success: true,
+            message: trustReply,
+            inputConfig: currentQuestion
+                ? buildQuestionInputConfig(currentQuestion, sessionRuntimeOptionsByQuestionSlug)
+                : { type: "text", options: [] },
+            history: (sessionReload?.messages || []).map((entry) => ({ role: entry.role, content: entry.content })),
+        });
+    }
 
     // --- CONFIRMATION INTERCEPT ---
     if (session.answers && session.answers.pendingCorrectionState) {
@@ -8719,9 +8660,8 @@ export const guestChat = asyncHandler(async (req, res) => {
             `;
         const minimumBudgetValidationRule = Number(service?.minBudget || 0) > 0
             ? `
-            - IMPORTANT: The absolute minimum budget is ${formatServiceBudgetAmount(service.minBudget, service.currency || "INR")}.
-            - If the user provides a budget >= this minimum, you MUST accept it as VALID. Do not reject it for being "too tight" or "too low".
-            - If the user provides a budget below this minimum, treat it as INVALID and tell them to increase it to at least ${formatServiceBudgetAmount(service.minBudget, service.currency || "INR")}.
+            - Any real budget amount is VALID, including amounts below ${formatServiceBudgetAmount(service.minBudget, service.currency || "INR")}. Never reject a budget for being too low and never ask the user to increase it.
+            - If the budget is low, the message must be exactly: "${buildLowBudgetReply(detectClientLanguage(userMessageText))}"
             `
             : "";
 
@@ -8975,6 +8915,15 @@ export const guestChat = asyncHandler(async (req, res) => {
             const fastLocalValidation = getFastLocalValidationResult({
                 question: currentQuestion,
                 service,
+                clientLanguage: detectClientLanguage(
+                    [
+                        ...(Array.isArray(session?.messages) ? session.messages : [])
+                            .filter((entry) => entry?.role === "user")
+                            .slice(-3)
+                            .map((entry) => String(entry?.content || "")),
+                        userMessageText,
+                    ].join(" ")
+                ),
                 userMessage: userMessageText,
                 runtimeOptionsByQuestionSlug: sessionRuntimeOptionsByQuestionSlug,
                 hasAttachmentContext: Boolean(attachmentContextText),
@@ -9023,7 +8972,7 @@ export const guestChat = asyncHandler(async (req, res) => {
                 label: "Validate current answer",
                 detail: `Checking whether the reply answers "${String(currentQuestion?.slug || currentQuestionText || "current_question").trim()}".`,
                 messages: [{ role: "user", content: validationPrompt }],
-                conversationHistory: [{ role: "system", content: "You are a JSON-only API. Output strictly valid JSON." }],
+                conversationHistory: [{ role: "system", content: `You are a JSON-only API. Output strictly valid JSON.\n${CLIENT_WRITER_SYSTEM_RULES}` }],
                 selectedServiceName: "system_validator",
             });
 
@@ -10198,6 +10147,8 @@ Do not use markdown formatting, code fences, or bold text.`;
 });
 
 export const __testables = {
+    prepareClientFacingQuestions,
+    buildServiceAwareOpeningMessage,
     applyAdminControlsToOptions,
     applyExtractedAnswerUpdates,
     buildAdminControlSummaryText,

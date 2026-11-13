@@ -752,7 +752,10 @@ export const request = async (path, options = {}) => {
       payload?.message ||
       payload?.data ||
       `Request failed with status ${response.status}`;
-    throw new Error(message);
+    const requestError = new Error(message);
+    requestError.status = response.status;
+    requestError.details = payload?.details;
+    throw requestError;
   }
 
   if (!isJsonResponse) {
@@ -876,11 +879,29 @@ export const requestWhatsappOtp = ({ countryCode, phoneNumber, role }) => {
   });
 };
 
-export const verifyWhatsappOtp = ({ countryCode, phoneNumber, otp, role }) => {
-  return request("/auth/whatsapp/verify-otp", {
+// Meta "CompleteRegistration" for every successful WhatsApp OTP verification
+// (sign-in page, phone onboarding and the in-chat OTP). Loaded lazily to avoid
+// a circular import; never affects the auth flow.
+const trackWhatsappOtpVerified = (authPayload) => {
+  if (!authPayload?.user?.id) return;
+  import("@/shared/lib/meta-tracking")
+    .then(({ trackCompleteRegistration }) =>
+      trackCompleteRegistration({
+        userId: authPayload.user.id,
+        role: authPayload.user.role,
+        accessToken: authPayload.accessToken,
+      }),
+    )
+    .catch(() => {});
+};
+
+export const verifyWhatsappOtp = async ({ countryCode, phoneNumber, otp, role }) => {
+  const authPayload = await request("/auth/whatsapp/verify-otp", {
     method: "POST",
     body: JSON.stringify({ countryCode, phoneNumber, otp, role })
   });
+  trackWhatsappOtpVerified(authPayload);
+  return authPayload;
 };
 
 export const submitContactInquiry = ({ name, email, phone, subject, message }) => {

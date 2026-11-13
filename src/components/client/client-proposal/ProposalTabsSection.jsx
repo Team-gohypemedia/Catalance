@@ -20,7 +20,7 @@ const proposalTypeConfig = [
 
 const statusTabConfig = [
   { value: "draft", label: "Draft Proposals" },
-  { value: "pending", label: "Pending Approval" },
+  { value: "pending", label: "Quotes" },
   { value: "applications", label: "Marketplace Proposals" },
   { value: "rejected", label: "Rejected Proposals" },
 ];
@@ -28,7 +28,7 @@ const statusTabConfig = [
 const statusFilterConfig = [
   { value: "all", label: "All Proposals" },
   { value: "draft", label: "Draft Proposals" },
-  { value: "pending", label: "Pending Approval" },
+  { value: "pending", label: "Quotes" },
   { value: "applications", label: "Marketplace Proposals" },
   { value: "rejected", label: "Rejected Proposals" },
 ];
@@ -136,8 +136,12 @@ const ProposalTabsSection = ({ proposalState, actions }) => {
       : "No freelancer proposals found";
   const emptyStateDescription = `Create a new ${activeType} proposal to see results here.`;
 
-  const renderTabContent = (tabValue, title) => {
+  const renderTabContent = (tabValue, sectionTitle) => {
     const items = scopedGrouped[tabValue] || [];
+    const title =
+      tabValue === "pending" && sectionTitle
+        ? "Your quotes are here. Choose the expert you like."
+        : sectionTitle;
 
     if (isLoading) {
       return (

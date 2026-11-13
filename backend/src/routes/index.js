@@ -28,6 +28,7 @@ import { payoutRequestRouter } from "./payoutRequest.routes.js";
 import { freelancerEngagementRouter } from "../modules/engagement/routes/freelancerEngagement.routes.js";
 import { githubRouter } from "./github.routes.js";
 import { campusRouter } from "./campus.routes.js";
+import { trackingRouter } from "./tracking.routes.js";
 import { env } from "../config/env.js";
 import devRouter from "./dev.routes.js";
 
@@ -62,6 +63,7 @@ apiRouter.use("/user-requests", userRequestRouter);
 apiRouter.use("/engagement", freelancerEngagementRouter);
 apiRouter.use("/github", githubRouter);
 apiRouter.use("/campus", campusRouter);
+apiRouter.use("/tracking", trackingRouter);
 
 
 if (env.NODE_ENV !== "production") {

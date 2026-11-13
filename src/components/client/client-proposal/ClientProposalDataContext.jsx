@@ -1,5 +1,5 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { cn } from "@/shared/lib/utils";
 import { useAuth } from "@/shared/context/AuthContext";
 import { useNotifications } from "@/shared/context/NotificationContext";
@@ -16,7 +16,17 @@ import {
 } from "@/shared/lib/client-proposal-storage";
 import { isFreelancerOpenToWork } from "@/shared/lib/freelancer-availability";
 import { openRazorpayCheckout } from "@/shared/lib/razorpay-checkout";
+import {
+  autoSendProposalToTopMatches,
+  describeAutoSendResult,
+  resolveProposalProjectId,
+} from "@/shared/lib/proposal-auto-send";
+import {
+  getMetaBrowserContext,
+  trackPurchaseFromVerifyResponse,
+} from "@/shared/lib/meta-tracking";
 import { toast } from "sonner";
+import { showProjectManagerWelcome } from "@/components/features/client/ProjectManagerWelcomeCard";
 import { ClientProposalDataContext } from "./client-proposal-data-context.js";
 import {
   isProposalEligibleForBudgetIncrease,
@@ -69,7 +79,12 @@ export const ClientProposalDataProvider = ({ children }) => {
   const { isAuthenticated, authFetch, user } = useAuth();
   const { unreadCount, notifications, markAsRead } = useNotifications();
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const [confirmState, setConfirmState] = useState(null);
+  // Quote flow: client picks one quote ("Hire Now"), then pays to start.
+  const [hireCandidate, setHireCandidate] = useState(null);
+  const [hiringProposalId, setHiringProposalId] = useState(null);
+  const [paymentDialogProposal, setPaymentDialogProposal] = useState(null);
 
   const showConfirm = useCallback((titleOrMessage, messageStr, actionText, cancelText, isDestructive = true) => {
     return new Promise((resolve) => {
@@ -681,28 +696,56 @@ export const ClientProposalDataProvider = ({ children }) => {
     [buildProposalMatchCacheKey, user?.id],
   );
 
+  // There is no manual freelancer picking step: the proposal goes straight to
+  // the top matched experts (max 5) and their quotes come back here.
   const openFreelancerSelection = useCallback(
-    (proposal) => {
-      if (!proposal) return;
-      setSelectedProposalForSend(proposal);
-      const cache = freelancerPoolCacheRef.current;
-      const queryKey = `${buildProposalMatchCacheKey(proposal)}::match-pool-v2`;
-      const hasCachedPool =
-        cache.userId === user?.id && cache.queryKey === queryKey && cache.loaded;
-      const cachedFreelancers = hasCachedPool && Array.isArray(cache.data) ? cache.data : [];
-      setSuggestedFreelancers(cachedFreelancers);
-      setFreelancerFetchError("");
-      setFreelancerFetchStatus(
-        hasCachedPool
-          ? cachedFreelancers.length > 0
-            ? "success"
-            : "empty"
-          : "loading",
-      );
-      setIsFreelancersLoading(!hasCachedPool);
-      setShowFreelancerSelect(true);
+    async (proposal) => {
+      if (!proposal || !user?.id) return;
+      if (sendingProposalId) return;
+
+      setSendingProposalId(proposal.id);
+
+      try {
+        let projectId = resolveProposalProjectId(proposal);
+
+        if (!projectId) {
+          const createRes = await authFetch("/projects", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(buildProjectDraftPayload(proposal)),
+            suppressToast: true,
+          });
+          const createPayload = await createRes.json().catch(() => null);
+          if (!createRes.ok) {
+            throw new Error(createPayload?.message || "Unable to save your proposal.");
+          }
+          projectId = createPayload?.data?.project?.id || createPayload?.data?.id || null;
+          if (!projectId) {
+            throw new Error("Unable to save your proposal.");
+          }
+          updateProposalProjectReference(
+            proposal,
+            projectId,
+            createPayload?.data?.project?.status || "DRAFT",
+          );
+        }
+
+        const result = await autoSendProposalToTopMatches({ authFetch, projectId });
+        if (proposal?.isLocalDraft && Array.isArray(result?.sentFreelancerIds) && result.sentFreelancerIds.length > 0) {
+          deleteLocalDraftProposal(proposal.id, user?.id);
+        }
+        toast.success(describeAutoSendResult(result));
+        setActiveTab("pending");
+        await fetchProposals({ suppressToast: true });
+      } catch (error) {
+        console.error("Failed to send proposal to top experts:", error);
+        toast.error(error?.message || "Unable to send your proposal right now.");
+      } finally {
+        setSendingProposalId(null);
+      }
     },
-    [buildProposalMatchCacheKey, user?.id],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [authFetch, fetchProposals, sendingProposalId, user?.id],
   );
 
   const updateProposalProjectReference = useCallback(
@@ -1347,8 +1390,9 @@ export const ClientProposalDataProvider = ({ children }) => {
               fallbackPayload?.data?.message ||
                 "Payment completed. Project is now active.",
             );
+            showProjectManagerWelcome(fallbackPayload?.data?.assignedManager);
             await fetchProposals();
-            return;
+            return true;
           }
 
           throw new Error(orderPayload?.message || "Unable to start payment.");
@@ -1374,7 +1418,7 @@ export const ClientProposalDataProvider = ({ children }) => {
         const verifyRes = await authFetch(`/projects/${proposal.projectId}/pay-upfront/verify`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(paymentProof),
+          body: JSON.stringify({ ...paymentProof, ...getMetaBrowserContext() }),
         });
         const verifyPayload = await verifyRes.json().catch(() => null);
 
@@ -1382,19 +1426,102 @@ export const ClientProposalDataProvider = ({ children }) => {
           throw new Error(verifyPayload?.message || "Payment verification failed.");
         }
 
+        trackPurchaseFromVerifyResponse(verifyPayload?.data);
+
         toast.success(
           verifyPayload?.data?.message || "Payment completed. Project is now active.",
         );
+        showProjectManagerWelcome(verifyPayload?.data?.assignedManager);
         await fetchProposals();
+        return true;
       } catch (error) {
         console.error("Failed to approve and pay:", error);
         toast.error(error?.message || "Payment failed. Please try again.");
+        return false;
       } finally {
         setProcessingPaymentProposalId(null);
       }
     },
     [authFetch, fetchProposals, user],
   );
+
+
+  const openPaymentDialog = useCallback((proposal) => {
+    if (!proposal?.projectId) {
+      toast.error("Project reference missing for this proposal.");
+      return;
+    }
+    setPaymentDialogProposal(proposal);
+  }, []);
+
+  const handlePaymentDialogOpenChange = useCallback((open) => {
+    if (!open && !processingPaymentProposalId) {
+      setPaymentDialogProposal(null);
+    }
+  }, [processingPaymentProposalId]);
+
+  // "Pay & Start": first installment -> project becomes active and its chat
+  // (client, expert and project manager) opens.
+  const handlePayAndStart = useCallback(
+    async (proposal) => {
+      const target = proposal || paymentDialogProposal;
+      if (!target?.projectId || processingPaymentProposalId) return;
+      const paid = await handleApproveAndPay(target);
+      if (paid) {
+        setPaymentDialogProposal(null);
+        navigate(`/client/messages?projectId=${encodeURIComponent(target.projectId)}`);
+      }
+    },
+    [handleApproveAndPay, navigate, paymentDialogProposal, processingPaymentProposalId],
+  );
+
+  const handleHireQuote = useCallback((invitee, parentProposal = null) => {
+    if (!invitee?.proposalId) return;
+    setHireCandidate({ invitee, proposal: parentProposal });
+  }, []);
+
+  const handleHireDialogOpenChange = useCallback((open) => {
+    if (!open && !hiringProposalId) {
+      setHireCandidate(null);
+    }
+  }, [hiringProposalId]);
+
+  const confirmHireQuote = useCallback(async () => {
+    const invitee = hireCandidate?.invitee;
+    if (!invitee?.proposalId || hiringProposalId) return;
+
+    setHiringProposalId(invitee.proposalId);
+    try {
+      const response = await authFetch(`/proposals/${invitee.proposalId}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "ACCEPTED" }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(payload?.message || "Unable to hire this expert right now.");
+      }
+
+      const parent = hireCandidate?.proposal || {};
+      setHireCandidate(null);
+      setFreelancerDetailsProposal(null);
+      await fetchProposals({ suppressToast: true });
+      setPaymentDialogProposal({
+        ...parent,
+        id: invitee.proposalId,
+        projectId: invitee.projectId || parent.projectId || payload?.data?.projectId,
+        status: "accepted",
+        requiresPayment: true,
+        recipientName: invitee.name,
+        clientPrice: invitee.clientPrice || parent.clientPrice || null,
+        budget: invitee.clientPrice || parent.budget,
+      });
+    } catch (error) {
+      toast.error(error?.message || "Unable to hire this expert right now.");
+    } finally {
+      setHiringProposalId(null);
+    }
+  }, [authFetch, fetchProposals, hireCandidate, hiringProposalId]);
 
   const handleOpenProposal = useCallback(
     async (proposal) => {
@@ -2098,6 +2225,11 @@ export const ClientProposalDataProvider = ({ children }) => {
         draftKey && (sentFreelancersByDraftKey.get(draftKey) || []).length > 0;
 
       if (proposal.status === "accepted") {
+        // Hired but not paid yet: still a proposal, shown with "Pay & Start".
+        // Paid projects live on the Projects page only.
+        if (proposal.requiresPayment) {
+          groupedBuckets.pending.push(proposal);
+        }
         return;
       }
 
@@ -2525,7 +2657,7 @@ export const ClientProposalDataProvider = ({ children }) => {
     }
 
     const status = String(activeProposal?.status || "").toLowerCase();
-    return status === "draft" || status === "pending" || status === "sent";
+    return status === "draft" || status === "pending" || status === "sent" || status === "quoted";
   }, [activeProposal]);
 
   const userState = useMemo(
@@ -2582,8 +2714,14 @@ export const ClientProposalDataProvider = ({ children }) => {
       showFreelancerProfile,
       viewingFreelancer,
       unsendingProposalId,
+      hireCandidate,
+      hiringProposalId,
+      paymentDialogProposal,
     }),
     [
+      hireCandidate,
+      hiringProposalId,
+      paymentDialogProposal,
       budgetDialogState,
       freelancerDetailsProposal,
       isViewing,
@@ -2633,7 +2771,12 @@ export const ClientProposalDataProvider = ({ children }) => {
       handleDelete,
       handleOpenFreelancerDetails,
       handleUnsendProposalFromFreelancer,
-      handleApproveAndPay,
+      handleApproveAndPay: openPaymentDialog,
+      handlePayAndStart,
+      handlePaymentDialogOpenChange,
+      handleHireQuote,
+      handleHireDialogOpenChange,
+      confirmHireQuote,
       handleAcceptApplication,
       handleRejectApplication,
       handleOpenProposal,
@@ -2652,7 +2795,12 @@ export const ClientProposalDataProvider = ({ children }) => {
     }),
     [
       budgetDialogActions,
-      handleApproveAndPay,
+      openPaymentDialog,
+      handlePayAndStart,
+      handlePaymentDialogOpenChange,
+      handleHireQuote,
+      handleHireDialogOpenChange,
+      confirmHireQuote,
       handleAcceptApplication,
       handleRejectApplication,
       handleCancelProposalEditing,

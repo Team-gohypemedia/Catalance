@@ -35,6 +35,8 @@ enum ProjectStatus {
 
 enum ProposalStatus {
   PENDING
+  /// Freelancer agreed to the offer (submitted a quote); the client has not hired yet.
+  QUOTED
   ACCEPTED
   REJECTED
   REPLACED

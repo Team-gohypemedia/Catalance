@@ -1233,7 +1233,7 @@ const ServiceDetails = () => {
                   ))}
                 </div>
                 <span className="text-[11px] text-[#6b5c45] dark:text-slate-400">
-                  Trusted by <span className="font-bold text-primary">300+ Businesses</span>
+                  <span className="font-bold text-primary">22,000+ projects</span> delivered by our team
                 </span>
               </div>
             </div>

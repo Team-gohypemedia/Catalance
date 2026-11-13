@@ -82,7 +82,7 @@ const ProposalBudgetDialog = ({
             disabled={isUpdatingBudget}
           >
             {isUpdatingBudget ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              <Loader size="sm" className="mr-2" />
             ) : null}
             {isUpdatingBudget ? "Updating..." : "Update Budget"}
           </Button>

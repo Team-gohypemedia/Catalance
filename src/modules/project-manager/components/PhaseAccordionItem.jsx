@@ -30,7 +30,14 @@ const getStatusClass = (status, type = "phase") => {
   return phaseStatusStyles[status] || "border-slate-200 bg-slate-100 text-slate-600";
 };
 
-export const PhaseAccordionItem = ({ milestone, value, onApproveMilestone, onHoldTask }) => {
+export const PhaseAccordionItem = ({
+  milestone,
+  value,
+  onApproveMilestone,
+  onHoldTask,
+  onApproveTask,
+  approvingTaskKey = null,
+}) => {
   const totalTasks = Number(milestone.totalTasks || milestone.tasks?.length || 0);
   const verifiedCount = Number(milestone.verifiedCount || 0);
   const pendingCount = Math.max(totalTasks - verifiedCount, 0);
@@ -163,7 +170,18 @@ export const PhaseAccordionItem = ({ milestone, value, onApproveMilestone, onHol
                       <span className="text-slate-300 ml-4">-</span>
                     )}
                   </div>
-                  <div>
+                  <div className="flex flex-wrap gap-1">
+                    {task.status === "COMPLETED" && !task.isHeld && onApproveTask ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={Boolean(approvingTaskKey)}
+                        onClick={() => onApproveTask(task.originalTaskId || task.id, milestone.phase)}
+                        className="h-6 px-2 text-[10px] font-semibold uppercase tracking-wider border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                      >
+                        {approvingTaskKey === task.id ? "Approving" : "Approve"}
+                      </Button>
+                    ) : null}
                     <Button
                       variant="outline"
                       size="sm"
@@ -225,6 +243,8 @@ PhaseAccordionItem.propTypes = {
   }).isRequired,
   onApproveMilestone: PropTypes.func.isRequired,
   onHoldTask: PropTypes.func,
+  onApproveTask: PropTypes.func,
+  approvingTaskKey: PropTypes.string,
   value: PropTypes.string.isRequired,
 };
 

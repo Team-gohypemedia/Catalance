@@ -12,6 +12,11 @@ process.env.PASSWORD_PEPPER =
 
 const { __testables } = await import("../ai.service.js");
 const {
+  CLIENT_BUDGET_CHIP_LABELS,
+  matchClientBudgetChip,
+  parseClientBudgetAmount,
+} = await import("../../utils/client-chat-launch.js");
+const {
   buildBudgetOverrideMessage,
   buildInternalSystemPrompt,
   buildUserInputGuardMessage,
@@ -54,66 +59,35 @@ test("acknowledges when budget meets minimum and does not re-ask", () => {
   assert.equal(followUp, null);
 });
 
-test("shows below-minimum warning once and does not repeat it", () => {
+test("accepts a below-minimum budget once with the smaller-offer reply (no upsell)", () => {
   const history = [assistant(BUDGET_QUESTION), user("INR 5000")];
-  const warning = runBudgetOverride(history);
+  const reply = runBudgetOverride(history);
 
-  assert.ok(warning);
-  assert.match(warning, /below the standard minimum requirement/i);
-  assert.match(warning, /could you increase your budget/i);
+  assert.ok(reply);
+  assert.match(reply, /No problem\. Let's start with what fits your budget\./);
+  assert.doesNotMatch(reply, /below the standard minimum|increase your budget|at least/i);
 
-  const repeatedWarning = runBudgetOverride([
+  const followUp = runBudgetOverride([
     ...history,
-    assistant(warning),
+    assistant(reply),
     user("Timeline is about 2 months.")
   ]);
-  assert.equal(repeatedWarning, null);
+  assert.equal(followUp, null);
 });
 
-test("accepts low budget when user cannot increase and does not loop", () => {
+test("does not loop when the user repeats a low budget or says they cannot increase", () => {
   const history = [assistant(BUDGET_QUESTION), user("INR 5000")];
-  const warning = runBudgetOverride(history);
-  assert.ok(warning);
+  const reply = runBudgetOverride(history);
+  assert.ok(reply);
 
-  const acceptedWithLimits = runBudgetOverride([
-    ...history,
-    assistant(warning),
-    user("I can't increase the budget.")
-  ]);
-
-  assert.ok(acceptedWithLimits);
-  assert.match(
-    acceptedWithLimits,
-    /scope, features, and quality of work may be limited/i
+  assert.equal(
+    runBudgetOverride([...history, assistant(reply), user("I can't increase the budget.")]),
+    null
   );
-  assert.doesNotMatch(acceptedWithLimits, /would you like to continue/i);
-
-  const shouldNotRepeat = runBudgetOverride([
-    ...history,
-    assistant(warning),
-    user("I can't increase the budget."),
-    assistant(acceptedWithLimits),
-    user("Please continue to the next step.")
-  ]);
-  assert.equal(shouldNotRepeat, null);
-});
-
-test("accepts repeated same lower amount without re-asking budget", () => {
-  const history = [assistant(BUDGET_QUESTION), user("INR 5000")];
-  const warning = runBudgetOverride(history);
-  assert.ok(warning);
-
-  const acceptedWithLimits = runBudgetOverride([
-    ...history,
-    assistant(warning),
-    user("INR 5000")
-  ]);
-  assert.ok(acceptedWithLimits);
-  assert.match(
-    acceptedWithLimits,
-    /scope, features, and quality of work may be limited/i
+  assert.equal(
+    runBudgetOverride([...history, assistant(reply), user("INR 5000")]),
+    null
   );
-  assert.doesNotMatch(acceptedWithLimits, /could you increase your budget/i);
 });
 
 test("input guard does not force re-entry when user says cannot increase", () => {
@@ -148,11 +122,53 @@ test("parses western and Indian budget units and converts USD to INR", () => {
 
 test("treats foreign-currency budget replies against INR minimums", () => {
   const history = [assistant(BUDGET_QUESTION), user("USD 50")];
-  const warning = runBudgetOverride(history);
+  const reply = runBudgetOverride(history);
 
-  assert.ok(warning);
-  assert.match(warning, /below the standard minimum requirement/i);
-  assert.match(warning, /₹|Rs\.|INR|â‚¹/i);
+  // USD 50 is ~INR 4,150: below minimum, so it gets the smaller-offer reply in INR.
+  assert.ok(reply);
+  assert.match(reply, /start with what fits your budget/i);
+  assert.match(reply, /₹|Rs\.|INR|â‚¹/i);
+});
+
+test("budget chips save the top of the chosen band", () => {
+  assert.deepEqual(parseFlexibleBudgetFromText("Under ₹25k"), { amount: 25000, currency: "INR" });
+  assert.deepEqual(parseFlexibleBudgetFromText("₹25k–50k"), { amount: 50000, currency: "INR" });
+  assert.deepEqual(parseFlexibleBudgetFromText("₹25k-50k"), { amount: 50000, currency: "INR" });
+  assert.deepEqual(parseFlexibleBudgetFromText("₹50k–1L"), { amount: 100000, currency: "INR" });
+  assert.deepEqual(parseFlexibleBudgetFromText("₹1L+"), { amount: 100000, currency: "INR" });
+  assert.deepEqual(parseFlexibleBudgetFromText("₹1L+ around 3 lakh"), { amount: 300000, currency: "INR" });
+  assert.deepEqual(parseClientBudgetAmount("₹1L+, we can do 2.5 lakh"), { amount: 250000, currency: "INR" });
+  assert.equal(CLIENT_BUDGET_CHIP_LABELS.length, 4);
+  for (const label of CLIENT_BUDGET_CHIP_LABELS) {
+    assert.ok(matchClientBudgetChip(label), `chip ${label} should match`);
+  }
+});
+
+test("never reads ages, counts or durations as a budget", () => {
+  for (const text of [
+    "I'm 25",
+    "I am 25",
+    "5 pages",
+    "10 products",
+    "3 years",
+    "we have 5 kids",
+    "about 200 customers a day",
+    "main 25 saal ka hoon",
+    "need it in 2 weeks",
+    "launch in 2025",
+  ]) {
+    assert.equal(parseFlexibleBudgetFromText(text), null, `"${text}" must not parse as a budget`);
+  }
+
+  assert.deepEqual(parseFlexibleBudgetFromText("I'm 25 and my budget is 40k"), { amount: 40000, currency: "INR" });
+  assert.deepEqual(parseFlexibleBudgetFromText("5 pages, budget 30000"), { amount: 30000, currency: "INR" });
+  assert.deepEqual(parseFlexibleBudgetFromText("10 products under Rs 20,000"), { amount: 20000, currency: "INR" });
+  assert.deepEqual(parseFlexibleBudgetFromText("50000"), { amount: 50000, currency: "INR" });
+});
+
+test("age or count replies to the budget question do not trigger a budget reply", () => {
+  assert.equal(runBudgetOverride([assistant(BUDGET_QUESTION), user("I'm 25")]), null);
+  assert.equal(runBudgetOverride([assistant(BUDGET_QUESTION), user("5 pages")]), null);
 });
 
 test("input guard does not hijack non-budget option questions into budget fallback", () => {

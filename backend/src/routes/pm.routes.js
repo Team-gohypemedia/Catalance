@@ -38,6 +38,7 @@ import {
   approvePmProjectSop,
   holdPmProjectSop,
   holdPmProjectTask,
+  approvePmProjectTask,
 } from "../controllers/pm.module.controller.js";
 
 const pmRouter = Router();
@@ -56,6 +57,7 @@ pmRouter.put("/projects/:id/sop", updatePmProjectSop);
 pmRouter.post("/projects/:id/approve-sop", approvePmProjectSop);
 pmRouter.post("/projects/:id/hold-sop", holdPmProjectSop);
 pmRouter.post("/projects/:id/tasks/hold", holdPmProjectTask);
+pmRouter.post("/projects/:id/tasks/approve", approvePmProjectTask);
 
 pmRouter.get("/meetings", listPmMeetings);
 pmRouter.post("/meetings/conflicts", detectPmMeetingConflicts);

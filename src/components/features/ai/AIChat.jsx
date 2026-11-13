@@ -2080,6 +2080,7 @@ const extractProposalUpdate = ({ userText, assistantText, serviceName }) => {
 import * as pdfjsLib from "pdfjs-dist";
 import mammoth from "mammoth";
 import "@/shared/lib/pdf-worker-setup";
+import { trackLead } from "@/shared/lib/meta-tracking";
 
 function AIChat({
   prefill: _prefill = "",
@@ -2098,15 +2099,9 @@ function AIChat({
   const proposalContextKey = `${PROPOSAL_CONTEXT_KEY}:${userKey}:${serviceKey}`;
   const proposalContentKey = `${PROPOSAL_CONTENT_KEY}:${userKey}:${serviceKey}`;
 
-  const getWelcomeMessage = (isNewChat = false) => {
-    const workLabel = serviceName ? `${serviceName.toLowerCase()} work` : "project";
-    const intro = `Hello! I’m CATA, here to match you with the most suitable freelancer for your ${workLabel}.`;
-    const nameQuestion = "May I know your name?";
-
-    return isNewChat
-      ? [intro, nameQuestion].join("\n")
-      : `${intro}\n${nameQuestion}`;
-  };
+  // Same opening copy as the guest chat (backend utils/client-chat-launch.js).
+  const getWelcomeMessage = (_isNewChat = false) =>
+    "Hi! I'm CATA. Answer a few quick questions and get your free proposal. What's your business called?";
 
   const [messages, setMessages] = useState(() => {
     const initialMsg = { role: "assistant", content: getWelcomeMessage(false) };
@@ -2898,6 +2893,11 @@ function AIChat({
         setProposal(proposalText);
         setStoredJson(activeProposalContentKey, proposalText);
         setShowProposal(true);
+        // Meta "Lead": proposal ready (once per account + service chat on this device).
+        trackLead({
+          dedupeKey: `ai-chat:${activeChatHistoryKey}`,
+          contentName: serviceName || undefined,
+        });
         setMessages((prev) => [
           ...prev,
           {

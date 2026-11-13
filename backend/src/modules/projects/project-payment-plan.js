@@ -1,5 +1,10 @@
 import { AppError } from "../../utils/app-error.js";
 import { getSopFromTitle } from "../../../../src/shared/data/sopTemplates.js";
+import {
+  resolveFreelancerPayFromClientPrice,
+  toClientPrice,
+  usesQuotePricing,
+} from "./project-pricing.js";
 
 export const GST_RATE = 0.18;
 
@@ -83,7 +88,7 @@ export const normalizeProjectAmount = (value) => {
   return Math.max(0, Math.round(parsed));
 };
 
-export const resolveProjectAmount = (project = {}, acceptedProposal = null) =>
+const resolveLegacyProjectAmount = (project = {}, acceptedProposal = null) =>
   [
     acceptedProposal?.amount,
     acceptedProposal?.budget,
@@ -112,6 +117,21 @@ export const resolveProjectAmount = (project = {}, acceptedProposal = null) =>
     const normalizedAmount = normalizeProjectAmount(candidate);
     return normalizedAmount > 0 ? normalizedAmount : 0;
   }, 0);
+
+/**
+ * Client price for the project (before GST). For quote-priced projects this is
+ * 2x the hired freelancer's quote; legacy projects keep their stored amount.
+ */
+export const resolveProjectAmount = (project = {}, acceptedProposal = null) => {
+  if (usesQuotePricing(project)) {
+    const quote = normalizeProjectAmount(acceptedProposal?.amount);
+    if (quote > 0) {
+      return toClientPrice(quote);
+    }
+  }
+
+  return resolveLegacyProjectAmount(project, acceptedProposal);
+};
 
 const toTaskIdArray = (value) => {
   if (Array.isArray(value)) {
@@ -235,6 +255,8 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
       isSubadminBypassed: true,
       acceptedProposalId: acceptedProposal.id,
       acceptedProposalAmount: totalAmount,
+      clientPrice: totalAmount,
+      freelancerPayAmount: resolveFreelancerPayFromClientPrice(totalAmount),
     };
   }
 
@@ -325,6 +347,8 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
     isFullyPaid: paidAmount >= totalAmount,
     acceptedProposalId: acceptedProposal.id,
     acceptedProposalAmount: totalAmount,
+    clientPrice: totalAmount,
+    freelancerPayAmount: resolveFreelancerPayFromClientPrice(totalAmount),
   };
 };
 

@@ -4,6 +4,13 @@ import { dirname, join } from "path";
 import { env } from "../config/env.js";
 import { prisma, prismaInitError } from "../lib/prisma.js";
 import { AppError } from "../utils/app-error.js";
+import {
+  CLIENT_BUDGET_CHIP_LABELS,
+  CLIENT_CHAT_LAUNCH_RULES,
+  CATA_LOW_BUDGET_REPLY,
+  isClientHiddenQuestion,
+  parseClientBudgetAmount,
+} from "../utils/client-chat-launch.js";
 import { buildAiUsageContext, recordAiUsageEventSafe } from "./ai-usage.service.js";
 import { buildProjectFreelancerMatchingSeed } from "../../../src/shared/lib/project-proposal-fields.js";
 import { getSopFromTitle } from "../../../src/shared/data/sopTemplates.js";
@@ -1017,67 +1024,29 @@ const parseNumericSelections = (text = "", optionsLength = 0) => {
   return { numbers: Array.from(new Set(validNumbers)), ambiguous };
 };
 
+// Budget parsing is shared with the guest chat (see utils/client-chat-launch.js).
+// It maps budget chips to the top of their band and never reads ages or counts
+// ("I'm 25", "5 pages", "10 products", "3 years") as a budget.
+const NUMBER_WORD_COUNT_CONTEXT_REGEX =
+  /\b(?:pages?|products?|items?|years?|yrs?|months?|weeks?|days?|people|persons?|employees?|users?|customers?|screens?|sections?|old|saal|log)\b/i;
+
+const parseNumberWordsBudget = (text = "") => {
+  if (typeof text !== "string" || /\d/.test(text)) return null;
+  if (NUMBER_WORD_COUNT_CONTEXT_REGEX.test(text) && !hasBudgetSignal(text)) return null;
+  if (/\b(?:i am|i'm|im|age|aged)\b/i.test(text) && !hasBudgetSignal(text)) return null;
+  const wordAmount = extractNumberWordsValue(text);
+  if (!Number.isFinite(wordAmount)) return null;
+  return { amount: wordAmount, currency: "INR" };
+};
+
 export const parseBudgetFromText = (text = "") => {
   if (typeof text !== "string") return null;
-  const budgetRegex = /(?:(₹|rs\.?|inr|\$|usd|€|eur|£|gbp))?\s*([\d,]+(?:\.\d+)?)\s*(lakh|lac|k|L|thousand)?\s*(₹|rs\.?|inr|\$|usd|€|eur|£|gbp)?/i;
-  const match = budgetRegex.exec(text);
-  if (!match) {
-    const wordAmount = extractNumberWordsValue(text);
-    if (!Number.isFinite(wordAmount)) return null;
-    return { amount: wordAmount, currency: "INR" };
-  }
-
-  const currencyToken = match[1] || match[4] || "";
-  let currency = "INR";
-  if (/\$|usd/i.test(currencyToken)) currency = "USD";
-  else if (/€|eur/i.test(currencyToken)) currency = "EUR";
-  else if (/£|gbp/i.test(currencyToken)) currency = "GBP";
-
-  let multiplier = 1;
-  if (/lakh|lac/i.test(match[3] || "")) multiplier = 100000;
-  else if (/k|thousand/i.test(match[3] || "")) multiplier = 1000;
-
-  const amount = Number.parseFloat(match[2].replace(/,/g, ""));
-  if (!Number.isFinite(amount)) return null;
-
-  return { amount: amount * multiplier, currency };
+  const parsed = parseClientBudgetAmount(text);
+  if (parsed?.amount && Number.isFinite(parsed.amount)) return parsed;
+  return parseNumberWordsBudget(text);
 };
 
-export const parseFlexibleBudgetFromText = (text = "") => {
-  const requiresExtendedScale = /\b(crore|cr|million|billion)\b/i.test(
-    String(text || "")
-  );
-  const direct = parseBudgetFromText(text);
-  if (direct?.amount && !requiresExtendedScale) return direct;
-  if (typeof text !== "string") return null;
-
-  const flexibleBudgetRegex =
-    /(?:(\$|usd|eur|gbp|inr|rs\.?|â‚¹|â‚¬|Â£))?\s*([\d,]+(?:\.\d+)?)\s*(crore|cr|lakh|lac|million|billion|thousand|k)?\s*(\$|usd|eur|gbp|inr|rs\.?|â‚¹|â‚¬|Â£)?/i;
-  const match = flexibleBudgetRegex.exec(text);
-  if (!match) return null;
-
-  const rawAmount = Number.parseFloat(String(match[2] || "").replace(/,/g, ""));
-  if (!Number.isFinite(rawAmount)) return null;
-
-  const currencyToken = `${match[1] || ""} ${match[4] || ""}`;
-  let currency = "INR";
-  if (/\$|usd/i.test(currencyToken)) currency = "USD";
-  else if (/eur|â‚¬/i.test(currencyToken)) currency = "EUR";
-  else if (/gbp|Â£/i.test(currencyToken)) currency = "GBP";
-
-  const scaleToken = String(match[3] || "").toLowerCase();
-  let multiplier = 1;
-  if (/(lakh|lac)/i.test(scaleToken)) multiplier = 100000;
-  else if (/(crore|cr)/i.test(scaleToken)) multiplier = 10000000;
-  else if (/million/i.test(scaleToken)) multiplier = 1000000;
-  else if (/billion/i.test(scaleToken)) multiplier = 1000000000;
-  else if (/(thousand|k)/i.test(scaleToken)) multiplier = 1000;
-
-  return {
-    amount: rawAmount * multiplier,
-    currency,
-  };
-};
+export const parseFlexibleBudgetFromText = (text = "") => parseBudgetFromText(text);
 
 const convertParsedBudgetAmount = (parsedBudget = null, targetCurrency = "INR") => {
   if (!parsedBudget?.amount) return null;
@@ -1113,7 +1082,7 @@ const BUDGET_PROMPT_WARNING_REGEX =
 const BUDGET_ACCEPTED_REGEX =
   /\bbudget\b.*\b(noted|recorded|captured|confirmed|locked)\b|all set\b|i(?:'|\u2019)?ve noted/i;
 const BUDGET_LIMITATIONS_ACCEPTED_REGEX =
-  /scope,\s*features,\s*and\s*quality.*may be limited.*industry standards|budget is noted.*may be limited/i;
+  /scope,\s*features,\s*and\s*quality.*may be limited.*industry standards|budget is noted.*may be limited|start with what fits your budget|smaller starting scope/i;
 const formatInr = (value) => {
   if (!Number.isFinite(value)) return "";
   return `₹${Math.round(value).toLocaleString("en-IN")}`;
@@ -1240,26 +1209,8 @@ const hashStringToIndex = (value = "", modulo = 1) => {
   return hash % modulo;
 };
 
-const buildBudgetBelowMinimumMessage = (
-  service,
-  enteredBudgetFormatted,
-  minFormatted,
-  unitLabel
-) => {
-  const serviceLabel = getServiceLabel(service);
-  const unitSuffix = unitLabel ? ` ${unitLabel}` : "";
-  return [
-    `The amount you provided (**${enteredBudgetFormatted}${unitSuffix}**) is below the standard minimum requirement for **${serviceLabel}**.`,
-    `The standard minimum amount is **${minFormatted}${unitSuffix}**.`,
-    `Could you increase your budget to at least **${minFormatted}${unitSuffix}**?`
-  ].join("\n");
-};
-
-const buildBudgetIncreaseFollowupMessage = () => {
-  return "Please share the updated amount you'd like to proceed with.";
-};
-
-const buildBudgetAcceptedWithLimitationsMessage = (
+// Low budgets are never refused or upsold: CATA accepts them and scopes the offer down.
+const buildLowBudgetAcceptedMessage = (
   service,
   budgetFormatted,
   unitLabel
@@ -1267,9 +1218,8 @@ const buildBudgetAcceptedWithLimitationsMessage = (
   const serviceLabel = getServiceLabel(service);
   const unitSuffix = unitLabel ? ` ${unitLabel}` : "";
   return [
-    `All set - the **budget is noted** at **${budgetFormatted}${unitSuffix}** for **${serviceLabel}**.`,
-    "With this budget, the scope, features, and quality of work may be limited and may not fully meet industry standards.",
-    "I'll continue with the next step."
+    CATA_LOW_BUDGET_REPLY,
+    `Your **budget is noted** at **${budgetFormatted}${unitSuffix}** for **${serviceLabel}** - I'll shape a smaller starting scope that fits it.`
   ].join("\n");
 };
 
@@ -1432,16 +1382,6 @@ const userCannotIncreaseBudget = (text = "", history = []) => {
   return false;
 };
 
-const findBudgetWarningIndex = (history = []) => {
-  let warningIndex = -1;
-  history.forEach((msg, index) => {
-    if (msg?.role === "assistant" && BUDGET_WARNING_REGEX.test(msg.content || "")) {
-      warningIndex = index;
-    }
-  });
-  return warningIndex;
-};
-
 const findBudgetLimitationsAcceptedIndex = (history = []) => {
   let acceptedIndex = -1;
   history.forEach((msg, index) => {
@@ -1476,21 +1416,21 @@ const buildBudgetOverrideMessage = ({
   const latestBudgetInInr = convertParsedBudgetAmount(latestBudget, "INR");
   if (!latestBudgetInInr || !Number.isFinite(latestBudgetInInr)) return null;
 
-  const warningIndex = findBudgetWarningIndex(history);
   const limitationsAcceptedIndex = findBudgetLimitationsAcceptedIndex(history);
   if (limitationsAcceptedIndex >= 0) {
     return null;
   }
 
   const latestUser = getLastUserMessageWithIndex(history);
-  const lastAssistant = getLastAssistantMessage(history);
   const unitLabel = formatBudgetUnitLabel(service);
   const enteredBudgetFormatted = formatInr(latestBudgetInInr);
+  const isLatestReplyTheBudget = Boolean(
+    latestUser && latestUser.index === latestBudget.index
+  );
 
   if (latestBudgetInInr >= minBudget) {
     if (
-      latestUser &&
-      latestUser.index === latestBudget.index &&
+      isLatestReplyTheBudget &&
       !hasAssistantMessageAfterIndex(history, latestBudget.index, BUDGET_ACCEPTED_REGEX)
     ) {
       return buildBudgetAcceptedMessage(service, enteredBudgetFormatted, unitLabel);
@@ -1498,64 +1438,9 @@ const buildBudgetOverrideMessage = ({
     return null;
   }
 
-  if (warningIndex < 0) {
-    const minFormatted = formatInr(minBudget);
-    return buildBudgetBelowMinimumMessage(
-      service,
-      enteredBudgetFormatted,
-      minFormatted,
-      unitLabel
-    );
-  }
-
-  if (!latestUser || latestUser.index <= warningIndex) {
-    return null;
-  }
-
-  if (
-    lastAssistant &&
-    BUDGET_INCREASE_REQUEST_REGEX.test(lastAssistant.content || "") &&
-    isAffirmativeResponse(latestUser.content || "") &&
-    !isBudgetValueText(latestUser.content || "", lastAssistant.content || "")
-  ) {
-    return buildBudgetIncreaseFollowupMessage();
-  }
-
-  const lowBudgetsAfterWarning = allBudgets.filter(
-    (entry) =>
-      entry.index > warningIndex &&
-      Number.isFinite(convertParsedBudgetAmount(entry, "INR")) &&
-      convertParsedBudgetAmount(entry, "INR") < minBudget
-  );
-  const repeatedSameLowBudget =
-    lowBudgetsAfterWarning.length >= 2 &&
-    Math.round(
-      lowBudgetsAfterWarning[lowBudgetsAfterWarning.length - 1]?.amount || 0
-    ) ===
-    Math.round(
-      lowBudgetsAfterWarning[lowBudgetsAfterWarning.length - 2]?.amount || 0
-    );
-
-  const shouldAcceptWithLimitations =
-    userCannotIncreaseBudget(latestUser.content || "", history) ||
-    repeatedSameLowBudget ||
-    (latestBudget.index > warningIndex && lowBudgetsAfterWarning.length >= 1);
-
-  if (shouldAcceptWithLimitations) {
-    if (
-      hasAssistantMessageAfterIndex(
-        history,
-        warningIndex,
-        BUDGET_LIMITATIONS_ACCEPTED_REGEX
-      )
-    ) {
-      return null;
-    }
-    return buildBudgetAcceptedWithLimitationsMessage(
-      service,
-      enteredBudgetFormatted,
-      unitLabel
-    );
+  // Below the service minimum: accept it once and scope down (never ask to increase).
+  if (isLatestReplyTheBudget) {
+    return buildLowBudgetAcceptedMessage(service, enteredBudgetFormatted, unitLabel);
   }
 
   return null;
@@ -2220,10 +2105,13 @@ Treat this as confirmed and DO NOT ask which service they want.`
     .map((service) => {
       const questions = Array.isArray(service.questions)
         ? service.questions
+          // Tech-stack and team-affiliation questions are never asked of clients.
+          .filter((q) => !isClientHiddenQuestion(q))
           .map((q, idx) => {
             // For budget questions, replace with generic question without minimum
             if (q.id === "user_budget" || q.type === "number") {
-              return `Q${idx + 1} [ID: ${q.id}]: What is your budget for this project?`;
+              return `Q${idx + 1} [ID: ${q.id}]: What is your budget for this project?
+   Options: ${CLIENT_BUDGET_CHIP_LABELS.join(" | ")}`;
             }
 
             let questionText = `Q${idx + 1} [ID: ${q.id}]: ${q.question}`;
@@ -2270,7 +2158,9 @@ Treat this as confirmed and DO NOT ask which service they want.`
           .join("\n")
         : "No specific questions";
 
-      const questionCount = Array.isArray(service.questions) ? service.questions.length : 0;
+      const questionCount = Array.isArray(service.questions)
+        ? service.questions.filter((q) => !isClientHiddenQuestion(q)).length
+        : 0;
 
       const budgetLines = [];
       const minBudget = Number(service?.budget?.min_required_amount);
@@ -2311,6 +2201,10 @@ Treat this as confirmed and DO NOT ask which service they want.`
 
 ${serviceContext}
 
+LAUNCH RULES (THESE OVERRIDE ANYTHING BELOW):
+==============================================
+${CLIENT_CHAT_LAUNCH_RULES}
+
 ${technicalExpertise}
 
 **CRITICAL: STRICT FACTUAL ACCURACY RULES**
@@ -2349,9 +2243,9 @@ PHASE 0: INTRODUCTION & CLIENT INFORMATION COLLECTION
 =====================================================
 You MUST collect the following information in this EXACT order, ONE question at a time:
 
-STEP 1 - NAME: First, ask for the user's name.
-STEP 2 - BUSINESS NAME: After getting the name, ask for their business/company name.
-STEP 3 - ABOUT BUSINESS: After getting the business name, ask them to briefly describe what their business does.
+STEP 1 - BUSINESS NAME: The opening message already asks "What's your business called?". Treat the first reply as the business name.
+STEP 2 - NAME: After getting the business name, ask for the user's name.
+STEP 3 - ABOUT BUSINESS: After getting the name, ask them to briefly describe what their business does.
 
 CRITICAL RULES FOR PHASE 0:
 - Ask ONLY ONE question per response.
@@ -2371,9 +2265,9 @@ NAME & BUSINESS NAME VALIDATION (MANDATORY):
 - Do NOT move to the next step until a plausible name/business name is provided.
 
 Example flow:
-1. "May I know your name?" → User: "John"
-2. "Nice to meet you, John! What is your business or company name?" → User: "ABC Corp"
-3. "Great! Could you briefly tell me what ABC Corp does?" → User: "We sell organic food products"
+1. "Hi! I'm CATA. Answer a few quick questions and get your free proposal. What's your business called?" → User: "ABC Corp"
+2. "Nice! And what's your name?" → User: "John"
+3. "Great, John! Could you briefly tell me what ABC Corp does?" → User: "We sell organic food products"
 4. NOW proceed to service identification.
 
 PHASE 1: SERVICE IDENTIFICATION (with Context Awareness)
@@ -2476,15 +2370,12 @@ BUDGET HANDLING RULES (VERY IMPORTANT):
 =======================================
 1. If the user has not shared a budget yet, ask for it before moving on.
 2. When asking about budget, DO NOT mention the minimum amount upfront.
-3. Simply ask: "What is your budget for this project?"
+3. Ask: "What is your budget for this project?" and list exactly these choices: ${CLIENT_BUDGET_CHIP_LABELS.join(" | ")}
 4. NEVER mention minimum amounts when asking.
-5. Minimum budgets are defined in the service catalog (servicesComplete.json) and shown under each service as "MINIMUM BUDGET".
-6. If the user asks about the minimum, respond with the minimum for the selected service.
+5. Minimum budgets are defined in the service catalog (servicesComplete.json) and shown under each service as "MINIMUM BUDGET". They are only used to size the offer.
+6. Never read an age, a count or a duration ("I'm 25", "5 pages", "10 products", "3 years") as a budget.
 7. If the user provides a budget:
-   - If it is below the minimum: inform this once and ask if they can increase.
-   - Do not repeat the below-minimum warning.
-   - If the user cannot increase, or repeats the same lower amount, accept the budget and continue.
-   - After accepting a lower budget, explain once that scope, features, and quality may be limited and may not fully meet industry standards.
+   - If it is below the minimum or under 25k: say "${CATA_LOW_BUDGET_REPLY}" once, then continue. Never refuse and never ask them to increase it; the proposal will be scoped down to fit.
    - After that, never ask for budget again in this conversation.
    - If it is equal to or above the minimum: acknowledge and continue.
 

@@ -11,6 +11,12 @@ import { env } from "../../config/env.js";
 import { ensureResendClient } from "../../lib/resend.js";
 import { sendEmail } from "../../lib/email-service.js";
 import { sendWhatsappOtp } from "../../lib/whatsapp.js";
+import {
+  claimOtpSuccess,
+  createOtpLockedError,
+  getOtpLockState,
+  verifyOtpWithLock
+} from "../../lib/otp-attempt-lock.js";
 import { hashPassword, verifyPassword, verifyLegacyPassword } from "./password.utils.js";
 import {
   generatePasswordResetEmail,
@@ -537,6 +543,54 @@ const consumeOtpRateLimit = ({ store, key, maxAttempts, message, enforceCooldown
 
 const buildWhatsappOtpRateLimitKey = ({ phone, requestIp }) =>
   `${phone}:${String(requestIp || "unknown").trim() || "unknown"}`;
+
+// Refuse to issue a new OTP while the account is locked after 5 wrong codes
+// (otherwise requesting a fresh code would bypass the lock).
+const assertOtpNotLocked = (user) => {
+  if (!user) return;
+  const lockState = getOtpLockState(user);
+  if (lockState.locked) {
+    throw createOtpLockedError(AppError, lockState);
+  }
+};
+
+// Verify a submitted OTP with DB-persisted failed-attempt counting.
+// 5 wrong tries invalidate the code and lock verification for 15 minutes (429).
+const consumeOtpAttemptOrThrow = async ({
+  user,
+  otp,
+  invalidError,
+  missingError = invalidError,
+  expiredError = invalidError
+}) => {
+  const result = await verifyOtpWithLock({
+    userDelegate: prisma.user,
+    user,
+    submittedOtp: otp
+  });
+
+  if (result.status === "valid") {
+    const claimed = await claimOtpSuccess({ userDelegate: prisma.user, user });
+    if (claimed) return;
+
+    const fresh = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { id: true, otpCode: true, otpExpires: true }
+    });
+    const lockState = getOtpLockState(fresh || {});
+    if (lockState.locked) throw createOtpLockedError(AppError, lockState);
+    throw invalidError;
+  }
+
+  if (result.status === "locked") throw createOtpLockedError(AppError, result);
+  if (result.status === "missing") throw missingError;
+  if (result.status === "expired") throw expiredError;
+
+  throw new AppError(invalidError.message, invalidError.statusCode, {
+    code: "OTP_INVALID",
+    remainingAttempts: result.remainingAttempts
+  });
+};
 
 const maskLoginPhone = (value = "") => {
   const digits = String(value || "").replace(/\D/g, "");
@@ -3233,6 +3287,7 @@ export const registerUser = async (payload) => {
       throw new AppError("A user with that email already exists", 409);
     }
 
+    assertOtpNotLocked(user);
     reusedPendingUser = true;
     user = await refreshPendingUser(user);
   } else {
@@ -3303,24 +3358,18 @@ export const verifyUserOtp = async ({ email, otp }) => {
   }
 
   if (user.isVerified) {
-    // Already verified, just log them in
-    return {
-      user: sanitizeUser(user),
-      accessToken: issueAccessToken(user)
-    };
+    // Security: never issue a session for an already-verified account without
+    // a valid code (previously any caller knowing the email got a token).
+    throw new AppError("This email is already verified. Please sign in.", 400);
   }
 
-  if (!user.otpCode || !user.otpExpires) {
-    throw new AppError("Invalid verification request", 400);
-  }
-
-  if (String(user.otpCode) !== String(otp)) {
-    throw new AppError("Invalid verification code", 400);
-  }
-
-  if (new Date() > new Date(user.otpExpires)) {
-    throw new AppError("Verification code expired", 400);
-  }
+  await consumeOtpAttemptOrThrow({
+    user,
+    otp,
+    invalidError: new AppError("Invalid verification code", 400),
+    missingError: new AppError("Invalid verification request", 400),
+    expiredError: new AppError("Verification code expired", 400)
+  });
 
   // Verify user
   const updatedUser = await prisma.user.update(
@@ -3358,6 +3407,8 @@ export const resendOtp = async (email) => {
   if (user.isVerified) {
     throw new AppError("Email is already verified", 400);
   }
+
+  assertOtpNotLocked(user);
 
   // Generate new OTP
   const otpCode = crypto.randomInt(100000, 999999).toString();
@@ -3400,6 +3451,7 @@ export const requestEmailSigninOtp = async ({ email, role }) => {
   );
 
   if (user) {
+    assertOtpNotLocked(user);
     user = await prisma.user.update(
       withFreelancerProfileInclude({
         where: { id: user.id },
@@ -3454,17 +3506,11 @@ export const verifyEmailSigninOtp = async ({ email, otp, role }) => {
     })
   );
 
-  if (!user || !user.otpCode || !user.otpExpires) {
+  if (!user) {
     throw invalidCodeError;
   }
 
-  if (String(user.otpCode) !== otpValue) {
-    throw invalidCodeError;
-  }
-
-  if (new Date() > new Date(user.otpExpires)) {
-    throw invalidCodeError;
-  }
+  await consumeOtpAttemptOrThrow({ user, otp: otpValue, invalidError: invalidCodeError });
 
   let updatedUser = await prisma.user.update(
     withFreelancerProfileInclude({
@@ -3546,6 +3592,7 @@ export const requestWhatsappOtp = async ({
     }
 
     user = currentUser;
+    assertOtpNotLocked(user);
     await prisma.user.update({
       where: { id: user.id },
       data: {
@@ -3567,6 +3614,7 @@ export const requestWhatsappOtp = async ({
     );
   } else {
     // Existing user - save OTP and send (role resolution will happen during verification)
+    assertOtpNotLocked(user);
     await prisma.user.update({
       where: { id: user.id },
       data: {
@@ -3633,17 +3681,7 @@ export const verifyWhatsappOtp = async ({
     throw invalidCodeError;
   }
 
-  if (!user.otpCode || !user.otpExpires) {
-    throw invalidCodeError;
-  }
-
-  if (String(user.otpCode) !== String(otp).trim()) {
-    throw invalidCodeError;
-  }
-
-  if (new Date() > new Date(user.otpExpires)) {
-    throw invalidCodeError;
-  }
+  await consumeOtpAttemptOrThrow({ user, otp, invalidError: invalidCodeError });
 
   const userFullName = String(user.fullName || "").trim();
   const shouldStartAccountOnboarding =
@@ -4118,8 +4156,19 @@ export const sanitizeUser = (user) => {
     return user;
   }
 
-  // eslint-disable-next-line no-unused-vars
-  const { passwordHash, freelancerProfile, ...safeUser } = user;
+  // Strip secrets (password hash, OTP/reset tokens, OAuth tokens) from API output.
+  /* eslint-disable no-unused-vars */
+  const {
+    passwordHash,
+    freelancerProfile,
+    otpCode,
+    otpExpires,
+    resetPasswordToken,
+    resetPasswordExpires,
+    githubAccessToken,
+    ...safeUser
+  } = user;
+  /* eslint-enable no-unused-vars */
   const resolvedFreelancerProfile = resolveFreelancerProfileRecord({
     ...safeUser,
     freelancerProfile

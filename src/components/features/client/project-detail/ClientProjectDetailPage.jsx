@@ -100,6 +100,7 @@ import {
 } from "@/components/ui/tooltip";
 import ClientProjectDetailDialogs from "./ClientProjectDetailDialogs";
 import ClientProjectDetailHeader from "./ClientProjectDetailHeader";
+import ProjectManagerWelcomeCard from "@/components/features/client/ProjectManagerWelcomeCard";
 import ClientProjectDetailMainColumn from "./ClientProjectDetailMainColumn";
 import ClientProjectDetailSidebar from "./ClientProjectDetailSidebar";
 import ProjectDetailSkeleton from "./ProjectDetailSkeleton";
@@ -2847,6 +2848,11 @@ const ProjectDashboard = () => {
                 isAuditing={isAuditingHeader}
                 onTriggerAudit={handleTriggerAuditHeader}
               />
+
+              {project?.manager?.role === "PROJECT_MANAGER" &&
+              project?.manager?.status === "ACTIVE" ? (
+                <ProjectManagerWelcomeCard manager={project.manager} />
+              ) : null}
 
               {isAiChatOpen ? (
                 <AICodeGeneratorChat

@@ -31,6 +31,19 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import ShieldCheck from "lucide-react/dist/esm/icons/shield-check";
+import { toast } from "sonner";
+import {
+  resolveAdminClientPrice,
+  resolveAdminFreelancerPay,
+} from "@/shared/lib/project-pricing";
 
 const parseProjectProposalJson = (value) => {
   if (!value) return null;
@@ -110,6 +123,9 @@ const AdminProjectDetail = () => {
   const [disputeDialogOpen, setDisputeDialogOpen] = useState(false);
   const [proposalsDialogOpen, setProposalsDialogOpen] = useState(false);
   const [descriptionDialogOpen, setDescriptionDialogOpen] = useState(false);
+  const [projectManagers, setProjectManagers] = useState([]);
+  const [selectedManagerId, setSelectedManagerId] = useState("");
+  const [savingManager, setSavingManager] = useState(false);
 
   // SOP State
   const [completedTaskIds, setCompletedTaskIds] = useState(new Set());
@@ -118,6 +134,47 @@ const AdminProjectDetail = () => {
   useEffect(() => {
     fetchProjectDetails();
   }, [id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    authFetch("/admin/users?role=PROJECT_MANAGER&limit=100")
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled) setProjectManagers(data?.data?.users || []);
+      })
+      .catch((err) => console.error("Failed to load project managers:", err));
+    return () => {
+      cancelled = true;
+    };
+  }, [authFetch]);
+
+  useEffect(() => {
+    setSelectedManagerId(project?.manager?.id || project?.managerId || "");
+  }, [project?.manager?.id, project?.managerId]);
+
+  const handleSaveProjectManager = async () => {
+    if (!project?.id || !selectedManagerId || savingManager) return;
+    setSavingManager(true);
+    try {
+      const res = await authFetch(`/projects/${project.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ managerId: selectedManagerId }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || "Failed to change Project Manager.");
+      }
+      const nextManager =
+        projectManagers.find((manager) => manager.id === selectedManagerId) || null;
+      setProject((prev) => ({ ...prev, managerId: selectedManagerId, manager: nextManager }));
+      toast.success("Project Manager updated. They have been notified.");
+    } catch (error) {
+      toast.error(error?.message || "Failed to change Project Manager.");
+    } finally {
+      setSavingManager(false);
+    }
+  };
 
   const fetchProjectDetails = async () => {
     setLoading(true);
@@ -400,13 +457,10 @@ const AdminProjectDetail = () => {
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-4 border-t mt-4">
                   <div className="p-3 bg-muted/40 rounded-lg">
                     <span className="text-[10px] uppercase font-semibold tracking-wider text-muted-foreground block mb-1">
-                      Client Budget
+                      Client Price
                     </span>
                     <span className="font-bold text-base text-foreground">
-                      {formatCurrency(
-                        project.proposals?.find((p) => p.status === "ACCEPTED")
-                          ?.amount || project.budget
-                      )}
+                      {formatCurrency(resolveAdminClientPrice(project))}
                     </span>
                   </div>
                   <div className="p-3 bg-muted/40 rounded-lg">
@@ -414,10 +468,7 @@ const AdminProjectDetail = () => {
                       Freelancer Pay
                     </span>
                     <span className="font-bold text-base text-emerald-600">
-                      {formatCurrency(
-                        (project.proposals?.find((p) => p.status === "ACCEPTED")
-                          ?.amount || project.budget) * 0.7
-                      )}
+                      {formatCurrency(resolveAdminFreelancerPay(project))}
                     </span>
                   </div>
                   <div className="p-3 bg-muted/40 rounded-lg">
@@ -787,6 +838,77 @@ const AdminProjectDetail = () => {
                     new Date(project.owner?.createdAt || new Date()),
                     "MMM yyyy"
                   )}
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Project Manager Card */}
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-primary" /> Project Manager
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {project.manager ? (
+                  <div className="flex items-center gap-3">
+                    {project.manager.avatar ? (
+                      <img
+                        src={project.manager.avatar}
+                        alt={project.manager.fullName}
+                        className="h-10 w-10 rounded-full object-cover"
+                      />
+                    ) : (
+                      <div className="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold">
+                        {project.manager.fullName?.[0]}
+                      </div>
+                    )}
+                    <div>
+                      <div className="font-medium">{project.manager.fullName}</div>
+                      {cleanEmail(project.manager.email) && (
+                        <div className="text-xs text-muted-foreground mt-0.5">
+                          {cleanEmail(project.manager.email)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-center py-2 text-muted-foreground text-sm italic">
+                    No project manager assigned yet.
+                  </div>
+                )}
+                <div className="space-y-2 border-t pt-3">
+                  <Select value={selectedManagerId} onValueChange={setSelectedManagerId}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Choose a project manager" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {projectManagers.map((manager) => (
+                        <SelectItem
+                          key={manager.id}
+                          value={manager.id}
+                          disabled={String(manager.status || "").toUpperCase() !== "ACTIVE"}
+                        >
+                          {manager.fullName}
+                          {manager.profileDetails?.budgetBand
+                            ? ` (${manager.profileDetails.budgetBand})`
+                            : ""}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    size="sm"
+                    className="w-full"
+                    onClick={handleSaveProjectManager}
+                    disabled={
+                      savingManager ||
+                      !selectedManagerId ||
+                      selectedManagerId === (project.manager?.id || project.managerId)
+                    }
+                  >
+                    {savingManager ? "Saving..." : "Change Project Manager"}
+                  </Button>
                 </div>
               </CardContent>
             </Card>

@@ -159,6 +159,17 @@ export const createDispute = asyncHandler(async (req, res) => {
   res.status(201).json({ data: dispute });
 });
 
+const DISPUTE_USER_SELECT = {
+  id: true,
+  fullName: true,
+  email: true,
+  phone: true,
+  phoneNumber: true,
+  avatar: true,
+  role: true,
+  status: true,
+};
+
 export const listDisputes = asyncHandler(async (req, res) => {
   const userId = req.user?.sub;
   if (!userId) throw new AppError("Authentication required", 401);
@@ -186,17 +197,18 @@ export const listDisputes = asyncHandler(async (req, res) => {
     include: {
       project: {
         include: {
-          owner: true,
+          owner: { select: DISPUTE_USER_SELECT },
+          manager: { select: DISPUTE_USER_SELECT },
           proposals: {
             where: { status: 'ACCEPTED' },
             include: {
-              freelancer: true
+              freelancer: { select: DISPUTE_USER_SELECT }
             }
           }
         }
       },
-      raisedBy: true,
-      manager: true
+      raisedBy: { select: DISPUTE_USER_SELECT },
+      manager: { select: DISPUTE_USER_SELECT }
     },
     orderBy: { createdAt: 'desc' }
   });
@@ -212,8 +224,8 @@ export const getDispute = asyncHandler(async (req, res) => {
     where: { id },
     include: {
       project: true,
-      raisedBy: true,
-      manager: true
+      raisedBy: { select: DISPUTE_USER_SELECT },
+      manager: { select: DISPUTE_USER_SELECT }
     }
   });
 
@@ -266,7 +278,7 @@ export const updateDispute = asyncHandler(async (req, res) => {
   });
   if (!currentDispute) throw new AppError("Dispute not found", 404);
 
-  if (!currentDispute.managerId) {
+  if (!currentDispute.managerId && user.role === 'PROJECT_MANAGER') {
     data.managerId = userId;
   }
 

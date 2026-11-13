@@ -14,7 +14,9 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/shared/lib/utils";
 import Star from "lucide-react/dist/esm/icons/star";
+import { formatINR } from "@/shared/lib/currency";
 import {
+  canHireProposalInvitee,
   canUnsendProposalInvitee,
   getInitials,
   getProposalFreelancerRecipients,
@@ -32,6 +34,8 @@ const FreelancerDetailCard = memo(({
   onUnsend,
   onViewProfile,
   projectRequiredSkills,
+  onHire,
+  isHiring,
 }) => {
   const { authFetch } = useAuth();
   const [fetchedProfile, setFetchedProfile] = React.useState(null);
@@ -56,6 +60,9 @@ const FreelancerDetailCard = memo(({
 
   const status = String(invitee?.status || "").toLowerCase();
   const canUnsend = canUnsendProposalInvitee(invitee);
+  const canHire = canHireProposalInvitee(invitee) && Boolean(onHire);
+  // Client price only; the expert's own quote is never sent to the client.
+  const quotePrice = Number(invitee?.clientPrice) || 0;
   const isUnsending = unsendingProposalId === invitee?.proposalId;
 
   const displayName = invitee?.name || fetchedProfile?.name || "Freelancer";
@@ -157,6 +164,12 @@ const FreelancerDetailCard = memo(({
               </Badge>
             </div>
           </div>
+          {canHire && quotePrice > 0 ? (
+            <div className="shrink-0 text-right">
+              <p className="text-sm font-semibold text-foreground">{formatINR(quotePrice)}</p>
+              <p className="text-[10px] text-muted-foreground">+ 18% GST</p>
+            </div>
+          ) : null}
         </div>
 
         <div className="mt-auto pt-2 shrink-0 grid grid-cols-2 gap-2">
@@ -167,6 +180,19 @@ const FreelancerDetailCard = memo(({
           >
             View Profile
           </Button>
+
+          {canHire ? (
+            <Button
+              className="h-8 rounded-[12px] text-xs font-semibold shadow-none"
+              disabled={isHiring}
+              onClick={() => onHire(invitee)}
+            >
+              {isHiring ? (
+                <Loader2 className="mr-2 size-3.5 animate-spin" aria-hidden="true" />
+              ) : null}
+              Hire Now
+            </Button>
+          ) : null}
 
           {canUnsend && onUnsend && (
             <Button
@@ -199,8 +225,11 @@ const ProposalFreelancerDetailsDialog = ({
   unsendingProposalId,
   onViewProfile,
   projectRequiredSkills = [],
+  onHire,
+  hiringProposalId = null,
 }) => {
   const recipients = getProposalFreelancerRecipients(proposal);
+  const quoteCount = recipients.filter(canHireProposalInvitee).length;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -208,10 +237,14 @@ const ProposalFreelancerDetailsDialog = ({
         <div className="flex-shrink-0 border-b border-border/60 dark:border-white/10 px-6 py-5">
           <DialogHeader className="space-y-1.5 text-left">
             <DialogTitle className="text-xl font-semibold tracking-tight text-foreground dark:text-white">
-              Freelancer details
+              {quoteCount > 0
+                ? "Your quotes are here. Choose the expert you like."
+                : "Freelancer details"}
             </DialogTitle>
             <DialogDescription className="text-sm leading-6 text-muted-foreground dark:text-[#94a3b8]">
-              {recipients.length > 1
+              {quoteCount > 0
+                ? `${quoteCount} ${quoteCount === 1 ? "expert has" : "experts have"} sent a quote for ${resolveProposalTitle(proposal) || "this project"}. Prices include the full project, plus 18% GST.`
+                : recipients.length > 1
                 ? `${recipients.length} freelancers have received this proposal for ${resolveProposalTitle(proposal) || "this project"}.`
                 : `Review who received this proposal for ${resolveProposalTitle(proposal) || "this project"}.`}
             </DialogDescription>
@@ -229,6 +262,8 @@ const ProposalFreelancerDetailsDialog = ({
                   onUnsend={onUnsend}
                   onViewProfile={onViewProfile}
                   projectRequiredSkills={projectRequiredSkills}
+                  onHire={onHire ? (target) => onHire(target, proposal) : undefined}
+                  isHiring={Boolean(hiringProposalId) && hiringProposalId === invitee?.proposalId}
                 />
               ))}
             </div>

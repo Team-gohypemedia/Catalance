@@ -22,6 +22,7 @@ import {
 import { ProposalFreelancerAvatars } from "./ProposalShared.jsx";
 import {
   GENERIC_PROPOSAL_CATEGORIES,
+  countProposalQuotes,
   clientProposalMetricBlockClassName,
   extractAgencyProposalServiceEntries,
   extractProposalDetails,
@@ -112,13 +113,21 @@ const ProposalRowCard = ({
   const isMarketplaceApplication = Boolean(proposal.isMarketplaceApplication);
   const canIncreaseBudget =
     Boolean(onIncreaseBudget) && Boolean(proposal?.canIncreaseBudget);
+  const quoteCount = countProposalQuotes(proposal);
+  const canViewQuotes =
+    quoteCount > 0 && Boolean(onViewFreelancers) && !proposal.requiresPayment;
   const canSendToFreelancers =
     Boolean(onSend) &&
+    !canViewQuotes &&
     !proposal.requiresPayment &&
     !isMarketplaceApplication &&
     (isDraft || proposal.status === "pending" || proposal.status === "sent");
   const canAcceptApplication = Boolean(onAcceptApplication) && isMarketplaceApplication;
-  const showPrimaryAction = canSendToFreelancers || canAcceptApplication || Boolean(proposal.requiresPayment && onPay);
+  const showPrimaryAction =
+    canViewQuotes ||
+    canSendToFreelancers ||
+    canAcceptApplication ||
+    Boolean(proposal.requiresPayment && onPay);
   const businessName = resolveProposalBusinessName(proposal);
   const displayBusinessName = businessName ? toDisplayTitleCase(businessName) : "";
   const projectName = resolveProposalProjectName(proposal);
@@ -144,17 +153,19 @@ const ProposalRowCard = ({
     ? isAccepting
       ? "Accepting..."
       : "Accept Application"
-    : canSendToFreelancers
-      ? canIncreaseBudget
-        ? "Increase Budget"
-        : isSending
-          ? "Sending..."
-          : "Send Proposal"
-      : proposal.requiresPayment && onPay
-        ? isPaying
-          ? "Processing..."
-          : "Approve & Pay"
-        : "";
+    : canViewQuotes
+      ? "View Quotes"
+      : canSendToFreelancers
+        ? canIncreaseBudget
+          ? "Increase Budget"
+          : isSending
+            ? "Sending..."
+            : "Get Quotes"
+        : proposal.requiresPayment && onPay
+          ? isPaying
+            ? "Processing..."
+            : "Pay & Start"
+          : "";
   const showRecipientSection = isDraft || isMarketplaceApplication || recipientCount > 0;
 
   const [overviewExpanded, setOverviewExpanded] = useState(false);
@@ -452,6 +463,11 @@ const ProposalRowCard = ({
                       type="button"
                       disabled={isSending || isPaying || isAccepting}
                       onClick={() => {
+                        if (canViewQuotes) {
+                          onViewFreelancers?.(proposal);
+                          return;
+                        }
+
                         if (canSendToFreelancers) {
                           if (canIncreaseBudget) {
                             onIncreaseBudget?.(proposal);

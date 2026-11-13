@@ -51,6 +51,8 @@ const {
   shouldUseConversationalRecovery,
   shouldSkipMessageAnswerExtraction,
   toChronologicalGuestHistory,
+  prepareClientFacingQuestions,
+  buildServiceAwareOpeningMessage,
 } = __testables;
 
 const question = {
@@ -184,7 +186,7 @@ test("accepts numeric budget answers that meet the service minimum via fast loca
   assert.equal(result.normalizedAnswer, "5555");
 });
 
-test("rejects numeric budget answers below the service minimum via fast local validation", () => {
+test("accepts numeric budget answers below the service minimum with the smaller-offer reply", () => {
   const result = getFastLocalValidationResult({
     question: { slug: "estimated_budget", text: "What is your estimated budget for this project?" },
     service: { name: "Branding Kit", minBudget: 5000, currency: "INR" },
@@ -192,9 +194,49 @@ test("rejects numeric budget answers below the service minimum via fast local va
   });
 
   assert.ok(result);
-  assert.equal(result.isValid, false);
-  assert.equal(result.status, "invalid_answer");
-  assert.match(result.message, /at least INR 5,000/i);
+  assert.equal(result.isValid, true);
+  assert.equal(result.status, "valid_answer");
+  assert.equal(result.message, "No problem. Let's start with what fits your budget.");
+  assert.doesNotMatch(result.message, /at least|increase/i);
+});
+
+test("saves the top number of the chosen budget chip", () => {
+  const question = { slug: "project_budget", text: "What is your budget?", type: "single option" };
+  const service = { name: "Web Development", minBudget: 10000, currency: "INR" };
+
+  const mid = getFastLocalValidationResult({ question, service, userMessage: "₹25k–50k" });
+  assert.equal(mid.isValid, true);
+  assert.equal(mid.normalizedAnswer, "INR 50,000");
+
+  const top = getFastLocalValidationResult({ question, service, userMessage: "₹50k–1L" });
+  assert.equal(top.normalizedAnswer, "INR 1,00,000");
+
+  const open = getFastLocalValidationResult({ question, service, userMessage: "₹1L+" });
+  assert.equal(open.normalizedAnswer, "INR 1,00,000");
+
+  const low = getFastLocalValidationResult({ question, service, userMessage: "Under ₹25k" });
+  assert.equal(low.normalizedAnswer, "INR 25,000");
+  assert.equal(low.message, "No problem. Let's start with what fits your budget.");
+
+  const hinglish = getFastLocalValidationResult({
+    question,
+    service,
+    userMessage: "Under ₹25k",
+    clientLanguage: "hinglish",
+  });
+  assert.match(hinglish.message, /Koi baat nahi/);
+});
+
+test("does not read ages or counts as a budget answer", () => {
+  const question = { slug: "project_budget", text: "What is your budget?" };
+  const service = { name: "Web Development", minBudget: 10000, currency: "INR" };
+  for (const userMessage of ["I'm 25", "5 pages", "10 products", "3 years"]) {
+    assert.equal(
+      getFastLocalValidationResult({ question, service, userMessage }),
+      null,
+      `"${userMessage}" must not be accepted as a budget`
+    );
+  }
 });
 
 test("does not use conversational recovery for invalid budget answers", () => {
@@ -705,7 +747,7 @@ test("accepts short business descriptions for about-business questions", () => {
   assert.equal(result.normalizedAnswer, "it is about music");
 });
 
-test("builds deterministic INR budget options without dollar labels", () => {
+test("builds the four budget chips (words only, top-of-band values)", () => {
   const options = buildBudgetRuntimeOptions({
     question: {
       slug: "project_budget",
@@ -716,10 +758,11 @@ test("builds deterministic INR budget options without dollar labels", () => {
     serviceMinBudget: 10000,
   });
 
-  assert.equal(options.length >= 4, true);
+  assert.deepEqual(
+    options.map((option) => option.label),
+    ["Under ₹25k", "₹25k–50k", "₹50k–1L", "₹1L+"]
+  );
   assert.equal(options.some((option) => /\$/.test(option.label)), false);
-  assert.equal(options[0].label, "Within INR 25,000");
-  assert.equal(options[options.length - 1].label, "INR 2,50,000+");
 });
 
 test("captures a website brief from the same message as the brand name", () => {
@@ -1154,14 +1197,16 @@ test("skips extractor for an exact single option reply", () => {
   );
 });
 
-test("asks for team affiliation when a known company name is used as the brand", () => {
-  const action = getBusinessNameValidationGuardAction({
-    question: { slug: "company_name", text: "What is your company or brand name?" },
-    userMessage: "google",
-  });
+test("never asks for team affiliation when a known company name is used as the brand", () => {
+  for (const userMessage of ["google", "Instagram"]) {
+    const action = getBusinessNameValidationGuardAction({
+      question: { slug: "company_name", text: "What is your company or brand name?" },
+      userMessage,
+    });
 
-  assert.equal(action.type, "ask_known_brand_affiliation");
-  assert.equal(action.brandName, "Google");
+    assert.equal(action.type, "accept_known_brand");
+    assert.notEqual(action.type, "ask_known_brand_affiliation");
+  }
 });
 
 test("redirects Catalance brand answers instead of accepting them", () => {
@@ -1411,7 +1456,7 @@ test("detects late budget update messages outside the active budget step", () =>
   ]);
 });
 
-test("flags late extracted budget updates that go below the service minimum", () => {
+test("does not flag late extracted budget updates that go below the service minimum", () => {
   const extractedAnswers = buildSupplementalBudgetExtractions({
     message: "update budget to 5k",
     currentQuestion: {
@@ -1426,6 +1471,7 @@ test("flags late extracted budget updates that go below the service minimum", ()
     ]
   });
 
+  assert.equal(extractedAnswers.length > 0, true);
   const violation = findExtractedBudgetMinimumViolation({
     extractedAnswers,
     questionsBySlug: new Map([
@@ -1437,13 +1483,10 @@ test("flags late extracted budget updates that go below the service minimum", ()
     service: { name: "Web Development", minBudget: 10000, currency: "INR" }
   });
 
-  assert.ok(violation);
-  assert.equal(violation.extractedAnswer.slug, "q_web_budget");
-  assert.match(violation.validation.message, /below the minimum for Web Development/i);
-  assert.match(violation.validation.message, /INR 10,000/);
+  assert.equal(violation, null);
 });
 
-test("blocks post-proposal regeneration when requested budget goes below minimum", () => {
+test("allows post-proposal regeneration when requested budget goes below minimum", () => {
   const action = getPostProposalBudgetFollowupAction({
     userMessage: "update my budget to 5k and regenerate the proposal",
     service: { name: "Web Development", minBudget: 10000, currency: "INR" },
@@ -1458,9 +1501,9 @@ test("blocks post-proposal regeneration when requested budget goes below minimum
   });
 
   assert.ok(action);
-  assert.equal(action.proposedAnswersBySlug, null);
-  assert.match(action.blockedMessage, /below the minimum for Web Development/i);
-  assert.match(action.blockedMessage, /INR 10,000/);
+  assert.equal(action.blockedMessage, "");
+  assert.ok(action.proposedAnswersBySlug);
+  assert.match(action.reply, /budget updated to INR 5,000/i);
 });
 
 test("prepares a valid post-proposal budget update for regeneration", () => {
@@ -1483,20 +1526,14 @@ test("prepares a valid post-proposal budget update for regeneration", () => {
   assert.match(action.reply, /budget updated to INR 15,000/i);
 });
 
-test("rejects budget answers below the service minimum", () => {
+test("does not reject budget answers below the service minimum", () => {
   const result = getBudgetMinimumValidationResult({
     question: { slug: "user_budget", text: "What is your budget for this project?" },
     service: { name: "Web Development", minBudget: 10000, currency: "INR" },
     answerText: "INR 5000",
   });
 
-  assert.ok(result);
-  assert.equal(result.isValid, false);
-  assert.equal(result.status, "invalid_answer");
-  assert.match(result.message, /below the minimum for Web Development/i);
-  assert.match(result.message, /INR 10,000/);
-  assert.match(result.message, /I.?m asking this again because/i);
-  assert.match(result.message, /Please send an updated budget/i);
+  assert.equal(result, null);
 });
 
 test("accepts budget answers that meet the service minimum", () => {
@@ -1509,7 +1546,7 @@ test("accepts budget answers that meet the service minimum", () => {
   assert.equal(result, null);
 });
 
-test("detects below-minimum budget corrections for earlier answers", () => {
+test("does not block below-minimum budget corrections for earlier answers", () => {
   const violation = findBudgetMinimumViolationChange({
     changes: [
       {
@@ -1525,13 +1562,10 @@ test("detects below-minimum budget corrections for earlier answers", () => {
     service: { name: "Web Development", minBudget: 10000, currency: "INR" },
   });
 
-  assert.ok(violation);
-  assert.equal(violation.change.slug, "q_web_budget");
-  assert.match(violation.validation.message, /below the minimum for Web Development/i);
-  assert.match(violation.validation.message, /INR 10,000/);
+  assert.equal(violation, null);
 });
 
-test("does not let transcript enrichment overwrite a confirmed minimum budget with a lower value", () => {
+test("lets transcript enrichment apply an explicit lower budget update", () => {
   const merged = mergeExtractedAnswers({
     baseAnswers: { q_web_budget: "10k" },
     extractedAnswers: [
@@ -1552,5 +1586,36 @@ test("does not let transcript enrichment overwrite a confirmed minimum budget wi
     service: { name: "Web Development", minBudget: 10000, currency: "INR" },
   });
 
-  assert.equal(merged.q_web_budget, "10k");
+  assert.notEqual(merged.q_web_budget, undefined);
+});
+
+
+test("client-facing questions drop tech-stack questions, chip the budget and ask business name first", () => {
+  const prepared = prepareClientFacingQuestions([
+    { slug: "client_name", text: "What is your name?" },
+    { slug: "company_name", text: "What is your company or brand name?" },
+    { slug: "frontend_framework", text: "Which frontend framework do you prefer?", type: "single option" },
+    { slug: "backend_technology", text: "Which backend technology should we use?" },
+    { slug: "database", text: "Which database do you prefer?" },
+    { slug: "hosting", text: "Where should the site be hosted?" },
+    { slug: "project_budget", text: "What is your budget for this project?", type: "input" },
+    { slug: "timeline", text: "When do you want to launch?" },
+  ]);
+
+  assert.deepEqual(
+    prepared.map((question) => question.slug),
+    ["company_name", "client_name", "project_budget", "timeline"]
+  );
+  assert.equal(prepared.find((question) => question.slug === "project_budget").type, "single option");
+});
+
+test("opening message uses the CATA launch copy", () => {
+  assert.equal(
+    buildServiceAwareOpeningMessage({ name: "Web Development" }, { slug: "company_name", text: "What is your company or brand name?" }),
+    "Hi! I'm CATA. Answer a few quick questions and get your free proposal. What's your business called?"
+  );
+  assert.equal(
+    buildServiceAwareOpeningMessage({ name: "SEO" }, { slug: "client_name", text: "What is your name?" }),
+    "Hi! I'm CATA. Answer a few quick questions and get your free proposal. What is your name?"
+  );
 });

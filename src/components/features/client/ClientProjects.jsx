@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isClientPaidProject } from "@/shared/lib/project-lifecycle";
 import Circle from "lucide-react/dist/esm/icons/circle";
 import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2";
 import ChevronLeft from "lucide-react/dist/esm/icons/chevron-left";
@@ -727,6 +728,8 @@ const determineCurrentPhaseIndex = (project, phases) => {
 
 export const normalizeClientProjects = (remote = []) =>
   remote
+    // Only paid projects are projects; unpaid ones stay on the quotes screen.
+    .filter((project) => isClientPaidProject(project))
     .map((project) => {
       const proposals = Array.isArray(project?.proposals) ? project.proposals : [];
       const acceptedProposal = proposals.find(

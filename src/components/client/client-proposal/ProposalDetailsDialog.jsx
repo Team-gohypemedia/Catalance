@@ -446,7 +446,7 @@ const ProposalDetailsDialog = ({
                 )}
                 {sendingProposalId === activeProposal?.id
                   ? "Sending..."
-                  : "Send to Freelancers"}
+                  : "Get Quotes"}
               </Button>
             ) : null}
 
@@ -476,7 +476,7 @@ const ProposalDetailsDialog = ({
                 )}
                 {sendingProposalId === activeProposal?.id
                   ? "Sending..."
-                  : "Send to More Freelancers"}
+                  : "Get More Quotes"}
               </Button>
             ) : null}
 
@@ -494,7 +494,7 @@ const ProposalDetailsDialog = ({
                 )}
                 {processingPaymentProposalId === activeProposal?.id
                   ? "Processing..."
-                  : "Approve & Pay"}
+                  : "Pay & Start"}
               </Button>
             ) : null}
             </div>

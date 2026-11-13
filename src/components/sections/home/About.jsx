@@ -201,9 +201,11 @@ const About = () => {
             We Build Momentum.
           </h1>
           <p className="max-w-4xl text-lg leading-relaxed text-muted-foreground dark:text-neutral-300">
-            Catalance was built on a simple belief - businesses do not need more
-            agencies. They need partners who think ahead, move fast, and execute
-            with precision.
+            <strong className="font-semibold text-foreground dark:text-white">
+              We make hiring experts simple and safe.
+            </strong>{" "}
+            Our team has delivered 22,000+ projects. Every project gets your own
+            project manager and a money-back guarantee.
           </p>
           <p className="max-w-4xl text-lg leading-relaxed text-muted-foreground dark:text-neutral-300">
             We are a performance-driven digital growth partner helping brands

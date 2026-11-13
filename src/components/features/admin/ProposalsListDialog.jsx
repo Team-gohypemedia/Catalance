@@ -40,8 +40,11 @@ const ProposalsListDialog = ({ proposals, open, onOpenChange }) => {
                   </div>
                   <div className="flex items-center gap-4 text-sm text-muted-foreground">
                     <span className="flex items-center gap-1 font-medium text-foreground">
-                      <DollarSign className="h-3 w-3" /> {formatCurrency(proposal.amount)}
+                      <DollarSign className="h-3 w-3" /> {formatCurrency(proposal.clientPrice ?? proposal.amount)}
                     </span>
+                    {proposal.freelancerPay !== undefined && proposal.freelancerPay !== null ? (
+                      <span>Freelancer pay {formatCurrency(proposal.freelancerPay)}</span>
+                    ) : null}
                     <span>{format(new Date(proposal.createdAt), "MMM d, yyyy")}</span>
                   </div>
                 </div>

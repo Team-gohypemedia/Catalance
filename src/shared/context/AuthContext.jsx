@@ -30,6 +30,10 @@ import {
 } from "@/shared/lib/auth-storage";
 import { API_BASE_URL, buildCatalanceRequestHeaders } from "@/shared/lib/api-client";
 import { migrateSavedProposalsToUser } from "@/shared/lib/client-proposal-storage";
+import {
+  adoptGuestChatDataForUser,
+  clearLocalChatData,
+} from "@/shared/lib/chat-storage";
 import { rememberDashboardFromPath } from "@/shared/lib/dashboard-preference";
 
 const AuthContext = createContext(null);
@@ -115,6 +119,7 @@ export const AuthProvider = ({ children }) => {
       } = options || {};
 
       syncSession(null);
+      clearLocalChatData();
 
       if (showToast) {
         toast.error("Session expired. Please log in again.");
@@ -136,6 +141,8 @@ export const AuthProvider = ({ children }) => {
       } = options || {};
 
       syncSession(null);
+      // Chats/proposals are per account: never leave them on a shared device.
+      clearLocalChatData();
 
       if (showToast) {
         toast.success("You have been logged out.");
@@ -372,6 +379,8 @@ export const AuthProvider = ({ children }) => {
         user: userData,
         accessToken: authToken,
       });
+      // Carry a chat started as a guest into this account, then key it to the account.
+      adoptGuestChatDataForUser(userData.id);
       migrateSavedProposalsToUser(userData.id);
     },
     [syncSession]

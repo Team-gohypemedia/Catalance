@@ -61,58 +61,189 @@ const sanitizeManagerForReturn = (manager) => {
   return safeManager;
 };
 
-export const findLeastLoadedActiveProjectManager = async ({
-  dbClient = prisma,
-  project = {},
-  excludeManagerId = null,
-} = {}) => {
+const MANAGER_CANDIDATE_SELECT = {
+  id: true,
+  fullName: true,
+  email: true,
+  phone: true,
+  phoneNumber: true,
+  avatar: true,
+  status: true,
+  role: true,
+  createdAt: true,
+  managerProfile: {
+    select: {
+      profileDetails: true,
+    },
+  },
+  managedProjects: {
+    where: {
+      status: { notIn: ACTIVE_PROJECT_EXCLUDED_STATUSES },
+    },
+    select: { id: true },
+    take: MAX_ACTIVE_PROJECTS + 1,
+  },
+};
+
+const fetchActiveProjectManagerCandidates = async ({ dbClient = prisma, excludeManagerId = null } = {}) => {
   const managers = await dbClient.user.findMany({
     where: {
       role: PROJECT_MANAGER_ROLE,
       status: ACTIVE_STATUS,
       ...(excludeManagerId ? { id: { not: excludeManagerId } } : {}),
     },
-    select: {
-      id: true,
-      fullName: true,
-      email: true,
-      phone: true,
-      avatar: true,
-      status: true,
-      role: true,
-      createdAt: true,
-      managerProfile: {
-        select: {
-          profileDetails: true,
-        },
-      },
-      managedProjects: {
-        where: {
-          status: { notIn: ACTIVE_PROJECT_EXCLUDED_STATUSES },
-        },
-        select: { id: true },
-        take: MAX_ACTIVE_PROJECTS + 1,
-      },
-    },
+    select: MANAGER_CANDIDATE_SELECT,
   });
 
-  const eligibleManagers = managers
-    .map((manager) => ({
-      ...manager,
-      activeProjectCount: Array.isArray(manager.managedProjects)
-        ? manager.managedProjects.length
-        : 0,
-    }))
+  return (Array.isArray(managers) ? managers : []).map((manager) => ({
+    ...manager,
+    activeProjectCount: Array.isArray(manager.managedProjects)
+      ? manager.managedProjects.length
+      : 0,
+  }));
+};
+
+const compareByLoadThenSeniority = (left, right) => {
+  if (left.activeProjectCount !== right.activeProjectCount) {
+    return left.activeProjectCount - right.activeProjectCount;
+  }
+  return new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime();
+};
+
+const filterAvailableEligibleManagers = (managers = [], project = {}) =>
+  managers
     .filter((manager) => manager.activeProjectCount < MAX_ACTIVE_PROJECTS)
-    .filter((manager) => isProjectManagerEligibleForProject(manager, project))
-    .sort((left, right) => {
-      if (left.activeProjectCount !== right.activeProjectCount) {
-        return left.activeProjectCount - right.activeProjectCount;
-      }
-      return new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime();
-    });
+    .filter((manager) => isProjectManagerEligibleForProject(manager, project));
+
+export const findLeastLoadedActiveProjectManager = async ({
+  dbClient = prisma,
+  project = {},
+  excludeManagerId = null,
+} = {}) => {
+  const managers = await fetchActiveProjectManagerCandidates({ dbClient, excludeManagerId });
+  const eligibleManagers = filterAvailableEligibleManagers(managers, project).sort(
+    compareByLoadThenSeniority
+  );
 
   return sanitizeManagerForReturn(eligibleManagers[0] || null);
+};
+
+// ---------------------------------------------------------------------------
+// Budget bands
+// A PM's band lives in ManagerProfile.profileDetails.budgetBand.
+// Bands are upper-inclusive: <= 25,000 -> "0-25k", <= 50,000 -> "25k-50k",
+// <= 1,00,000 -> "50k-1L", anything above -> "1L+".
+// ---------------------------------------------------------------------------
+export const BUDGET_BANDS = Object.freeze([
+  { key: "0-25k", label: "₹0 – ₹25k", max: 25000 },
+  { key: "25k-50k", label: "₹25k – ₹50k", max: 50000 },
+  { key: "50k-1L", label: "₹50k – ₹1L", max: 100000 },
+  { key: "1L+", label: "₹1L+", max: Number.POSITIVE_INFINITY },
+]);
+
+export const BUDGET_BAND_KEYS = Object.freeze(BUDGET_BANDS.map((band) => band.key));
+
+const BUDGET_BAND_ALIASES = {
+  "0-25k": "0-25k",
+  "0-25000": "0-25k",
+  "25k-50k": "25k-50k",
+  "25000-50000": "25k-50k",
+  "50k-1l": "50k-1L",
+  "50k-100k": "50k-1L",
+  "50000-100000": "50k-1L",
+  "1l+": "1L+",
+  "1l": "1L+",
+  "100k+": "1L+",
+  "100000+": "1L+",
+};
+
+export const normalizeBudgetBand = (value) => {
+  const compact = normalizeText(value)
+    .toLowerCase()
+    .replace(/[₹,\s]/g, "")
+    .replace(/[–—]/g, "-")
+    .replace(/(\d|k)to(\d)/g, "$1-$2");
+  if (!compact) return null;
+  return BUDGET_BAND_ALIASES[compact] || null;
+};
+
+export const resolveBudgetBandForAmount = (amount) => {
+  const numeric = Number(amount);
+  if (!Number.isFinite(numeric) || numeric < 0) return BUDGET_BANDS[0].key;
+  const band = BUDGET_BANDS.find((entry) => numeric <= entry.max);
+  return (band || BUDGET_BANDS[BUDGET_BANDS.length - 1]).key;
+};
+
+export const getManagerBudgetBand = (manager = {}) => {
+  const profileDetails = asProfileDetailsObject(
+    manager?.managerProfile?.profileDetails || manager?.profileDetails
+  );
+  return normalizeBudgetBand(profileDetails.budgetBand);
+};
+
+/**
+ * Pure selection logic (no DB access) so it can be unit tested.
+ * Order: project's band -> each higher band in turn -> PMs with no band set
+ * (last resort) -> null (caller alerts admin).
+ * Within a tier: fewest active projects first, then oldest PM account.
+ * Service-key eligibility and MAX_ACTIVE_PROJECTS capacity always apply.
+ */
+export const selectProjectManagerByBudgetBand = ({ managers = [], project = {} } = {}) => {
+  const projectBand = resolveBudgetBandForAmount(project?.budget);
+  const startIndex = Math.max(0, BUDGET_BAND_KEYS.indexOf(projectBand));
+  const available = filterAvailableEligibleManagers(
+    (Array.isArray(managers) ? managers : []).map((manager) => ({
+      ...manager,
+      activeProjectCount: Number.isFinite(manager?.activeProjectCount)
+        ? manager.activeProjectCount
+        : Array.isArray(manager?.managedProjects)
+          ? manager.managedProjects.length
+          : 0,
+    })),
+    project
+  );
+
+  for (let index = startIndex; index < BUDGET_BAND_KEYS.length; index += 1) {
+    const bandKey = BUDGET_BAND_KEYS[index];
+    const candidates = available
+      .filter((manager) => getManagerBudgetBand(manager) === bandKey)
+      .sort(compareByLoadThenSeniority);
+    if (candidates.length > 0) {
+      return {
+        manager: candidates[0],
+        projectBand,
+        matchedBand: bandKey,
+        strategy: index === startIndex ? "exact_band" : "higher_band",
+      };
+    }
+  }
+
+  const unbanded = available
+    .filter((manager) => !getManagerBudgetBand(manager))
+    .sort(compareByLoadThenSeniority);
+  if (unbanded.length > 0) {
+    return {
+      manager: unbanded[0],
+      projectBand,
+      matchedBand: null,
+      strategy: "unbanded_fallback",
+    };
+  }
+
+  return { manager: null, projectBand, matchedBand: null, strategy: "none" };
+};
+
+export const findBudgetBandProjectManager = async ({
+  dbClient = prisma,
+  project = {},
+  excludeManagerId = null,
+} = {}) => {
+  const managers = await fetchActiveProjectManagerCandidates({ dbClient, excludeManagerId });
+  const selection = selectProjectManagerByBudgetBand({ managers, project });
+  return {
+    ...selection,
+    manager: sanitizeManagerForReturn(selection.manager),
+  };
 };
 
 export const reassignProjectsFromProjectManager = async ({
@@ -132,6 +263,7 @@ export const reassignProjectsFromProjectManager = async ({
       id: true,
       serviceKey: true,
       serviceType: true,
+      budget: true,
     },
     orderBy: { createdAt: "asc" },
   });
@@ -140,7 +272,7 @@ export const reassignProjectsFromProjectManager = async ({
   let unassignedCount = 0;
 
   for (const project of projects) {
-    const fallbackManager = await findLeastLoadedActiveProjectManager({
+    const { manager: fallbackManager } = await findBudgetBandProjectManager({
       dbClient,
       project,
       excludeManagerId: managerId,

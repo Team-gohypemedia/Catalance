@@ -1,11 +1,49 @@
 import { asyncHandler } from "../utils/async-handler.js";
+import { presentProjectPricingForViewer } from "../modules/projects/project-pricing.js";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/app-error.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
 import { sendEmail } from "../lib/email-service.js";
 import { buildFreelancerProfileDetailsObject } from "../modules/users/freelancer-profile-details.mapper.js";
 import { hashPassword } from "../modules/users/password.utils.js";
-import { reassignProjectsFromProjectManager } from "../services/project-manager-assignment.service.js";
+import {
+  BUDGET_BAND_KEYS,
+  normalizeBudgetBand,
+  reassignProjectsFromProjectManager,
+} from "../services/project-manager-assignment.service.js";
+
+// PM data model: photo -> User.avatar; WhatsApp number -> User.phoneNumber
+// (mirrored to User.phone, which the notification/WhatsApp pipeline reads);
+// budget band -> ManagerProfile.profileDetails.budgetBand.
+const parseOptionalBudgetBand = (rawValue) => {
+  if (rawValue === undefined) return undefined;
+  if (rawValue === null || String(rawValue).trim() === "") return null;
+  const band = normalizeBudgetBand(rawValue);
+  if (!band) {
+    throw new AppError(`Budget band must be one of: ${BUDGET_BAND_KEYS.join(", ")}.`, 400);
+  }
+  return band;
+};
+
+const parseOptionalAvatar = (rawValue) => {
+  if (rawValue === undefined) return undefined;
+  const value = String(rawValue || "").trim();
+  if (!value) return null;
+  if (!/^https?:\/\//i.test(value)) {
+    throw new AppError("Photo must be an uploaded image URL.", 400);
+  }
+  return value;
+};
+
+const pickPmWhatsappNumber = (body = {}) => {
+  const raw =
+    typeof body.whatsappNumber === "string"
+      ? body.whatsappNumber
+      : typeof body.phoneNumber === "string"
+        ? body.phoneNumber
+        : undefined;
+  return raw === undefined ? undefined : raw.trim();
+};
 
 // Helper to get or initialize catalog - DEPRECATED
 // We now use relational tables Service and ServiceQuestion
@@ -408,9 +446,12 @@ export const createProjectManager = asyncHandler(async (req, res) => {
     .trim()
     .toLowerCase();
   const password = String(req.body?.password || "");
-  const phoneNumber = String(req.body?.phoneNumber || "").trim();
+  const phoneNumber = pickPmWhatsappNumber(req.body) || "";
+  const avatar = parseOptionalAvatar(req.body?.avatar);
+  const budgetBand = parseOptionalBudgetBand(req.body?.budgetBand);
 
   if (!fullName) {
+    throw new AppError("Full name is required.", 400);
   }
 
   if (!email) {
@@ -447,9 +488,10 @@ export const createProjectManager = asyncHandler(async (req, res) => {
       isVerified: true,
       onboardingComplete: true,
       ...(phoneNumber ? { phoneNumber, phone: phoneNumber } : {}),
+      ...(avatar ? { avatar } : {}),
       managerProfile: {
         create: {
-          profileDetails: {},
+          profileDetails: budgetBand ? { budgetBand } : {},
         },
       },
     },
@@ -457,10 +499,13 @@ export const createProjectManager = asyncHandler(async (req, res) => {
       id: true,
       fullName: true,
       email: true,
+      phoneNumber: true,
+      avatar: true,
       role: true,
       status: true,
       isVerified: true,
       createdAt: true,
+      managerProfile: { select: { profileDetails: true } },
     },
   });
 
@@ -471,13 +516,20 @@ export const updateProjectManager = asyncHandler(async (req, res) => {
   const { userId } = req.params;
   const fullName = typeof req.body?.fullName === "string" ? req.body.fullName.trim() : undefined;
   const rawEmail = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : undefined;
-  const phoneNumber = typeof req.body?.phoneNumber === "string" ? req.body.phoneNumber.trim() : undefined;
+  const phoneNumber = pickPmWhatsappNumber(req.body);
   const password = typeof req.body?.password === "string" ? req.body.password : undefined;
   const status = typeof req.body?.status === "string" ? req.body.status.trim().toUpperCase() : undefined;
+  const avatar = parseOptionalAvatar(req.body?.avatar);
+  const budgetBand = parseOptionalBudgetBand(req.body?.budgetBand);
 
   const existingManager = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, email: true },
+    select: {
+      id: true,
+      role: true,
+      email: true,
+      managerProfile: { select: { userId: true, profileDetails: true } },
+    },
   });
 
   if (!existingManager || existingManager.role !== "PROJECT_MANAGER") {
@@ -517,6 +569,10 @@ export const updateProjectManager = asyncHandler(async (req, res) => {
     updateData.phoneNumber = phoneNumber || null;
   }
 
+  if (avatar !== undefined) {
+    updateData.avatar = avatar;
+  }
+
   if (status !== undefined) {
     if (!["ACTIVE", "SUSPENDED", "PENDING_APPROVAL"].includes(status)) {
       throw new AppError("Invalid status.", 400);
@@ -534,8 +590,24 @@ export const updateProjectManager = asyncHandler(async (req, res) => {
     }
   }
 
-  if (Object.keys(updateData).length === 0) {
+  if (Object.keys(updateData).length === 0 && budgetBand === undefined) {
     throw new AppError("No updates provided.", 400);
+  }
+
+  if (budgetBand !== undefined) {
+    const currentDetails =
+      existingManager.managerProfile?.profileDetails &&
+      typeof existingManager.managerProfile.profileDetails === "object" &&
+      !Array.isArray(existingManager.managerProfile.profileDetails)
+        ? existingManager.managerProfile.profileDetails
+        : {};
+    const nextDetails = { ...currentDetails, budgetBand };
+    if (!budgetBand) delete nextDetails.budgetBand;
+    await prisma.managerProfile.upsert({
+      where: { userId },
+      update: { profileDetails: nextDetails },
+      create: { userId, profileDetails: nextDetails },
+    });
   }
 
   const updatedManager = await prisma.user.update({
@@ -549,8 +621,11 @@ export const updateProjectManager = asyncHandler(async (req, res) => {
       status: true,
       isVerified: true,
       phone: true,
+      phoneNumber: true,
+      avatar: true,
       createdAt: true,
       updatedAt: true,
+      managerProfile: { select: { profileDetails: true } },
     },
   });
 
@@ -597,11 +672,26 @@ export const updateProjectManagerProfile = asyncHandler(async (req, res) => {
 
   const existingManager = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, role: true, managerProfile: { select: { userId: true } } },
+    select: { id: true, role: true, managerProfile: { select: { userId: true, profileDetails: true } } },
   });
 
   if (!existingManager || existingManager.role !== "PROJECT_MANAGER") {
     throw new AppError("Project Manager not found.", 404);
+  }
+
+  // Preserve keys the profile form does not edit (e.g. budgetBand) unless sent.
+  const previousDetails =
+    existingManager.managerProfile?.profileDetails &&
+    typeof existingManager.managerProfile.profileDetails === "object" &&
+    !Array.isArray(existingManager.managerProfile.profileDetails)
+      ? existingManager.managerProfile.profileDetails
+      : {};
+  if (Object.prototype.hasOwnProperty.call(profileDetails, "budgetBand")) {
+    const band = parseOptionalBudgetBand(profileDetails.budgetBand);
+    if (band) profileDetails.budgetBand = band;
+    else delete profileDetails.budgetBand;
+  } else if (previousDetails.budgetBand) {
+    profileDetails.budgetBand = previousDetails.budgetBand;
   }
 
   if (existingManager.managerProfile?.userId) {
@@ -1427,11 +1517,15 @@ export const getProjects = asyncHandler(async (req, res) => {
             status: true,
           }
         },
+        paymentPlanVersion: true,
         proposals: {
           where: { status: "ACCEPTED" },
           take: 1,
           select: {
             id: true,
+            amount: true,
+            status: true,
+            freelancerId: true,
             freelancer: {
               select: {
                 id: true,
@@ -1448,12 +1542,16 @@ export const getProjects = asyncHandler(async (req, res) => {
       orderBy: { createdAt: 'desc' }
     });
 
-    // Transform to include freelancer at top level for easier frontend access
-    const transformedProjects = projects.map(project => ({
-      ...project,
-      freelancer: project.proposals?.[0]?.freelancer || null,
-      proposals: undefined // Remove proposals from response
-    }));
+    // Transform to include freelancer at top level for easier frontend access.
+    // clientPrice = what the client pays; freelancerPay = half the client price.
+    const transformedProjects = projects.map(project => {
+      const priced = presentProjectPricingForViewer(project, { viewerRole: "ADMIN" });
+      return {
+        ...priced,
+        freelancer: project.proposals?.[0]?.freelancer || null,
+        proposals: undefined // Remove proposals from response
+      };
+    });
 
     res.json({ data: { projects: transformedProjects } });
   } catch (error) {
@@ -1483,6 +1581,7 @@ export const getUserDetails = asyncHandler(async (req, res) => {
         onboardingComplete: true,
         phone: true,
         phoneNumber: true,
+        avatar: true,
         createdAt: true,
         updatedAt: true,
         managerProfile: {
@@ -1600,6 +1699,22 @@ export const getUserDetails = asyncHandler(async (req, res) => {
               },
               orderBy: { createdAt: "desc" },
               take: 1,
+            },
+          },
+          orderBy: { createdAt: "desc" }
+        },
+        managedDisputes: {
+          select: {
+            id: true,
+            status: true,
+            description: true,
+            createdAt: true,
+            meetingDate: true,
+            project: {
+              select: {
+                id: true,
+                title: true,
+              }
             },
           },
           orderBy: { createdAt: "desc" }
@@ -1813,7 +1928,9 @@ export const getUserDetails = asyncHandler(async (req, res) => {
         id: user.id,
         fullName: user.fullName,
         email: user.email,
-        phone: user.phone || null,
+        phone: user.phone || user.phoneNumber || null,
+        phoneNumber: user.phoneNumber || user.phone || null,
+        avatar: user.avatar || null,
         role: user.role,
         status: user.status || "ACTIVE",
         isVerified: Boolean(user.isVerified),
@@ -1922,6 +2039,18 @@ export const getProjectDetails = asyncHandler(async (req, res) => {
           createdAt: true
         }
       },
+      manager: {
+        select: {
+          id: true,
+          fullName: true,
+          email: true,
+          phone: true,
+          phoneNumber: true,
+          avatar: true,
+          status: true,
+          role: true,
+        }
+      },
       proposals: {
         include: {
           freelancer: {
@@ -1971,7 +2100,8 @@ export const getProjectDetails = asyncHandler(async (req, res) => {
   });
 
   const projectWithDetails = {
-    ...project,
+    // Adds clientPrice / freelancerPay / platformShare and per-proposal prices.
+    ...presentProjectPricingForViewer(project, { viewerRole: "ADMIN" }),
     freelancer: acceptedProposal ? acceptedProposal.freelancer : null,
     conversation: conversation
   };

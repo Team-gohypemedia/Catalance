@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Sparkles from "lucide-react/dist/esm/icons/sparkles";
+import {
+  resolveFreelancerPayForProposal,
+  resolveProposalProjectTotal,
+} from "@/shared/lib/project-pricing";
 import Gavel from "lucide-react/dist/esm/icons/gavel";
 import Video from "lucide-react/dist/esm/icons/video";
 import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2";
@@ -658,7 +662,7 @@ const isProposalCompletedForDashboard = (proposal = {}) => {
     return true;
   }
 
-  const proposalAmount = Number(proposal?.amount) || 0;
+  const proposalAmount = resolveProposalProjectTotal(proposal);
   const projectSpent = Number(project?.spent);
   if (proposalAmount > 0 && Number.isFinite(projectSpent) && projectSpent >= proposalAmount) {
     return true;
@@ -1126,8 +1130,10 @@ const formatFreelancerDashboardCurrency = (amount) =>
 
 const FREELANCER_SHARE_RATIO = 0.7;
 
-const toFreelancerShareAmount = (amount) =>
-  Math.round((Number(amount) || 0) * FREELANCER_SHARE_RATIO);
+// The API sends `freelancerPay` (the freelancer's own quote) for quote-priced
+// projects; older projects fall back to the legacy share of the amount.
+const toProposalFreelancerPay = (proposal) =>
+  resolveFreelancerPayForProposal(proposal, FREELANCER_SHARE_RATIO);
 
 const INITIAL_FREELANCER_DASHBOARD_METRICS = {
   activeProjects: 0,
@@ -1167,7 +1173,7 @@ const summarizeFreelancerDashboardMetrics = (proposals = []) => {
   let totalPending = 0;
 
   acceptedProposals.forEach((proposal) => {
-    const proposalAmount = Number(proposal?.amount) || 0;
+    const proposalAmount = toProposalFreelancerPay(proposal);
     const isCompleted = isProposalCompletedForDashboard(proposal);
 
     if (isCompleted) {
@@ -1180,8 +1186,8 @@ const summarizeFreelancerDashboardMetrics = (proposals = []) => {
     totalPending += proposalAmount;
   });
 
-  const receivedEarnings = Math.round(totalReceived * 0.7);
-  const pendingEarnings = Math.round(totalPending * 0.7);
+  const receivedEarnings = Math.round(totalReceived);
+  const pendingEarnings = Math.round(totalPending);
 
   return {
     activeProjects,
@@ -2860,7 +2866,7 @@ export const DashboardContent = ({ _roleOverride, children }) => {
           let totalPending = 0;
 
           acceptedProposals.forEach((item) => {
-            const proposalAmount = Number(item?.amount) || 0;
+            const proposalAmount = toProposalFreelancerPay(item);
             const isCompleted = isProposalCompletedForDashboard(item);
 
             if (isCompleted) {
@@ -2873,8 +2879,8 @@ export const DashboardContent = ({ _roleOverride, children }) => {
             totalPending += proposalAmount;
           });
 
-          const receivedEarnings = Math.round(totalReceived * 0.7);
-          const pendingEarnings = Math.round(totalPending * 0.7);
+          const receivedEarnings = Math.round(totalReceived);
+          const pendingEarnings = Math.round(totalPending);
 
           return {
             ...previous,
@@ -2982,7 +2988,7 @@ export const DashboardContent = ({ _roleOverride, children }) => {
           title: toDisplayTitleCase(title),
           updatedAt: requestTime,
           formattedDate,
-          budget: formatFreelancerDashboardCurrency(toFreelancerShareAmount(proposal?.amount)),
+          budget: formatFreelancerDashboardCurrency(toProposalFreelancerPay(proposal)),
           service: serviceType ? toDisplayTitleCase(serviceType) : "General Service",
           businessName: toDisplayTitleCase(project.businessName || project.companyName || title),
           projectOverview: project.projectOverview || project.overview || project.description || proposal?.projectOverview || proposal?.overview || proposal?.description || "No project overview was provided.",
@@ -3025,7 +3031,7 @@ export const DashboardContent = ({ _roleOverride, children }) => {
       return Math.max(0, Math.min(100, Math.round(explicitProgress)));
     }
 
-    const proposalAmount = Number(proposal?.amount) || 0;
+    const proposalAmount = resolveProposalProjectTotal(proposal);
     const projectSpent = Number(proposal?.project?.spent);
     if (proposalAmount > 0 && Number.isFinite(projectSpent)) {
       return Math.max(12, Math.min(100, Math.round((projectSpent / proposalAmount) * 100)));
@@ -3128,7 +3134,7 @@ export const DashboardContent = ({ _roleOverride, children }) => {
           freelancerRole: "Client",
           freelancerInitial: String(ownerName).charAt(0).toUpperCase(),
           freelancerAvatar: project?.owner?.avatar || "",
-          budgetLabel: formatFreelancerDashboardCurrency(toFreelancerShareAmount(proposal?.amount)),
+          budgetLabel: formatFreelancerDashboardCurrency(toProposalFreelancerPay(proposal)),
           dateLabel: "Deadline",
           dateValue: deadline,
           phaseProgressValue: progress,
@@ -3296,7 +3302,7 @@ export const DashboardContent = ({ _roleOverride, children }) => {
 
     const source = metrics.acceptedProposals
       .slice(-6)
-      .map((proposal) => Math.round((Number(proposal?.amount) || 0) * 0.7))
+      .map((proposal) => toProposalFreelancerPay(proposal))
       .filter((value) => value > 0);
     const fallback = [12000, 16800, 14500, 18900, 15700, 21400];
     const values = source.length ? [...source] : fallback;
@@ -3356,7 +3362,6 @@ export const DashboardContent = ({ _roleOverride, children }) => {
         const projectId = String(project?.id || "").trim();
         const businessName = resolveFreelancerProjectBusinessName(project, proposal);
         const dueInstallment = project?.paymentPlan?.nextDueInstallment || null;
-        const rawAmount = Number(dueInstallment?.amount) || Number(proposal?.amount) || 0;
 
         return {
           id: proposal?.id || project?.id || `pending-payout-${index}`,
@@ -3369,7 +3374,12 @@ export const DashboardContent = ({ _roleOverride, children }) => {
             project?.owner?.name ||
             project?.owner?.companyName ||
             "Client",
-          amount: formatFreelancerDashboardCurrency(Math.round(rawAmount * 0.7)),
+          // Client installments are split 50/50; without one, show the freelancer's pay.
+          amount: formatFreelancerDashboardCurrency(
+            Number(dueInstallment?.amount) > 0
+              ? Math.round(Number(dueInstallment.amount) * 0.5)
+              : toProposalFreelancerPay(proposal),
+          ),
           statusLabel: dueInstallment?.sequence
             ? `Milestone ${dueInstallment.sequence}`
             : "Awaiting clearance",

@@ -9,6 +9,7 @@ import ProtectedRoute from "@/components/features/auth/ProtectedRoute";
 import PublicRoute from "@/components/features/auth/PublicRoute";
 import CataButton from "@/components/common/CataButton";
 import FreelancerOnboardingPage from "@/pages/freelancer/FreelancerOnboarding.jsx";
+import { SERVICE_LANDING_PAGES } from "@/shared/data/service-landing-pages";
 import {
   ACCOUNT_ONBOARDING_PATH,
   FREELANCER_DASHBOARD,
@@ -150,6 +151,9 @@ const AdminProjectDetail = lazy(
 const AdminDisputes = lazy(
   () => import("@/components/features/admin/AdminDisputes"),
 );
+const AdminDisputeCenter = lazy(
+  () => import("@/components/features/admin/AdminDisputeCenter"),
+);
 const AdminLogin = lazy(() => import("@/components/features/admin/AdminLogin"));
 const AdminApprovals = lazy(
   () => import("@/components/features/admin/AdminApprovals"),
@@ -205,10 +209,7 @@ const AdminEngagementQuestions = lazy(
   () => import("@/components/features/engagement/AdminEngagementQuestions.jsx"),
 );
 const GetStarted = lazy(() => import("@/components/features/auth/GetStarted"));
-const EnterpriseSolutions = lazy(
-  () => import("@/components/pages/EnterpriseSolutions"),
-);
-const Blog = lazy(() => import("@/components/pages/Blog"));
+const Blog =lazy(() => import("@/components/pages/Blog"));
 const BlogPost = lazy(() => import("@/components/pages/BlogPost"));
 const BlogUpload = lazy(() => import("@/components/pages/BlogUpload"));
 const BlogManage = lazy(() => import("@/components/pages/BlogManage"));
@@ -223,6 +224,9 @@ import Loader from "@/components/common/Loader";
 const GuestAIDemo = lazy(() => import("@/components/pages/GuestAIDemo"));
 const CampusBridge = lazy(() => import("@/components/pages/CampusBridge"));
 const ServiceDetails = lazy(() => import("@/components/pages/ServiceDetails"));
+const ServiceLandingPage = lazy(
+  () => import("@/components/pages/ServiceLandingPage"),
+);
 
 const RouteFallback = () => <Loader />;
 
@@ -284,11 +288,20 @@ const DashboardRouteTransitionLoader = () => {
 
 const NoIndexRoute = ({ children }) => {
   useEffect(() => {
-    const meta = document.createElement("meta");
-    meta.name = "robots";
-    meta.content = "noindex, nofollow";
-    document.head.appendChild(meta);
-    return () => meta.remove();
+    // Reuse the single robots tag from index.html instead of adding a duplicate.
+    const existing = document.head.querySelector('meta[name="robots"]');
+    const meta = existing || document.createElement("meta");
+    const previousContent = existing ? existing.getAttribute("content") : null;
+    meta.setAttribute("name", "robots");
+    meta.setAttribute("content", "noindex, nofollow");
+    if (!existing) document.head.appendChild(meta);
+    return () => {
+      if (existing) {
+        existing.setAttribute("content", previousContent || "index, follow");
+      } else {
+        meta.remove();
+      }
+    };
   }, []);
   return children;
 };
@@ -362,14 +375,7 @@ const App = () => {
               path="/talent"
               element={<Navigate replace to="/marketplace?view=freelancers#specialists-section" />}
             />
-            <Route
-              path="/enterprise"
-              element={
-                <LayoutWithNavbar>
-                  <EnterpriseSolutions />
-                </LayoutWithNavbar>
-              }
-            />
+            <Route path="/enterprise" element={<Navigate replace to="/services" />} />
             <Route
               path="/blog/manage"
               element={
@@ -482,6 +488,17 @@ const App = () => {
                 </LayoutServices>
               }
             />
+            {SERVICE_LANDING_PAGES.map((servicePage) => (
+              <Route
+                key={servicePage.slug}
+                path={servicePage.path}
+                element={
+                  <LayoutWithNavbar>
+                    <ServiceLandingPage slug={servicePage.slug} />
+                  </LayoutWithNavbar>
+                }
+              />
+            ))}
             <Route
               path="/contact"
               element={
@@ -934,6 +951,14 @@ const App = () => {
               element={
                 <AdminRoute>
                   <AdminDisputes />
+                </AdminRoute>
+              }
+            />
+            <Route
+              path="/admin/disputes"
+              element={
+                <AdminRoute>
+                  <AdminDisputeCenter />
                 </AdminRoute>
               }
             />

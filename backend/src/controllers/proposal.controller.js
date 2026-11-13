@@ -8,6 +8,36 @@ import {
   matchFreelancersForProposal,
   matchFreelancersForProposalPayload,
 } from "../services/proposal-matching.service.js";
+import {
+  annotateProposalForFreelancer,
+  maskProposalForClient,
+  resolveClientPriceForProposal,
+  resolveProposalAmountFromClientPrice,
+  usesQuotePricing,
+} from "../modules/projects/project-pricing.js";
+
+/**
+ * Shapes a proposal for the person asking: the project owner (client) only
+ * ever sees the client price, the freelancer sees their own pay.
+ */
+const presentProposalForViewer = (proposal, viewerId) => {
+  if (!proposal || typeof proposal !== "object") return proposal;
+  const project = proposal.project && typeof proposal.project === "object"
+    ? proposal.project
+    : {};
+  const isFreelancerViewer = String(proposal.freelancerId || "") === String(viewerId || "");
+  const isOwnerViewer = String(project.ownerId || "") === String(viewerId || "");
+
+  if (isFreelancerViewer) {
+    return annotateProposalForFreelancer(project, proposal);
+  }
+
+  if (isOwnerViewer) {
+    return maskProposalForClient(project, proposal);
+  }
+
+  return proposal;
+};
 
 const normalizeAmount = (value) => {
   if (value === undefined || value === null || Number.isNaN(Number(value))) {
@@ -459,7 +489,7 @@ export const createProposal = asyncHandler(async (req, res) => {
 
   const project = await prisma.project.findUnique({
     where: { id: projectId },
-    select: { ownerId: true, title: true, status: true }
+    select: { ownerId: true, title: true, status: true, paymentPlanVersion: true }
   });
 
   if (!project) {
@@ -477,6 +507,11 @@ export const createProposal = asyncHandler(async (req, res) => {
   const actingFreelancerId = freelancerId || userId;
   const isOwner = project.ownerId === userId;
   const isSelf = actingFreelancerId === userId;
+  // The client works with client prices; the stored amount is the freelancer quote.
+  const storedAmount =
+    isOwner && !isSelf
+      ? resolveProposalAmountFromClientPrice(project, normalizeAmount(amount))
+      : normalizeAmount(amount);
 
   if (!isOwner && !isSelf) {
     throw new AppError(
@@ -510,7 +545,7 @@ export const createProposal = asyncHandler(async (req, res) => {
 
       if (latestExisting) {
         const existingStatus = String(latestExisting.status || "").toUpperCase();
-        if (["PENDING", "ACCEPTED"].includes(existingStatus)) {
+        if (["PENDING", "QUOTED", "ACCEPTED"].includes(existingStatus)) {
           const message =
             existingStatus === "ACCEPTED"
               ? "This freelancer has already accepted a proposal for this project."
@@ -524,7 +559,7 @@ export const createProposal = asyncHandler(async (req, res) => {
             where: { id: latestExisting.id },
             data: {
               coverLetter,
-              amount: normalizeAmount(amount),
+              amount: storedAmount,
               status: nextStatus,
               rejectionReason: null,
               rejectionReasonKey: null,
@@ -538,7 +573,7 @@ export const createProposal = asyncHandler(async (req, res) => {
       return tx.proposal.create({
         data: {
           coverLetter,
-          amount: normalizeAmount(amount),
+          amount: storedAmount,
           status: nextStatus,
           freelancerId: actingFreelancerId,
           projectId,
@@ -620,7 +655,9 @@ export const createProposal = asyncHandler(async (req, res) => {
     console.log(`[Proposal] Skipping notification - sender is recipient or unknown scenario`);
   }
 
-  res.status(wasReopened ? 200 : 201).json({ data: proposal });
+  res.status(wasReopened ? 200 : 201).json({
+    data: presentProposalForViewer({ ...proposal, project: { ...project, id: projectId } }, userId),
+  });
 });
 
 export const getProposal = asyncHandler(async (req, res) => {
@@ -655,7 +692,7 @@ export const getProposal = asyncHandler(async (req, res) => {
     throw new AppError("You do not have permission to view this proposal", 403);
   }
 
-  res.json({ data: proposal });
+  res.json({ data: presentProposalForViewer(proposal, userId) });
 });
 
 export const updateProposal = asyncHandler(async (req, res) => {
@@ -673,6 +710,7 @@ export const updateProposal = asyncHandler(async (req, res) => {
       project: {
         select: {
           ownerId: true,
+          paymentPlanVersion: true,
         },
       },
       freelancer: true,
@@ -707,7 +745,11 @@ export const updateProposal = asyncHandler(async (req, res) => {
   }
 
   if (amount !== undefined) {
-    updates.amount = normalizeAmount(amount);
+    // Owners edit the client price; freelancers edit their own quote.
+    updates.amount =
+      isOwner && !isFreelancer
+        ? resolveProposalAmountFromClientPrice(proposal.project, normalizeAmount(amount))
+        : normalizeAmount(amount);
   }
 
   if (Object.keys(updates).length === 0) {
@@ -754,7 +796,7 @@ export const updateProposal = asyncHandler(async (req, res) => {
     }
   }
 
-  res.json({ data: updatedProposal });
+  res.json({ data: presentProposalForViewer(updatedProposal, userId) });
 });
 
 export const listProposals = asyncHandler(async (req, res) => {
@@ -794,7 +836,8 @@ export const listProposals = asyncHandler(async (req, res) => {
   });
 
   const proposalStatusPriority = {
-    ACCEPTED: 4,
+    ACCEPTED: 5,
+    QUOTED: 4,
     PENDING: 3,
     REJECTED: 2,
     REPLACED: 1,
@@ -867,7 +910,9 @@ export const listProposals = asyncHandler(async (req, res) => {
     b.lastActivity.getTime() - a.lastActivity.getTime()
   );
 
-  res.json({ data: sortedProposals });
+  res.json({
+    data: sortedProposals.map((proposal) => presentProposalForViewer(proposal, userId)),
+  });
 });
 
 export const deleteProposal = asyncHandler(async (req, res) => {
@@ -950,7 +995,15 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
   const proposal = await prisma.proposal.findUnique({
     where: { id: proposalId },
     include: {
-      project: { select: { ownerId: true, title: true } }
+      project: {
+        select: {
+          ownerId: true,
+          title: true,
+          status: true,
+          spent: true,
+          paymentPlanVersion: true,
+        },
+      }
     }
   });
 
@@ -967,6 +1020,26 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
   if (!isOwner && !isFreelancer) {
     throw new AppError("You do not have permission to update this proposal", 403);
   }
+
+  // Quote flow: on quote-priced projects a freelancer "accepting" an offer only
+  // submits their quote. The client then picks one quote ("Hire Now").
+  const currentProposalStatus = String(proposal.status || "").toUpperCase();
+  const isQuoteSubmission =
+    normalizedStatus === "ACCEPTED" &&
+    isFreelancer &&
+    !isOwner &&
+    usesQuotePricing(proposal.project);
+
+  if (isQuoteSubmission && ["QUOTED", "ACCEPTED"].includes(currentProposalStatus)) {
+    // Idempotent: the quote was already sent (or the freelancer is already hired).
+    const current = await prisma.proposal.findUnique({
+      where: { id: proposalId },
+      include: { project: true, freelancer: true },
+    });
+    return res.json({ data: presentProposalForViewer(current, userId) });
+  }
+
+  const effectiveStatus = isQuoteSubmission ? "QUOTED" : normalizedStatus;
 
   const normalizedReasonKey = String(rejectionReasonKey || "")
     .trim()
@@ -1009,9 +1082,41 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
     // Use a transaction to atomically check and update to prevent race conditions
     const { updated, rejectedFreelancerIds, projectTitle } = await prisma.$transaction(async (tx) => {
       let rejectedFreelancerIds = [];
+
+      if (effectiveStatus === "QUOTED") {
+        const [currentProposal, existingAccepted] = await Promise.all([
+          tx.proposal.findUnique({
+            where: { id: proposalId },
+            select: { status: true },
+          }),
+          tx.proposal.findFirst({
+            where: {
+              projectId: proposal.projectId,
+              status: "ACCEPTED",
+              id: { not: proposalId },
+            },
+            select: { id: true },
+          }),
+        ]);
+
+        if (!currentProposal) {
+          throw new AppError("Proposal not found", 404);
+        }
+
+        if (["REJECTED", "REPLACED"].includes(currentProposal.status)) {
+          throw new AppError("This proposal is no longer available.", 409);
+        }
+
+        if (existingAccepted) {
+          throw new AppError(
+            "The client has already hired another expert for this project.",
+            409
+          );
+        }
+      }
       
       // Check AGAIN inside transaction to prevent race conditions
-      if (normalizedStatus === "ACCEPTED") {
+      if (normalizedStatus === "ACCEPTED" && effectiveStatus === "ACCEPTED") {
         // Serialize acceptance attempts per project to guarantee only one winner.
         // Advisory lock avoids coupling to a physical table name in raw SQL.
         const lockRows = await tx.$queryRaw`
@@ -1057,25 +1162,25 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
           );
         }
         
-        // Get list of other pending proposals to reject and notify their freelancers
+        // Get list of other open proposals/quotes to reject and notify their freelancers
         const otherPendingProposals = await tx.proposal.findMany({
           where: {
             projectId: proposal.projectId,
             id: { not: proposalId },
-            status: "PENDING"
+            status: { in: ["PENDING", "QUOTED"] }
           },
           select: { id: true, freelancerId: true }
         });
         
         rejectedFreelancerIds = otherPendingProposals.map(p => p.freelancerId);
         
-        // Auto-reject all other pending proposals for the same project
+        // Auto-reject all other open proposals/quotes for the same project
         if (otherPendingProposals.length > 0) {
           await tx.proposal.updateMany({
             where: {
               projectId: proposal.projectId,
               id: { not: proposalId },
-              status: "PENDING"
+              status: { in: ["PENDING", "QUOTED"] }
             },
             data: {
               status: "REJECTED",
@@ -1088,7 +1193,7 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
       
       // Now do the update atomically
       const proposalUpdateData = {
-        status: normalizedStatus,
+        status: effectiveStatus,
       };
 
       if (normalizedStatus === "REJECTED" && isFreelancer) {
@@ -1119,8 +1224,51 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
       isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
     });
 
+    // Client hired this expert: the project now waits for the first payment.
+    // It only becomes an active (IN_PROGRESS) project in verifyUpfrontPayment.
+    if (effectiveStatus === "ACCEPTED" && isOwner) {
+      try {
+        const projectStatus = String(proposal.project?.status || "").toUpperCase();
+        const isUnpaid = Number(proposal.project?.spent || 0) <= 0;
+        if (isUnpaid && ["DRAFT", "OPEN", "AWAITING_PAYMENT"].includes(projectStatus)) {
+          const hireData = { status: "AWAITING_PAYMENT" };
+          if (usesQuotePricing(proposal.project)) {
+            // After hiring, the project budget is the client price.
+            hireData.budget = resolveClientPriceForProposal(proposal.project, updated);
+          }
+          await prisma.project.update({
+            where: { id: proposal.projectId },
+            data: hireData,
+          });
+        }
+      } catch (hireError) {
+        console.error("Failed to mark project as awaiting payment after hire:", hireError);
+      }
+    }
+
+    // A freelancer sent a quote: let the client know they can choose an expert.
+    if (effectiveStatus === "QUOTED" && currentProposalStatus !== "QUOTED") {
+      try {
+        const freelancerName =
+          updated.freelancer?.fullName || updated.freelancer?.name || "An expert";
+        await sendNotificationToUser(updated.project.ownerId, {
+          audience: "client",
+          type: "proposal",
+          title: "New quote received",
+          message: `${freelancerName} sent a quote for "${updated.project.title}". Your quotes are here. Choose the expert you like.`,
+          data: {
+            projectId: updated.projectId,
+            proposalId: updated.id,
+            status: "QUOTED",
+          },
+        });
+      } catch (err) {
+        console.error("Failed to notify client about new quote:", err);
+      }
+    }
+
     // Cleanup duplicate sibling projects outside the transaction to avoid tx expiry (P2028).
-    if (normalizedStatus === "ACCEPTED") {
+    if (effectiveStatus === "ACCEPTED") {
       try {
         const ownerId = updated.project?.ownerId || proposal.project?.ownerId;
         const searchTitle = String(updated.project?.title || proposal.project?.title || "").trim();
@@ -1236,8 +1384,8 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
       }
     }
 
-    // If status is ACCEPTED by freelancer, notify client and mark project as awaiting payment.
-    if (normalizedStatus === "ACCEPTED" && isFreelancer) {
+    // Legacy (non-quote) projects: a freelancer accepting awards the project.
+    if (effectiveStatus === "ACCEPTED" && isFreelancer) {
       // Notify the client that freelancer accepted their proposal
       try {
         const freelancerName = updated.freelancer?.fullName || updated.freelancer?.name || "A freelancer";
@@ -1269,11 +1417,11 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
 
     }
 
-    if (normalizedStatus === "ACCEPTED" && updated?.freelancerId) {
+    if (effectiveStatus === "ACCEPTED" && updated?.freelancerId) {
       await syncFreelancerOpenToWorkStatus(updated.freelancerId).catch(() => null);
     }
 
-    res.json({ data: updated });
+    res.json({ data: presentProposalForViewer(updated, userId) });
   } catch (error) {
     console.error("Failed to update proposal status", {
       proposalId,

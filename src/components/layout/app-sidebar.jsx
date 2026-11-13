@@ -25,6 +25,7 @@ import BookOpen from "lucide-react/dist/esm/icons/book-open";
 import Globe from "lucide-react/dist/esm/icons/globe";
 import PenSquare from "lucide-react/dist/esm/icons/pen-square";
 import Activity from "lucide-react/dist/esm/icons/activity";
+import AlertTriangle from "lucide-react/dist/esm/icons/alert-triangle";
 
 import { NavMain } from "@/components/layout/nav-main";
 import { NavUser } from "@/components/layout/nav-user";
@@ -299,6 +300,12 @@ const navConfigs = {
       title: "Projects",
       url: "/admin/projects",
       icon: Briefcase,
+      isActive: true,
+    },
+    {
+      title: "Disputes",
+      url: "/admin/disputes",
+      icon: AlertTriangle,
       isActive: true,
     },
     {

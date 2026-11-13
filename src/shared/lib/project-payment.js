@@ -1,4 +1,16 @@
 import { openRazorpayCheckout } from "@/shared/lib/razorpay-checkout";
+import { showProjectManagerWelcome } from "@/components/features/client/ProjectManagerWelcomeCard";
+
+// First installment assigns a PM; show their card straight away.
+const showAssignedManagerAfterPayment = (data) => {
+  if (Number(data?.installment?.sequence) === 1 && data?.assignedManager) {
+    showProjectManagerWelcome(data.assignedManager);
+  }
+};
+import {
+  getMetaBrowserContext,
+  trackPurchaseFromVerifyResponse,
+} from "@/shared/lib/meta-tracking";
 
 export const processProjectInstallmentPayment = async ({
   authFetch,
@@ -28,6 +40,7 @@ export const processProjectInstallmentPayment = async ({
       if (!fallbackRes.ok) {
         throw new Error(fallbackPayload?.message || "Payment failed");
       }
+      showAssignedManagerAfterPayment(fallbackPayload?.data);
       return fallbackPayload?.data || fallbackPayload;
     }
 
@@ -59,13 +72,18 @@ export const processProjectInstallmentPayment = async ({
   const verifyRes = await authFetch(`/projects/${projectId}/payments/verify`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(paymentProof),
+    body: JSON.stringify({ ...paymentProof, ...getMetaBrowserContext() }),
   });
   const verifyPayload = await verifyRes.json().catch(() => null);
 
   if (!verifyRes.ok) {
     throw new Error(verifyPayload?.message || "Payment verification failed");
   }
+
+  // Server already sent the CAPI Purchase; mirror it in the pixel (same event id) if loaded.
+  trackPurchaseFromVerifyResponse(verifyPayload?.data);
+
+  showAssignedManagerAfterPayment(verifyPayload?.data);
 
   return verifyPayload?.data || verifyPayload;
 };

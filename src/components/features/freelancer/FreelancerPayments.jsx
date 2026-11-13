@@ -153,7 +153,12 @@ const getGrossAmount = (proposal = {}) =>
 
 const getProjectPaymentRow = (proposal = {}) => {
   const grossAmount = getGrossAmount(proposal);
-  const freelancerShare = toShareAmount(grossAmount);
+  // `freelancerPay` comes from the API (the freelancer's own quote on
+  // quote-priced projects); older projects keep the legacy share.
+  const freelancerShare =
+    proposal?.freelancerPay !== undefined && proposal?.freelancerPay !== null
+      ? Math.max(0, Math.round(Number(proposal.freelancerPay) || 0))
+      : toShareAmount(grossAmount);
   const projectStatus = toUpper(proposal?.project?.status);
   const awaitingDeposit = isAwaitingDeposit(projectStatus);
   const isCompleted = projectStatus === "COMPLETED";

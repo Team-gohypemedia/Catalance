@@ -14,7 +14,7 @@ import { resolveUserDisplayName } from "@/shared/lib/user-display";
 import { normalizeMarkdownContent } from "@/components/pages/guestAiMessageLayout";
 
 export const MIN_FREELANCER_MATCH_SCORE = 50;
-export const PROPOSAL_BLOCKED_STATUSES = new Set(["pending", "accepted", "sent"]);
+export const PROPOSAL_BLOCKED_STATUSES = new Set(["pending", "quoted", "accepted", "sent"]);
 export const CLOSED_PROJECT_STATUSES = new Set(["completed", "paused"]);
 export const DRAFT_PROJECT_STATUSES = new Set(["draft", "local_draft"]);
 export const HIDDEN_REJECTION_REASON_KEYS = new Set(["system_awarded_to_another"]);
@@ -23,12 +23,14 @@ export const GENERIC_PROPOSAL_CATEGORIES = new Set(["project", "general"]);
 export const statusColors = {
   draft: "border-sky-300 bg-sky-50/60 !text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:!text-sky-300",
   accepted: "border-emerald-300 bg-emerald-50/60 !text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:!text-emerald-300",
+  quoted: "border-emerald-300 bg-emerald-50/60 !text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:!text-emerald-300",
   sent: "border-blue-300 bg-blue-50/60 !text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/10 dark:!text-blue-300",
   pending: "border-primary/30 bg-primary/10 !text-primary",
   rejected: "border-rose-300 bg-rose-50/60 !text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:!text-rose-300",
 };
 
 export const STATUS_SORT_ORDER = {
+  quoted: 0,
   pending: 1,
   sent: 2,
   accepted: 3,
@@ -46,6 +48,7 @@ export const PROPOSAL_META_FIELDS = [
 
 export const statusLabels = {
   draft: "Draft",
+  quoted: "Quote Received",
   accepted: "Accepted",
   sent: "Sent",
   pending: "Pending",
@@ -60,6 +63,7 @@ export const clientProposalMetricBlockClassName =
 export const proposalCardStatusClasses = {
   draft: "border-border bg-transparent text-muted-foreground",
   accepted: "border-emerald-500/30 bg-transparent text-emerald-600 dark:text-emerald-300",
+  quoted: "border-emerald-500/30 bg-transparent text-emerald-600 dark:text-emerald-300",
   sent: "border-primary/35 bg-transparent text-primary",
   pending: "border-primary/35 bg-transparent text-primary",
   rejected: "border-destructive/30 bg-transparent text-destructive",
@@ -75,12 +79,11 @@ export const proposalTabCopy = {
       "Accepted proposal drafts will appear here until you send them to freelancers.",
   },
   pending: {
-    title: "Pending approvals",
-    description:
-      "Track sent proposals, payment-required approvals, and live invites in one place.",
-    emptyTitle: "No pending proposals",
+    title: "Your quotes",
+    description: "Your quotes are here. Choose the expert you like.",
+    emptyTitle: "No quotes yet",
     emptyDescription:
-      "When a freelancer receives your proposal or a payment step is waiting, it will show here.",
+      "We send your proposal to our top matched experts. Their quotes will show here.",
   },
   rejected: {
     title: "Rejected proposals",
@@ -617,6 +620,8 @@ export const normalizeProposalStatus = (status = "") => {
       return "closed";
     case "ACCEPTED":
       return "accepted";
+    case "QUOTED":
+      return "quoted";
     case "REJECTED":
     case "DECLINED":
       return "rejected";
@@ -733,6 +738,14 @@ export const getProposalInvitee = (proposal = {}) => {
       normalizedProposal?.updatedAt || normalizedProposal?.createdAt,
     ),
     avatar: normalizedProposal?.avatar || normalizedProposal?.freelancer?.avatar || "",
+    projectId: normalizedProposal?.projectId || normalizedProposal?.project?.id || null,
+    // Client price only: the backend never sends the freelancer's own quote to clients.
+    clientPrice:
+      Number(
+        normalizedProposal?.clientPrice ??
+          normalizedProposal?.amount ??
+          normalizedProposal?.budget,
+      ) || 0,
     rejectionReason: normalizedProposal?.rejectionReason || null,
     rejectionReasonKey: normalizedProposal?.rejectionReasonKey || null,
     freelancer: normalizedProposal?.freelancer || normalizedProposal?.user || normalizedProposal,
@@ -754,8 +767,19 @@ export const getProposalFreelancerRecipients = (proposal = {}) => {
 
 export const canUnsendProposalInvitee = (invitee = {}) => {
   const status = String(invitee?.status || "").toLowerCase();
-  return Boolean(invitee?.proposalId) && status !== "accepted" && status !== "rejected";
+  return (
+    Boolean(invitee?.proposalId) &&
+    status !== "accepted" &&
+    status !== "rejected" &&
+    status !== "quoted"
+  );
 };
+
+export const canHireProposalInvitee = (invitee = {}) =>
+  Boolean(invitee?.proposalId) && String(invitee?.status || "").toLowerCase() === "quoted";
+
+export const countProposalQuotes = (proposal = {}) =>
+  getProposalFreelancerRecipients(proposal).filter(canHireProposalInvitee).length;
 
 export const shouldHideRejectedProposal = (proposal = {}) =>
   HIDDEN_REJECTION_REASON_KEYS.has(
@@ -1557,6 +1581,8 @@ export const mapApiProposal = (proposal) => {
       normalizedProposal.project?.description ||
       "",
     coverLetter: normalizedProposal.coverLetter || "",
+    // Amounts from the API are already client prices for the project owner.
+    clientPrice: Number(normalizedProposal.clientPrice ?? normalizedProposal.amount) || null,
     budget:
       normalizedProposal.budget ||
       normalizedProposal.amount ||

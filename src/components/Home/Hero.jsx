@@ -5,12 +5,11 @@ import NumberTicker from "@/components/ui/number-ticker";
 import Star from "lucide-react/dist/esm/icons/star";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import HeroBg1 from "@/assets/images/hero-bg1.png";
-import HeroBg2 from "@/assets/images/hero-bg2.png";
+import HeroBg1 from "@/assets/images/hero-bg1.webp";
+import HeroBg2 from "@/assets/images/hero-bg2.webp";
 
 import ShinyText from "@/components/common/ShinyText";
 import BrandMarquee from "./BrandMarquee";
-import { AnimatedHeroText } from "@/components/ui/animated-hero";
 
 const BlackholeParticles = () => {
   const canvasRef = useRef(null);
@@ -161,25 +160,25 @@ const Hero = () => {
             text={
               <div className="flex items-center gap-1.5">
                 <span className="px-1 font-bold">
-                  <NumberTicker value={22009} className="text-inherit" />+
+                  <NumberTicker value={22000} className="text-inherit" />+
                 </span>
-                <span>Projects delivered on Catalance</span>
+                <span>projects delivered by our team</span>
               </div>
             }
           />
         </Badge>
 
         <h1 className="max-w-4xl text-[32px] font-medium leading-[1.1] tracking-tight text-foreground dark:text-white sm:text-[48px] md:text-[64px] lg:text-[76px] lg:leading-[1.05]">
-          <AnimatedHeroText
-            staticText="Find Talent You Can"
-            titles={["Partner With", "Scale With", "Succeed With"]}
-            className="flex flex-col items-center"
-            titleClassName="font-serif italic font-light text-primary text-[0.9em]"
-          />
+          <span className="flex flex-col items-center">
+            <span className="block">We Don&apos;t Just Find You Experts.</span>
+            <span className="block font-serif italic font-light text-primary text-[0.9em]">
+              We Get Your Work Done.
+            </span>
+          </span>
         </h1>
 
         <p className="mt-1.5 mb-6 max-w-4xl text-balance text-sm font-normal leading-relaxed text-foreground/80 dark:text-white/90 sm:mt-7 sm:mb-7 sm:text-base md:text-lg">
-          Hire trusted experts focused on reliable and timely delivery.
+          Or your money back. Hire trusted experts for website development, SEO, social media and ads. Your own project manager handles everything.
         </p>
 
         <div className="mb-6 sm:mb-12 flex flex-col items-center justify-center gap-4 sm:flex-row w-full max-w-md mx-auto sm:max-w-none">
@@ -188,16 +187,14 @@ const Hero = () => {
             size="lg"
             className="w-full sm:w-auto px-8 text-lg font-semibold text-primary-foreground shadow-[0_14px_36px_rgba(var(--brand-rgb),0.22)]"
           >
-            <Link to="/service">Hire an Expert</Link>
+            <Link to="/service">Get Free Proposal</Link>
           </Button>
-          <Button
-            asChild
-            variant="outline"
-            size="lg"
-            className="w-full sm:w-auto border-primary dark:border-primary text-primary dark:text-primary bg-transparent hover:!bg-primary dark:hover:!bg-primary hover:!text-primary-foreground dark:hover:!text-primary-foreground px-8 text-lg font-semibold transition-all duration-300"
+          <Link
+            to="/signup?role=freelancer"
+            className="text-sm font-medium text-primary underline-offset-4 hover:underline"
           >
-            <Link to="/signup?role=freelancer">Get Hired</Link>
-          </Button>
+            Join as Expert
+          </Link>
         </div>
       </div>
 

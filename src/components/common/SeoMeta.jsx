@@ -1,9 +1,12 @@
 import { useEffect } from "react";
 
-const ensureMetaTag = (selector, attributes) => {
+const SITE_ORIGIN = "https://catalance.in";
+const PAGE_JSON_LD_SELECTOR = 'script[data-seo-ld="page"]';
+
+const ensureTag = (tagName, selector, attributes) => {
   let tag = document.head.querySelector(selector);
   if (!tag) {
-    tag = document.createElement("meta");
+    tag = document.createElement(tagName);
     document.head.appendChild(tag);
   }
 
@@ -17,29 +20,15 @@ const ensureMetaTag = (selector, attributes) => {
   return tag;
 };
 
-const ensureLinkTag = (selector, attributes) => {
-  let tag = document.head.querySelector(selector);
-  if (!tag) {
-    tag = document.createElement("link");
-    document.head.appendChild(tag);
-  }
+const ensureMetaTag = (selector, attributes) => ensureTag("meta", selector, attributes);
+const ensureLinkTag = (selector, attributes) => ensureTag("link", selector, attributes);
 
-  Object.entries(attributes).forEach(([key, value]) => {
-    if (value === undefined || value === null || value === "") {
-      return;
-    }
-    tag.setAttribute(key, value);
-  });
-
-  return tag;
-};
-
-const ensureScriptTag = (selector, content) => {
-  let tag = document.head.querySelector(selector);
+const ensureJsonLdTag = (content) => {
+  let tag = document.head.querySelector(PAGE_JSON_LD_SELECTOR);
   if (!tag) {
     tag = document.createElement("script");
     tag.type = "application/ld+json";
-    tag.setAttribute("data-seo-ld", "blog");
+    tag.setAttribute("data-seo-ld", "page");
     document.head.appendChild(tag);
   }
   tag.textContent = content;
@@ -56,6 +45,31 @@ const resolveAbsoluteUrl = (value = "") => {
   }
 };
 
+/** Canonical for the current page: production origin + pathname, no query and no trailing slash. */
+const getCurrentPageUrl = () => {
+  if (typeof window === "undefined") return "";
+  const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
+  return `${SITE_ORIGIN}${pathname}`;
+};
+
+const TRACKED_SELECTORS = [
+  'meta[name="description"]',
+  'meta[property="og:description"]',
+  'meta[name="twitter:description"]',
+  'meta[property="og:title"]',
+  'meta[name="twitter:title"]',
+  'meta[property="og:type"]',
+  'meta[property="og:url"]',
+  'meta[name="twitter:url"]',
+  'meta[name="twitter:card"]',
+  'meta[name="keywords"]',
+  'meta[property="og:image"]',
+  'meta[name="twitter:image"]',
+  'meta[name="robots"]',
+  'link[rel="canonical"]',
+  PAGE_JSON_LD_SELECTOR,
+];
+
 const SeoMeta = ({
   title,
   description,
@@ -66,43 +80,29 @@ const SeoMeta = ({
   jsonLd = null,
   noIndex = false
 }) => {
+  const keywordsKey = Array.isArray(keywords) ? keywords.join(", ") : "";
+  const jsonLdKey = jsonLd ? JSON.stringify(jsonLd) : "";
+
   useEffect(() => {
     if (typeof document === "undefined") return undefined;
 
     const previousTitle = document.title;
-    const trackedSelectors = [
-      'meta[name="description"]',
-      'meta[property="og:description"]',
-      'meta[name="twitter:description"]',
-      'meta[property="og:title"]',
-      'meta[name="twitter:title"]',
-      'meta[property="og:type"]',
-      'meta[name="twitter:card"]',
-      'meta[name="keywords"]',
-      'meta[property="og:image"]',
-      'meta[name="twitter:image"]',
-      'meta[name="robots"]',
-      'link[rel="canonical"]',
-      'script[data-seo-ld="blog"]'
-    ];
-
-    const previousValues = trackedSelectors.map((selector) => {
+    // Snapshot the tags we touch so they can be restored exactly on unmount.
+    const snapshots = TRACKED_SELECTORS.map((selector) => {
       const node = document.head.querySelector(selector);
-      return {
-        selector,
-        exists: Boolean(node),
-        attributes: node
-          ? Array.from(node.attributes).reduce((acc, attribute) => {
-              acc[attribute.name] = attribute.value;
-              return acc;
-            }, {})
-          : {},
-        textContent: node?.textContent || ""
-      };
+      return { selector, node: node ? node.cloneNode(true) : null };
     });
 
     if (title) {
       document.title = title;
+      ensureMetaTag('meta[property="og:title"]', {
+        property: "og:title",
+        content: title
+      });
+      ensureMetaTag('meta[name="twitter:title"]', {
+        name: "twitter:title",
+        content: title
+      });
     }
 
     if (description) {
@@ -120,17 +120,6 @@ const SeoMeta = ({
       });
     }
 
-    if (title) {
-      ensureMetaTag('meta[property="og:title"]', {
-        property: "og:title",
-        content: title
-      });
-      ensureMetaTag('meta[name="twitter:title"]', {
-        name: "twitter:title",
-        content: title
-      });
-    }
-
     ensureMetaTag('meta[property="og:type"]', {
       property: "og:type",
       content: type
@@ -138,13 +127,13 @@ const SeoMeta = ({
 
     ensureMetaTag('meta[name="twitter:card"]', {
       name: "twitter:card",
-      content: image ? "summary_large_image" : "summary"
+      content: "summary_large_image"
     });
 
-    if (keywords.length) {
+    if (keywordsKey) {
       ensureMetaTag('meta[name="keywords"]', {
         name: "keywords",
-        content: keywords.join(", ")
+        content: keywordsKey
       });
     }
 
@@ -160,15 +149,28 @@ const SeoMeta = ({
       });
     }
 
-    if (canonicalUrl) {
+    // Canonical always points at the page's own URL (explicit prop wins).
+    const pageUrl = canonicalUrl ? resolveAbsoluteUrl(canonicalUrl) : getCurrentPageUrl();
+    if (pageUrl) {
       ensureLinkTag('link[rel="canonical"]', {
         rel: "canonical",
-        href: resolveAbsoluteUrl(canonicalUrl)
+        href: pageUrl
+      });
+      ensureMetaTag('meta[property="og:url"]', {
+        property: "og:url",
+        content: pageUrl
+      });
+      ensureMetaTag('meta[name="twitter:url"]', {
+        name: "twitter:url",
+        content: pageUrl
       });
     }
 
-    if (jsonLd) {
-      ensureScriptTag('script[data-seo-ld="blog"]', JSON.stringify(jsonLd));
+    if (jsonLdKey) {
+      ensureJsonLdTag(jsonLdKey);
+    } else {
+      // Page-specific structured data from another page must not linger here.
+      document.head.querySelector(PAGE_JSON_LD_SELECTOR)?.remove();
     }
 
     ensureMetaTag('meta[name="robots"]', {
@@ -179,25 +181,20 @@ const SeoMeta = ({
     return () => {
       document.title = previousTitle;
 
-      previousValues.forEach(({ selector, exists, attributes, textContent }) => {
-        const node = document.head.querySelector(selector);
-        if (!exists) {
-          node?.remove();
+      snapshots.forEach(({ selector, node: snapshot }) => {
+        const current = document.head.querySelector(selector);
+        if (!snapshot) {
+          current?.remove();
           return;
         }
-        if (!node) return;
-        Array.from(node.attributes).forEach((attribute) => {
-          node.removeAttribute(attribute.name);
-        });
-        Object.entries(attributes).forEach(([key, value]) => {
-          node.setAttribute(key, value);
-        });
-        if ("textContent" in node) {
-          node.textContent = textContent;
+        if (current) {
+          current.replaceWith(snapshot);
+        } else {
+          document.head.appendChild(snapshot);
         }
       });
     };
-  }, [canonicalUrl, description, image, jsonLd, keywords, noIndex, title, type]);
+  }, [canonicalUrl, description, image, jsonLdKey, keywordsKey, noIndex, title, type]);
 
   return null;
 };

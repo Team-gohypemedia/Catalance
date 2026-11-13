@@ -74,7 +74,12 @@ const envSchema = z.object({
   WHATSAPP_OTP_TEMPLATE_NAME: z.string().optional(),
   WHATSAPP_NOTIFICATION_TEMPLATE_NAME: z.string().default("catalance_notification_v2"),
   WHATSAPP_OTP_TEMPLATE_LANGUAGE: z.string().default("en"),
-  WHATSAPP_OTP_TTL_MINUTES: z.coerce.number().int().positive().default(15)
+  WHATSAPP_OTP_TTL_MINUTES: z.coerce.number().int().positive().default(15),
+  // Meta Conversions API (optional; tracking is a no-op when unset)
+  META_PIXEL_ID: z.string().optional(),
+  META_CAPI_ACCESS_TOKEN: z.string().optional(),
+  META_TEST_EVENT_CODE: z.string().optional(),
+  META_GRAPH_VERSION: z.string().optional()
 });
 
 let env;
@@ -142,7 +147,11 @@ try {
     WHATSAPP_WEBHOOK_VERIFY_TOKEN: process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN,
     WHATSAPP_OTP_TEMPLATE_NAME: process.env.WHATSAPP_OTP_TEMPLATE_NAME,
     WHATSAPP_OTP_TEMPLATE_LANGUAGE: process.env.WHATSAPP_OTP_TEMPLATE_LANGUAGE || "en",
-    WHATSAPP_OTP_TTL_MINUTES: Number(process.env.WHATSAPP_OTP_TTL_MINUTES) || 15
+    WHATSAPP_OTP_TTL_MINUTES: Number(process.env.WHATSAPP_OTP_TTL_MINUTES) || 15,
+    META_PIXEL_ID: process.env.META_PIXEL_ID,
+    META_CAPI_ACCESS_TOKEN: process.env.META_CAPI_ACCESS_TOKEN,
+    META_TEST_EVENT_CODE: process.env.META_TEST_EVENT_CODE,
+    META_GRAPH_VERSION: process.env.META_GRAPH_VERSION
   };
 
   env = fallbackEnv;

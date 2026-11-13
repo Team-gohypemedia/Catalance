@@ -14,6 +14,7 @@ import {
   completeProject,
   requestFreelancerChange,
   submitProjectFreelancerReview,
+  autoSendProjectProposal,
 } from "../controllers/project.controller.js";
 import { requireAuth } from "../middlewares/require-auth.js";
 import { validateResource } from "../middlewares/validate-resource.js";
@@ -26,6 +27,7 @@ projectRouter.post("/", requireAuth, validateResource(createProjectSchema), crea
 projectRouter.get("/:id", requireAuth, getProject);
 projectRouter.patch("/:id", requireAuth, updateProject);
 projectRouter.delete("/:id", requireAuth, deleteProject);
+projectRouter.post("/:id/auto-send", requireAuth, autoSendProjectProposal);
 projectRouter.post("/:id/complete", requireAuth, completeProject);
 projectRouter.post("/:id/payments/order", requireAuth, createProjectPaymentOrder);
 projectRouter.post("/:id/payments/verify", requireAuth, verifyProjectPayment);

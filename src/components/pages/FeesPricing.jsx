@@ -50,9 +50,9 @@ const FeesPricing = () => {
         <div className="prose max-w-none prose-slate dark:prose-invert">
           <Section title="Overview">
             <p>
-              Catalance&apos;s fee structure covers payment processing, fraud
-              prevention, dispute support, and continued platform development.
-              All applicable fees are displayed before payment confirmation.
+              Pricing on Catalance is simple: you pay the project price plus
+              18% GST. That&apos;s it. The full amount is shown in your
+              proposal before you pay.
             </p>
           </Section>
 
@@ -72,33 +72,29 @@ const FeesPricing = () => {
 
           <Section title="For clients">
             <p>
-              Clients pay a marketplace or transaction fee on payments made
-              through Catalance. Fees are disclosed at checkout and may vary
-              based on transaction size, payment method, and contract setup.
+              Fees = project price + 18% GST. There is no platform fee for
+              clients, and no other charges are added at checkout.
             </p>
             <p>
-              Catalance also charges a one-time contract initiation fee per
-              contract. Once payment is completed, this initiation fee is
-              non-refundable because it covers onboarding, platform operations,
-              and dispute-support services.
+              Every project is fixed price and comes with a GST invoice, your
+              own project manager, and a money-back guarantee for work not
+              delivered.
             </p>
           </Section>
 
           <Section title="Other costs">
             <p>
-              Currency conversion fees may apply when paying in currencies
-              other than INR. Clients and freelancers are responsible for
-              applicable taxes, and GST or VAT may be added where required by
-              law.
+              Prices are in INR. If you pay in another currency, your bank or
+              card provider may charge its own conversion fee; Catalance does
+              not add one.
             </p>
           </Section>
 
           <Section title="Fee transparency and updates">
             <p>
-              Catalance may update fees from time to time. Any new fee schedule
-              is published in-product and shown before a transaction is
-              confirmed. Continued use after an update means the revised fees
-              apply to future transactions.
+              The price in your proposal is the price you pay. If our pricing
+              ever changes, it will only apply to new proposals, never to a
+              project you have already paid for.
             </p>
           </Section>
         </div>

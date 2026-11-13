@@ -14,6 +14,11 @@ import {
   buildFreelancerUnsplashAvatarUrl,
 } from "./profile.controller.js";
 import { getSopFromTitle } from "../../../src/shared/data/sopTemplates.js";
+import { resolveProjectPaymentPlan } from "../modules/projects/project-payment-plan.js";
+import {
+  buildPhaseOrderMap,
+  isTaskPhaseLockedByPayment,
+} from "../../../src/shared/lib/project-verification-gates.js";
 
 const PM_ROLE = "PROJECT_MANAGER";
 const MAX_ACTIVE_PROJECTS = 10;
@@ -2739,5 +2744,167 @@ export const holdPmProjectTask = asyncHandler(async (req, res) => {
   res.json({
     message: `Task ${isHeld ? 'held' : 'unheld'} successfully`,
     data: { customSop }
+  });
+});
+
+export const approvePmProjectTask = asyncHandler(async (req, res) => {
+  const userId = getRequestUserId(req);
+  if (!userId) throw new AppError("Authentication required", 401);
+
+  const { id: projectId } = req.params;
+  const { taskId, phaseId } = req.body || {};
+
+  if (!projectId) throw new AppError("Project ID required", 400);
+  if (taskId === undefined || taskId === null || String(taskId).trim() === "") {
+    throw new AppError("Task ID required", 400);
+  }
+  if (phaseId === undefined || phaseId === null || String(phaseId).trim() === "") {
+    throw new AppError("Phase ID required", 400);
+  }
+
+  await ensureAssignedPm({ projectId, pmId: userId });
+
+  const existing = await prisma.project.findUnique({
+    where: { id: projectId },
+    include: { proposals: true },
+  });
+
+  if (!existing) throw new AppError("Project not found.", 404);
+
+  if (String(existing.status || "").toUpperCase() === "COMPLETED") {
+    throw new AppError("This project has been completed and can no longer be changed.", 400);
+  }
+
+  let customSop = existing.customSop;
+  if (typeof customSop === "string") {
+    try {
+      customSop = JSON.parse(customSop);
+    } catch {
+      customSop = null;
+    }
+  }
+  if (!customSop) {
+    customSop = getSopFromTitle(existing.title || "");
+  }
+  if (!customSop || !Array.isArray(customSop.tasks)) {
+    throw new AppError("SOP not found or invalid", 404);
+  }
+
+  const targetTask = customSop.tasks.find(
+    (task) => String(task.id) === String(taskId) && String(task.phase) === String(phaseId)
+  );
+  if (!targetTask) throw new AppError("Task not found in SOP", 404);
+  if (targetTask.isHeld) throw new AppError("This task is on hold and cannot be approved.", 400);
+
+  const taskKey = `${targetTask.phase}-${targetTask.id}`;
+  const completedTaskIds = Array.from(toTaskKeySet(existing.completedTasks));
+  const verifiedTaskIds = Array.from(toTaskKeySet(existing.verifiedTasks));
+
+  if (verifiedTaskIds.includes(taskKey)) {
+    throw new AppError("This task is already approved.", 400);
+  }
+  if (!completedTaskIds.includes(taskKey)) {
+    throw new AppError("Only tasks submitted by the freelancer can be approved.", 400);
+  }
+
+  // Phase sequence lock (mirrors client verification rules): every active task
+  // in earlier phases must already be verified.
+  const phases = Array.isArray(customSop.phases) ? customSop.phases : [];
+  const targetPhaseIndex = phases.findIndex((phase) => String(phase.id) === String(targetTask.phase));
+  const verifiedSet = new Set(verifiedTaskIds);
+  if (targetPhaseIndex > 0) {
+    const earlierPhaseIds = new Set(phases.slice(0, targetPhaseIndex).map((phase) => String(phase.id)));
+    const hasUnverifiedEarlierTask = customSop.tasks.some(
+      (task) =>
+        earlierPhaseIds.has(String(task.phase)) &&
+        !task.isHeld &&
+        !verifiedSet.has(`${task.phase}-${task.id}`)
+    );
+    if (hasUnverifiedEarlierTask) {
+      throw new AppError("Complete the previous phase before approving tasks here.", 400);
+    }
+  }
+
+  const nextVerifiedTaskIds = [...verifiedTaskIds, taskKey];
+
+  // Payment lock (same rule as client verification in updateProject).
+  const paymentPlan = resolveProjectPaymentPlan({
+    ...existing,
+    verifiedTasks: nextVerifiedTaskIds,
+  });
+  const phaseOrderMap = buildPhaseOrderMap(paymentPlan?.phases || []);
+  if (
+    isTaskPhaseLockedByPayment({
+      phaseId: String(targetTask.phase),
+      phaseOrderMap,
+      paymentPlan,
+    })
+  ) {
+    const installmentLabel =
+      paymentPlan?.nextDueInstallment?.label || "the pending milestone payment";
+    throw new AppError(
+      `Complete ${installmentLabel} before verifying tasks in later phases.`,
+      400
+    );
+  }
+
+  const approvedAt = new Date().toISOString();
+  const nextCustomSop = {
+    ...customSop,
+    tasks: customSop.tasks.map((task) =>
+      task === targetTask
+        ? { ...task, approvedByPm: true, approvedByPmAt: approvedAt }
+        : task
+    ),
+  };
+
+  const totalTasks = customSop.tasks.length;
+  const nextVerifiedSet = new Set(nextVerifiedTaskIds);
+  const verifiedCount = customSop.tasks.filter((task) =>
+    nextVerifiedSet.has(`${task.phase}-${task.id}`)
+  ).length;
+  const progress = totalTasks > 0 ? Math.round((verifiedCount / totalTasks) * 100) : 0;
+
+  const updated = await prisma.project.update({
+    where: { id: projectId },
+    data: {
+      verifiedTasks: nextVerifiedTaskIds,
+      progress,
+      customSop: nextCustomSop,
+    },
+    select: { id: true, progress: true, completedTasks: true, verifiedTasks: true, customSop: true },
+  });
+
+  const taskName = targetTask.title || "Task";
+  const acceptedProposal = (existing.proposals || []).find(
+    (proposal) => String(proposal?.status || "").toUpperCase() === "ACCEPTED"
+  );
+
+  await Promise.all(
+    [
+      existing.ownerId
+        ? sendNotificationToUser(existing.ownerId, {
+          audience: "client",
+          type: "task_verified",
+          title: "Task Approved by Project Manager",
+          message: `Your project manager approved "${taskName}".`,
+          data: { projectId, taskName, taskKey },
+        }).catch(() => null)
+        : null,
+      acceptedProposal?.freelancerId
+        ? sendNotificationToUser(acceptedProposal.freelancerId, {
+          audience: "freelancer",
+          type: "task_verified",
+          title: "Task Verified",
+          message: `Project manager verified "${taskName}".`,
+          data: { projectId, taskName, taskKey },
+        }).catch(() => null)
+        : null,
+    ].filter(Boolean)
+  );
+
+  res.json({
+    message: "Task approved successfully",
+    data: updated,
   });
 });

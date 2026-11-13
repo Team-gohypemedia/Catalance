@@ -4,6 +4,7 @@ import FreelancerSelectionDialog from "@/components/features/client/dashboard/Fr
 import ProposalBudgetDialog from "./ProposalBudgetDialog.jsx";
 import ProposalDetailsDialog from "./ProposalDetailsDialog.jsx";
 import ProposalFreelancerDetailsDialog from "./ProposalFreelancerDetailsDialog.jsx";
+import { HireQuoteDialog, PayAndStartDialog } from "./ProposalHireDialogs.jsx";
 import {
   collectFreelancerSkillTokens,
   formatRating,
@@ -40,6 +41,9 @@ const ClientProposalDialogs = ({
     showFreelancerProfile,
     viewingFreelancer,
     unsendingProposalId,
+    hireCandidate,
+    hiringProposalId,
+    paymentDialogProposal,
   } = dialogState || {};
   const {
     sendingFreelancerId,
@@ -77,6 +81,11 @@ const ClientProposalDialogs = ({
     handleFreelancerProfileOpenChange,
     handleViewFreelancerProfile,
     startEditingProposal,
+    handleHireQuote,
+    handleHireDialogOpenChange,
+    confirmHireQuote,
+    handlePayAndStart,
+    handlePaymentDialogOpenChange,
   } = actions || {};
 
   return (
@@ -89,6 +98,25 @@ const ClientProposalDialogs = ({
         unsendingProposalId={unsendingProposalId}
         onViewProfile={handleViewFreelancerProfile}
         projectRequiredSkills={projectRequiredSkills}
+        onHire={handleHireQuote}
+        hiringProposalId={hiringProposalId}
+      />
+
+      <HireQuoteDialog
+        candidate={hireCandidate}
+        isHiring={Boolean(hiringProposalId)}
+        onOpenChange={handleHireDialogOpenChange}
+        onConfirm={confirmHireQuote}
+      />
+
+      <PayAndStartDialog
+        proposal={paymentDialogProposal}
+        isProcessing={Boolean(
+          paymentDialogProposal &&
+            processingPaymentProposalId === paymentDialogProposal.id,
+        )}
+        onOpenChange={handlePaymentDialogOpenChange}
+        onPay={handlePayAndStart}
       />
 
       <ProposalDetailsDialog

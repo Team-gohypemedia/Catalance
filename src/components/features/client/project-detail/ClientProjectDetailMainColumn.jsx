@@ -595,6 +595,10 @@ const ClientProjectDetailMainColumn = ({
                                 <Badge variant="outline" className="bg-red-50 text-red-600 border-red-200 uppercase text-[9px] tracking-wider py-0 px-1.5 h-4">
                                   On Hold
                                 </Badge>
+                              ) : task.verified && task.approvedByPm ? (
+                                <span className="inline-block text-xs font-medium text-emerald-600 no-underline">
+                                  (Approved by project manager)
+                                </span>
                               ) : null}
                             </span>
                             {task.status === "completed" ? (

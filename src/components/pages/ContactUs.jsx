@@ -60,7 +60,7 @@ const ContactUs = () => {
             </p>
             <p>
               Live chat is available via the Catalance dashboard during
-              business hours (10 am-6 pm IST, Monday-Friday).
+              business hours (Mon–Sat, 9 am–9 pm IST).
             </p>
             <p>
               Phone support is available at{" "}
@@ -70,7 +70,7 @@ const ContactUs = () => {
               .
             </p>
             <p>
-              WhatsApp support is available at{" "}
+              WhatsApp us Mon–Sat, 9 am–9 pm at{" "}
               <a
                 className="text-primary hover:underline"
                 href="https://wa.me/917056063693"
@@ -82,8 +82,7 @@ const ContactUs = () => {
               .
             </p>
             <p>
-              You can also write to Catalance Technologies Pvt. Ltd., 3rd
-              Floor, Connaught Place, New Delhi 110001, India.
+              You can also write to us at D6/1, Okhla Phase 2, New Delhi.
             </p>
           </Section>
 

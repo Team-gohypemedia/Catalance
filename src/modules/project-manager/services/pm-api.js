@@ -85,6 +85,14 @@ export const pmApi = {
     });
   },
 
+  approveTask(authFetch, projectId, { taskId, phaseId }) {
+    return request(authFetch, `/pm/projects/${projectId}/tasks/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ taskId, phaseId }),
+    });
+  },
+
   generateProjectSop(authFetch, payload) {
     return request(authFetch, "/ai/sop", {
       method: "POST",

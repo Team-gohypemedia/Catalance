@@ -1,12 +1,10 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import Briefcase from "lucide-react/dist/esm/icons/briefcase-business";
-import Clock3 from "lucide-react/dist/esm/icons/clock-3";
 import BadgeCheck from "lucide-react/dist/esm/icons/badge-check";
 import Users from "lucide-react/dist/esm/icons/users";
 import UserRoundSearch from "lucide-react/dist/esm/icons/user-round-search";
 import Handshake from "lucide-react/dist/esm/icons/handshake";
-import ChartNoAxesCombined from "lucide-react/dist/esm/icons/chart-no-axes-combined";
 import ShieldCheck from "lucide-react/dist/esm/icons/shield-check";
 import MessageSquareDot from "lucide-react/dist/esm/icons/message-square-dot";
 import { Button } from "@/components/ui/button";
@@ -14,17 +12,15 @@ import { useTheme } from "@/components/providers/theme-provider";
 import Mascot1 from "@/assets/mascot/mascot1.png";
 
 const businessFeatures = [
-  { icon: BadgeCheck, text: "Verified professionals" },
-  { icon: Users, text: "Smart talent matching" },
-  { icon: ShieldCheck, text: "Secure payments" },
-  { icon: Clock3, text: "Project tracking" },
+  { icon: Users, text: "Your own project manager" },
+  { icon: ShieldCheck, text: "Money-back guarantee" },
+  { icon: BadgeCheck, text: "Fixed price, GST invoice" },
 ];
 
 const freelancerFeatures = [
-  { icon: Handshake, text: "Trusted clients" },
-  { icon: ChartNoAxesCombined, text: "Quality opportunities" },
-  { icon: ShieldCheck, text: "Secure payments" },
-  { icon: MessageSquareDot, text: "Quick support" },
+  { icon: Handshake, text: "Serious clients" },
+  { icon: ShieldCheck, text: "Payments on time" },
+  { icon: MessageSquareDot, text: "Full support" },
 ];
 
 const featureClassName =
@@ -108,7 +104,7 @@ const FreelancerClientCards = () => {
                 </div>
 
                 <h3 className={`text-center text-xl sm:text-[1.75rem] font-semibold leading-tight ${textHeadingClass}`}>
-                  Hire Reliable Talent Faster
+                  Hire experts for your business.
                 </h3>
 
                 <div className="mt-3 sm:mt-6 space-y-2 sm:space-y-4">
@@ -172,7 +168,7 @@ const FreelancerClientCards = () => {
                 </div>
 
                 <h3 className={`text-center text-xl sm:text-[1.75rem] font-semibold leading-tight ${textHeadingClass}`}>
-                  Work with Trusted Clients
+                  Find freelance projects.
                 </h3>
 
                 <div className="mt-3 sm:mt-6 space-y-2 sm:space-y-4">

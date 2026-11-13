@@ -234,7 +234,10 @@ const Contact = () => {
             {/* ── RIGHT PANEL ── */}
             <div className="relative flex flex-col justify-center px-8 py-10 sm:px-12 sm:py-12 sm:w-1/2">
               <p className={`text-sm md:text-base leading-relaxed max-w-sm ${mutedText}`}>
-                Thank you for your interest in Catalance. We value your thoughts, questions, and feedback. Please don't hesitate to reach out to us. Our dedicated team is here to assist you.
+                Thank you for your interest in Catalance. We value your thoughts, questions, and feedback.{" "}
+                <a href="https://wa.me/917056063693" target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:underline">WhatsApp us</a>{" "}
+                Mon–Sat, 9 am–9 pm • D6/1, Okhla Phase 2, New Delhi •{" "}
+                <a href="mailto:support@catalance.in" className="underline-offset-4 hover:underline">support@catalance.in</a>
               </p>
               
               {/* Social icons — beneath text on mobile, bottom-right on sm */}
@@ -297,11 +300,11 @@ const Contact = () => {
         {/* 2. Contact Grid (5 horizontal cards) */}
         <div className="w-full grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 md:gap-4">
           {[
-            { title: "Address", value: "New Delhi, India", link: null },
+            { title: "Address", value: "D6/1, Okhla Phase 2, New Delhi", link: null },
             { title: "You Can Email Here", value: "support@catalance.in", link: "mailto:support@catalance.in" },
             { title: "Call us on", value: "+91 7056063693", link: "tel:+917056063693" },
             { title: "WhatsApp Us", value: "+91 7056063693", link: "https://wa.me/917056063693" },
-            { title: "Working Hours", value: "10:00 am - 6:00 pm", link: null },
+            { title: "Working Hours", value: "Mon–Sat, 9 am–9 pm", link: null },
           ].map((item, idx) => {
             const CardElement = item.link ? "a" : "div";
             const extraProps = item.link
@@ -406,45 +409,45 @@ const Contact = () => {
                 </div>
                 
                 <p className={`text-sm md:text-base leading-relaxed ${mutedText}`}>
-                    Catalance spans a distributed network across all major Tier 1 hubs and fast-growing Tier 2 cities in India. Our support is available round-the-clock, bringing localized project coordination and elite talent to your operations.
+                    We work with businesses in cities across India from our office in New Delhi. WhatsApp us Mon–Sat, 9 am–9 pm and your project manager will take it from there.
                 </p>
 
                 {/* Quick Stats Grid */}
                 <div className="grid grid-cols-2 gap-4">
                     <div className={`p-4 rounded-xl border ${borderColor} ${cardBg}`}>
-                        <div className={`text-xl md:text-2xl font-extrabold ${textColor}`}>100%</div>
-                        <div className={`text-xs ${mutedText} mt-1`}>National Coverage</div>
+                        <div className={`text-xl md:text-2xl font-extrabold ${textColor}`}>Pan-India</div>
+                        <div className={`text-xs ${mutedText} mt-1`}>Clients Served</div>
                     </div>
                     <div className={`p-4 rounded-xl border ${borderColor} ${cardBg}`}>
-                        <div className={`text-xl md:text-2xl font-extrabold ${textColor}`}>24/7</div>
-                        <div className={`text-xs ${mutedText} mt-1`}>Client Support</div>
+                        <div className={`text-xl md:text-2xl font-extrabold ${textColor}`}>Mon–Sat</div>
+                        <div className={`text-xs ${mutedText} mt-1`}>Support, 9 am–9 pm</div>
                     </div>
                 </div>
 
                 {/* Location Filters */}
                 <div className="flex flex-col gap-2 pt-2">
-                    <span className={`text-xs uppercase font-bold tracking-wider ${mutedText}`}>Filter Hubs:</span>
+                    <span className={`text-xs uppercase font-bold tracking-wider ${mutedText}`}>Filter Cities:</span>
                     <div className="flex flex-wrap gap-2">
                         <button 
                             type="button"
                             onClick={() => setSelectedFilter("all")} 
                             className={`px-4 py-2 rounded-full text-xs font-semibold transition-all cursor-pointer border ${selectedFilter === "all" ? `${brandBgClass} ${brandTextOnBgClass} border-transparent` : `${borderColor} ${cardBg} hover:bg-neutral-800/10 dark:hover:bg-white/10`}`}
                         >
-                            All Hubs ({cities.length})
+                            All Cities
                         </button>
                         <button 
                             type="button"
                             onClick={() => setSelectedFilter("T1")} 
                             className={`px-4 py-2 rounded-full text-xs font-semibold transition-all cursor-pointer border ${selectedFilter === "T1" ? `${brandBgClass} ${brandTextOnBgClass} border-transparent` : `${borderColor} ${cardBg} hover:bg-neutral-800/10 dark:hover:bg-white/10`}`}
                         >
-                            Tier 1 ({cities.filter(c => c.type === "T1").length})
+                            Tier 1
                         </button>
                         <button 
                             type="button"
                             onClick={() => setSelectedFilter("T2")} 
                             className={`px-4 py-2 rounded-full text-xs font-semibold transition-all cursor-pointer border ${selectedFilter === "T2" ? `${brandBgClass} ${brandTextOnBgClass} border-transparent` : `${borderColor} ${cardBg} hover:bg-neutral-800/10 dark:hover:bg-white/10`}`}
                         >
-                            Tier 2 ({cities.filter(c => c.type === "T2").length})
+                            Tier 2
                         </button>
                     </div>
                 </div>
@@ -517,7 +520,7 @@ const Contact = () => {
         <div className="hero-content w-full grid grid-cols-1 lg:grid-cols-2 gap-4">
            {[
              { title: "Freelancer Opportunities", desc: "Interested in becoming a top-tier freelancer and making a hands-on difference? Please visit our Freelancer page for more information and to apply." },
-             { title: "Enterprise Solutions", desc: "To empower your business with elite talent or learn more about our enterprise options, visit our Enterprise page." }
+             { title: "Hire Experts for Your Business", desc: "Need website development, SEO, social media or ads? Get a free proposal and your own project manager, with a money-back guarantee." }
            ].map((info, idx) => (
               <div key={idx} className={`p-8 md:p-10 rounded-2xl border ${borderColor} ${cardBg} backdrop-blur-md flex flex-col items-start gap-4 hover:-translate-y-1 transition-transform`}>
                  <h3 className="text-lg md:text-xl font-bold">{info.title}</h3>

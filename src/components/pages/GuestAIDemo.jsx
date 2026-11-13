@@ -84,7 +84,10 @@ import Footer from '@/components/layout/Footer';
 import ReactMarkdown from 'react-markdown';
 import { toast } from 'sonner';
 import { useTheme } from '@/components/providers/theme-provider';
-import { API_BASE_URL, request } from '@/shared/lib/api-client';
+import { API_BASE_URL, request, requestWhatsappOtp, verifyWhatsappOtp } from '@/shared/lib/api-client';
+import { getOtpErrorMessage, isOtpLockedError } from '@/shared/lib/otp-errors';
+import { ACCOUNT_ONBOARDING_PATH } from '@/shared/lib/dashboard-preference';
+import { buildClientProposalView, formatClientPriceWithGst } from '@/shared/lib/client-proposal-display';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/shared/context/AuthContext';
 import { buildProjectDraftPayload } from '@/components/client/client-proposal/proposal-utils';
@@ -100,8 +103,6 @@ import {
 } from '@/components/pages/guestAiMessageLayout';
 import {
     getGuestChatSidebarSizeStorageKeys,
-    getGuestChatStorageKeys,
-    getProposalListStoragePrefixes,
     getProposalStorageKeys,
     migrateGuestAiStorageNamespace,
     migrateProposalStorageNamespace,
@@ -112,8 +113,9 @@ import * as pdfjsLib from 'pdfjs-dist';
 import mammoth from 'mammoth';
 import '@/shared/lib/pdf-worker-setup';
 import { getVisitorId, trackClientActivity } from '@/shared/lib/activityTracker';
+import { getScopedGuestChatStorageKey } from '@/shared/lib/chat-storage';
+import { trackLead } from '@/shared/lib/meta-tracking';
 
-const { primaryKey: GUEST_CHAT_STORAGE_KEY } = getGuestChatStorageKeys();
 const { primaryKey: GUEST_CHAT_SIDEBAR_SIZE_KEY } =
     getGuestChatSidebarSizeStorageKeys();
 const MAX_PREVIOUS_CHAT_ITEMS = 30;
@@ -513,7 +515,8 @@ const safeParseArray = (value) => {
 const readStoredGuestSessions = () => {
     if (!isBrowser) return [];
     migrateGuestAiStorageNamespace();
-    return safeParseArray(window.localStorage.getItem(GUEST_CHAT_STORAGE_KEY));
+    // Scoped per signed-in account (guest slot when signed out).
+    return safeParseArray(window.localStorage.getItem(getScopedGuestChatStorageKey()));
 };
 
 const readStoredSidebarSize = () => {
@@ -530,7 +533,7 @@ const writeStoredSidebarSize = (size = 'large') => {
 
 const writeStoredGuestSessions = (sessions = []) => {
     if (!isBrowser) return;
-    window.localStorage.setItem(GUEST_CHAT_STORAGE_KEY, JSON.stringify(sessions));
+    window.localStorage.setItem(getScopedGuestChatStorageKey(), JSON.stringify(sessions));
 };
 
 const upsertStoredGuestSession = (entry = {}) => {
@@ -612,17 +615,6 @@ const formatBytes = (bytes = 0) => {
     if (value < 1024) return `${value} B`;
     if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
     return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-};
-
-const formatServiceStartingPrice = (service = {}) => {
-    if (service?.price) return service.price;
-
-    const minBudget = Number(service?.min_budget);
-    if (Number.isFinite(minBudget) && minBudget > 0) {
-        return `\u20B9${minBudget.toLocaleString('en-IN')}/-`;
-    }
-
-    return '\u20B910,000/-';
 };
 
 const buildAttachmentToken = (attachment = {}) => {
@@ -1205,19 +1197,6 @@ const formatPreviousChatTime = (value) => {
     return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
 };
 
-const PROPOSAL_LIST_STORAGE_PREFIXES = getProposalListStoragePrefixes();
-
-const readAllStoredGeneratedProposalRows = () => {
-    if (!isBrowser) return [];
-    const rows = [];
-    for (let idx = 0; idx < window.localStorage.length; idx += 1) {
-        const key = window.localStorage.key(idx);
-        if (!key || !PROPOSAL_LIST_STORAGE_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
-        rows.push(...safeParseArray(window.localStorage.getItem(key)));
-    }
-    return rows;
-};
-
 const toProposalFingerprint = (content = '') =>
     String(content || '').replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -1250,8 +1229,8 @@ const readStoredGeneratedProposals = (userId) => {
     const scopedRows = safeParseArray(window.localStorage.getItem(scopedKey));
 
     if (!userId) {
-        const allStoredRows = readAllStoredGeneratedProposalRows();
-        return sortStoredGeneratedProposals([...scopedRows, ...allStoredRows]);
+        // Signed out: only the guest slot (never other accounts' proposals on this device).
+        return sortStoredGeneratedProposals(scopedRows);
     }
 
     const guestKey = getProposalStorageKeys(null).listKey;
@@ -1589,9 +1568,7 @@ const AssistantMessageBody = ({
                                         : 'border-black/10 bg-white hover:border-black/20 hover:bg-slate-50'
                                     }`}
                             >
-                                <span className={`mt-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full border px-1 text-[10px] font-bold keep-white shadow-sm ${isDark ? 'border-white/15 bg-white/5 text-slate-100' : 'border-slate-300 bg-white text-slate-700'}`}>
-                                    {option.number}
-                                </span>
+                                {/* Chips show words only (no numbers). */}
                                 <div className={`prose prose-sm max-w-none text-[13px] leading-normal prose-p:my-0 ${isDark ? 'prose-invert text-slate-100' : 'text-slate-700'}`}>
                                     <ReactMarkdown components={REMOVE_BOLD_MARKDOWN_COMPONENTS}>{option.text}</ReactMarkdown>
                                 </div>
@@ -1601,9 +1578,6 @@ const AssistantMessageBody = ({
                                 key={`${option.number}-${option.text}`}
                                 className={`flex items-start gap-2 rounded-xl border px-2.5 py-1.5 ${isDark ? 'border-white/15 bg-white/[0.045]' : 'border-black/10 bg-white'}`}
                             >
-                                <span className={`mt-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full border px-1 text-[10px] font-bold keep-white shadow-sm ${isDark ? 'border-white/15 bg-white/5 text-slate-100' : 'border-slate-300 bg-white text-slate-700'}`}>
-                                    {option.number}
-                                </span>
                                 <div className={`prose prose-sm max-w-none text-[13px] leading-normal prose-p:my-0 ${isDark ? 'prose-invert text-slate-100' : 'text-slate-700'}`}>
                                     <ReactMarkdown components={REMOVE_BOLD_MARKDOWN_COMPONENTS}>{option.text}</ReactMarkdown>
                                 </div>
@@ -2570,8 +2544,37 @@ const extractBusinessNameFromHistory = (messages = []) => {
     return '';
 };
 
+const QUOTE_OTP_COUNTRY_CODE = '+91';
+const QUOTE_OTP_MIN_PHONE_DIGITS = 10;
+const QUOTE_OTP_LENGTH = 6;
+const INITIAL_QUOTE_OTP_FLOW = Object.freeze({
+    step: 'phone',
+    phone: '',
+    otp: '',
+    pendingPhone: null,
+    error: '',
+    isSending: false,
+    isVerifying: false,
+    locked: false,
+    expiresAt: null,
+    resendAvailableAt: null,
+    proposalContent: '',
+    sourceProposal: null,
+});
+
+const SERVICES_PAGE_H1 = 'Hire Experts for Website, SEO, Social Media & Ads';
+
+// Service cards show a single line: the first sentence of the description.
+const toOneLineServiceDescription = (value = '') => {
+    const text = String(value || '').replace(/\s+/g, ' ').trim();
+    if (!text) return '';
+    const firstSentence = text.match(/^.+?[.!?](?=\s|$)/);
+    return (firstSentence ? firstSentence[0] : text).trim();
+};
+
 const ProposalPreview = ({ content, isDark }) => {
-    const parsed = parseProposalContent(content);
+    // Client view: no tech words (framework/database/hosting/SOP/API) and prices "+ 18% GST".
+    const parsed = buildClientProposalView(parseProposalContent(content));
 
     if (!parsed.hasStructuredData) {
         return (
@@ -3254,7 +3257,7 @@ const GuestAIDemo = () => {
     const { theme, isDark } = useTheme();
     const navigate = useNavigate();
     const location = useLocation();
-    const { user, isAuthenticated, isLoading: isAuthLoading, authFetch } = useAuth();
+    const { user, isAuthenticated, isLoading: isAuthLoading, authFetch, login: setAuthSession } = useAuth();
 
     useEffect(() => {
         document.documentElement.classList.add("marketplace-page");
@@ -3308,6 +3311,8 @@ const GuestAIDemo = () => {
     const [generatedProposals, setGeneratedProposals] = useState(() => readStoredGeneratedProposals(user?.id));
     const [selectedProposalPreview, setSelectedProposalPreview] = useState(null);
     const [isProceedingWithProposal, setIsProceedingWithProposal] = useState(false);
+    // In-chat WhatsApp OTP shown after "Get My Quotes" for guests.
+    const [quoteOtpFlow, setQuoteOtpFlow] = useState(null);
     const [subadminAssignModalOpen, setSubadminAssignModalOpen] = useState(false);
     const [subadminSelectedProposal, setSubadminSelectedProposal] = useState(null);
     const [loadingHistoryId, setLoadingHistoryId] = useState(null);
@@ -3405,9 +3410,7 @@ const GuestAIDemo = () => {
     const userDisplayName = userPrefillName || "Logged-in user";
     const userDisplayEmail = user?.email || "";
     const userAvatar = user?.avatar || user?.profileImage || user?.image || "";
-    const selectedProposalPreviewCtaLabel = isAgencyProposalMessage(selectedProposalPreview?.content || '')
-        ? 'Find Agency for this proposal'
-        : 'Find Freelancer for this proposal';
+    const selectedProposalPreviewCtaLabel = 'Get My Quotes';
     const orderedServices = useMemo(() => {
         if (!Array.isArray(services) || services.length < 2) {
             return Array.isArray(services) ? services : [];
@@ -4094,6 +4097,19 @@ const GuestAIDemo = () => {
         const nextProposals = upsertStoredGeneratedProposal(latestProposalMessage.content, user?.id);
         setGeneratedProposals(nextProposals);
     }, [messages, user?.id]);
+
+    // Meta "Lead": proposal generated / ready (once per chat session on this device).
+    useEffect(() => {
+        if (!sessionId) return;
+        const hasProposal = messages.some(
+            (message) => message?.role === 'assistant' && isProposalMessage(message?.content || '')
+        );
+        if (!hasProposal) return;
+        trackLead({
+            dedupeKey: `cata-chat:${sessionId}`,
+            contentName: selectedService?.name || undefined,
+        });
+    }, [messages, sessionId, selectedService?.name]);
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
@@ -5999,12 +6015,48 @@ const GuestAIDemo = () => {
         sessionId,
     ]);
 
+    // Saves the proposal for a signed-in client and continues to the quotes step.
+    const saveProposalForSignedInUser = async (proposalContent, sourceProposal = null, { onboardingPending = false } = {}) => {
+        const payload = buildProjectDraftPayload({
+            content: proposalContent,
+            summary: proposalContent,
+            ...sourceProposal,
+        });
+
+        const response = await authFetch("/projects", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+            suppressToast: true,
+        });
+
+        const responseData = await response.json().catch(() => null);
+        const projectId = responseData?.data?.project?.id || responseData?.data?.id || null;
+        const quotesPath = projectId
+            ? `${CLIENT_DASHBOARD_SEND_PROPOSAL_PATH}&draftId=draft-project:${projectId}`
+            : CLIENT_DASHBOARD_SEND_PROPOSAL_PATH;
+
+        toast.success("Proposal saved! Taking you to your quotes...");
+
+        if (onboardingPending) {
+            navigate(ACCOUNT_ONBOARDING_PATH, {
+                replace: true,
+                state: {
+                    fromPhoneVerification: true,
+                    role: "CLIENT",
+                    redirectTo: quotesPath,
+                },
+            });
+            return;
+        }
+
+        navigate(quotesPath);
+    };
+
     const handleProceed = async (proposalContent, sourceProposal = null) => {
         if (isProceedingWithProposal) {
             return;
         }
-
-        setIsProceedingWithProposal(true);
 
         const userRole = String(user?.role || "").toUpperCase();
         const userRoles = Array.isArray(user?.roles) ? user.roles.map(r => String(r).toUpperCase()) : [];
@@ -6012,69 +6064,163 @@ const GuestAIDemo = () => {
           userRoles.includes("ADMIN") || userRoles.includes("SUBADMIN") || userRoles.includes("PROJECT_MANAGER");
 
         if (isSubadminUser) {
-            setIsProceedingWithProposal(false);
             setSubadminSelectedProposal(proposalContent);
             setSubadminAssignModalOpen(true);
             return;
         }
 
         if (user) {
+            setIsProceedingWithProposal(true);
             try {
                 // User is logged in: bypass local storage entirely and save directly to backend
-                const payload = buildProjectDraftPayload({
-                    content: proposalContent,
-                    summary: proposalContent,
-                    ...sourceProposal,
-                });
-                
-                const response = await authFetch("/projects", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(payload),
-                    suppressToast: true,
-                });
-                
-                const responseData = await response.json().catch(() => null);
-                const projectId = responseData?.data?.project?.id || responseData?.data?.id || null;
-                
-                toast.success("Proposal saved! Redirecting to dashboard...");
-                
-                if (projectId) {
-                    navigate(`${CLIENT_DASHBOARD_SEND_PROPOSAL_PATH}&draftId=draft-project:${projectId}`);
-                } else {
-                    navigate(CLIENT_DASHBOARD_SEND_PROPOSAL_PATH);
-                }
+                await saveProposalForSignedInUser(proposalContent, sourceProposal);
             } catch (error) {
                 console.error("Failed to save draft to backend:", error);
                 toast.error("Failed to save proposal. Please try again.");
             } finally {
                 setIsProceedingWithProposal(false);
             }
-        } else {
-            try {
-                // Guest user: save to local storage temporarily so it syncs when they log in
-                const nextProposals = upsertStoredGeneratedProposal(
-                    proposalContent,
-                    user?.id,
-                    buildProposalSaveMetadata(proposalContent, sourceProposal),
-                );
-                setGeneratedProposals(nextProposals);
-
-                toast.success("Proposal saved! Please log in to view your proposal dashboard.");
-                const targetRedirect = CLIENT_DASHBOARD_SEND_PROPOSAL_PATH;
-                navigate(
-                    `/signin/phone?role=client&redirect=${encodeURIComponent(targetRedirect)}`,
-                    {
-                        state: {
-                            fromProposal: true,
-                            redirectTo: targetRedirect,
-                        },
-                    },
-                );
-            } finally {
-                setIsProceedingWithProposal(false);
-            }
+            return;
         }
+
+        // Guest: keep a local copy (synced on login) and verify the phone inside the chat
+        // ("Where should we send your quotes?") instead of redirecting to the sign-in page.
+        const nextProposals = upsertStoredGeneratedProposal(
+            proposalContent,
+            user?.id,
+            buildProposalSaveMetadata(proposalContent, sourceProposal),
+        );
+        setGeneratedProposals(nextProposals);
+        setSelectedProposalPreview(null);
+        setQuoteOtpFlow({
+            ...INITIAL_QUOTE_OTP_FLOW,
+            proposalContent,
+            sourceProposal,
+        });
+    };
+
+    const updateQuoteOtpFlow = (updates = {}) => {
+        setQuoteOtpFlow((current) => (current ? { ...current, ...updates } : current));
+    };
+
+    const getQuoteOtpPhonePayload = (rawPhone = '') => {
+        let digits = String(rawPhone || '').replace(/\D/g, '');
+        if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+        if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+        if (digits.length < QUOTE_OTP_MIN_PHONE_DIGITS) return null;
+        return { countryCode: QUOTE_OTP_COUNTRY_CODE, phoneNumber: digits };
+    };
+
+    const handleQuoteOtpSendCode = async ({ resend = false } = {}) => {
+        if (!quoteOtpFlow || quoteOtpFlow.isSending || quoteOtpFlow.isVerifying) return;
+
+        const phonePayload = resend
+            ? quoteOtpFlow.pendingPhone
+            : getQuoteOtpPhonePayload(quoteOtpFlow.phone);
+        if (!phonePayload) {
+            updateQuoteOtpFlow({ error: 'Please enter a valid WhatsApp number.' });
+            return;
+        }
+
+        updateQuoteOtpFlow({ isSending: true, error: '' });
+        try {
+            const result = await requestWhatsappOtp({ ...phonePayload, role: 'CLIENT' });
+            const expiresInMinutes = Number(result?.expiresInMinutes) || 15;
+            updateQuoteOtpFlow({
+                step: 'otp',
+                pendingPhone: phonePayload,
+                otp: '',
+                isSending: false,
+                error: '',
+                expiresAt: Date.now() + expiresInMinutes * 60 * 1000,
+                resendAvailableAt: Date.now() + 60 * 1000,
+            });
+            toast.success(`Code sent on WhatsApp to ${phonePayload.countryCode} ${phonePayload.phoneNumber}.`);
+        } catch (error) {
+            updateQuoteOtpFlow({
+                isSending: false,
+                error: getOtpErrorMessage(error, 'We could not send the code. Please try again.'),
+            });
+        }
+    };
+
+    // Single success callback for the in-chat WhatsApp OTP: logs the client in (same auth
+    // storage as PhoneAuth) and continues the proposal flow (save proposal -> quotes).
+    // Tracking (CompleteRegistration) can attach here.
+    const handleOtpVerified = async (authPayload, flowSnapshot = quoteOtpFlow) => {
+        const sessionUser = authPayload.requiresAccountOnboarding
+            ? { ...authPayload.user, accountOnboardingPending: true }
+            : authPayload.user;
+        setAuthSession(sessionUser, authPayload.accessToken);
+        toast.success('Number verified.');
+
+        if (!flowSnapshot?.proposalContent) {
+            setQuoteOtpFlow(null);
+            return;
+        }
+
+        setIsProceedingWithProposal(true);
+        try {
+            await saveProposalForSignedInUser(flowSnapshot.proposalContent, flowSnapshot.sourceProposal, {
+                onboardingPending: Boolean(authPayload.requiresAccountOnboarding),
+            });
+            setQuoteOtpFlow(null);
+        } catch (error) {
+            console.error('Failed to save proposal after OTP verification:', error);
+            updateQuoteOtpFlow({ isVerifying: false, error: 'Your number is verified, but we could not save the proposal. Please tap "Get My Quotes" again.' });
+            toast.error('Failed to save proposal. Please try again.');
+        } finally {
+            setIsProceedingWithProposal(false);
+        }
+    };
+
+    const handleQuoteOtpVerify = async () => {
+        if (!quoteOtpFlow || quoteOtpFlow.isVerifying || quoteOtpFlow.isSending) return;
+        if (quoteOtpFlow.locked) return;
+
+        const otp = String(quoteOtpFlow.otp || '').replace(/\D/g, '').slice(0, QUOTE_OTP_LENGTH);
+        if (otp.length !== QUOTE_OTP_LENGTH) {
+            updateQuoteOtpFlow({ error: 'Please enter the 6-digit code.' });
+            return;
+        }
+        if (quoteOtpFlow.expiresAt && Date.now() > quoteOtpFlow.expiresAt) {
+            updateQuoteOtpFlow({ error: 'This code has expired. Tap "Resend Code" for a new one.' });
+            return;
+        }
+
+        const flowSnapshot = quoteOtpFlow;
+        updateQuoteOtpFlow({ isVerifying: true, error: '' });
+        try {
+            const authPayload = await verifyWhatsappOtp({
+                ...flowSnapshot.pendingPhone,
+                otp,
+                role: 'CLIENT',
+            });
+            if (!authPayload?.user || !authPayload?.accessToken) {
+                throw new Error('Something went wrong. Please try again.');
+            }
+            await handleOtpVerified(authPayload, flowSnapshot);
+        } catch (error) {
+            // 5 wrong tries => backend lock (HTTP 429); show a friendly message and block retries.
+            updateQuoteOtpFlow({
+                isVerifying: false,
+                otp: '',
+                locked: isOtpLockedError(error),
+                error: getOtpErrorMessage(error, 'That code did not work. Please try again.'),
+            });
+        }
+    };
+
+    const handleQuoteOtpChangeNumber = () => {
+        updateQuoteOtpFlow({
+            step: 'phone',
+            otp: '',
+            pendingPhone: null,
+            error: '',
+            locked: false,
+            expiresAt: null,
+            resendAvailableAt: null,
+        });
     };
 
     const handleBackToServices = () => {
@@ -6231,6 +6377,7 @@ const GuestAIDemo = () => {
                 />
                 <Navbar />
                 <main className="relative min-h-screen overflow-hidden bg-background pt-16 text-foreground transition-colors sm:pt-20">
+                    <h1 className="sr-only">{SERVICES_PAGE_H1}</h1>
                     <div className="pointer-events-none absolute inset-0 overflow-hidden">
                         <div className={`absolute inset-0 ${briefingBackdropClasses}`} />
                         <div className={`absolute left-1/2 top-24 h-[24rem] w-[24rem] -translate-x-1/2 rounded-full blur-[110px] ${briefingGlowClasses}`} />
@@ -6264,17 +6411,9 @@ const GuestAIDemo = () => {
                                         </span>
                                         <div className="flex-1 min-w-0">
                                             <h2 className={`text-base font-bold leading-snug tracking-[-0.01em] sm:text-xl ${isDark ? 'text-white' : 'text-foreground'}`}>
-                                                {currentBriefingStep.key === 'role' ? (
-                                                    'Choose the direction that best describes your project.'
-                                                ) : (
-                                                    <>
-                                                        Briefly describe your{' '}
-                                                        <span className="text-primary">
-                                                            {briefingAnswers.role ? String(briefingAnswers.role).toLowerCase() : 'project'}
-                                                        </span>{' '}
-                                                        requirement.
-                                                    </>
-                                                )}
+                                                {currentBriefingStep.key === 'role'
+                                                    ? 'What can we help you with?'
+                                                    : 'Tell us a little about it. Hindi or English is fine.'}
                                             </h2>
                                             <p className={`mt-2 text-xs sm:text-sm ${isDark ? 'text-zinc-400' : 'text-muted-foreground'}`}>
                                                 {currentBriefingStep.label}
@@ -6742,7 +6881,7 @@ const GuestAIDemo = () => {
                                                     <span>Analyzing Document...</span>
                                                 </>
                                             ) : isLastBriefingStep ? (
-                                                briefingSubmitting ? 'Starting...' : 'Continue'
+                                                briefingSubmitting ? 'Starting...' : 'Get My Free Proposal'
                                             ) : (
                                                 'Continue'
                                             )}
@@ -6908,18 +7047,11 @@ const GuestAIDemo = () => {
                                                 </h3>
 
                                                 <p className="mb-4 line-clamp-3 text-sm font-medium leading-relaxed text-muted-foreground transition-colors">
-                                                    {feature.description}
+                                                    {toOneLineServiceDescription(feature.description)}
                                                 </p>
 
                                                 <div className="mt-auto flex w-full items-end justify-between border-t border-white/5 pt-4 text-left">
-                                                    <div>
-                                                        <p className={`mb-1 text-[10px] font-bold uppercase tracking-widest ${isDark ? 'text-zinc-500' : 'text-[#9c8a77]'}`}>
-                                                            Starting at
-                                                        </p>
-                                                        <p className={`text-lg font-bold transition-colors duration-300 ${isDark ? 'text-white group-hover:text-primary' : 'text-[#1c1b1f] group-hover:!text-[#D9692A]'}`}>
-                                                            {formatServiceStartingPrice(feature)}
-                                                        </p>
-                                                    </div>
+                                                    <span aria-hidden="true" />
                                                     <div className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors duration-300 ${isDark ? 'border-white/10 text-white group-hover:border-primary group-hover:bg-primary/10 group-hover:text-primary' : 'border-[#e8dfcf] text-[#1c1b1f] group-hover:border-primary group-hover:bg-primary/10 group-hover:text-primary'}`}>
                                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg>
                                                     </div>
@@ -6955,7 +7087,7 @@ const GuestAIDemo = () => {
                                                 ))}
                                             </div>
                                             <span className="text-[11px] text-[#6b5c45] dark:text-slate-400">
-                                                Trusted by <span className="font-bold text-primary">300+ Businesses</span>
+                                                <span className="font-bold text-primary">22,000+</span> projects delivered by our team
                                             </span>
                                         </div>
                                     </div>
@@ -7140,6 +7272,7 @@ const GuestAIDemo = () => {
             <>
                 <Navbar />
                 <main className="relative min-h-screen bg-background text-foreground overflow-hidden transition-colors pt-28 pb-10">
+                    <h1 className="sr-only">{SERVICES_PAGE_H1}</h1>
                     {/* Matrix Background Layer - Fixed to cover whole screen */}
                     <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden">
                         <MatrixPattern
@@ -7382,19 +7515,11 @@ const GuestAIDemo = () => {
                                                     </h3>
 
                                                     <p className="text-sm text-muted-foreground font-medium leading-relaxed mb-4 line-clamp-3 transition-colors">
-                                                        {feature.description}
+                                                        {toOneLineServiceDescription(feature.description)}
                                                     </p>
 
                                                     <div className="mt-auto flex items-end justify-between border-t border-white/5 pt-4 w-full text-left">
-                                                        <div>
-                                                            <p className="text-[10px] text-zinc-500 uppercase tracking-widest font-bold mb-1">
-                                                                Starting at
-                                                            </p>
-                                                            <p className={`text-lg font-bold transition-colors duration-300 ${isAgencyCardSelected ? 'text-primary' : (isDark ? 'text-white group-hover:text-primary' : 'text-[#1c1b1f] group-hover:text-primary')
-                                                                }`}>
-                                                                {formatServiceStartingPrice(feature)}
-                                                            </p>
-                                                        </div>
+                                                        <span aria-hidden="true" />
                                                         <div className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors duration-300 ${isAgencyCardSelected
                                                                 ? 'border-primary text-primary bg-primary/10'
                                                                 : 'border-white/10 text-white group-hover:border-primary group-hover:text-primary group-hover:bg-primary/10'
@@ -7434,7 +7559,7 @@ const GuestAIDemo = () => {
                                             ))}
                                         </div>
                                         <span className="text-[11px] text-[#6b5c45] dark:text-slate-400">
-                                            Trusted by <span className="font-bold text-primary">300+ Businesses</span>
+                                            <span className="font-bold text-primary">22,000+</span> projects delivered by our team
                                         </span>
                                     </div>
                                 </div>
@@ -8040,7 +8165,7 @@ const GuestAIDemo = () => {
                                             </p>
                                             {(proposal.budget || proposal.timeline) ? (
                                                 <p className={`mt-1 text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                                                    {[proposal.budget && `Budget: ${proposal.budget}`, proposal.timeline && `Timeline: ${proposal.timeline}`].filter(Boolean).join(' | ')}
+                                                    {[proposal.budget && `Budget: ${formatClientPriceWithGst(proposal.budget)}`, proposal.timeline && `Timeline: ${proposal.timeline}`].filter(Boolean).join(' | ')}
                                                 </p>
                                             ) : null}
                                         </button>
@@ -8282,9 +8407,7 @@ const GuestAIDemo = () => {
                             );
                             const proposalCardContent = messageContent || msg.content;
                             const proposalCard = msg.role === 'assistant' && isProposalMessage(proposalCardContent);
-                            const proposalCtaLabel = isAgencyProposalMessage(proposalCardContent)
-                                ? 'Find an Agency'
-                                : 'Find a Freelancer';
+                            const proposalCtaLabel = 'Get My Quotes';
                             const messageKey = `${msg.role}-${idx}`;
                             const isLatestAssistantMessage = msg.role === 'assistant' && idx === messages.length - 1;
                             const shouldEnableOptionClick = isLatestAssistantMessage && !isTyping && hasOptionInput;
@@ -8379,6 +8502,9 @@ const GuestAIDemo = () => {
                                                     <Sparkles className="h-3 w-3 text-primary" />
                                                     Proposal ready
                                                 </div>
+                                                <p className={`text-[13.5px] leading-normal ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                                                    Your proposal is ready! Trusted experts will now send you their best price.
+                                                </p>
                                                 <div className={`text-[13.5px] leading-normal ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
                                                     <ProposalPreview content={messageContent || msg.content} isDark={isDark} />
                                                 </div>
@@ -8482,6 +8608,106 @@ const GuestAIDemo = () => {
                                 </motion.div>
                             );
                         })}
+
+                        {/* In-chat WhatsApp OTP after "Get My Quotes" (guests only, no redirect). */}
+                        {quoteOtpFlow && !user && (
+                            <motion.div
+                                initial={{ opacity: 0, y: 10 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                className="flex w-full items-start gap-3 guest-ai-message"
+                            >
+                                <div className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full ${isDark ? 'bg-white/10' : 'bg-black/5'}`}>
+                                    <img src={cataLogo} alt="AI logo" className="h-5 w-5 object-contain" />
+                                </div>
+                                <div className="flex-1 min-w-0 max-w-[85%] space-y-2.5">
+                                    <div className={`text-[13.5px] leading-normal ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                                        {quoteOtpFlow.step === 'otp'
+                                            ? `Enter the 6-digit code we sent on WhatsApp to ${quoteOtpFlow.pendingPhone?.countryCode || ''} ${quoteOtpFlow.pendingPhone?.phoneNumber || ''}.`
+                                            : 'Where should we send your quotes?'}
+                                    </div>
+                                    <form
+                                        className="flex flex-col gap-2 sm:flex-row sm:items-center"
+                                        onSubmit={(event) => {
+                                            event.preventDefault();
+                                            if (quoteOtpFlow.step === 'otp') {
+                                                void handleQuoteOtpVerify();
+                                            } else {
+                                                void handleQuoteOtpSendCode();
+                                            }
+                                        }}
+                                    >
+                                        {quoteOtpFlow.step === 'otp' ? (
+                                            <div className={`flex flex-1 items-center rounded-xl border px-3 py-2 ${isDark ? 'border-white/15 bg-white/[0.045]' : 'border-black/10 bg-white'}`}>
+                                                <input
+                                                    value={quoteOtpFlow.otp}
+                                                    onChange={(event) => updateQuoteOtpFlow({ otp: event.target.value.replace(/\D/g, '').slice(0, QUOTE_OTP_LENGTH), error: '' })}
+                                                    inputMode="numeric"
+                                                    autoComplete="one-time-code"
+                                                    aria-label="WhatsApp code"
+                                                    placeholder="6-digit code"
+                                                    disabled={quoteOtpFlow.isVerifying || quoteOtpFlow.locked}
+                                                    autoFocus
+                                                    className={`w-full bg-transparent text-sm tracking-[0.3em] outline-none ${isDark ? 'text-white placeholder:text-slate-500' : 'text-slate-900 placeholder:text-slate-400'}`}
+                                                />
+                                            </div>
+                                        ) : (
+                                            <div className={`flex flex-1 items-center rounded-xl border px-3 py-2 ${isDark ? 'border-white/15 bg-white/[0.045]' : 'border-black/10 bg-white'}`}>
+                                                <span className={`mr-2 text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{QUOTE_OTP_COUNTRY_CODE}</span>
+                                                <input
+                                                    value={quoteOtpFlow.phone}
+                                                    onChange={(event) => updateQuoteOtpFlow({ phone: event.target.value.replace(/[^\d\s]/g, '').slice(0, 14), error: '' })}
+                                                    type="tel"
+                                                    inputMode="tel"
+                                                    autoComplete="tel-national"
+                                                    aria-label="WhatsApp number"
+                                                    placeholder="WhatsApp number"
+                                                    disabled={quoteOtpFlow.isSending}
+                                                    autoFocus
+                                                    className={`w-full bg-transparent text-sm outline-none ${isDark ? 'text-white placeholder:text-slate-500' : 'text-slate-900 placeholder:text-slate-400'}`}
+                                                />
+                                            </div>
+                                        )}
+                                        <Button
+                                            type="submit"
+                                            disabled={quoteOtpFlow.isSending || quoteOtpFlow.isVerifying || quoteOtpFlow.locked || isProceedingWithProposal}
+                                            aria-busy={quoteOtpFlow.isSending || quoteOtpFlow.isVerifying}
+                                            variant="outline"
+                                            className={`rounded-xl px-5 py-2 h-9 text-sm font-medium transition-all disabled:cursor-not-allowed disabled:opacity-75 ${isDark ? 'border-white/15 text-white hover:bg-white/10' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+                                        >
+                                            {(quoteOtpFlow.isSending || quoteOtpFlow.isVerifying || isProceedingWithProposal) && (
+                                                <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin text-primary" />
+                                            )}
+                                            {quoteOtpFlow.step === 'otp'
+                                                ? (quoteOtpFlow.isVerifying || isProceedingWithProposal ? 'Verifying...' : 'Verify')
+                                                : (quoteOtpFlow.isSending ? 'Sending...' : 'Send Code')}
+                                        </Button>
+                                    </form>
+                                    {quoteOtpFlow.error && (
+                                        <p role="alert" className="text-xs text-red-500">{quoteOtpFlow.error}</p>
+                                    )}
+                                    {quoteOtpFlow.step === 'otp' && (
+                                        <div className={`flex flex-wrap gap-3 text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                            <button
+                                                type="button"
+                                                onClick={() => void handleQuoteOtpSendCode({ resend: true })}
+                                                disabled={quoteOtpFlow.isSending || quoteOtpFlow.isVerifying || Boolean(quoteOtpFlow.resendAvailableAt && Date.now() < quoteOtpFlow.resendAvailableAt)}
+                                                className="underline-offset-4 hover:underline disabled:cursor-not-allowed disabled:opacity-60"
+                                            >
+                                                Resend Code
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={handleQuoteOtpChangeNumber}
+                                                disabled={quoteOtpFlow.isVerifying}
+                                                className="underline-offset-4 hover:underline disabled:cursor-not-allowed disabled:opacity-60"
+                                            >
+                                                Change Number
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            </motion.div>
+                        )}
 
                         {isTyping && (
                             <motion.div
@@ -8598,7 +8824,7 @@ const GuestAIDemo = () => {
                                                 {(proposal.budget || proposal.timeline) && (
                                                     <p className={`mt-1 text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                                                         {[
-                                                            proposal.budget && `Budget: ${proposal.budget}`,
+                                                            proposal.budget && `Budget: ${formatClientPriceWithGst(proposal.budget)}`,
                                                             proposal.timeline && `Timeline: ${proposal.timeline}`,
                                                         ].filter(Boolean).join(' ?? ')}
                                                     </p>

@@ -29,6 +29,8 @@ const initialPmFormState = {
   email: "",
   password: "",
   phoneNumber: "",
+  avatar: "",
+  budgetBand: "",
   note: "",
 };
 
@@ -36,8 +38,101 @@ const initialEditPmFormState = {
   fullName: "",
   email: "",
   phoneNumber: "",
+  avatar: "",
+  budgetBand: "",
   password: "",
   status: "ACTIVE",
+};
+
+// Must match BUDGET_BANDS in backend/src/services/project-manager-assignment.service.js
+const PM_BUDGET_BAND_OPTIONS = [
+  { value: "0-25k", label: "₹0 – ₹25k" },
+  { value: "25k-50k", label: "₹25k – ₹50k" },
+  { value: "50k-1L", label: "₹50k – ₹1L" },
+  { value: "1L+", label: "₹1L+" },
+];
+const NO_BUDGET_BAND_VALUE = "none";
+
+const PmPhotoAndBandFields = ({ idPrefix, form, onChange, disabled }) => {
+  const { authFetch } = useAuth();
+  const [uploading, setUploading] = useState(false);
+
+  const handlePhotoChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setUploading(true);
+    try {
+      const data = new FormData();
+      data.append("file", file);
+      const res = await authFetch("/upload/project-image", { method: "POST", body: data });
+      const payload = await res.json().catch(() => null);
+      const url = String(payload?.data?.url || "").trim();
+      if (!res.ok || !url) {
+        throw new Error(payload?.message || "Photo upload failed.");
+      }
+      onChange("avatar", url);
+    } catch (error) {
+      toast.error(error?.message || "Photo upload failed.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <div className="grid gap-2 sm:grid-cols-2 sm:gap-4">
+      <div className="grid gap-2">
+        <label className="text-sm font-medium text-foreground" htmlFor={`${idPrefix}-photo`}>
+          Photo
+        </label>
+        <div className="flex items-center gap-3">
+          {form.avatar ? (
+            <img
+              src={form.avatar}
+              alt="Project manager"
+              className="h-10 w-10 shrink-0 rounded-full border object-cover"
+            />
+          ) : (
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border bg-muted">
+              <User className="h-4 w-4 text-muted-foreground" />
+            </div>
+          )}
+          <Input
+            id={`${idPrefix}-photo`}
+            type="file"
+            accept="image/*"
+            onChange={handlePhotoChange}
+            disabled={disabled || uploading}
+          />
+        </div>
+        {uploading ? <p className="text-xs text-muted-foreground">Uploading photo...</p> : null}
+      </div>
+      <div className="grid gap-2">
+        <label className="text-sm font-medium text-foreground" htmlFor={`${idPrefix}-band`}>
+          Budget Band
+        </label>
+        <Select
+          value={form.budgetBand || NO_BUDGET_BAND_VALUE}
+          onValueChange={(value) =>
+            onChange("budgetBand", value === NO_BUDGET_BAND_VALUE ? "" : value)
+          }
+          disabled={disabled}
+        >
+          <SelectTrigger id={`${idPrefix}-band`}>
+            <SelectValue placeholder="Select budget band" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NO_BUDGET_BAND_VALUE}>Not set (any band, last resort)</SelectItem>
+            {PM_BUDGET_BAND_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+    </div>
+  );
 };
 
 const initialProfileFormState = {
@@ -527,7 +622,9 @@ const AdminDisputes = () => {
     setEditPmForm({
       fullName: selectedManager.fullName || "",
       email: selectedManager.email || "",
-      phoneNumber: selectedManager.phone || "",
+      phoneNumber: selectedManager.phoneNumber || selectedManager.phone || "",
+      avatar: selectedManager.avatar || "",
+      budgetBand: selectedManager.profileDetails?.budgetBand || "",
       password: "",
       status: String(selectedManager.status || "ACTIVE").toUpperCase(),
     });
@@ -597,6 +694,8 @@ const AdminDisputes = () => {
       email: pmForm.email.trim().toLowerCase(),
       password: pmForm.password,
       phoneNumber: pmForm.phoneNumber.trim(),
+      avatar: pmForm.avatar || undefined,
+      budgetBand: pmForm.budgetBand || undefined,
     };
 
     if (!payload.fullName || !payload.email || !payload.password) {
@@ -664,6 +763,8 @@ const AdminDisputes = () => {
       fullName: editPmForm.fullName.trim(),
       email: editPmForm.email.trim().toLowerCase(),
       phoneNumber: editPmForm.phoneNumber.trim(),
+      avatar: editPmForm.avatar || null,
+      budgetBand: editPmForm.budgetBand || null,
       status: String(editPmForm.status || "ACTIVE").toUpperCase(),
     };
 
@@ -1120,8 +1221,20 @@ const AdminDisputes = () => {
                       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                         <div className="space-y-2">
                           <div className="flex items-center gap-3">
+                            {selectedManager.avatar ? (
+                              <img
+                                src={selectedManager.avatar}
+                                alt={selectedManager.fullName}
+                                className="h-10 w-10 rounded-full border object-cover"
+                              />
+                            ) : null}
                             <CardTitle className="text-2xl">{selectedManager.fullName}</CardTitle>
                             <StatusBadge value={selectedManager.status} />
+                            <Badge variant="outline">
+                              {PM_BUDGET_BAND_OPTIONS.find(
+                                (option) => option.value === selectedManager.profileDetails?.budgetBand
+                              )?.label || "No budget band"}
+                            </Badge>
                           </div>
                           <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
                             <span className="inline-flex items-center gap-2">
@@ -2016,7 +2129,7 @@ const AdminDisputes = () => {
                 </div>
                 <div className="grid gap-2">
                   <label className="text-sm font-medium text-foreground" htmlFor="pm-phone">
-                    Phone Number
+                    WhatsApp Number
                   </label>
                   <Input
                     id="pm-phone"
@@ -2027,6 +2140,13 @@ const AdminDisputes = () => {
                   />
                 </div>
               </div>
+
+              <PmPhotoAndBandFields
+                idPrefix="pm"
+                form={pmForm}
+                onChange={updatePmField}
+                disabled={creatingPm}
+              />
 
               <div className="grid gap-2">
                 <label className="text-sm font-medium text-foreground" htmlFor="pm-password">
@@ -2124,7 +2244,7 @@ const AdminDisputes = () => {
                 </div>
                 <div className="grid gap-2">
                   <label className="text-sm font-medium text-foreground" htmlFor="edit-pm-phone">
-                    Phone Number
+                    WhatsApp Number
                   </label>
                   <Input
                     id="edit-pm-phone"
@@ -2135,6 +2255,13 @@ const AdminDisputes = () => {
                   />
                 </div>
               </div>
+
+              <PmPhotoAndBandFields
+                idPrefix="edit-pm"
+                form={editPmForm}
+                onChange={(key, value) => setEditPmForm((current) => ({ ...current, [key]: value }))}
+                disabled={editingPm}
+              />
 
               <div className="grid gap-2">
                 <label className="text-sm font-medium text-foreground" htmlFor="edit-pm-status">

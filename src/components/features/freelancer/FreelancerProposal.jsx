@@ -281,6 +281,7 @@ const normalizeProposalStatus = (status = "") => {
     case "PENDING":
       return "pending";
     case "SENT":
+    case "QUOTED": // quote sent, waiting for the client to hire
       return "sent";
     case "ACTIVE":
     case "IN_PROGRESS":

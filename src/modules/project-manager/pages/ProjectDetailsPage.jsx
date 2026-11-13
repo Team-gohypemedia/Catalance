@@ -18,6 +18,7 @@ import UserPlus from "lucide-react/dist/esm/icons/user-plus";
 import Sparkles from "lucide-react/dist/esm/icons/sparkles";
 import ExternalLink from "lucide-react/dist/esm/icons/external-link";
 import CalendarIcon from "lucide-react/dist/esm/icons/calendar";
+import Lock from "lucide-react/dist/esm/icons/lock";
 import { toast } from "sonner";
 import { useAuth } from "@/shared/context/AuthContext";
 import { pmApi } from "@/modules/project-manager/services/pm-api";
@@ -203,6 +204,7 @@ const ProjectDetailsPage = () => {
   const [activePhaseValue, setActivePhaseValue] = useState("");
   const [activeTaskRoleFilter, setActiveTaskRoleFilter] = useState("ALL");
   const [showAllTaskRows, setShowAllTaskRows] = useState(false);
+  const [approvingTaskKey, setApprovingTaskKey] = useState(null);
   const milestoneAccordionRef = useRef(null);
   const [checklist, setChecklist] = useState({
     sourceCodeTransferred: false,
@@ -425,6 +427,21 @@ const ProjectDetailsPage = () => {
       toast.error(err.message || "Failed to hold SOP.");
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleApproveTask = async (taskId, phaseId) => {
+    const taskKey = `${phaseId}-${taskId}`;
+    if (approvingTaskKey) return;
+    setApprovingTaskKey(taskKey);
+    try {
+      await pmApi.approveTask(authFetch, projectId, { taskId, phaseId });
+      toast.success("Task approved. The client now sees it as verified.");
+      details.refresh();
+    } catch (err) {
+      toast.error(err.message || "Failed to approve task.");
+    } finally {
+      setApprovingTaskKey(null);
     }
   };
 
@@ -1130,6 +1147,8 @@ const ProjectDetailsPage = () => {
                             milestone={milestone}
                             onApproveMilestone={handleApproveMilestone}
                             onHoldTask={handleHoldTask}
+                            onApproveTask={handleApproveTask}
+                            approvingTaskKey={approvingTaskKey}
                           />
                         ))}
                       </Accordion>
@@ -1238,6 +1257,19 @@ const ProjectDetailsPage = () => {
                           </Badge>
                           <span className="text-xs font-medium text-muted-foreground">{task.leadName}</span>
                         </div>
+                        {task.status === "COMPLETED" && !task.isHeld ? (
+                          <div className="mt-2">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={Boolean(approvingTaskKey)}
+                              onClick={() => handleApproveTask(task.originalTaskId, task.phaseId)}
+                              className="h-7 px-2.5 text-[10px] font-semibold uppercase rounded-full border-emerald-500/20 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20"
+                            >
+                              {approvingTaskKey === task.id ? "Approving" : "Approve"}
+                            </Button>
+                          </div>
+                        ) : null}
                       </article>
                     ))}
                     {visibleSopTaskRows.length === 0 ? (
@@ -1314,6 +1346,18 @@ const ProjectDetailsPage = () => {
                               )}
                             </td>
                             <td className="px-4 py-3">
+                              <div className="flex flex-wrap gap-1.5">
+                              {task.status === "COMPLETED" && !task.isHeld ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={Boolean(approvingTaskKey)}
+                                  onClick={() => handleApproveTask(task.originalTaskId, task.phaseId)}
+                                  className="h-7 px-2.5 text-[10px] font-semibold uppercase rounded-full border-emerald-500/20 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20"
+                                >
+                                  {approvingTaskKey === task.id ? "Approving" : "Approve"}
+                                </Button>
+                              ) : null}
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -1326,6 +1370,7 @@ const ProjectDetailsPage = () => {
                               >
                                 {task.isHeld ? "UNHOLD" : "HOLD"}
                               </Button>
+                              </div>
                             </td>
                           </tr>
                         ))}
