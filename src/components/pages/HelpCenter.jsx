@@ -269,16 +269,16 @@ const HELP_ARTICLES = [
   {
     id: "escrow-and-payment-protection",
     categoryId: "trust-safety",
-    title: "Payment protection and money-back guarantee",
-    summary: "Understand how your payment is protected and how refunds work.",
+    title: "Escrow and payment protection basics",
+    summary: "Understand how milestone funding and release protect both parties.",
     readTime: "3 min read",
     updatedAt: "Updated February 2026",
     popularity: 79,
-    tags: ["refund", "protection", "payments"],
+    tags: ["escrow", "protection", "payments"],
     guide: [
-      "You pay the fixed project price plus 18% GST, with no platform fee for clients.",
-      "Refund = money back for work not delivered. Request it within 30 days of payment.",
-      "Your project manager tracks delivery and helps resolve any issue with the work."
+      "Client payments are held securely until milestone verification.",
+      "Freelancers get clearer payment visibility through milestone tracking.",
+      "Disputes route through platform review when expectations are not met."
     ]
   },
   {

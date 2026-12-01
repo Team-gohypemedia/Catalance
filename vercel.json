@@ -1,9 +1,4 @@
 {
-  "trailingSlash": false,
-  "redirects": [
-    { "source": "/service", "destination": "/services", "permanent": true },
-    { "source": "/enterprise", "destination": "/services", "permanent": true }
-  ],
   "rewrites": [
     {
       "source": "/api/webhooks/whatsapp",
@@ -13,24 +8,9 @@
       "source": "/api/(.*)",
       "destination": "https://catalance-backend.vercel.app/api/$1"
     },
-    { "source": "/client/:path*", "destination": "/spa.html" },
-    { "source": "/freelancer/:path*", "destination": "/spa.html" },
-    { "source": "/project-manager/:path*", "destination": "/spa.html" },
-    { "source": "/admin/:path*", "destination": "/spa.html" },
-    { "source": "/agency/:path*", "destination": "/spa.html" },
-    { "source": "/onboarding/:path*", "destination": "/spa.html" },
-    { "source": "/signin/:path*", "destination": "/spa.html" },
-    { "source": "/signup", "destination": "/spa.html" },
-    { "source": "/login", "destination": "/spa.html" },
-    { "source": "/forgot-password", "destination": "/spa.html" },
-    { "source": "/reset-password", "destination": "/spa.html" },
-    { "source": "/get-started", "destination": "/spa.html" },
-    { "source": "/campus", "destination": "/spa.html" },
-    { "source": "/ai-demo", "destination": "/spa.html" },
-    { "source": "/notepad", "destination": "/spa.html" },
-    { "source": "/opportunity", "destination": "/spa.html" },
-    { "source": "/talent", "destination": "/spa.html" },
-    { "source": "/blog/:path*", "destination": "/spa.html" },
-    { "source": "/marketplace/:path*", "destination": "/spa.html" }
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
   ]
 }

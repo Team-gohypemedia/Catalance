@@ -81,7 +81,7 @@ const TermsOfService = () => {
               projects and freelancers offer services. We are not a party to
               the contracts between clients and freelancers. The contract for
               project delivery remains between the client and freelancer and
-              may include the proposal and related documents.
+              may include escrow instructions and related documents.
             </p>
             <p>
               Catalance users remain responsible for taxes and legal
@@ -103,8 +103,8 @@ const TermsOfService = () => {
 
           <Section title="Fees and payments">
             <p>
-              Clients pay the project price shown in their proposal plus 18%
-              GST. There is no platform fee for clients.
+              Commercial terms and payment requirements are shown during the
+              project flow and may vary by contract type.
             </p>
             <p>
               Users must keep payment activity on-platform and follow milestone
@@ -114,9 +114,8 @@ const TermsOfService = () => {
 
           <Section title="Refunds and disputes">
             <p>
-              Clients get their money back for work not delivered and may
-              request a refund within 30 days of payment. See our Refund
-              Policy for details. In case of
+              Clients may request refunds within 180 days of payment, but
+              Catalance reserves the right to mediate disputes. In case of
               conflict, users should attempt resolution via messaging;
               Catalance may offer mediation but is not obligated to decide the
               dispute.

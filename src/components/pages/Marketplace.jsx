@@ -103,7 +103,7 @@ const hireWithConfidenceTabs = [
   },
   {
     id: "support",
-    label: "Dedicated Support",
+    label: "24/7 Support",
     icon: Users,
     title: "For people juggling work, family routines, and personal goals.",
     stat: "12",
@@ -270,7 +270,7 @@ const WHY_CATALANCE_COMPARISON_ROWS = [
     id: "support",
     feature: "Dedicated Support",
     icon: MessageSquare,
-    catalance: { label: "Mon–Sat Human Support", tone: "positive" },
+    catalance: { label: "24/7 Human Support", tone: "positive" },
     fiverr: { label: "Limited Support", tone: "negative" },
     upwork: { label: "Limited Support", tone: "neutral" },
   },
@@ -401,6 +401,17 @@ const formatCompactCount = (value) => {
   const numeric = Number(value || 0);
   if (!Number.isFinite(numeric) || numeric <= 0) return "0";
   return new Intl.NumberFormat("en-IN", { notation: "compact", maximumFractionDigits: 1 }).format(numeric);
+};
+
+const formatPrice = (price, range) => {
+  const numeric = Number(price);
+  if (Number.isFinite(numeric) && numeric > 0) return `Rs. ${numeric.toLocaleString("en-IN")}`;
+  if (range) {
+    const normalizedRange = String(range).replace(/inr/gi, "Rs.").trim();
+    const firstValue = normalizedRange.split(/\s*(?:-|–|—|to)\s*/i)[0]?.trim() || normalizedRange;
+    return /rs\.?/i.test(firstValue) ? firstValue : `Rs. ${firstValue}`;
+  }
+  return "Contact for pricing";
 };
 
 const normalizeRoleToken = (value = "") =>
@@ -1895,9 +1906,6 @@ const Marketplace = () => {
     };
   }, [category, isOpportunityView]);
 
-  // Category pages have no hero, so the active category title is the page's single H1.
-  const ActiveCategoryHeading = category && category !== "all" ? "h1" : "h3";
-
   return (
     <div className={cn("relative min-h-screen bg-background text-foreground", category !== "all" && "pt-16 sm:pt-20 md:pt-28")}>
       <SeoMeta
@@ -2009,6 +2017,10 @@ const Marketplace = () => {
           <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3">
             {featuredTalent.length ? (
               featuredTalent.map((item) => {
+                const price = formatPrice(
+                  item.serviceDetails?.startingPrice || item.serviceDetails?.minBudget || item.serviceDetails?.price,
+                  item.serviceDetails?.averageProjectPriceRange || item.serviceDetails?.priceRange
+                );
                 const itemSkills = Array.from(new Set([
                   ...(Array.isArray(item?.techStack) ? item.techStack : []),
                   ...(Array.isArray(item?.serviceDetails?.techStack) ? item.serviceDetails.techStack : []),
@@ -2058,7 +2070,15 @@ const Marketplace = () => {
                             {item.reviewCount || 0} reviews
                           </span>
                         </div>
-                        <div className="mt-auto flex items-center justify-end border-t border-border pt-3 dark:border-white/10">
+                        <div className="mt-auto flex items-center justify-between border-t border-border pt-3 dark:border-white/10">
+                          <div>
+                            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
+                              Starting Price
+                            </p>
+                            <p className="mt-1 text-lg font-semibold text-foreground dark:text-white">
+                              {price}
+                            </p>
+                          </div>
                           <span className="inline-flex items-center gap-1 text-xs font-semibold text-primary">
                             View
                             
@@ -2204,9 +2224,9 @@ const Marketplace = () => {
                   {isProjectsView ? (isOpportunityView ? "Live Proposals" : "Live Projects") : "Specialists"}
                 </p>
                 <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 sm:gap-3">
-                  <ActiveCategoryHeading className="text-2xl font-bold tracking-tight text-foreground dark:text-white sm:text-3xl md:text-4xl text-center sm:text-left">
+                  <h3 className="text-2xl font-bold tracking-tight text-foreground dark:text-white sm:text-3xl md:text-4xl text-center sm:text-left">
                     {activeBrowseService?.label || activeService?.label || (isOpportunityView && isProjectsView ? "All Proposals" : "All Services")}
-                  </ActiveCategoryHeading>
+                  </h3>
                   {!loading && !projectLoading && (
                     <Badge variant="secondary" className="rounded-full bg-primary/10 px-2.5 sm:px-3 py-0.5 sm:py-1 text-[11px] sm:text-[12px] font-bold text-primary hover:bg-primary/20">
                       {(isProjectsView ? projectTotal : total)} result{(isProjectsView ? projectTotal : total) === 1 ? "" : "s"}
@@ -2367,6 +2387,7 @@ const Marketplace = () => {
                         const rating = Number(item.rating || 0);
                         const hasRating = rating > 0;
                         const delivery = item.serviceDetails?.deliveryTime ? deliveryLabels[item.serviceDetails.deliveryTime] || String(item.serviceDetails.deliveryTime).replace(/_/g, " ") : null;
+                        const price = formatPrice(item.serviceDetails?.startingPrice || item.serviceDetails?.minBudget || item.serviceDetails?.price, item.serviceDetails?.averageProjectPriceRange || item.serviceDetails?.priceRange);
                         const itemSkills = Array.from(new Set([
                           ...(Array.isArray(item?.techStack) ? item.techStack : []),
                           ...(Array.isArray(item?.serviceDetails?.techStack) ? item.serviceDetails.techStack : []),
@@ -2520,8 +2541,12 @@ const Marketplace = () => {
                                     </div>
                                   </div>
 
-                                  {/* Row 4: View button (right) */}
-                                  <div className="flex items-center justify-end border-t border-gray-100 pt-3 dark:border-white/10">
+                                  {/* Row 4: STARTING AT + price (left) | View button (right) */}
+                                  <div className="flex items-center justify-between border-t border-gray-100 pt-3 dark:border-white/10">
+                                    <div>
+                                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-gray-400 mb-0.5">Starting at</p>
+                                      <p className="text-[18px] font-extrabold text-slate-900 dark:text-white">{price}</p>
+                                    </div>
                                     <span className="inline-flex items-center rounded-md bg-primary dark:bg-primary px-4 py-2 text-[13px] font-semibold !text-white dark:!text-black shadow-sm transition hover:bg-primary/90">
                                       View Service
                                     </span>

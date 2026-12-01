@@ -617,6 +617,17 @@ const formatBytes = (bytes = 0) => {
     return `${(value / (1024 * 1024)).toFixed(1)} MB`;
 };
 
+const formatServiceStartingPrice = (service = {}) => {
+    if (service?.price) return service.price;
+
+    const minBudget = Number(service?.min_budget);
+    if (Number.isFinite(minBudget) && minBudget > 0) {
+        return `\u20B9${minBudget.toLocaleString('en-IN')}/-`;
+    }
+
+    return '\u20B910,000/-';
+};
+
 const buildAttachmentToken = (attachment = {}) => {
     const name = encodeURIComponent(String(attachment.name || 'Attachment'));
     const url = encodeURIComponent(String(attachment.url || ''));
@@ -2561,16 +2572,6 @@ const INITIAL_QUOTE_OTP_FLOW = Object.freeze({
     proposalContent: '',
     sourceProposal: null,
 });
-
-const SERVICES_PAGE_H1 = 'Hire Experts for Website, SEO, Social Media & Ads';
-
-// Service cards show a single line: the first sentence of the description.
-const toOneLineServiceDescription = (value = '') => {
-    const text = String(value || '').replace(/\s+/g, ' ').trim();
-    if (!text) return '';
-    const firstSentence = text.match(/^.+?[.!?](?=\s|$)/);
-    return (firstSentence ? firstSentence[0] : text).trim();
-};
 
 const ProposalPreview = ({ content, isDark }) => {
     // Client view: no tech words (framework/database/hosting/SOP/API) and prices "+ 18% GST".
@@ -6377,7 +6378,6 @@ const GuestAIDemo = () => {
                 />
                 <Navbar />
                 <main className="relative min-h-screen overflow-hidden bg-background pt-16 text-foreground transition-colors sm:pt-20">
-                    <h1 className="sr-only">{SERVICES_PAGE_H1}</h1>
                     <div className="pointer-events-none absolute inset-0 overflow-hidden">
                         <div className={`absolute inset-0 ${briefingBackdropClasses}`} />
                         <div className={`absolute left-1/2 top-24 h-[24rem] w-[24rem] -translate-x-1/2 rounded-full blur-[110px] ${briefingGlowClasses}`} />
@@ -6411,9 +6411,17 @@ const GuestAIDemo = () => {
                                         </span>
                                         <div className="flex-1 min-w-0">
                                             <h2 className={`text-base font-bold leading-snug tracking-[-0.01em] sm:text-xl ${isDark ? 'text-white' : 'text-foreground'}`}>
-                                                {currentBriefingStep.key === 'role'
-                                                    ? 'What can we help you with?'
-                                                    : 'Tell us a little about it. Hindi or English is fine.'}
+                                                {currentBriefingStep.key === 'role' ? (
+                                                    'Choose the direction that best describes your project.'
+                                                ) : (
+                                                    <>
+                                                        Briefly describe your{' '}
+                                                        <span className="text-primary">
+                                                            {briefingAnswers.role ? String(briefingAnswers.role).toLowerCase() : 'project'}
+                                                        </span>{' '}
+                                                        requirement.
+                                                    </>
+                                                )}
                                             </h2>
                                             <p className={`mt-2 text-xs sm:text-sm ${isDark ? 'text-zinc-400' : 'text-muted-foreground'}`}>
                                                 {currentBriefingStep.label}
@@ -6881,7 +6889,7 @@ const GuestAIDemo = () => {
                                                     <span>Analyzing Document...</span>
                                                 </>
                                             ) : isLastBriefingStep ? (
-                                                briefingSubmitting ? 'Starting...' : 'Get My Free Proposal'
+                                                briefingSubmitting ? 'Starting...' : 'Continue'
                                             ) : (
                                                 'Continue'
                                             )}
@@ -7047,11 +7055,18 @@ const GuestAIDemo = () => {
                                                 </h3>
 
                                                 <p className="mb-4 line-clamp-3 text-sm font-medium leading-relaxed text-muted-foreground transition-colors">
-                                                    {toOneLineServiceDescription(feature.description)}
+                                                    {feature.description}
                                                 </p>
 
                                                 <div className="mt-auto flex w-full items-end justify-between border-t border-white/5 pt-4 text-left">
-                                                    <span aria-hidden="true" />
+                                                    <div>
+                                                        <p className={`mb-1 text-[10px] font-bold uppercase tracking-widest ${isDark ? 'text-zinc-500' : 'text-[#9c8a77]'}`}>
+                                                            Starting at
+                                                        </p>
+                                                        <p className={`text-lg font-bold transition-colors duration-300 ${isDark ? 'text-white group-hover:text-primary' : 'text-[#1c1b1f] group-hover:!text-[#D9692A]'}`}>
+                                                            {formatServiceStartingPrice(feature)}
+                                                        </p>
+                                                    </div>
                                                     <div className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors duration-300 ${isDark ? 'border-white/10 text-white group-hover:border-primary group-hover:bg-primary/10 group-hover:text-primary' : 'border-[#e8dfcf] text-[#1c1b1f] group-hover:border-primary group-hover:bg-primary/10 group-hover:text-primary'}`}>
                                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg>
                                                     </div>
@@ -7087,7 +7102,7 @@ const GuestAIDemo = () => {
                                                 ))}
                                             </div>
                                             <span className="text-[11px] text-[#6b5c45] dark:text-slate-400">
-                                                <span className="font-bold text-primary">22,000+</span> projects delivered by our team
+                                                Trusted by <span className="font-bold text-primary">300+ Businesses</span>
                                             </span>
                                         </div>
                                     </div>
@@ -7272,7 +7287,6 @@ const GuestAIDemo = () => {
             <>
                 <Navbar />
                 <main className="relative min-h-screen bg-background text-foreground overflow-hidden transition-colors pt-28 pb-10">
-                    <h1 className="sr-only">{SERVICES_PAGE_H1}</h1>
                     {/* Matrix Background Layer - Fixed to cover whole screen */}
                     <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden">
                         <MatrixPattern
@@ -7515,11 +7529,19 @@ const GuestAIDemo = () => {
                                                     </h3>
 
                                                     <p className="text-sm text-muted-foreground font-medium leading-relaxed mb-4 line-clamp-3 transition-colors">
-                                                        {toOneLineServiceDescription(feature.description)}
+                                                        {feature.description}
                                                     </p>
 
                                                     <div className="mt-auto flex items-end justify-between border-t border-white/5 pt-4 w-full text-left">
-                                                        <span aria-hidden="true" />
+                                                        <div>
+                                                            <p className="text-[10px] text-zinc-500 uppercase tracking-widest font-bold mb-1">
+                                                                Starting at
+                                                            </p>
+                                                            <p className={`text-lg font-bold transition-colors duration-300 ${isAgencyCardSelected ? 'text-primary' : (isDark ? 'text-white group-hover:text-primary' : 'text-[#1c1b1f] group-hover:text-primary')
+                                                                }`}>
+                                                                {formatServiceStartingPrice(feature)}
+                                                            </p>
+                                                        </div>
                                                         <div className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors duration-300 ${isAgencyCardSelected
                                                                 ? 'border-primary text-primary bg-primary/10'
                                                                 : 'border-white/10 text-white group-hover:border-primary group-hover:text-primary group-hover:bg-primary/10'
@@ -7559,7 +7581,7 @@ const GuestAIDemo = () => {
                                             ))}
                                         </div>
                                         <span className="text-[11px] text-[#6b5c45] dark:text-slate-400">
-                                            <span className="font-bold text-primary">22,000+</span> projects delivered by our team
+                                            Trusted by <span className="font-bold text-primary">300+ Businesses</span>
                                         </span>
                                     </div>
                                 </div>

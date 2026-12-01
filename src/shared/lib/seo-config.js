@@ -1,12 +1,9 @@
-export const SITE_URL = "https://catalance.in";
-export const DEFAULT_OG_IMAGE = `${SITE_URL}/og-image.jpg`;
-
 export const SEO_DATA = {
   home: {
     url: "/",
-    title: "Hire Freelancers & Digital Marketing Experts | Catalance",
+    title: "Hire Verified Freelancers in India | Catalance",
     description:
-      "Hire trusted experts for website development, SEO, social media marketing and Google & Meta ads. Your own project manager. Money-back guarantee.",
+      "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.",
   },
   marketplace: {
     url: "/marketplace",
@@ -16,15 +13,15 @@ export const SEO_DATA = {
   },
   services: {
     url: "/services",
-    title: "Website, SEO, Social Media & Ads Services | Catalance",
+    title: "Freelance Services for Businesses | Catalance",
     description:
-      "Website development, SEO, social media marketing and Google & Meta ads by trusted experts. Your own project manager, fixed price and a money-back guarantee.",
+      "Explore freelance services for websites, apps, SEO, branding, advertising, content and AI automation, with clear pricing and managed delivery support.",
   },
   about: {
     url: "/about",
-    title: "About Catalance — Managed Freelance Experts",
+    title: "About Catalance | Managed Freelance Marketplace",
     description:
-      "Catalance connects businesses with trusted experts for websites, SEO, social media and ads, managed by your own project manager. Fixed price, money-back guarantee.",
+      "Learn how Catalance connects businesses with verified freelancers and agencies while supporting communication, milestones, quality and project delivery.",
   },
   enterprise: {
     url: "/enterprise",
@@ -40,9 +37,9 @@ export const SEO_DATA = {
   },
   contact: {
     url: "/contact",
-    title: "Contact Catalance — Talk to a Real Person",
+    title: "Contact Catalance | Start Your Freelance Project",
     description:
-      "Talk to a real person about your website, SEO, social media or ads project. Call, WhatsApp or email Catalance and get a free proposal with a fixed price.",
+      "Contact Catalance to discuss your requirements, budget and timeline. Get help finding the right freelancer or expert agency for your business project.",
   },
   opportunity: {
     url: "/opportunity",
@@ -218,87 +215,4 @@ export const getCategorySeoMeta = (slug = "") => {
   if (!slug) return null;
   const key = String(slug).toLowerCase().trim().replace(/-/g, "_");
   return SEO_DATA.marketplaceCategories[key] || null;
-};
-
-/**
- * Static, pre-JavaScript content for each prerendered public page
- * (used by scripts/prerender.mjs). Keep each `h1` in sync with the page's
- * visible H1 so the HTML source and the rendered page agree.
- */
-export const PRERENDER_CONTENT = {
-  home: {
-    h1: "We Don't Just Find You Experts. We Get Your Work Done.",
-    paragraphs: [
-      "Or your money back. Hire trusted experts for website development, SEO, social media and ads. Your own project manager handles everything.",
-      "Every project gets a fixed price agreed upfront in your free proposal.",
-    ],
-  },
-  services: {
-    h1: "Hire Experts for Website, SEO, Social Media & Ads",
-    paragraphs: [
-      "Tell us what your business needs and get a free proposal with a fixed price. Trusted experts do the work and your own project manager keeps it on track, backed by a money-back guarantee.",
-    ],
-  },
-  about: {
-    h1: "We Don't Just Deliver Projects. We Build Momentum.",
-    paragraphs: [
-      "Catalance helps businesses grow with trusted experts for websites, SEO, social media marketing and Google & Meta ads.",
-      "Every project is managed by your own project manager, with a fixed price agreed upfront and a money-back guarantee.",
-    ],
-  },
-  contact: {
-    h1: "We Would Love to Hear from You",
-    paragraphs: [
-      "Talk to a real person about your website, SEO, social media or ads project.",
-      "Call or WhatsApp +91 7056063693 or email support@catalance.in. Office: D6/1, Okhla Phase 2, New Delhi 110020. Monday to Saturday, 9 AM to 9 PM.",
-    ],
-  },
-  marketplace: {
-    h1: "Hire experts for your next big idea",
-    paragraphs: [
-      "Explore services from trusted experts and compare talent for websites, SEO, social media, ads, design, video and AI projects.",
-    ],
-  },
-  blog: {
-    h1: "Insights for building high-impact software & products.",
-    paragraphs: [
-      "Practical guides on hiring experts, scoping projects, digital marketing, AI tools and growing your business.",
-    ],
-  },
-  help: {
-    h1: "How can we help?",
-    paragraphs: [
-      "Answers about hiring experts, projects, accounts, payments, milestones and support on Catalance.",
-    ],
-  },
-  feesPricing: {
-    h1: "Fees and Pricing",
-    paragraphs: [
-      "How Catalance fees work for clients, including transaction charges, contract initiation fees, taxes and currency conversion.",
-    ],
-  },
-  refundPolicy: {
-    h1: "Refund Policy and Fees & Pricing",
-    paragraphs: [
-      "Refund eligibility, cancellation conditions, payment disputes and how to request support on Catalance projects.",
-    ],
-  },
-  security: {
-    h1: "Security",
-    paragraphs: [
-      "How Catalance protects accounts, payments and project information.",
-    ],
-  },
-  terms: {
-    h1: "Terms of Service",
-    paragraphs: [
-      "The terms governing accounts, projects, payments and use of Catalance.",
-    ],
-  },
-  privacy: {
-    h1: "Privacy Policy",
-    paragraphs: [
-      "How Catalance collects, uses, protects and manages personal information.",
-    ],
-  },
 };

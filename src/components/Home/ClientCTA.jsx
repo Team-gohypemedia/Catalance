@@ -4,7 +4,7 @@ import LightRays from '@/components/ui/LightRays'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Link } from 'react-router-dom'
 
-const CTA_WORDS = ['Get Free Proposal']
+const CTA_WORDS = ['Connect', 'Collaborate', 'Create']
 const CTA_WORD_ROTATION_MS = 1700
 const CTA_LONGEST_WORD = CTA_WORDS.reduce(
   (longestWord, word) => (word.length > longestWord.length ? word : longestWord),
@@ -68,8 +68,8 @@ const ClientCTA = () => {
           <div className="relative z-10 flex min-h-[360px] items-center justify-center">
             <div className="w-full max-w-[760px] text-center">
               <h2 className="text-[32px] font-semibold leading-[0.9] text-foreground sm:text-[4rem] lg:text-[5rem]">
-                <span className="block">Ready to grow?</span>
-                <span className="block">Your project manager is waiting.</span>
+                <span className="block">Freelance services</span>
+                <span className="block">at your fingertips</span>
               </h2>
               <Button
                 asChild

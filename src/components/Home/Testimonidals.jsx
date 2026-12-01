@@ -10,49 +10,34 @@ import testimonial4 from '@/assets/images/testimonials/aniket-thakur.jpg'
 
 import { motion, AnimatePresence } from 'framer-motion'
 
-// Each review shows: name • business • city. Fill `business` and `city` with the
-// reviewer's real details; `role` is only shown as a fallback until then.
-const getReviewMeta = (testimonial) =>
-  [testimonial.business, testimonial.city].filter(Boolean).join(' • ') || testimonial.role
-
 const testimonials = [
   {
     quote: 'Since using the platform, our brand visibility and engagement have grown consistently across platforms.',
     name: 'Ajay Prajapati',
-    business: '',
-    city: '',
     role: 'UX Designer',
     image: testimonial1,
   },
   {
     quote: 'Our brand visibility and audience interaction improved significantly thanks to Catalance.',
     name: 'Mohd Kaif',
-    business: '',
-    city: '',
     role: 'Software Engineer',
     image: testimonial2,
   },
   {
     quote: 'Our digital presence improved significantly, leading to a strong rise in engagement and audience interaction.',
     name: 'Nitin Nayak',
-    business: '',
-    city: '',
     role: 'Video Editor',
     image: testimonial3,
   },
   {
     quote: 'We saw a complete shift in our online presence, with doubled engagement and deeper audience connection.',
     name: 'Aniket Thakur',
-    business: '',
-    city: '',
     role: 'Software Engineer',
     image: testimonial4,
   },
   {
     quote: 'The collaborative nature of the platform made our project execution seamless and efficient.',
     name: 'Sarah Chen',
-    business: '',
-    city: '',
     role: 'Product Manager',
     image: 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?auto=format&fit=crop&w=150&h=150&q=80',
   }
@@ -122,7 +107,7 @@ function TestimonialCard({ testimonial }) {
             {testimonial.name}
           </p>
           <p className={cn("text-sm font-medium", isDark ? "text-white/50" : "text-neutral-500")}>
-            {getReviewMeta(testimonial)}
+            {testimonial.role}
           </p>
         </div>
       </div>
@@ -313,7 +298,7 @@ const FloatingAvatar = ({ testimonial, delay = 0, x = "0%", y = "0%", scale = 1,
                 - {testimonial.name}
               </p>
               <p className="text-right text-neutral-900/50 dark:text-neutral-400 text-[9px] sm:text-[10px] font-semibold mt-0.5">
-                {getReviewMeta(testimonial)}
+                {testimonial.role}
               </p>
               {/* Connector dots */}
               {popDown ? (
@@ -371,20 +356,20 @@ const Testimonidals = () => {
               ? "border-white/10 bg-white/5 text-white/60 backdrop-blur-md" 
               : "border-black/5 bg-black/5 text-black/50"
           }`}>
-            Client Reviews
+            Expert Community
           </div>
 
           <header className="mt-1 max-w-4xl mx-auto">
             <h2 className={`text-[32px] font-medium tracking-tight text-balance sm:text-8xl ${
               isDark ? "text-white" : "text-neutral-900"
             }`}>
-              <span className="block">Loved by</span>
-              <span className="block text-primary italic font-medium">business owners</span>
+              <span className="block">Don&apos;t Just Take Our</span>
+              <span className="block text-primary italic font-medium">Word For It</span>
             </h2>
             <p className={`mx-auto mt-4 max-w-2xl text-xl font-normal leading-relaxed ${
               isDark ? "text-white/50" : "text-neutral-500"
             }`}>
-              Hear from business owners who got their work done with Catalance.
+              Join thousands of experts who have already transformed their digital presence.
             </p>
           </header>
       </div>
@@ -411,6 +396,8 @@ const Testimonidals = () => {
         <FloatingAvatar testimonial={testimonials[2]} x="80%" y="15%" delay={0.5} scale={0.9} isDark={isDark} />
         <FloatingAvatar testimonial={testimonials[3]} x="84%" y="45%" delay={1.5} scale={0.75} isDark={isDark} />
         <FloatingAvatar testimonial={testimonials[4]} x="20%" y="65%" delay={2} scale={1.1} isDark={isDark} />
+        <FloatingAvatar testimonial={testimonials[4]} x="76%" y="70%" delay={0.8} scale={1} isDark={isDark} />
+        <FloatingAvatar testimonial={testimonials[3]} x="50%" y="35%" delay={1.2} scale={1.1} isDark={isDark} />
       </div>
 
       <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-10">
@@ -430,7 +417,7 @@ const Testimonidals = () => {
             className="w-full"
           >
             <CarouselContent className="-ml-6 items-stretch">
-              {testimonials.map((testimonial, idx) => (
+              {[...testimonials, ...testimonials].map((testimonial, idx) => (
                 <CarouselItem
                   key={`${testimonial.name}-${idx}`}
                   className="basis-full pl-6 sm:basis-[28rem] lg:basis-[32rem]"

@@ -77,8 +77,8 @@ const BrandMarquee = ({ isIntegrated = false }) => {
           <div className="h-px w-10 sm:w-16 bg-gradient-to-l from-transparent to-foreground/20 dark:to-white/50" />
         </div>
         <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground dark:text-white">
-          Brands{" "}
-          <span className="italic">we&apos;ve worked with</span>
+          Trusted by{" "}
+          <span className="italic">Industry Leaders</span>
         </h2>
       </div>
 

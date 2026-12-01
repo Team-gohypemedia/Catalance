@@ -2,25 +2,25 @@
 User-agent: *
 Allow: /
 
-# Private dashboards and internal areas
-Disallow: /admin
-Disallow: /client
-Disallow: /freelancer
-Disallow: /project-manager
-Disallow: /agency
+# Disallow private user dashboards and internal routes from indexing
+Disallow: /client/
+Disallow: /freelancer/
+Disallow: /project-manager/
+Disallow: /admin/
 Disallow: /api/
 
-# Auth and account-management pages
+# Disallow auth and account-management pages
 Disallow: /login
 Disallow: /signup
-Disallow: /signin
-Disallow: /onboarding
+Disallow: /signin/
 Disallow: /get-started
 Disallow: /forgot-password
 Disallow: /reset-password
 
-# Internal scratchpads/demos
+# Disallow internal scratchpads/demos
 Disallow: /notepad
 Disallow: /ai-demo
 
+# Host & Sitemap location
+Host: https://catalance.in/
 Sitemap: https://catalance.in/sitemap.xml
