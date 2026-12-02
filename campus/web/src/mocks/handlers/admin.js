@@ -139,6 +139,8 @@ const COURSE_FIELDS = [
   "title", "subtitle", "description", "trackId", "mentorId", "level", "languages", "cover", "skills", "whatYouBuild", "requirements", "priceINR", "payLater", "slug",
   // catalogue fields (spec §6, §6.2, §7.3, §7.4)
   "status", "skillId", "durationDays", "outcome", "whoFor", "capacity", "enrolmentOpensAt", "enrolmentClosesAt",
+  // Learn & Earn launch: link back to the Catalance service
+  "serviceKey",
 ];
 const AUDIT_COURSE_KEYS = ["title", "slug", "trackId", "skillId", "mentorId", "level", "status", "priceINR", "durationDays", "capacity", "enrolmentOpensAt", "enrolmentClosesAt"];
 const courseAuditView = (c) => ({ ...Object.fromEntries(AUDIT_COURSE_KEYS.map((k) => [k, c?.[k] ?? null])), lessonsCount: c?.lessonsCount ?? 0 });
@@ -157,6 +159,7 @@ function pickCourseFields(body) {
   for (const k of ["languages", "skills", "whatYouBuild", "requirements"]) if (out[k] !== undefined) out[k] = arr(out[k]).map(String);
   if (out.level && !COURSE_LEVELS.includes(out.level)) out.level = "BEGINNER";
   if (out.skillId !== undefined) out.skillId = out.skillId || null;
+  if (out.serviceKey !== undefined) out.serviceKey = String(out.serviceKey ?? "").trim().slice(0, 60) || null;
   if (out.durationDays !== undefined) out.durationDays = out.durationDays ? Math.max(1, Math.min(365, num(out.durationDays))) : null;
   if (out.capacity !== undefined) out.capacity = out.capacity ? Math.max(0, num(out.capacity)) || null : null;
   for (const k of ["enrolmentOpensAt", "enrolmentClosesAt"]) {

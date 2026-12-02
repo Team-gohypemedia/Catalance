@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from "framer-motion";
-import { ArrowRight, BadgeCheck, BookOpen, BriefcaseBusiness, ClipboardCheck, Compass, PlayCircle } from "lucide-react";
+import { ArrowRight, BadgeCheck, BriefcaseBusiness, CalendarDays, Compass, PlayCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Reveal } from "../primitives";
 import { Img } from "../Img";
@@ -13,7 +13,7 @@ function LessonChip() {
         <PlayCircle className="size-4" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] font-medium">Tally · Lesson 4</p>
+        <p className="truncate text-[13px] font-medium">Live class · Week 2</p>
         <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-surface-3">
           <div className="h-full w-2/5 rounded-full bg-primary" />
         </div>
@@ -29,21 +29,21 @@ function ChooseChip() {
         <Compass className="size-4" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] font-medium">UI/UX Design</p>
-        <p className="truncate text-[11px] text-muted">Beginner · 10 days</p>
+        <p className="truncate text-[13px] font-medium">SEO</p>
+        <p className="truncate text-[11px] text-muted">₹1,999 + GST</p>
       </div>
     </div>
   );
 }
-function ProveChip() {
+function BatchChip() {
   return (
     <div className="flex items-center gap-3">
       <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary">
-        <ClipboardCheck className="size-4" />
+        <CalendarDays className="size-4" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] font-medium">Final assessment</p>
-        <p className="text-[11px] text-muted">Scored on a clear rubric</p>
+        <p className="truncate text-[13px] font-medium">Batch confirmed</p>
+        <p className="text-[11px] text-muted">Your seat is held</p>
       </div>
     </div>
   );
@@ -56,7 +56,7 @@ function OfferChip() {
       </span>
       <div className="min-w-0 flex-1">
         <p className="truncate text-[13px] font-medium">Project offer</p>
-        <p className="text-[11px] text-muted">When client work fits your skill</p>
+        <p className="text-[11px] text-muted">Payout shown before you accept</p>
       </div>
     </div>
   );
@@ -69,19 +69,19 @@ function CertChip() {
       </span>
       <div className="min-w-0 flex-1">
         <p className="truncate text-[13px] font-medium">Skill verified</p>
-        <p className="text-[11px] text-muted">UI/UX Design · Beginner</p>
+        <p className="text-[11px] text-muted">Passed the final assessment</p>
       </div>
     </div>
   );
 }
 
-// spec §7.2 journey: Choose → Learn → Prove → Get verified → Find opportunities
+// Learn & Earn journey (Dec 2026 launch): Pick a course → Join a batch → Learn with a mentor → Get verified → Earn on Catalance projects
 const STEPS = [
-  { icon: Compass, title: "Choose", text: "Choose a skill that interests you.", photo: "mobileLearner", pos: "50% 25%", Chip: ChooseChip },
-  { icon: BookOpen, title: "Learn", text: "Learn through practical lessons and tasks.", photo: "mentorTeaching", pos: "55% 35%", Chip: LessonChip },
-  { icon: ClipboardCheck, title: "Prove", text: "Complete your final practical assessment.", photo: "womanHome", pos: "50% 35%", Chip: ProveChip },
-  { icon: BadgeCheck, title: "Get verified", text: "Pass and complete your profile to verify that skill.", photo: "graduateWoman", pos: "60% 25%", Chip: CertChip },
-  { icon: BriefcaseBusiness, title: "Find opportunities", text: "Get considered for suitable projects when client work is available.", photo: "mentorPortrait", pos: "45% 30%", Chip: OfferChip },
+  { icon: Compass, title: "Pick a course", text: "One course for each Catalance service. ₹1,999 + GST.", photo: "mobileLearner", pos: "50% 25%", Chip: ChooseChip },
+  { icon: CalendarDays, title: "Join a batch", text: "Choose a dated batch and pay to hold your seat. Seats are limited.", photo: "womanHome", pos: "50% 35%", Chip: BatchChip },
+  { icon: PlayCircle, title: "Learn with a mentor", text: "Practical lessons and tasks with a working freelancer and your batch.", photo: "mentorTeaching", pos: "55% 35%", Chip: LessonChip },
+  { icon: BadgeCheck, title: "Get verified", text: "Pass the final practical assessment and complete your profile.", photo: "graduateWoman", pos: "60% 25%", Chip: CertChip },
+  { icon: BriefcaseBusiness, title: "Earn on Catalance projects", text: "Verified learners can be offered real client projects when work fits their skill.", photo: "mentorPortrait", pos: "45% 30%", Chip: OfferChip },
 ];
 
 /** Horizontal timeline: a line with five numbered stops, each with a photo and a product moment. */
@@ -92,7 +92,7 @@ export function HowCampusWorks() {
       <div className="container-campus">
         <Reveal className="mx-auto max-w-2xl text-center">
           <p className="eyebrow mb-4">How it works</p>
-          <h2 className="text-3xl leading-[1.1] font-medium tracking-tight text-balance sm:text-5xl">Five steps, <em className="accent">one skill</em> at a time</h2>
+          <h2 className="text-3xl leading-[1.1] font-medium tracking-tight text-balance sm:text-5xl">From first lesson to <em className="accent">first project</em></h2>
         </Reveal>
 
         <div className="relative mt-14 sm:mt-16">

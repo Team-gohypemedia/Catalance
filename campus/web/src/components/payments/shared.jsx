@@ -59,6 +59,7 @@ export function PriceRows({ price, className, totalLabel = "Total" }) {
 /** Printable receipt (GET /api/orders/:id/receipt). Print hides everything else on the page. */
 export function ReceiptView({ receipt, className }) {
   const { order } = receipt;
+  const batch = receipt.batch || order?.batch || null;
   const refunded = order.status === "REFUNDED";
   return (
     <div className={cn("rounded-2xl border border-line bg-surface p-6 sm:p-8", className)} id="campus-receipt">
@@ -93,6 +94,12 @@ export function ReceiptView({ receipt, className }) {
         <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
             <p className="font-medium">{receipt.course?.title}</p>
+            {batch && (
+              <p className="mt-0.5 text-sm text-muted">
+                {batch.name}
+                {batch.startDate ? ` · starts ${formatDate(batch.startDate)}` : ""}
+              </p>
+            )}
             <p className="text-xs text-muted">Course fee, paid 100% in advance</p>
           </div>
           <OrderStatusBadge order={order} />

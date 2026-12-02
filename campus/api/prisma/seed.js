@@ -124,15 +124,17 @@ async function hashFor(plain) {
 async function reset() {
   console.log("Resetting Campus tables…");
   const order = [
+    // Learn & Earn (batches, cart): cart lines first; checkouts and batches after the orders that point at them
+    "CartItem",
     // spec v1.0 tables first (they reference users, courses and skills)
-    "AuditLog", "SupportTicket", "PlatformSetting", "WebhookEvent", "ProjectOffer", "ConsentRecord", "CourseOrder",
+    "AuditLog", "SupportTicket", "PlatformSetting", "WebhookEvent", "ProjectOffer", "ConsentRecord", "CourseOrder", "CartCheckout", "CourseBatch",
     "SkillVerification", "AssessmentAttempt", "Assessment", "Rubric",
     "TutorMessage", "Vote", "CohortPost", "CohortMember", "Cohort", "Booking", "Reply", "Thread", "Notification",
     "MentorReview", "Season", "UserBadge", "PortfolioItem", "PointsEvent", "WalletTxn", "GigApplication", "Gig",
     "Certificate", "Submission", "QuizAttempt", "LessonCompletion", "Enrollment", "Lesson", "CourseModule", "Course",
     "Skill", "Category", "Track", "User", "College",
   ];
-  for (const model of order) await delegateOf(model).deleteMany({});
+  for (const model of order) if (MODELS[model]) await delegateOf(model).deleteMany({});
 }
 
 /* ───────────── main ───────────── */
@@ -211,12 +213,16 @@ async function main() {
       });
     });
   }
+  // Learn & Earn service courses: the card's student count is the seeded paid seats (the demo sets it in services.js at runtime)
+  const enrolledCount = new Map();
+  for (const e of list(c, "enrollments")) if (e?.courseId) enrolledCount.set(e.courseId, (enrolledCount.get(e.courseId) || 0) + 1);
   await upsertAll(
     "Course",
     courses.map((course) => {
       const own = lessons.filter((l) => l.courseId === course.id);
       return pick("Course", {
         ...course,
+        ...(course.serviceKey ? { studentsCount: enrolledCount.get(course.id) || 0 } : {}),
         slug: course.slug || course.id,
         trackId: course.trackId || course.track?.id,
         mentorId: userIds.has(course.mentorId) ? course.mentorId : null,
@@ -229,9 +235,16 @@ async function main() {
   await upsertAll("CourseModule", modules);
   await upsertAll("Lesson", lessons);
 
+  // Learn & Earn batches (before enrolments and orders, which reference them by batchId)
+  const courseIdSet = new Set(courses.map((co) => co.id));
+  const batches = withId(list(c, "batches")).filter((b) => courseIdSet.has(b.courseId));
+  if (MODELS.CourseBatch) await upsertAll("CourseBatch", batches.map((d) => pick("CourseBatch", d)));
+  const batchIds = new Set(MODELS.CourseBatch ? batches.map((b) => b.id) : []);
+  const batchOrNull = (id) => (batchIds.has(id) ? id : null);
+
   // enrollments (+ one LessonCompletion per completed lesson, + QuizAttempt for passed quizzes)
   const enrollments = withId(list(c, "enrollments"));
-  await upsertAll("Enrollment", enrollments.map((e) => pick("Enrollment", e)));
+  await upsertAll("Enrollment", enrollments.map((e) => pick("Enrollment", { ...e, batchId: batchOrNull(e.batchId) })));
   const completions = [];
   const attempts = [];
   for (const e of enrollments) {
@@ -372,13 +385,33 @@ async function main() {
       ),
   );
 
-  // payments & consent
+  // payments & consent (cart checkouts first: orders reference them by checkoutId; cart lines need users, courses and batches)
+  const checkouts = MODELS.CartCheckout ? withId(list(c, "cartCheckouts")).filter((k) => userIds.has(k.userId)) : [];
+  if (MODELS.CartCheckout) await upsertAll("CartCheckout", checkouts.map((d) => pick("CartCheckout", d)));
+  const checkoutIds = new Set(checkouts.map((k) => k.id));
   await upsertAll(
     "CourseOrder",
     withId(list(c, "courseOrders"))
       .filter((o) => userIds.has(o.userId) && courseIds.has(o.courseId))
-      .map((o) => pick("CourseOrder", { ...o, verifiedById: userOrNull(o.verifiedById), refundedById: userOrNull(o.refundedById) })),
+      .map((o) =>
+        pick("CourseOrder", {
+          ...o,
+          verifiedById: userOrNull(o.verifiedById),
+          refundedById: userOrNull(o.refundedById),
+          batchId: batchOrNull(o.batchId),
+          checkoutId: checkoutIds.has(o.checkoutId) ? o.checkoutId : null,
+        }),
+      ),
   );
+  if (MODELS.CartItem) {
+    await upsertAll(
+      "CartItem",
+      withId(list(c, "cartItems"))
+        .filter((i) => userIds.has(i.userId) && courseIds.has(i.courseId) && batchIds.has(i.batchId))
+        .map((d) => pick("CartItem", d)),
+      { where: (d) => ({ userId_courseId: { userId: d.userId, courseId: d.courseId } }) },
+    );
+  }
   await upsertAll("ConsentRecord", withId(list(c, "consentRecords")).filter((r) => userIds.has(r.userId)).map((d) => pick("ConsentRecord", d)));
 
   // projects & PM

@@ -11,7 +11,7 @@ export const DEFAULT_CONFIG = {
   assessment: { passScore: 70, maxAttempts: 2, reassessWindowDays: 14 },
   content: {
     noGuarantee: "Passing an assessment makes you eligible for relevant project opportunities. Projects and earnings are not guaranteed.",
-    hero: { title: "Learn a skill. Prove it. Get verified.", subtitle: "Build practical digital skills and become eligible for freelance projects through Catalance." },
+    hero: { title: "Learn the skills clients pay for. *Earn* from real projects.", subtitle: "One course for each Catalance service. Learn the exact skills clients hire for, get verified, and become eligible for real Catalance projects." },
     faqs: [],
   },
   policies: { versions: {} },

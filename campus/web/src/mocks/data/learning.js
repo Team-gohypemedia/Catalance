@@ -17,6 +17,7 @@ import videoEditing from "./learning-courses/video-editing";
 import excelForAspirants from "./learning-courses/excel-for-aspirants";
 import translationHindiEnglish from "./learning-courses/translation-hindi-english";
 import accountingTallyGst from "./learning-courses/accounting-tally-gst";
+import serviceCourses, { SERVICE_PRICE_INR } from "./service-courses";
 
 const rand = seeded(2024);
 const usersById = Object.fromEntries(core.users.map((u) => [u.id, u]));
@@ -219,6 +220,37 @@ const TRACK_META = [
     bridgeFrom: ["Banking Awareness", "Accounts", "Economy", "Quant"],
     courses: accountingTallyGst,
   },
+  /* ── Learn & Earn launch (Dec 2026): tracks for service courses that don't fit the original nine ── */
+  {
+    slug: "3d-cgi",
+    title: "3D & CGI",
+    tagline: "Model products and spaces in Blender, then animate them into ads.",
+    category: "NON_TECH",
+    icon: "Box",
+    color: "#7C3AED",
+    level: "Standard",
+    durationWeeks: 5,
+    outcomes: ["Model clean, client-ready products and interiors in Blender", "Light, texture and render photoreal stills", "Animate product and cinematic CGI shots", "Deliver files and videos in the formats clients need"],
+    careers: [["3D Artist", 400000], ["CGI Generalist", 520000], ["Freelance Product Visualiser", 380000]],
+    forAspirants: false,
+    bridgeFrom: [],
+    courses: [],
+  },
+  {
+    slug: "business-operations",
+    title: "Business Operations",
+    tagline: "Run support desks and CRM/ERP systems that keep businesses moving.",
+    category: "NON_TECH",
+    icon: "Headset",
+    color: "#0F766E",
+    level: "Beginner → Standard",
+    durationWeeks: 4,
+    outcomes: ["Run chat, email and voice support to an SLA", "Write macros and escalate the right way", "Set up Zoho or Odoo for sales, invoicing and stock", "Move a business off spreadsheets without losing data"],
+    careers: [["Customer Support Executive", 300000], ["CRM Administrator", 450000], ["Freelance Zoho / Odoo Consultant", 480000]],
+    forAspirants: false,
+    bridgeFrom: [],
+    courses: [],
+  },
 ];
 const BRIDGE_SLUGS = new Set(TRACK_META.filter((t) => t.forAspirants).map((t) => t.slug));
 
@@ -254,7 +286,24 @@ const COURSE_CATALOG = {
   "bookkeeping-for-small-shops": { skill: "excel-google-sheets", outcome: "Keep simple daily books for a small shop in a spreadsheet.", whoFor: "Beginners who want to help local shops keep their accounts." },
 };
 
+// Learn & Earn launch: the 20 service courses are open intakes sold per batch (seats live on batches, see ./services.js);
+// every other seeded course is ARCHIVED (hidden from lists, history kept).
+function serviceCatalogFields(raw) {
+  return {
+    level: raw.level,
+    skillId: `sk_${raw.skillSlug}`,
+    durationDays: raw.durationDays,
+    outcome: raw.outcome || "",
+    whoFor: raw.whoFor || "",
+    status: "ENROLMENT_OPEN",
+    capacity: null,
+    enrolmentOpensAt: daysAgo(10),
+    enrolmentClosesAt: null,
+  };
+}
+
 function catalogFields(raw) {
+  if (raw.serviceKey) return serviceCatalogFields(raw);
   const meta = COURSE_CATALOG[raw.slug] || {};
   const level = meta.level || raw.level;
   const intake = meta.intake;
@@ -264,7 +313,7 @@ function catalogFields(raw) {
     durationDays: DURATION_DAYS[level] || 10,
     outcome: meta.outcome || "",
     whoFor: meta.whoFor || "",
-    status: meta.status || (intake?.full ? "FULL" : intake ? "ENROLMENT_OPEN" : "PUBLISHED"),
+    status: "ARCHIVED", // was: meta.status || (intake?.full ? "FULL" : intake ? "ENROLMENT_OPEN" : "PUBLISHED")
     capacity: intake ? intake.capacity : null,
     enrolmentOpensAt: intake ? daysAgo(intake.opens) : null,
     enrolmentClosesAt: intake ? daysAgo(-intake.closes) : null, // negative = days from now
@@ -332,29 +381,31 @@ function buildCourse(raw, track) {
     mentor: mentor ? { id: mentor.id, name: mentor.name, avatarUrl: mentor.avatarUrl, headline: mentor.headline } : null,
     durationMinutes,
     lessonsCount,
-    rating: raw.rating,
-    ratingsCount: raw.ratingsCount,
-    studentsCount: raw.studentsCount,
+    rating: raw.rating ?? 0,
+    ratingsCount: raw.ratingsCount ?? 0,
+    studentsCount: raw.studentsCount ?? 0, // service courses: set from seeded batch seats in ./services.js
     skills: raw.skills,
     whatYouBuild: raw.whatYouBuild,
     requirements: raw.requirements,
-    priceINR: raw.priceINR,
+    priceINR: raw.serviceKey ? SERVICE_PRICE_INR : raw.priceINR,
     payLater: false, // spec §6.2: 100% advance payment; pay-later is retired
-    isFree: raw.priceINR === 0,
+    isFree: raw.serviceKey ? false : raw.priceINR === 0,
+    serviceKey: raw.serviceKey ?? null,
     ...catalogFields(raw),
     modules,
-    createdAt: daysAgo(raw.createdDaysAgo ?? 90),
+    createdAt: daysAgo(raw.createdDaysAgo ?? (raw.serviceKey ? 14 : 90)),
   };
 }
 
 const courses = [];
 const tracks = TRACK_META.map(({ courses: rawCourses, careers, ...meta }) => {
   const track = { id: `t_${meta.slug}`, ...meta };
-  const built = (rawCourses || []).map((raw) => buildCourse(raw, track));
+  const own = [...(rawCourses || []), ...serviceCourses.filter((s) => s.trackSlug === meta.slug)];
+  const built = own.map((raw) => buildCourse(raw, track));
   courses.push(...built);
   return {
     ...track,
-    coursesCount: built.length,
+    coursesCount: built.filter((c) => c.status !== "ARCHIVED").length,
     studentsCount: built.reduce((s, c) => s + c.studentsCount, 0),
     outcomes: meta.outcomes,
     careers: careers.map(([title, avgPayINR]) => ({ title, avgPayINR })),
@@ -372,7 +423,7 @@ const bySlug = Object.fromEntries(courses.map((c) => [c.slug, c]));
 const flatLessons = (c) => c.modules.flatMap((m) => m.lessons);
 
 /* ───────────────────────── Enrollments ───────────────────────── */
-function enrollment(userId, course, percent, { started, completedDaysAgo = null, id } = {}) {
+export function enrollment(userId, course, percent, { started, completedDaysAgo = null, id } = {}) {
   const lessons = flatLessons(course);
   const n = percent >= 100 ? lessons.length : Math.min(lessons.length - 1, Math.round((lessons.length * percent) / 100));
   const done = lessons.slice(0, n);
@@ -404,11 +455,22 @@ for (const [slug, pct, opts, updatedAt] of studentPlan) {
   if (!c) continue;
   enrollments.push({ ...enrollment("u_student", c, pct, opts), updatedAt });
 }
+// Learn & Earn: Aarav paid for two service courses and joined their running pilot batches (`b_<slug>_0`, see ./services.js;
+// orders ord_svc_aarav_* there)
+export const STUDENT_SERVICE_PLAN = [
+  ["ai-automation-business-workflows", 45, { started: 6 }, hoursAgo(4)],
+  ["software-development-saas", 15, { started: 4 }, hoursAgo(30)],
+];
+for (const [slug, pct, opts, updatedAt] of STUDENT_SERVICE_PLAN) {
+  const c = bySlug[slug];
+  if (!c) continue;
+  enrollments.push({ ...enrollment("u_student", c, pct, opts), batchId: `b_${slug}_0`, updatedAt });
+}
 
 // other students — gives mentors, admin and leaderboards realistic data
 const otherStudents = core.users.filter((u) => u.id.startsWith("s_"));
 // random picks come from the original 9 tracks only, so adding bridge courses doesn't reshuffle existing seed data
-const randomPool = courses.filter((c) => !BRIDGE_SLUGS.has(c.track.slug));
+const randomPool = courses.filter((c) => !BRIDGE_SLUGS.has(c.track.slug) && !c.serviceKey); // service courses get seats in ./services.js
 otherStudents.forEach((s, i) => {
   const count = 1 + Math.floor(rand() * 3);
   const picked = new Set();

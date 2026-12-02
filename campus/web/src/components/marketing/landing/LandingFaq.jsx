@@ -2,6 +2,7 @@ import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { usePlatformConfig } from "@/lib/platform";
 import { Faq, Reveal, SectionTitle } from "../primitives";
+import { NoGuarantee } from "../NoGuarantee";
 
 /** FAQs come from admin settings (spec §1.1); content.js FAQ_ITEMS are no longer used here. */
 export function LandingFaq() {
@@ -15,11 +16,11 @@ export function LandingFaq() {
             align="left"
             eyebrow="FAQ"
             title="Questions, answered"
-            description="Payment, courses, assessments, verification and projects."
+            description="Price, batches, payment, verification and how earning works."
           />
           <div className="mt-6 flex flex-wrap items-center gap-4">
-            <Button to="/tracks" rightIcon={ArrowRight}>
-              Explore Courses
+            <Button href="#courses" rightIcon={ArrowRight}>
+              See the courses
             </Button>
             <Button to="/faqs" variant="link" className="px-0">
               All FAQs
@@ -28,6 +29,7 @@ export function LandingFaq() {
         </Reveal>
         <Reveal delay={0.06}>
           <Faq items={content.faqs.slice(0, 6)} />
+          <NoGuarantee className="mt-6" />
         </Reveal>
       </div>
       </div>

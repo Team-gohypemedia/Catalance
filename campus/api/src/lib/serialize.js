@@ -170,6 +170,9 @@ export function enrollmentOut(e) {
     lastLessonId: e.lastLessonId ?? null,
     startedAt: e.startedAt,
     completedAt: e.completedAt ?? null,
+    // Learn & Earn: the paid batch ({ id, name, startDate } when the batch relation is loaded)
+    batchId: e.batchId ?? null,
+    batch: e.batch ? { id: e.batch.id, name: e.batch.name, startDate: e.batch.startDate } : null,
   };
 }
 
@@ -244,6 +247,7 @@ export function courseOut(c, { enrollment = null, modules = false, fullLessons =
     capacity: c.capacity ?? null,
     enrolmentOpensAt: c.enrolmentOpensAt ?? null,
     enrolmentClosesAt: c.enrolmentClosesAt ?? null,
+    serviceKey: c.serviceKey ?? null,
     enrolmentOpen: enrolmentOpen(c),
     seatsLeft: seatsLeft(c),
     gstPercent,

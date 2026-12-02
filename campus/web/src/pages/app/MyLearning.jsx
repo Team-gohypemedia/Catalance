@@ -10,8 +10,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/overla
 import { EmptyState, ErrorState, PageHeader } from "@/components/ui/campus";
 import { CalmCover } from "@/components/learning/Cover";
 import { ThinProgress } from "@/components/learning/CourseCard";
+import { useMyOrders } from "@/components/payments/EnrolButton";
+import { batchStartLabel } from "@/components/cart/batch";
 
-function ProgressRow({ enrollment, index }) {
+function ProgressRow({ enrollment, index, batch }) {
   const c = enrollment.course;
   const done = Boolean(enrollment.completedAt);
   const to = enrollment.lastLessonId && !done ? `/app/courses/${c.id}/learn/${enrollment.lastLessonId}` : `/app/courses/${c.id}`;
@@ -23,7 +25,13 @@ function ProgressRow({ enrollment, index }) {
           <div className="min-w-0">
             <p className="truncate text-xs text-muted">{c.track?.title}</p>
             <Link to={`/app/courses/${c.id}`} className="mt-0.5 line-clamp-1 text-[17px] font-medium tracking-tight hover:text-primary">{c.title}</Link>
-            <p className="mt-0.5 truncate text-sm text-muted">{c.mentor?.name} · started {formatDate(enrollment.startedAt, { day: "numeric", month: "short" })}</p>
+            {batch ? (
+              <p className="mt-0.5 truncate text-sm text-muted">
+                {batch.name} · {batchStartLabel(batch)}
+              </p>
+            ) : (
+              <p className="mt-0.5 truncate text-sm text-muted">{c.mentor?.name} · started {formatDate(enrollment.startedAt, { day: "numeric", month: "short" })}</p>
+            )}
           </div>
         </div>
         <div className="w-full sm:w-52">
@@ -75,6 +83,10 @@ function SubmissionRow({ s, courseTitle }) {
 export default function MyLearning() {
   const enrollments = useQuery({ queryKey: ["enrollments"], queryFn: () => api.get("/api/me/enrollments") });
   const submissions = useQuery({ queryKey: ["submissions"], queryFn: () => api.get("/api/me/submissions") });
+  // batch per course: the enrolment's own batch, else the batch on its paid order
+  const orders = useMyOrders();
+  const paidBatch = Object.fromEntries((orders.data || []).filter((o) => o.status === "PAID" && o.batch).map((o) => [o.courseId, o.batch]));
+  const batchFor = (e) => e.batch || paidBatch[e.courseId] || null;
 
   const list = enrollments.data || [];
   const inProgress = list.filter((e) => !e.completedAt);
@@ -100,7 +112,7 @@ export default function MyLearning() {
     ) : items.length === 0 ? (
       <EmptyState {...emptyProps} />
     ) : (
-      <ul className="space-y-3">{items.map((e, i) => <ProgressRow key={e.id} enrollment={e} index={i} />)}</ul>
+      <ul className="space-y-3">{items.map((e, i) => <ProgressRow key={e.id} enrollment={e} index={i} batch={batchFor(e)} />)}</ul>
     );
 
   return (

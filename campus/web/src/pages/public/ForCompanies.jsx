@@ -42,7 +42,7 @@ export default function ForCompanies() {
             Managed talent, <em className="accent">PM-led</em> delivery
           </>
         }
-        description="Share your project. A Catalance project manager delivers it with verified talent."
+        description="Share your project. A Catalance project manager delivers it with verified talent, trained in Campus courses built around each Catalance service."
         actions={
           <Button href={BRIEF_URL} size="xl" rightIcon={ArrowRight}>
             Share a Project

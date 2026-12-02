@@ -7,10 +7,13 @@
 import { httpError, requireUser, requireRole, uid, now } from "../utils";
 import { notify } from "../points";
 import { DEFAULT_SETTINGS } from "../data/platform";
+import { BATCHES, batchRef, batchProblem, courseHasOpenBatches, fmtDate as fmtBatchDate, notifyTeam, seatsTakenFor } from "./batch-rules";
 
 const ORDERS = "courseOrders";
+const CHECKOUTS = "cartCheckouts";
+const CART = "cartItems";
 const CONSENTS = "consentRecords";
-const CHECKOUT_CONSENTS = ["TERMS", "PRIVACY", "REFUND"];
+export const CHECKOUT_CONSENTS = ["TERMS", "PRIVACY", "REFUND"];
 const CONSENT_PURPOSES = ["TERMS", "PRIVACY", "REFUND", "ASSESSMENT_POLICY", "PROJECT_POLICY", "MARKETING"];
 const ENROLLABLE = ["PUBLISHED", "ENROLMENT_OPEN"];
 const rupees = (n) => `₹${Number(n || 0).toLocaleString("en-IN")}`;
@@ -19,20 +22,20 @@ const fmtDate = (d) => new Date(d).toLocaleDateString("en-IN", { day: "numeric",
 /* ───────────────────────── shared helpers (learning.js enroll uses these) ───────────────────────── */
 
 /** Settings with defaults (same source as the platform handlers; read directly to avoid an import cycle). */
-function settings(db) {
+export function settings(db) {
   const stored = Object.fromEntries(db.all("platformSettings").map((r) => [r.key, r.value]));
   return { ...DEFAULT_SETTINGS, ...stored };
 }
 
-function audit(db, user, { action, entity = "CourseOrder", entityId = null, before = null, after = null, reason = null }) {
+export function audit(db, user, { action, entity = "CourseOrder", entityId = null, before = null, after = null, reason = null }) {
   db.insert("auditLogs", { id: uid("aud"), actorId: user?.id ?? null, actorRole: user?.role ?? null, action, entity, entityId, before, after, reason, ip: null, userAgent: "demo", createdAt: now() });
 }
 
 const findEnrollment = (db, userId, courseId) => db.find("enrollments", (e) => e.userId === userId && e.courseId === courseId);
 const findCourse = (db, idOrSlug) => db.findById("courses", idOrSlug) || db.find("courses", (c) => c.slug === idOrSlug);
 
-const ENROLLMENT_FIELDS = ["id", "userId", "courseId", "progressPercent", "completedLessonIds", "lastLessonId", "startedAt", "completedAt"];
-const toEnrollment = (e) => (e ? Object.fromEntries(ENROLLMENT_FIELDS.map((k) => [k, e[k] ?? null])) : null);
+const ENROLLMENT_FIELDS = ["id", "userId", "courseId", "batchId", "progressPercent", "completedLessonIds", "lastLessonId", "startedAt", "completedAt"];
+export const toEnrollment = (e) => (e ? Object.fromEntries(ENROLLMENT_FIELDS.map((k) => [k, e[k] ?? null])) : null);
 
 /** Why this course can't take a new enrolment right now ({ status, message }), or null. Same rules as the API. */
 export function enrolmentBlock(db, course) {
@@ -58,15 +61,19 @@ export function assertCanEnrol(db, course) {
 
 export const findPaidOrder = (db, userId, courseId) => db.find(ORDERS, (o) => o.userId === userId && o.courseId === courseId && o.status === "PAID");
 
-/** Create the enrolment if missing. Returns { enrollment, created }. */
-export function ensureEnrollment(db, course, userId) {
+/** Create the enrolment if missing (with the paid batch, when there is one). Returns { enrollment, created }. */
+export function ensureEnrollment(db, course, userId, batchId = null) {
   const existing = findEnrollment(db, userId, course.id);
-  if (existing) return { enrollment: existing, created: false };
+  if (existing) {
+    if (batchId && existing.batchId !== batchId) return { enrollment: db.update("enrollments", existing.id, { batchId, updatedAt: now() }), created: false };
+    return { enrollment: existing, created: false };
+  }
   const first = (course.modules || []).flatMap((m) => m.lessons || [])[0];
   const enrollment = db.insert("enrollments", {
     id: uid("en"),
     userId,
     courseId: course.id,
+    batchId: batchId || null,
     progressPercent: 0,
     completedLessonIds: [],
     lastLessonId: first?.id ?? null,
@@ -81,13 +88,16 @@ export function ensureEnrollment(db, course, userId) {
 
 /* ───────────────────────── serializers ───────────────────────── */
 
-function orderOut(db, o, { withUser = false } = {}) {
+export function orderOut(db, o, { withUser = false } = {}) {
   const c = db.findById("courses", o.courseId);
   const out = {
     id: o.id,
     userId: o.userId,
     courseId: o.courseId,
     course: c ? { id: c.id, slug: c.slug, title: c.title, level: c.level } : null,
+    batchId: o.batchId ?? null,
+    batch: batchRef(o.batchId ? db.findById(BATCHES, o.batchId) : null),
+    checkoutId: o.checkoutId ?? null,
     amountINR: o.amountINR,
     gstPercent: o.gstPercent,
     gstINR: o.gstINR,
@@ -116,7 +126,7 @@ const consentOut = (c) => ({ id: c.id, userId: c.userId, purpose: c.purpose, pol
 
 /* ───────────────────────── internals ───────────────────────── */
 
-function priceFor(db, course) {
+export function priceFor(db, course) {
   const s = settings(db);
   const gstPercent = Number(s["pricing.gstPercent"] ?? 18);
   const advance = Math.min(100, Math.max(1, Number(s["payments.advancePercent"] ?? 100)));
@@ -125,7 +135,7 @@ function priceFor(db, course) {
   return { amountINR, gstPercent, gstINR, totalINR: amountINR + gstINR };
 }
 
-function recordConsents(db, user, purposes, context) {
+export function recordConsents(db, user, purposes, context) {
   const versions = settings(db)["policies.versions"] || {};
   return [...new Set(purposes)].map((purpose) =>
     db.insert(CONSENTS, {
@@ -142,8 +152,41 @@ function recordConsents(db, user, purposes, context) {
   );
 }
 
-function notifyFinance(db, payload) {
-  for (const s of db.filter("users", (u) => u.role === "FINANCE")) notify(db, s.id, { type: "SYSTEM", link: "/admin/payments", ...payload });
+/** CartCheckout response. */
+export function checkoutOut(c) {
+  if (!c) return null;
+  return {
+    id: c.id,
+    userId: c.userId,
+    subtotalINR: c.subtotalINR,
+    gstINR: c.gstINR,
+    totalINR: c.totalINR,
+    currency: c.currency || "INR",
+    provider: c.provider,
+    status: c.status,
+    providerOrderId: c.providerOrderId ?? null,
+    providerPaymentId: c.providerPaymentId ?? null,
+    paidAt: c.paidAt ?? null,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt ?? c.createdAt,
+  };
+}
+
+/** Recompute a cart checkout's status from its orders (all paid → PAID; any pending → PENDING; else FAILED/CANCELLED). */
+export function syncCheckout(db, checkoutId) {
+  if (!checkoutId) return null;
+  const c = db.findById(CHECKOUTS, checkoutId);
+  if (!c) return null;
+  const st = db.filter(ORDERS, (o) => o.checkoutId === checkoutId).map((o) => o.status);
+  let status = c.status;
+  if (st.length && st.every((x) => x === "PAID" || x === "REFUNDED")) status = "PAID";
+  else if (st.includes("PENDING")) status = "PENDING";
+  else if (st.includes("PAID")) status = "PAID";
+  else if (st.includes("FAILED")) status = "FAILED";
+  else if (st.length) status = "CANCELLED";
+  const patch = { status, updatedAt: now() };
+  if (status === "PAID" && !c.paidAt) patch.paidAt = now();
+  return db.update(CHECKOUTS, c.id, patch);
 }
 
 function nextReceiptNo(db) {
@@ -155,10 +198,13 @@ function nextReceiptNo(db) {
 }
 
 /** PENDING/FAILED → PAID: receipt, enrolment, notifications. Idempotent. */
-function markPaid(db, order, { actor = null, via = "provider", paymentId = null } = {}) {
+export function markPaid(db, order, { actor = null, via = "provider", paymentId = null } = {}) {
   const course = db.findById("courses", order.courseId);
   if (order.status === "PAID") return { order, enrollment: findEnrollment(db, order.userId, order.courseId) };
   if (!["PENDING", "FAILED"].includes(order.status)) throw httpError(409, `This order is ${order.status.toLowerCase()} and can't be marked paid.`);
+  // batch re-check inside the "payment transaction": money was taken, so the order is PAID anyway; the team moves or refunds
+  const batch = order.batchId ? db.findById(BATCHES, order.batchId) : null;
+  const overCapacity = batch ? seatsTakenFor(db, batch.id, order.id) >= (Number(batch.seats) || 0) : false;
   const receiptNo = order.receiptNo || nextReceiptNo(db);
   const updated = db.update(ORDERS, order.id, {
     status: "PAID",
@@ -168,21 +214,46 @@ function markPaid(db, order, { actor = null, via = "provider", paymentId = null 
     ...(paymentId ? { providerPaymentId: paymentId } : {}),
     ...(via === "offline" ? { verifiedById: actor?.id ?? null } : {}),
   });
-  const { enrollment } = ensureEnrollment(db, course, order.userId);
+  const { enrollment } = ensureEnrollment(db, course, order.userId, order.batchId || null);
+  // the paid course leaves the cart
+  for (const line of db.filter(CART, (i) => i.userId === order.userId && i.courseId === order.courseId)) db.remove(CART, line.id);
   const title = course?.title || "your course";
-  notify(db, order.userId, { type: "COURSE", title: "Payment received", body: `${rupees(order.totalINR)} paid for ${title}. Receipt ${receiptNo}.`, link: `/app/payments?receipt=${order.id}` });
-  notify(db, order.userId, {
-    type: "COURSE",
-    title: `Start here: ${title}`,
-    body: "Your course is unlocked. Open the first lesson and read the assessment brief so you know what to submit.",
-    link: `/app/courses/${order.courseId}`,
+  const student = db.findById("users", order.userId);
+  notify(db, order.userId, { type: "COURSE", title: "Payment received", body: `${rupees(order.totalINR)} paid for ${title}${batch ? ` (${batch.name})` : ""}. Receipt ${receiptNo}.`, link: `/app/payments?receipt=${order.id}` });
+  if (batch) {
+    notify(db, order.userId, {
+      type: "COURSE",
+      title: `You're in: ${title} — ${batch.name} starts ${fmtBatchDate(batch.startDate)}`,
+      body: "Your seat is confirmed. Open the course to see the first lesson and the assessment brief.",
+      link: `/app/courses/${order.courseId}`,
+    });
+  } else {
+    notify(db, order.userId, {
+      type: "COURSE",
+      title: `Start here: ${title}`,
+      body: "Your course is unlocked. Open the first lesson and read the assessment brief so you know what to submit.",
+      link: `/app/courses/${order.courseId}`,
+    });
+  }
+  // every ADMIN + FINANCE user hears about every successful payment
+  notifyTeam(db, {
+    title: "Payment received",
+    body: [rupees(order.totalINR), student?.name || "A student", title, batch?.name, receiptNo].filter(Boolean).join(" · "),
+    link: `/admin/payments?order=${order.id}`,
   });
-  notifyFinance(db, { title: "Course payment received", body: `${rupees(order.totalINR)} · ${title} · ${receiptNo}` });
+  if (overCapacity) {
+    notifyTeam(db, {
+      title: "Batch over capacity",
+      body: `${student?.name || "A student"} paid for ${title} · ${batch.name}, which was already full (${batch.seats} seats). Move them to another batch or refund. Receipt ${receiptNo}.`,
+      link: `/admin/payments?order=${order.id}`,
+    });
+  }
+  syncCheckout(db, order.checkoutId);
   audit(db, actor, { action: via === "offline" ? "order.verify_offline" : "order.paid", entityId: order.id, before: { status: order.status }, after: { status: "PAID", receiptNo } });
   return { order: updated, enrollment };
 }
 
-function markFailed(db, order, reason, { actor = null, staff = false } = {}) {
+export function markFailed(db, order, reason, { actor = null, staff = false } = {}) {
   if (order.status === "FAILED") return order;
   if (order.status !== "PENDING") {
     if (staff) throw httpError(409, `This order is ${order.status.toLowerCase()} and can't be marked failed.`);
@@ -197,7 +268,9 @@ function markFailed(db, order, reason, { actor = null, staff = false } = {}) {
     body: `${title}: ${failureReason} No money was taken for this attempt. Try again from the course page, or contact support if money left your account.`,
     link: `/app/courses/${order.courseId}`,
   });
-  notifyFinance(db, { title: "Course payment failed", body: `${rupees(order.totalINR)} · ${title} · ${failureReason}` });
+  const student = db.findById("users", order.userId);
+  notifyTeam(db, { title: "Course payment failed", body: `${rupees(order.totalINR)} · ${student?.name || "A student"} · ${title} · ${failureReason}`, link: `/admin/payments?order=${order.id}` });
+  syncCheckout(db, order.checkoutId);
   if (staff) audit(db, actor, { action: "order.fail", entityId: order.id, before: { status: order.status }, after: { status: "FAILED" }, reason: failureReason });
   return updated;
 }
@@ -231,6 +304,17 @@ export default {
     if (findPaidOrder(db, user.id, course.id)) throw httpError(409, "You've already paid for this course. Open it from My learning.");
     assertCanEnrol(db, course);
 
+    // Learn & Earn: a course with open batches needs one picked; the batch must still take payments
+    let batchId = body?.batchId || null;
+    if (batchId) {
+      const batch = db.findById(BATCHES, batchId);
+      if (!batch || batch.courseId !== course.id) throw httpError(404, "Batch not found.");
+      const problem = batchProblem(db, batch);
+      if (problem) throw httpError(409, problem);
+    } else if (courseHasOpenBatches(db, course.id)) {
+      throw httpError(400, "batchId: Pick a batch to continue.");
+    }
+
     const s = settings(db);
     if (provider === "RAZORPAY") throw httpError(400, "Online payment is not available in the demo. Use demo payment or offline payment.");
     if (provider === "OFFLINE" && !s["payments.offlineEnabled"]) throw httpError(400, "Offline payment is not available. Pay online instead.");
@@ -241,18 +325,21 @@ export default {
     let order = null;
     const open = db.filter(ORDERS, (o) => o.userId === user.id && o.courseId === course.id && o.status === "PENDING").sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     for (const o of open) {
-      if (!order && o.provider === provider && o.totalINR === price.totalINR) {
+      if (!order && !o.checkoutId && o.provider === provider && o.totalINR === price.totalINR && (o.batchId || null) === batchId) {
         order = o;
         continue;
       }
       if (o.provider === "OFFLINE" && o.offlineReference) throw httpError(409, "Your offline payment is being checked. We'll confirm it within one working day.");
       db.update(ORDERS, o.id, { status: "CANCELLED", failureReason: "Replaced by a new checkout." });
+      syncCheckout(db, o.checkoutId);
     }
     if (!order) {
       order = db.insert(ORDERS, {
         id: uid("ord"),
         userId: user.id,
         courseId: course.id,
+        batchId,
+        checkoutId: null,
         ...price,
         currency: "INR",
         status: "PENDING",
@@ -301,9 +388,8 @@ export default {
     const updated = db.update(ORDERS, order.id, { offlineReference: reference.slice(0, 80) });
     if (first) {
       const title = db.findById("courses", order.courseId)?.title;
-      for (const s of db.filter("users", (u) => u.role === "FINANCE")) {
-        notify(db, s.id, { type: "SYSTEM", title: "Offline payment to verify", body: `${title} · ref ${reference}`, link: "/admin/payments?status=PENDING" });
-      }
+      const student = db.findById("users", order.userId);
+      notifyTeam(db, { title: "Offline payment to verify", body: `${rupees(order.totalINR)} · ${student?.name || "A student"} · ${title} · ref ${reference}`, link: `/admin/payments?order=${order.id}` });
     }
     return orderOut(db, updated);
   },
@@ -328,6 +414,7 @@ export default {
       receiptNo: o.receiptNo,
       order,
       course: order.course,
+      batch: order.batch,
       user: u ? { name: u.name, email: u.email } : null,
       issuedAt: o.paidAt || o.createdAt,
       issuer: { name: "Catalance Campus", email: settings(db)["support.email"] || null },
@@ -373,8 +460,13 @@ export default {
     const status = query.status && query.status !== "all" ? query.status : null;
     const provider = query.provider && query.provider !== "all" ? query.provider : null;
     const q = String(query.q || "").trim().toLowerCase();
+    const from = query.from ? new Date(query.from).getTime() : null;
+    const to = query.to ? new Date(query.to).getTime() : null;
+    const at = (o) => new Date(o.paidAt || o.createdAt).getTime();
     return db
       .filter(ORDERS, (o) => (!status || o.status === status) && (!provider || o.provider === provider))
+      .filter((o) => (!query.batchId || o.batchId === query.batchId) && (!query.courseId || o.courseId === query.courseId))
+      .filter((o) => (from == null || Number.isNaN(from) || at(o) >= from) && (to == null || Number.isNaN(to) || at(o) <= to))
       .map((o) => orderOut(db, o, { withUser: true }))
       .filter((o) => !q || [o.id, o.receiptNo, o.offlineReference, o.user?.name, o.user?.email, o.course?.title].some((v) => String(v || "").toLowerCase().includes(q)))
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
@@ -386,7 +478,11 @@ export default {
     if (order.provider !== "OFFLINE") throw httpError(400, "Only offline payments are verified here.");
     if (order.status !== "PENDING" && order.status !== "PAID") throw httpError(409, `This order is ${order.status.toLowerCase()}.`);
     const { order: paid, enrollment } = markPaid(db, order, { actor: user, via: "offline" });
-    return { order: orderOut(db, paid, { withUser: true }), enrollment: toEnrollment(enrollment) };
+    // one offline reference covers the whole cart checkout: verifying one order verifies all of them
+    if (order.checkoutId) {
+      for (const sib of db.filter(ORDERS, (o) => o.checkoutId === order.checkoutId && o.id !== order.id && o.status === "PENDING")) markPaid(db, sib, { actor: user, via: "offline" });
+    }
+    return { order: orderOut(db, db.findById(ORDERS, paid.id), { withUser: true }), enrollment: toEnrollment(enrollment) };
   },
 
   "POST /api/admin/orders/:id/fail": ({ params, body, db, user }) => {

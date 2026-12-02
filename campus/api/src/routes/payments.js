@@ -7,7 +7,6 @@ import { env } from "../lib/env.js";
 import { validate, zQ, zQEnum } from "../lib/validate.js";
 import { httpError } from "../lib/errors.js";
 import { requireAuth, requireRole } from "../lib/auth.js";
-import { notify } from "../lib/notify.js";
 import { getSettings } from "../lib/settings.js";
 import { getCourse, findEnrollment } from "../services/courses.js";
 import { enrollmentOut } from "../lib/serialize.js";
@@ -24,7 +23,10 @@ import {
   markOrderPaid,
   markOrderFailed,
   refundOrder,
+  notifyStaff,
+  cancelCheckout,
 } from "../services/payments.js";
+import { assertBatchPayable, hasOpenBatches, seatsTakenMap } from "../services/batches.js";
 
 // B workstream: course payments, receipts, refunds and consent. See campus/API_CONTRACT.md "Spec v1.0" → Payments & consent.
 const router = Router();
@@ -61,6 +63,8 @@ const withCourse = (id) => prisma.courseOrder.findUnique({ where: { id }, includ
 const checkoutSchema = z.object({
   provider: z.enum(["RAZORPAY", "OFFLINE"]),
   consents: z.array(z.enum(CONSENT_PURPOSES)).default([]),
+  // Learn & Earn: the intake to buy a seat in. Required when the course has OPEN batches.
+  batchId: z.string().trim().max(64).nullish().transform((v) => v || null),
 });
 
 router.post("/api/courses/:id/checkout", requireAuth, checkoutLimiter, validate({ body: checkoutSchema }), async (req, res) => {
@@ -74,6 +78,9 @@ router.post("/api/courses/:id/checkout", requireAuth, checkoutLimiter, validate(
   const paid = await prisma.courseOrder.findFirst({ where: { userId: req.user.id, courseId: course.id, status: "PAID" } });
   if (paid) throw httpError(409, "You've already paid for this course. Open it from My learning.");
   await assertCanEnrol(course);
+  const batchId = req.body.batchId;
+  if (batchId) await assertBatchPayable(course.id, batchId);
+  else if (await hasOpenBatches(course.id)) throw httpError(400, "Pick a batch to continue.");
 
   const settings = await getSettings();
   if (provider === "OFFLINE" && !settings["payments.offlineEnabled"]) throw httpError(400, "Offline payment is not available. Pay online instead.");
@@ -88,19 +95,21 @@ router.post("/api/courses/:id/checkout", requireAuth, checkoutLimiter, validate(
   const open = await prisma.courseOrder.findMany({ where: { userId: req.user.id, courseId: course.id, status: "PENDING" }, orderBy: { createdAt: "desc" } });
   for (const o of open) {
     const samePrice = o.totalINR === price.totalINR && o.amountINR === price.amountINR;
-    if (!order && o.provider === provider && samePrice) {
+    if (!order && o.provider === provider && samePrice && (o.batchId ?? null) === batchId && !o.checkoutId) {
       order = o;
       continue;
     }
     if (o.provider === "OFFLINE" && o.offlineReference) {
       throw httpError(409, "Your offline payment is being checked. We'll confirm it within one working day.");
     }
-    await prisma.courseOrder.updateMany({ where: { id: o.id, status: "PENDING" }, data: { status: "CANCELLED", failureReason: "Replaced by a new checkout." } });
+    // an order from a cart checkout shares one payment with its siblings: cancel the whole checkout (the cart stays)
+    if (o.checkoutId) await cancelCheckout(o.checkoutId);
+    else await prisma.courseOrder.updateMany({ where: { id: o.id, status: "PENDING" }, data: { status: "CANCELLED", failureReason: "Replaced by a new checkout." } });
   }
 
   if (!order) {
     order = await prisma.courseOrder.create({
-      data: { userId: req.user.id, courseId: course.id, provider, currency: "INR", termsVersion, ...price },
+      data: { userId: req.user.id, courseId: course.id, provider, currency: "INR", termsVersion, ...(batchId ? { batchId } : {}), ...price },
     });
   }
 
@@ -165,10 +174,11 @@ router.post(
     const first = !order.offlineReference;
     await prisma.courseOrder.update({ where: { id: order.id }, data: { offlineReference: req.body.reference } });
     if (first) {
-      const staff = await prisma.user.findMany({ where: { role: "FINANCE" }, select: { id: true } });
-      for (const s of staff) {
-        await notify(s.id, { type: "SYSTEM", title: "Offline payment to verify", body: `${order.course?.title} · ref ${req.body.reference}`, link: "/admin/payments?status=PENDING" });
-      }
+      await notifyStaff({
+        title: "Offline payment to verify",
+        body: [`₹${order.totalINR.toLocaleString("en-IN")}`, order.user?.name, order.course?.title, order.batch?.name, `ref ${req.body.reference}`].filter(Boolean).join(" · "),
+        link: `/admin/payments?order=${order.id}`,
+      });
     }
     res.json(orderOut(await withCourse(order.id)));
   },
@@ -225,13 +235,39 @@ router.post("/api/me/consents/:purpose/withdraw", requireAuth, consentLimiter, a
 
 /* ───────────────────────── finance console ───────────────────────── */
 
-const adminListQuery = z.object({ status: zQEnum(ORDER_STATUSES), provider: zQEnum(PROVIDERS), q: zQ }).passthrough();
+const zQDate = z
+  .string()
+  .trim()
+  .optional()
+  .transform((v, ctx) => {
+    if (!v) return undefined;
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime())) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Use a date like 2026-12-01." });
+      return z.NEVER;
+    }
+    return d;
+  });
+/** `to` given as a bare date (2026-12-31) means the whole day. */
+const endOf = (d, raw) => (d && /^\d{4}-\d{2}-\d{2}$/.test(String(raw || "").trim()) ? new Date(d.getTime() + 86400000 - 1) : d);
 
+const adminListQuery = z
+  .object({ status: zQEnum(ORDER_STATUSES), provider: zQEnum(PROVIDERS), q: zQ, batchId: zQ, courseId: zQ, from: zQDate, to: zQDate })
+  .passthrough();
+
+// from/to filter on paidAt, falling back to createdAt for orders that were never paid (mirrors the demo engine).
 router.get("/api/admin/orders", ...finance, validate({ query: adminListQuery }), async (req, res) => {
-  const { status, provider, q } = req.q;
+  const { status, provider, q, batchId, courseId, from } = req.q;
+  const to = endOf(req.q.to, req.query.to);
   const where = {};
   if (status) where.status = status;
   if (provider) where.provider = provider;
+  if (batchId) where.batchId = batchId;
+  if (courseId) where.courseId = courseId;
+  if (from || to) {
+    const range = { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) };
+    where.AND = [{ OR: [{ paidAt: range }, { paidAt: null, createdAt: range }] }];
+  }
   if (q) {
     where.OR = [
       { receiptNo: { contains: q, mode: "insensitive" } },
@@ -240,6 +276,8 @@ router.get("/api/admin/orders", ...finance, validate({ query: adminListQuery }),
       { id: q },
       { user: { OR: [{ name: { contains: q, mode: "insensitive" } }, { email: { contains: q, mode: "insensitive" } }] } },
       { course: { title: { contains: q, mode: "insensitive" } } },
+      { batch: { name: { contains: q, mode: "insensitive" } } },
+      { checkoutId: q },
     ];
   }
   const rows = await prisma.courseOrder.findMany({ where, include: ORDER_INCLUDE, orderBy: { createdAt: "desc" }, take: 500 });
@@ -269,5 +307,72 @@ router.post(
     res.json(orderOut(await withCourse(req.params.id), { withUser: true }));
   },
 );
+
+/* ───────────────────────── payments summary (Learn & Earn) ───────────────────────── */
+
+const DAY_MS = 86400000;
+const IST_MS = 330 * 60000; // India Standard Time, UTC+5:30 (no DST): "today" and "this month" follow the business day
+const istDayStart = (now) => new Date(Math.floor((now + IST_MS) / DAY_MS) * DAY_MS - IST_MS);
+const istMonthStart = (now) => {
+  const d = new Date(now + IST_MS);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - IST_MS);
+};
+
+// Tiles cover every PAID order (net of partial refunds; fully refunded orders are REFUNDED and left out).
+// `from`/`to` (on paidAt) narrow only byCourse and byBatch, as in the demo engine.
+router.get("/api/admin/payments/summary", ...finance, validate({ query: z.object({ from: zQDate, to: zQDate }).passthrough() }), async (req, res) => {
+  const from = req.q.from;
+  const to = endOf(req.q.to, req.query.to);
+  const rows = await prisma.courseOrder.findMany({
+    where: { status: "PAID" },
+    select: {
+      id: true,
+      totalINR: true,
+      refundINR: true,
+      paidAt: true,
+      createdAt: true,
+      courseId: true,
+      batchId: true,
+      course: { select: { title: true } },
+      batch: { select: { id: true, name: true, seats: true, course: { select: { title: true } } } },
+    },
+  });
+  const net = (o) => o.totalINR - (o.refundINR || 0);
+  const when = (o) => new Date(o.paidAt || o.createdAt).getTime();
+  const now = Date.now();
+  const tile = (since) => {
+    const xs = since == null ? rows : rows.filter((o) => when(o) >= since);
+    return { count: xs.length, totalINR: xs.reduce((s, o) => s + net(o), 0) };
+  };
+  const inRange = rows.filter((o) => (!from || when(o) >= from.getTime()) && (!to || when(o) <= to.getTime()));
+
+  const byCourseMap = new Map();
+  const byBatchMap = new Map();
+  for (const o of inRange) {
+    const c = byCourseMap.get(o.courseId) || { courseId: o.courseId, title: o.course?.title || "", count: 0, totalINR: 0 };
+    c.count++;
+    c.totalINR += net(o);
+    byCourseMap.set(o.courseId, c);
+    if (o.batchId && o.batch) {
+      const b = byBatchMap.get(o.batchId) || { batchId: o.batchId, name: o.batch.name, courseTitle: o.batch.course?.title || o.course?.title || "", count: 0, totalINR: 0, seats: o.batch.seats, seatsTaken: 0 };
+      b.count++;
+      b.totalINR += net(o);
+      byBatchMap.set(o.batchId, b);
+    }
+  }
+  // seatsTaken is all-time (PAID orders for the batch), whatever the date range
+  const taken = await seatsTakenMap([...byBatchMap.keys()]);
+  for (const b of byBatchMap.values()) b.seatsTaken = taken.get(b.batchId) || 0;
+  const byTotal = (a, b) => b.totalINR - a.totalINR || b.count - a.count;
+
+  res.json({
+    today: tile(istDayStart(now).getTime()),
+    last7Days: tile(now - 7 * DAY_MS),
+    thisMonth: tile(istMonthStart(now).getTime()),
+    allTime: tile(null),
+    byCourse: [...byCourseMap.values()].sort(byTotal),
+    byBatch: [...byBatchMap.values()].sort(byTotal),
+  });
+});
 
 export default router;

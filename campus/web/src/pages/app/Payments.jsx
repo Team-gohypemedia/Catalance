@@ -15,6 +15,7 @@ import { EmptyState, ErrorState, PageHeader } from "@/components/ui/campus";
 import { usePlatformConfig } from "@/lib/platform";
 import { OrderStatusBadge, PROVIDER_LABEL, ReceiptView } from "@/components/payments/shared";
 import { useMyOrders } from "@/components/payments/EnrolButton";
+import { batchStartLabel } from "@/components/cart/batch";
 
 function ReceiptPage({ orderId }) {
   const { data, isLoading, error, refetch } = useQuery({ queryKey: ["receipt", orderId], queryFn: () => api.get(`/api/orders/${orderId}/receipt`) });
@@ -82,6 +83,12 @@ function OrderCard({ order }) {
               {formatDate(order.createdAt)} · {PROVIDER_LABEL[order.provider] || order.provider}
               {order.receiptNo ? ` · ${order.receiptNo}` : ""}
             </p>
+            {order.batch && (
+              <p className="mt-1 text-sm text-muted">
+                {order.batch.name}
+                {order.batch.startDate ? ` · ${batchStartLabel(order.batch)}` : ""}
+              </p>
+            )}
           </div>
           <OrderStatusBadge order={order} />
         </div>
@@ -141,7 +148,7 @@ export default function Payments() {
       ) : error ? (
         <ErrorState error={error} onRetry={refetch} />
       ) : !data?.length ? (
-        <EmptyState icon={ReceiptText} title="No payments yet" description="When you enrol in a paid course, your receipt shows up here." action={<Button to="/app/catalog">Explore courses</Button>} />
+        <EmptyState icon={ReceiptText} title="No payments yet" description="When you pay for a course, your receipt shows up here." action={<Button to="/app/catalog">Explore courses</Button>} />
       ) : (
         <div className="space-y-3">
           {data.map((o) => (

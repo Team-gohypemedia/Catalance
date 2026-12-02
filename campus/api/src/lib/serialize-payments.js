@@ -6,7 +6,12 @@
 export const ORDER_INCLUDE = {
   course: { select: { id: true, slug: true, title: true, level: true } },
   user: { select: { id: true, name: true, email: true, username: true } },
+  batch: { select: { id: true, name: true, startDate: true, endDate: true } },
+  checkout: { select: { id: true, providerPaymentId: true, offlineReference: true } },
 };
+
+/** Batch ref on orders and receipts (Learn & Earn): { id, name, startDate } or null. */
+const batchRef = (b) => (b ? { id: b.id, name: b.name, startDate: b.startDate } : null);
 
 const courseRef = (c) => (c ? { id: c.id, slug: c.slug ?? null, title: c.title, level: c.level ?? null } : null);
 const userRef = (u) => (u ? { id: u.id, name: u.name, email: u.email, username: u.username ?? null } : null);
@@ -34,6 +39,9 @@ export function orderOut(o, { withUser = false } = {}) {
     refundReason: o.refundReason ?? null,
     refundedAt: o.refundedAt ?? null,
     failureReason: o.failureReason ?? null,
+    batchId: o.batchId ?? null,
+    batch: batchRef(o.batch),
+    checkoutId: o.checkoutId ?? null,
     createdAt: o.createdAt,
   };
   if (withUser) out.user = userRef(o.user);
@@ -56,10 +64,36 @@ export function receiptOut(o, { supportEmail } = {}) {
     receiptNo: o.receiptNo,
     order: orderOut(o),
     course: courseRef(o.course),
+    batch: o.batch ? { ...batchRef(o.batch), endDate: o.batch.endDate ?? null } : null,
     user: o.user ? { name: o.user.name, email: o.user.email } : null,
     issuedAt: o.paidAt || o.createdAt,
     issuer: { name: "Catalance Campus", email: supportEmail || null },
     paymentMethod: { RAZORPAY: "Online (Razorpay)", OFFLINE: "Bank transfer / UPI", DEMO: "Demo payment", FREE: "Free" }[o.provider] || o.provider,
-    paymentRef: o.provider === "OFFLINE" ? o.offlineReference ?? null : o.providerPaymentId ?? null,
+    paymentRef:
+      o.provider === "OFFLINE"
+        ? o.offlineReference ?? o.checkout?.offlineReference ?? null
+        : o.providerPaymentId ?? o.checkout?.providerPaymentId ?? null,
+  };
+}
+
+/** CartCheckout: the group of orders paid together (one Razorpay payment or one offline reference). */
+export function checkoutOut(c) {
+  if (!c) return null;
+  return {
+    id: c.id,
+    userId: c.userId,
+    subtotalINR: c.subtotalINR,
+    gstINR: c.gstINR,
+    totalINR: c.totalINR,
+    currency: c.currency,
+    provider: c.provider,
+    status: c.status,
+    providerOrderId: c.providerOrderId ?? null,
+    providerPaymentId: c.providerPaymentId ?? null,
+    offlineReference: c.offlineReference ?? null,
+    failureReason: c.failureReason ?? null,
+    paidAt: c.paidAt ?? null,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
   };
 }

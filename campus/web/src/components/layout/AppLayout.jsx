@@ -11,6 +11,7 @@ import { Logo } from "@/components/brand/Logo";
 import { Avatar, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Tooltip } from "@/components/ui/overlays";
 import { DivisionBadge } from "@/components/ui/campus";
 import { APP_NAV, MENTOR_NAV_ITEM, MOBILE_NAV } from "./nav-config";
+import { CartButton } from "@/components/cart/CartButton";
 import { isStaff, navItemVisible, staffHome, usePlatformConfig } from "@/lib/platform";
 
 function SidebarNav({ onNavigate }) {
@@ -213,6 +214,7 @@ export default function AppLayout() {
             <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
               {gamified && <Chip icon={Flame} label={`${user?.streak ?? 0}-day streak`}>{user?.streak ?? 0}</Chip>}
               {gamified && <Chip icon={Coins} label="Campus coins">{formatCompact(user?.coins ?? 0)}</Chip>}
+              <CartButton />
               <NotificationBell />
               <UserMenu />
             </div>

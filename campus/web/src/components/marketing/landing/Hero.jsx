@@ -1,52 +1,54 @@
 import { useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
-import { ArrowRight, BadgeCheck, GraduationCap, Search, Star, Video } from "lucide-react";
+import { ArrowRight, BadgeCheck, CalendarDays, GraduationCap, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/primitives";
 import { useAuth } from "@/context/AuthContext";
-import { cn, formatNumber } from "@/lib/utils";
+import { cn, formatINR } from "@/lib/utils";
 import { usePlatformConfig } from "@/lib/platform";
 import { NoGuarantee } from "../NoGuarantee";
-import { usePublicStats } from "../hooks";
+import { COURSE_PRICE_INR, SERVICES_COUNT, TAGLINE } from "../launch";
+import { usePublicCourses } from "./ServiceCourses";
 import { Img } from "../Img";
 import { MENTOR_PHOTOS, photoSrc } from "../photos";
 
 const EASE = [0.22, 1, 0.36, 1];
 
 export const POPULAR_SEARCHES = [
-  { label: "Tally & GST", q: "tally" },
-  { label: "Excel", q: "excel" },
-  { label: "Digital Marketing", q: "digital marketing" },
-  { label: "Video Editing", q: "video editing" },
+  { label: "SEO", q: "seo" },
+  { label: "Web Development", q: "web development" },
+  { label: "AI Automation", q: "ai automation" },
+  { label: "Video", q: "video" },
 ];
 
-/* Keyword → track slug, so a guest search lands on the right track page. */
-const KEYWORDS = [
-  [/tally|gst|account|book ?keep|ca\b/, "accounting-tally-gst"],
-  [/excel|sheet|mis|data entry/, "excel-for-aspirants"],
-  [/translat|hindi|subtit/, "translation-hindi-english"],
-  [/market|seo|ads|social|instagram/, "digital-marketing"],
-  [/video|reel|edit|premiere/, "video-editing"],
-  [/writ|content|copy|blog/, "content-writing"],
-  [/graphic|canva|logo|brand|illustrat/, "graphic-design"],
-  [/ui|ux|figma|product design/, "ui-ux-design"],
-  [/data|sql|power ?bi|analy/, "data-analytics"],
-  [/ai\b|automat|python|chatgpt/, "ai-automation"],
-  [/app|flutter|android|mobile/, "app-development"],
-  [/web|html|css|react|javascript|code|coding/, "web-development"],
-];
+/** Guests search the public course list (/tracks?q=), signed-in learners the app catalogue. */
 export function searchHref(raw, isAuthed) {
   const q = raw.trim();
   if (isAuthed) return q ? `/app/catalog?q=${encodeURIComponent(q)}` : "/app/catalog";
-  if (!q) return "/tracks";
-  const hit = KEYWORDS.find(([re]) => re.test(q.toLowerCase()));
-  return hit ? `/tracks/${hit[1]}` : "/tracks";
+  return q ? `/tracks?q=${encodeURIComponent(q)}` : "/tracks";
 }
 
-/** Hero title from settings: the last sentence gets the Catalance italic accent ("… <em>Get verified.</em>"). */
+/**
+ * Hero title from settings. A phrase wrapped in *asterisks* gets the Catalance italic accent and its sentence
+ * starts a new line ("Learn the skills clients pay for. *Earn* from real projects.").
+ * Without asterisks the last sentence is accented, as before.
+ */
 function HeroTitle({ title }) {
-  const parts = title.trim().match(/[^.!?]+[.!?]*/g) || [title];
+  const sentences = title.trim().match(/[^.!?]+[.!?]*/g) || [title];
+  const marked = sentences.findIndex((s) => /\*[^*]+\*/.test(s));
+  if (marked !== -1) {
+    const accentLine = (s) =>
+      s.split(/(\*[^*]+\*)/).map((part, i) => (part.startsWith("*") && part.endsWith("*") && part.length > 2 ? <em key={i} className="accent pr-1">{part.slice(1, -1)}</em> : part));
+    const lead = sentences.slice(0, marked).join("").trim();
+    return (
+      <>
+        {lead && <span className="block">{lead}</span>}
+        <span className="block">{accentLine(sentences.slice(marked).join("").trim())}</span>
+      </>
+    );
+  }
+  const parts = sentences;
   const last = parts.length > 1 ? parts.pop().trim() : null;
   return (
     <>
@@ -98,7 +100,7 @@ export function HeroSearch({ className, size = "lg" }) {
           type="search"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder={wide ? "What do you want to learn? e.g. Tally, Excel, Spoken English…" : "Try Tally, Excel, Spoken English…"}
+          placeholder={wide ? "What do you want to learn? e.g. SEO, App Development, Voice Agent" : "Try SEO, Apps, AI Automation"}
           className="h-full min-w-0 flex-1 truncate bg-transparent text-[15px] text-fg placeholder:text-subtle focus:outline-none sm:text-[15px] [&::-webkit-search-cancel-button]:hidden"
         />
         <button
@@ -148,7 +150,8 @@ function GlassCard({ icon: Icon, title, sub, tone = "primary", className }) {
 const FACES = ["m_3", "m_5", "m_4", "m_8"];
 
 export function Hero() {
-  const { data: s, isLoading } = usePublicStats();
+  const courses = usePublicCourses();
+  const count = Array.isArray(courses.data) && courses.data.length ? courses.data.length : SERVICES_COUNT;
   const { isAuthed } = useAuth();
   const { content } = usePlatformConfig();
   const reduce = useReducedMotion();
@@ -169,16 +172,19 @@ export function Hero() {
                 <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-50 motion-reduce:hidden" />
                 <span className="relative inline-flex size-2 rounded-full bg-success" />
               </span>
-              {isLoading ? <Skeleton className="h-4 w-12" /> : <span className="font-semibold tabular-nums">{formatNumber(s?.students)}+</span>}
-              <span className="text-muted">learners</span>
+              <span className="font-medium">{TAGLINE}</span>
               <span className="h-3.5 w-px bg-line-strong" aria-hidden="true" />
-              <span lang="hi-Latn" className="text-muted">
-                Apni bhasha mein seekho
-              </span>
+              {courses.isLoading ? (
+                <Skeleton className="h-4 w-32" />
+              ) : (
+                <span className="text-muted">
+                  <span className="tabular-nums">{count}</span> courses · {formatINR(COURSE_PRICE_INR)} + GST each
+                </span>
+              )}
             </span>
           </motion.div>
 
-          <motion.h1 {...fade(0.05)} className="mt-6 text-[2.6rem] leading-[1.05] font-medium tracking-tight sm:text-6xl lg:text-[4.1rem]">
+          <motion.h1 {...fade(0.05)} className="mt-6 text-[2.6rem] leading-[1.05] font-medium tracking-tight sm:text-6xl lg:text-[3.5rem] xl:text-[3.75rem]">
             <HeroTitle title={content.hero.title} />
           </motion.h1>
 
@@ -202,8 +208,8 @@ export function Hero() {
               </>
             ) : (
               <>
-                <Button to="/tracks" size="xl" rightIcon={ArrowRight}>
-                  Explore Courses
+                <Button href="#courses" size="xl" rightIcon={ArrowRight}>
+                  See the courses
                 </Button>
                 <Button to="/how-it-works" size="xl" variant="brandOutline">
                   How It Works
@@ -217,7 +223,7 @@ export function Hero() {
           </motion.div>
 
           <motion.div {...fade(0.25)} className="mt-7 flex items-center gap-3">
-            <span className="flex -space-x-2" aria-hidden="true">
+            <span className="flex shrink-0 -space-x-2" aria-hidden="true">
               {FACES.map((id) => (
                 <img
                   key={id}
@@ -231,10 +237,7 @@ export function Hero() {
               ))}
             </span>
             <span className="text-sm text-muted">
-              <span className="inline-flex items-center gap-1 font-medium text-fg">
-                4.8 <Star className="size-3.5 fill-warning text-warning" aria-label="stars" />
-              </span>{" "}
-              from 12,400+ learner reviews
+Taught by working freelancers, in small dated batches
             </span>
           </motion.div>
         </div>
@@ -273,12 +276,12 @@ export function Hero() {
             />
           </div>
 
-          <GlassCard icon={Video} title="Live doubt class · 6 PM" sub="Tally & GST · in Hinglish" className="absolute top-[9%] left-[-2%] sm:left-[-6%]" />
+          <GlassCard icon={CalendarDays} title="Next batch · SEO" sub="Limited seats · with a mentor" className="absolute top-[9%] left-[-2%] sm:left-[-6%]" />
           <GlassCard
             icon={BadgeCheck}
             tone="success"
             title="Skill verified"
-            sub="Tally & GST · Pooja K."
+            sub="Web Development · Pooja K."
             className="absolute right-[-2%] bottom-[14%] sm:right-[-4%]"
           />
         </motion.div>

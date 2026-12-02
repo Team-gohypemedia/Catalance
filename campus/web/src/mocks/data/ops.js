@@ -108,6 +108,7 @@ for (const t of list(platform.supportTickets).filter((x) => x.ownerId).slice(0, 
 add("u_finance", "report.export", "Report", "finance", { after: { rows: 30 }, at: daysAgo(3) });
 add("u_admin", "report.export", "Report", "growth", { after: { rows: 30 }, at: hoursAgo(26) });
 
-auditLogs.sort((a, b) => ms(b.createdAt) - ms(a.createdAt));
+// minute precision + id tie-break: seed times are relative to "now", so ms-level order would change between loads (and reset the demo DB)
+auditLogs.sort((a, b) => Math.floor(ms(b.createdAt) / 60000) - Math.floor(ms(a.createdAt) / 60000) || String(a.id).localeCompare(String(b.id)));
 
 export default { auditLogs };

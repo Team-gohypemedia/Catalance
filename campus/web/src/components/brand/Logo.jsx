@@ -11,15 +11,23 @@ export function LogoMark({ className }) {
   );
 }
 
-/** "CATALANCE Campus" wordmark. `dark` = render on a dark surface. */
-export function Logo({ to = "/", className, dark = false, compact = false }) {
+export const TAGLINE = "Learn & Earn";
+
+/**
+ * "CATALANCE Campus" wordmark. `dark` = render on a dark surface.
+ * `tagline` adds the "Learn & Earn" lockup under the wordmark (footer and other roomy spots, not the navbar pill).
+ */
+export function Logo({ to = "/", className, dark = false, compact = false, tagline = false }) {
   return (
-    <Link to={to} className={cn("inline-flex shrink-0 items-center gap-2.5", className)} aria-label="Catalance Campus home">
+    <Link to={to} className={cn("inline-flex shrink-0 items-center gap-2.5", className)} aria-label={tagline ? `Catalance Campus, ${TAGLINE}. Home` : "Catalance Campus home"}>
       <LogoMark />
       {!compact && (
-        <span className={cn("flex items-baseline gap-1.5 leading-none", dark ? "text-ink-fg" : "text-fg")}>
-          <span className="text-[17px] font-bold tracking-tight uppercase">Catalance</span>
-          <span className="font-accent text-[19px]">Campus</span>
+        <span className="flex flex-col gap-1">
+          <span className={cn("flex items-baseline gap-1.5 leading-none", dark ? "text-ink-fg" : "text-fg")}>
+            <span className="text-[17px] font-bold tracking-tight uppercase">Catalance</span>
+            <span className="font-accent text-[19px]">Campus</span>
+          </span>
+          {tagline && <span className={cn("text-[10px] leading-none font-semibold tracking-[0.24em] uppercase", dark ? "text-ink-fg/70" : "text-muted")}>{TAGLINE}</span>}
         </span>
       )}
     </Link>

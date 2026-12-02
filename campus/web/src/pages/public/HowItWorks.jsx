@@ -1,8 +1,11 @@
-import { ArrowRight, BadgeCheck, BookOpen, BriefcaseBusiness, ClipboardCheck, Compass, FileText, MessagesSquare, RotateCcw, Scale, Users, Video } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ArrowRight, BadgeCheck, BriefcaseBusiness, CalendarDays, ClipboardCheck, Compass, Eye, FileText, IndianRupee, MessagesSquare, PlayCircle, RotateCcw, Scale, ShieldCheck, Users, Video } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Faq, InkCta, PageHero, Reveal } from "@/components/marketing/primitives";
 import { NoGuarantee } from "@/components/marketing/NoGuarantee";
 import { usePlatformConfig } from "@/lib/platform";
+import { COURSE_PRICE_INR, priceParts } from "@/components/marketing/launch";
+import { formatINR } from "@/lib/utils";
 
 function SectionHeader({ eyebrow, title, description }) {
   return (
@@ -14,13 +17,13 @@ function SectionHeader({ eyebrow, title, description }) {
   );
 }
 
-/** Spec §7.2 journey, word for word. */
-const STEPS = [
-  { icon: Compass, title: "Choose", body: "Choose a skill that interests you. Each course shows its level, fee, duration and outcome before you enrol." },
-  { icon: BookOpen, title: "Learn", body: "Learn through practical lessons and tasks, taught by people who do the work." },
-  { icon: ClipboardCheck, title: "Prove", body: "Complete your final practical assessment. An evaluator scores it against a published rubric." },
-  { icon: BadgeCheck, title: "Get verified", body: "Pass and complete your profile to verify that skill. Anyone can check it with its code." },
-  { icon: BriefcaseBusiness, title: "Find opportunities", body: "Get considered for suitable projects when client work is available. Every offer shows the payout before you accept." },
+/** Learn & Earn journey (Dec 2026 launch). */
+const steps = (fee, advance) => [
+  { icon: Compass, title: "Pick a course", body: `One course for each Catalance service. Every course is ${formatINR(fee)} + GST, with its outcome shown before you pay.` },
+  { icon: CalendarDays, title: "Join a batch", body: `Choose a dated batch. Seats are limited, and the seat is yours once you pay (${advance >= 100 ? "in full" : `${advance}%`} before the batch starts).` },
+  { icon: PlayCircle, title: "Learn with a mentor", body: "Practical lessons and tasks, taught by people who do the work, alongside your batch." },
+  { icon: BadgeCheck, title: "Get verified", body: "Pass the final practical assessment and complete your profile. Anyone can check your verification with its code." },
+  { icon: BriefcaseBusiness, title: "Earn on Catalance projects", body: "Verified learners can be offered real Catalance client projects. Every offer shows the payout before you accept." },
 ];
 
 /** What the assessment rules look like, from settings (spec §8, §19 defaults). */
@@ -45,23 +48,30 @@ const TOGETHER = [
 ];
 
 export default function HowItWorks() {
-  const { assessment, content, flags } = usePlatformConfig();
+  const { assessment, content, flags, payments, pricing } = usePlatformConfig();
+  const { fee } = priceParts(pricing?.gstPercent ?? 18, COURSE_PRICE_INR);
+  const STEPS = steps(fee, payments?.advancePercent ?? 100);
   const together = TOGETHER.filter((t) => flags[t.flag]);
 
   return (
     <>
       <PageHero
-        eyebrow="How it works"
+        eyebrow="How Learn & Earn works"
         title={
           <>
-            Learn a skill. Prove it. <em className="accent">Get verified.</em>
+            Learn the skill. Get verified. <em className="accent">Earn.</em>
           </>
         }
-        description="Five steps. One final task. A skill you can show."
+        description="Pick a course, join a batch, learn with a mentor, get verified and become eligible for real Catalance projects."
         actions={
-          <Button to="/tracks" size="xl" rightIcon={ArrowRight}>
-            Explore Courses
-          </Button>
+          <>
+            <Button to="/tracks" size="xl" rightIcon={ArrowRight}>
+              See the courses
+            </Button>
+            <Button to="/pricing" size="xl" variant="brandOutline">
+              Pricing
+            </Button>
+          </>
         }
       />
 
@@ -100,6 +110,52 @@ export default function HowItWorks() {
         </div>
       </section>
 
+      <section className="container-campus py-20 sm:py-28">
+        <div className="mx-auto grid max-w-5xl gap-4 lg:grid-cols-2">
+          <Reveal className="rounded-2xl border border-line bg-surface p-6 sm:p-8">
+            <p className="eyebrow">What verified means</p>
+            <h2 className="mt-3 text-2xl leading-[1.15] font-medium tracking-tight sm:text-3xl">A skill someone checked</h2>
+            <ul className="mt-6 space-y-4 text-sm leading-relaxed">
+              {[
+                [ClipboardCheck, "You passed the final practical assessment for that skill and level, scored by an evaluator."],
+                [ShieldCheck, "You completed your profile. Paying or finishing lessons never verifies a skill on its own."],
+                [Eye, "Your verification shows on your profile, and anyone can check it with its code."],
+              ].map(([Icon, t]) => (
+                <li key={t} className="flex gap-3">
+                  <Icon className="mt-0.5 size-4 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="text-muted">{t}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-6 text-xs text-muted">A Campus verification is a skill credential, not a degree or a government diploma.</p>
+          </Reveal>
+          <Reveal delay={0.06} className="rounded-2xl border border-line bg-surface p-6 sm:p-8">
+            <p className="eyebrow">How earning works</p>
+            <h2 className="mt-3 text-2xl leading-[1.15] font-medium tracking-tight sm:text-3xl">Real projects, through Catalance</h2>
+            <ul className="mt-6 space-y-4 text-sm leading-relaxed">
+              {[
+                [BriefcaseBusiness, "When a Catalance client project needs your verified skill, a project manager can send you an offer."],
+                [IndianRupee, "Every offer shows the exact payout, the deliverables and the deadline before you accept."],
+                [Scale, "You can decline an offer without penalty. Accepted work follows the project policy."],
+              ].map(([Icon, t]) => (
+                <li key={t} className="flex gap-3">
+                  <Icon className="mt-0.5 size-4 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="text-muted">{t}</span>
+                </li>
+              ))}
+            </ul>
+            <NoGuarantee className="mt-6" />
+            <p className="mt-2 text-xs text-muted">
+              Read the{" "}
+              <Link to="/legal/project" className="text-primary hover:underline">
+                project policy
+              </Link>
+              .
+            </p>
+          </Reveal>
+        </div>
+      </section>
+
       {together.length > 0 && (
         <section className="container-campus py-20 sm:py-28">
           <SectionHeader eyebrow="Support" title={<>You're not <em className="accent">alone</em></>} description="Help is built into every step." />
@@ -117,14 +173,33 @@ export default function HowItWorks() {
         </section>
       )}
 
-      <section className={`container-campus py-20 sm:py-28 ${together.length ? "border-t border-line" : ""}`}>
+      <section className="container-campus border-t border-line py-20 sm:py-28">
         <SectionHeader eyebrow="Questions" title={<>Before you <em className="accent">start</em></>} />
         <Reveal className="mx-auto mt-12 max-w-3xl">
-          <Faq items={content.faqs.slice(0, 5)} />
+          <Faq items={content.faqs.slice(0, 6)} />
+          <p className="mt-6 text-center text-sm text-muted">
+            Refunds follow the{" "}
+            <Link to="/legal/refund" className="text-primary hover:underline">
+              refund and cancellation policy
+            </Link>
+            .{" "}
+            <Link to="/faqs" className="text-primary hover:underline">
+              All FAQs
+            </Link>
+          </p>
         </Reveal>
       </section>
 
-      <InkCta title="Pick your first skill." description="See the level, fee and duration of every course before you enrol." primary={{ to: "/tracks", label: "Explore Courses" }} secondary={{ to: "/pricing", label: "See pricing" }} />
+      <InkCta
+        title={
+          <>
+            Pick a course. <em className="accent">Join a batch.</em>
+          </>
+        }
+        description={`Every course ${formatINR(fee)} + GST. Pay once, learn with your batch.`}
+        primary={{ to: "/tracks", label: "See the courses" }}
+        secondary={{ to: "/pricing", label: "See pricing" }}
+      />
     </>
   );
 }

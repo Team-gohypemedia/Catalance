@@ -17,8 +17,9 @@ import catalog from "./handlers/catalog";
 import projects from "./handlers/projects";
 import platform from "./handlers/platform";
 import ops from "./handlers/ops";
+import cart from "./handlers/cart";
 
-const table = { ...auth, ...learning, ...earn, ...community, ...admin, ...assessment, ...payments, ...catalog, ...projects, ...platform, ...ops };
+const table = { ...auth, ...learning, ...earn, ...community, ...admin, ...assessment, ...payments, ...catalog, ...projects, ...platform, ...ops, ...cart };
 
 const routes = Object.entries(table).map(([key, handler]) => {
   const [method, pattern] = key.split(" ");

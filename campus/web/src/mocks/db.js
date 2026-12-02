@@ -17,7 +17,10 @@ import ops from "./data/ops";
 import { uid, now } from "./utils";
 
 const KEY = "campus-demo-db";
-const SEEDS = [core, learning, earn, community, admin, assessment, payments, catalog, projects, platform, ops];
+// Learn & Earn launch seeds (services courses, `batches`, `cartItems`, `cartCheckouts`) load when present; the Set
+// drops a module that is also imported above, so listing it explicitly later is harmless.
+const OPTIONAL_SEEDS = Object.values(import.meta.glob(["./data/services.js", "./data/batches.js"], { eager: true, import: "default" }));
+const SEEDS = [...new Set([core, learning, earn, community, admin, assessment, payments, catalog, projects, platform, ops, ...OPTIONAL_SEEDS])];
 
 function buildSeed() {
   const out = {};

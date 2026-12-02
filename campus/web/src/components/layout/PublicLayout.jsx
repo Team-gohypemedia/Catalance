@@ -9,6 +9,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
 import { CATALANCE_URL, cn } from "@/lib/utils";
 import { usePlatformConfig } from "@/lib/platform";
+import { CartButton } from "@/components/cart/CartButton";
 
 // spec §4.1 public pages. `flag` items hide while that platform feature flag is off.
 const NAV = [
@@ -91,6 +92,7 @@ function Navbar() {
         </nav>
         <div className="flex items-center gap-1.5 sm:gap-2">
           <ThemeToggle />
+          <CartButton />
           <div className="hidden items-center gap-1 sm:flex">{authButtons}</div>
           <SheetPrimitive.Root open={open} onOpenChange={setOpen}>
             <SheetPrimitive.Trigger asChild>
@@ -156,10 +158,10 @@ const FOOTER_COLS = [
     links: [
       { to: "/tracks", label: "All courses" },
       { to: "/skills", label: "Skills" },
-      { to: "/tracks/accounting-tally-gst", label: "Tally & GST" },
-      { to: "/tracks/digital-marketing", label: "Digital Marketing" },
-      { to: "/tracks/content-writing", label: "Content Writing" },
-      { to: "/tracks/web-development", label: "Web Development" },
+      { to: "/tracks?q=seo", label: "SEO" },
+      { to: "/tracks?q=web%20development", label: "Web Development" },
+      { to: "/tracks?q=ai%20automation", label: "AI Automation" },
+      { to: "/tracks?q=video", label: "Video Services" },
     ],
   },
   {
@@ -261,8 +263,8 @@ function Footer() {
       <div className="container-campus relative z-10 pt-16">
         <div className="grid gap-12 lg:grid-cols-[1.2fr_2fr]">
           <div>
-            <Logo />
-            <p className="mt-4 max-w-xs text-sm leading-relaxed text-muted">Learn a practical skill, prove it in a final assessment and get verified. Part of Catalance.</p>
+            <Logo tagline />
+            <p className="mt-4 max-w-xs text-sm leading-relaxed text-muted">Learn the skills Catalance clients hire for, get verified and become eligible for real Catalance projects. Every course ₹1,999 + GST. Part of Catalance.</p>
             <VerifyLink />
           </div>
           <div className="grid grid-cols-2 gap-8 sm:grid-cols-4">

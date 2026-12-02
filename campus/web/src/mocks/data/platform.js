@@ -18,10 +18,10 @@ export const DEFAULT_SETTINGS = {
 
   "pricing.gstPercent": 18,
   "pricing.levelDefaults": {
-    BEGINNER: { priceINR: 2499, durationDays: 10 },
-    INTERMEDIATE: { priceINR: 5000, durationDays: 15 },
-    ADVANCED: { priceINR: 10000, durationDays: 20 },
-    STANDARD: { priceINR: 2499, durationDays: 10 },
+    BEGINNER: { priceINR: 1999, durationDays: 10 },
+    INTERMEDIATE: { priceINR: 1999, durationDays: 15 },
+    ADVANCED: { priceINR: 1999, durationDays: 20 },
+    STANDARD: { priceINR: 1999, durationDays: 10 },
   },
   "payments.advancePercent": 100,
   "payments.offlineEnabled": true,
@@ -41,8 +41,8 @@ export const DEFAULT_SETTINGS = {
   "policies.text": { TERMS: "", PRIVACY: "", REFUND: "", ASSESSMENT_POLICY: "", PROJECT_POLICY: "" },
   "content.noGuarantee": "Passing an assessment makes you eligible for relevant project opportunities. Projects and earnings are not guaranteed.",
   "content.hero": {
-    title: "Learn a skill. Prove it. Get verified.",
-    subtitle: "Build practical digital skills and become eligible for freelance projects through Catalance.",
+    title: "Learn the skills clients pay for. *Earn* from real projects.",
+    subtitle: "One course for each Catalance service. Learn the exact skills clients hire for, get verified, and become eligible for real Catalance projects.",
   },
   "content.faqs": [],
   "support.email": "support@catalance.in",
@@ -51,15 +51,15 @@ export const DEFAULT_SETTINGS = {
 export const POLICY_DOCS = { terms: "TERMS", privacy: "PRIVACY", refund: "REFUND", assessment: "ASSESSMENT_POLICY", project: "PROJECT_POLICY" };
 
 export const DEFAULT_FAQS = [
-  { q: "What is Catalance Campus?", a: "Campus is the learning side of Catalance. You learn a practical digital skill, prove it in a final assessment and get verified for that skill." },
-  { q: "How much does a course cost?", a: "Each course shows its fee, duration and level before you enrol. Fees exclude GST, which is shown separately at checkout." },
-  { q: "How do I pay?", a: "Pay the full fee in advance by UPI, card or net banking. Where offline payment is offered, enter your payment reference and we confirm it within one working day." },
+  { q: "What is Catalance Campus?", a: "Campus is the learning side of Catalance. Learn & Earn: there is one course for each Catalance service, so you learn the exact skills Catalance clients hire for, get verified, and become eligible for real Catalance projects." },
+  { q: "How much does a course cost?", a: "Every course costs ₹1,999 + 18% GST (₹2,359 in total). The price is the same for all 20 courses, and GST is shown separately at checkout." },
+  { q: "What is a batch?", a: "Each course runs in dated batches with a limited number of seats. Pick a batch, pay for it and the seat is yours. When a batch is full, choose the next one." },
+  { q: "How do I pay?", a: "Pay the full fee before your batch starts (100% advance) by UPI, card or net banking. Where offline payment is offered, enter your payment reference and we confirm it within one working day." },
+  { q: "What does verified mean?", a: "You passed the final assessment for a skill and level, and completed your profile. Your verification shows on your profile and anyone can check it with its code. Paying or finishing lessons alone does not verify a skill." },
+  { q: "How do I earn after a course?", a: "Once verified, you can be offered real Catalance projects that match your skill when client work is available. Every offer shows the exact payout, deliverables and deadline before you accept. Projects and earnings are not guaranteed." },
   { q: "Can I get a refund?", a: "Refunds follow the Refund and Cancellation Policy. Read it before you pay. To ask for one, raise a ticket in Help and support." },
   { q: "How does the final assessment work?", a: "Each course ends with one practical task. An evaluator scores it against a published rubric. You need 70 out of 100 and every critical criterion met to pass." },
   { q: "What if I don't pass?", a: "You get written feedback and one included reassessment within 14 days. If you think the result is wrong, you can appeal once." },
-  { q: "What does verified mean?", a: "You passed the assessment for a skill and level, and completed your profile. Your verification shows on your profile and can be checked with its code." },
-  { q: "Will I get projects after I am verified?", a: "Verification makes you eligible to be considered for suitable projects when client work is available. Projects and earnings are not guaranteed." },
-  { q: "How are project payouts shown?", a: "Every project offer shows the exact amount you receive, the deliverables and the deadline before you accept. You can decline without penalty." },
   { q: "I need help. Who do I contact?", a: "Raise a ticket in Help and support after you log in, or email support. Complaints can be escalated from the ticket." },
 ];
 

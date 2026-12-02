@@ -19,6 +19,13 @@ import { NoGuarantee } from "@/components/marketing/NoGuarantee";
 import { usePlatformConfig } from "@/lib/platform";
 import { CalmCover } from "@/components/learning/Cover";
 import { ThinProgress } from "@/components/learning/CourseCard";
+import { CourseCartPanel, CoursePriceBlock } from "@/components/cart/CourseCartPanel";
+import { lineForCourse, useCart } from "@/components/cart/useCart";
+import { batchStartLabel } from "@/components/cart/batch";
+
+/** Batch courses (Learn & Earn launch) are bought through the cart; others keep the single-course checkout. */
+const usesBatches = (course) => !course.isFree && (course.priceINR || 0) > 0 && (course.batches?.length || 0) > 0;
+const enrolledBatch = (course, e) => e?.batch || (e?.batchId ? (course.batches || []).find((b) => b.id === e.batchId) : null) || null;
 
 function DetailSkeleton() {
   return (
@@ -138,6 +145,13 @@ function EnrollCard({ course, resumeTo, onEnrolled, maxAttempts }) {
       <div className="p-6">
         {e ? (
           <>
+            {enrolledBatch(course, e) && (
+              <div className="mb-5 rounded-xl border border-line bg-surface-2/50 px-3.5 py-3">
+                <p className="text-xs text-muted">Your batch</p>
+                <p className="mt-0.5 text-sm font-medium">{enrolledBatch(course, e).name}</p>
+                <p className="text-xs text-muted">{batchStartLabel(enrolledBatch(course, e))}</p>
+              </div>
+            )}
             <p className="text-sm text-muted">{e.completedAt ? "Completed" : "Your progress"}</p>
             <p className="mt-1 text-4xl font-medium tracking-tight tabular-nums">{e.progressPercent}%</p>
             <ThinProgress value={e.progressPercent} done={Boolean(e.completedAt)} className="mt-4 h-1.5" />
@@ -145,7 +159,7 @@ function EnrollCard({ course, resumeTo, onEnrolled, maxAttempts }) {
               {e.completedLessonIds.length} of {course.lessonsCount} lessons done
             </p>
             <Button to={resumeTo} size="lg" className="mt-6 w-full" rightIcon={ArrowRight}>
-              {e.completedAt ? "Revisit course" : e.progressPercent ? "Continue" : "Start"}
+              {e.completedAt ? "Revisit course" : e.progressPercent ? "Continue learning" : "Start learning"}
             </Button>
             {e.completedAt && (
               <Button to="/app/certificates" variant="brandOutline" size="lg" className="mt-2 w-full" leftIcon={BadgeCheck}>
@@ -159,6 +173,17 @@ function EnrollCard({ course, resumeTo, onEnrolled, maxAttempts }) {
               {chip && <Badge tone={chip.tone}>{chip.label}</Badge>}
               {course.enrolmentClosesAt && course.enrolmentOpen ? <span className="text-xs text-muted">Closes {formatDate(course.enrolmentClosesAt)}</span> : null}
             </div>
+            {usesBatches(course) ? (
+              course.enrolmentOpen ? (
+                <CourseCartPanel course={course} />
+              ) : (
+                <>
+                  <CoursePriceBlock course={course} />
+                  <ClosedNote course={course} />
+                </>
+              )
+            ) : (
+            <>
             <FeeBlock course={course} />
             {course.enrolmentOpen ? (
               <div className="mt-6">
@@ -166,6 +191,8 @@ function EnrollCard({ course, resumeTo, onEnrolled, maxAttempts }) {
               </div>
             ) : (
               <ClosedNote course={course} />
+            )}
+            </>
             )}
           </>
         )}
@@ -211,6 +238,7 @@ export default function CourseDetail() {
   const qc = useQueryClient();
   const { user, refreshUser } = useAuth();
   const config = usePlatformConfig();
+  const cart = useCart();
   const { data: course, isLoading, error, refetch } = useQuery({
     queryKey: ["course", courseId],
     queryFn: () => api.get(`/api/courses/${courseId}`),
@@ -324,7 +352,7 @@ export default function CourseDetail() {
           </header>
 
           {/* Enrol card on mobile */}
-          <div className="mt-8 lg:hidden">{enrollCard}</div>
+          <div id="enrol-mobile" className="mt-8 scroll-mt-24 lg:hidden">{enrollCard}</div>
 
           <div className="mt-14 space-y-14">
             {learn.length > 0 && (
@@ -494,6 +522,14 @@ export default function CourseDetail() {
             <Button to={resumeTo} rightIcon={ArrowRight}>
               Continue
             </Button>
+          ) : usesBatches(course) && course.enrolmentOpen ? (
+            lineForCourse(cart.data, course.id) ? (
+              <Button to="/app/cart" rightIcon={ArrowRight}>
+                Go to cart
+              </Button>
+            ) : (
+              <Button onClick={() => document.getElementById("enrol-mobile")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Choose a batch</Button>
+            )
           ) : course.enrolmentOpen ? (
             <div className="shrink-0">
               <EnrolButton course={course} enrollment={enrollment} onEnrolled={onEnrolled} />

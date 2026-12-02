@@ -79,6 +79,8 @@ const AdminEvaluationDetail = page(() => import("@/pages/admin/EvaluationDetail"
 const AdminVerifications = page(() => import("@/pages/admin/Verifications"));
 const VerifySkill = page(() => import("@/pages/public/VerifySkill"));
 const Payments = page(() => import("@/pages/app/Payments"));
+const Cart = page(() => import("@/pages/app/Cart"));
+const CartSuccess = page(() => import("@/pages/app/CartSuccess"));
 const AdminPayments = page(() => import("@/pages/admin/Payments"));
 const PublicSkills = page(() => import("@/pages/public/Skills"));
 const AdminCatalogue = page(() => import("@/pages/admin/Catalogue"));
@@ -98,6 +100,7 @@ const Legal = page(() => import("@/pages/public/Legal"));
 const AdminSupport = page(() => import("@/pages/admin/Support"));
 const AdminAudit = page(() => import("@/pages/admin/Audit"));
 const AdminReports = page(() => import("@/pages/admin/Reports"));
+const AdminNotifications = page(() => import("@/pages/admin/Notifications"));
 
 const STAFF_CONSOLE_ROLES = ["ADMIN", "EVALUATOR", "MENTOR", "PROJECT_MANAGER", "FINANCE"];
 
@@ -189,6 +192,8 @@ export default function App() {
               <Route path="projects" element={<MyProjects />} />
               <Route path="projects/:offerId" element={<ProjectDetail />} />
               <Route path="payments" element={<Payments />} />
+              <Route path="cart" element={<Cart />} />
+              <Route path="cart/success" element={<CartSuccess />} />
               <Route path="help" element={<Help />} />
               <Route path="help/:ticketId" element={<TicketDetail />} />
             </Route>
@@ -236,6 +241,8 @@ export default function App() {
               <Route element={<RequireAuth roles={["ADMIN", "PROJECT_MANAGER", "FINANCE"]} />}>
                 <Route path="support" element={<AdminSupport />} />
               </Route>
+              {/* every staff role: the console bell's "View all" (payment alerts link to /admin/payments?order=<id>) */}
+              <Route path="notifications" element={<AdminNotifications />} />
             </Route>
           </Route>
 

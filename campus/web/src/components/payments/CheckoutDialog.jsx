@@ -29,7 +29,7 @@ const DEFAULT_PAYMENTS = {
 
 let razorpayScript = null;
 /** Load Razorpay's hosted checkout on demand (card details never touch Campus). */
-function loadRazorpay() {
+export function loadRazorpay() {
   if (typeof window !== "undefined" && window.Razorpay) return Promise.resolve(window.Razorpay);
   razorpayScript ??= new Promise((resolve, reject) => {
     const s = document.createElement("script");
@@ -55,7 +55,7 @@ export function usePaymentMethods() {
   return { methods, payments, gstPercent: config.pricing?.gstPercent ?? 18 };
 }
 
-function MethodPicker({ methods, value, onChange, disabled }) {
+export function MethodPicker({ methods, value, onChange, disabled }) {
   return (
     <div role="radiogroup" aria-label="Payment method" className="grid gap-2">
       {methods.map((m) => {

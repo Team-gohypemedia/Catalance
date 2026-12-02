@@ -28,9 +28,9 @@ import {
 import { payLaterSummary, PAY_LATER_PERCENT } from "../services/wallet.js";
 
 const router = Router();
-// Admin-only for everything here. /api/admin/{orders,support,reports} belong to other route files that also let
-// FINANCE / PROJECT_MANAGER in (API_CONTRACT.md "Spec v1.0") and do their own requireAuth + requireRole, so they skip this guard.
-const STAFF_SHARED = /^\/(orders|support|reports)(\/|\.|$)/;
+// Admin-only for everything here. /api/admin/{orders,payments,support,reports} belong to other route files that also let
+// FINANCE / PROJECT_MANAGER in (API_CONTRACT.md "Spec v1.0", "Learn & Earn") and do their own requireAuth + requireRole, so they skip this guard.
+const STAFF_SHARED = /^\/(orders|payments|support|reports)(\/|\.|$)/;
 const adminOnly = Router();
 adminOnly.use(requireAuth, requireRole("ADMIN"));
 router.use("/api/admin", (req, res, next) => (STAFF_SHARED.test(req.path) ? next() : adminOnly(req, res, next)));
@@ -177,6 +177,8 @@ const courseFieldsSchema = z
     durationDays: z.coerce.number().int().min(1).max(365).nullable(),
     outcome: z.string().trim().max(240),
     whoFor: z.string().trim().max(1000),
+    // Learn & Earn: Catalance service id (e.g. "seo", "website_uiux")
+    serviceKey: z.string().trim().max(80).nullable().transform((v) => v || null),
     capacity: z
       .union([z.coerce.number().int().min(0).max(100000), z.null()])
       .transform((v) => (v ? v : null)),
@@ -275,7 +277,7 @@ const adminListCourse = (c, gstPercent) => ({ ...courseOut(c, { gstPercent }), m
 const adminCourseOut = (c, gstPercent) => ({ ...courseOut(c, { modules: true, fullLessons: true, gstPercent }), enrollment: null });
 
 // audit snapshot: catalogue + commercial fields only (curriculum edits are summarised as counts)
-const AUDIT_COURSE_KEYS = ["title", "slug", "trackId", "skillId", "mentorId", "level", "status", "priceINR", "durationDays", "capacity", "enrolmentOpensAt", "enrolmentClosesAt"];
+const AUDIT_COURSE_KEYS = ["title", "slug", "trackId", "skillId", "mentorId", "level", "status", "priceINR", "durationDays", "capacity", "enrolmentOpensAt", "enrolmentClosesAt", "serviceKey"];
 const courseAuditView = (c) => ({ ...Object.fromEntries(AUDIT_COURSE_KEYS.map((k) => [k, c?.[k] ?? null])), lessonsCount: c?.lessonsCount ?? 0 });
 
 async function checkCourseRefs(fields) {
@@ -338,7 +340,7 @@ router.post("/api/admin/courses", validate({ body: courseFieldsSchema }), async 
 const COURSE_COLUMNS = [
   "title", "subtitle", "description", "trackId", "mentorId", "level", "languages", "cover", "skills", "whatYouBuild", "requirements",
   "priceINR", "payLater", "status", "rating",
-  "skillId", "durationDays", "outcome", "whoFor", "capacity", "enrolmentOpensAt", "enrolmentClosesAt",
+  "skillId", "durationDays", "outcome", "whoFor", "capacity", "enrolmentOpensAt", "enrolmentClosesAt", "serviceKey",
 ];
 const pickCourseData = (fields) => Object.fromEntries(COURSE_COLUMNS.filter((k) => fields[k] !== undefined).map((k) => [k, fields[k]]));
 

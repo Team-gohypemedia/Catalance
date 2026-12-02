@@ -21,9 +21,9 @@ function PhotoCredits() {
           </a>
           , used under the Unsplash License. Thank you to these photographers.
         </p>
-        <ul className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <ul className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {photos.map((p) => (
-            <li key={p.id} className="flex items-center gap-3 rounded-xl border border-line bg-surface p-2.5">
+            <li key={p.id} className="flex min-w-0 items-center gap-3 rounded-xl border border-line bg-surface p-2.5">
               <a href={p.photoUrl} target="_blank" rel="noopener noreferrer" className="shrink-0" aria-label={`View "${p.alt}" on Unsplash`}>
                 <img src={photoSrc(p, 96, { height: 96 })} alt="" width={48} height={48} loading="lazy" decoding="async" className="size-12 rounded-lg object-cover" style={{ backgroundColor: p.color }} />
               </a>
@@ -83,7 +83,7 @@ export default function About() {
             Talent is everywhere in India. <em className="accent">Opportunity isn't.</em>
           </>
         }
-        description="Catalance Campus is where you learn a practical skill, prove it in one final assessment and get verified. It is part of Catalance."
+        description="Catalance Campus is Learn & Earn: one course for each Catalance service, so you learn the work clients hire for, get verified and become eligible for real Catalance projects."
         actions={
           <>
             <Button to="/tracks" size="xl" rightIcon={ArrowRight}>

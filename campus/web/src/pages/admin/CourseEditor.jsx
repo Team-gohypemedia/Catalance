@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowDown, ArrowLeft, ArrowUp, Clock, ExternalLink, Eye, Layers, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarDays, Clock, ExternalLink, Eye, Layers, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { api } from "@/lib/api/client";
 import { cn, formatDuration, formatINR, LANGUAGES } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,8 @@ const toDateInput = (iso) => (iso ? new Date(iso).toISOString().slice(0, 10) : "
 // opens at the start of the day, closes at the end of it (UTC)
 const fromDateInput = (v, endOfDay = false) => (v ? new Date(`${v}T${endOfDay ? "23:59:59" : "00:00:00"}Z`).toISOString() : null);
 import { LESSON_ICONS, LessonEditor, blankLesson, newId } from "@/components/admin/LessonEditor";
+import { BatchesPanel } from "@/components/admin/batches/BatchesPanel";
+import { CATALANCE_SERVICES, serviceLabel } from "@/components/admin/batches/meta";
 
 const SKILL_SUGGESTIONS = ["React", "JavaScript", "Figma", "Python", "SQL", "Excel", "SEO", "Copywriting", "Canva", "Premiere Pro", "Meta Ads", "Flutter", "Power BI", "ChatGPT Prompting"];
 
@@ -197,7 +199,7 @@ export default function CourseEditor() {
     }
     // derived / read-only fields stay out of the body
     // eslint-disable-next-line no-unused-vars
-    const { enrollment, skill: _skill, enrolmentOpen: _open, seatsLeft: _seats, priceWithGstINR: _total, gstPercent: _gst, ...body } = draft;
+    const { enrollment, skill: _skill, enrolmentOpen: _open, seatsLeft: _seats, priceWithGstINR: _total, gstPercent: _gst, batches: _batches, ...body } = draft;
     save.mutate(body);
   };
 
@@ -241,9 +243,14 @@ export default function CourseEditor() {
         title={draft.title || "Untitled course"}
         description={draft.subtitle || "Shape the details, then build the curriculum module by module."}
         actions={
-          <Button variant="outline" size="sm" to={`/app/courses/${draft.id}`} rightIcon={ExternalLink} target="_blank" rel="noreferrer">
-            View as student
-          </Button>
+          <>
+            <Button variant="ghost" size="sm" leftIcon={CalendarDays} onClick={() => document.getElementById("batches")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+              Batches
+            </Button>
+            <Button variant="outline" size="sm" to={`/app/courses/${draft.id}`} rightIcon={ExternalLink} target="_blank" rel="noreferrer">
+              View as student
+            </Button>
+          </>
         }
       />
 
@@ -350,6 +357,17 @@ export default function CourseEditor() {
                 {skill.name} is offered as {skill.formats.map((f) => LEVEL_LABELS[f]).join(", ")}. This course is {LEVEL_LABELS[draft.level]}.
               </p>
             )}
+            <Field label="Catalance service" htmlFor="ce-service" hint="The Catalance service this course trains for. Students see it on the course and earn on matching projects.">
+              <Select id="ce-service" value={draft.serviceKey || ""} onChange={(e) => set({ serviceKey: e.target.value || null })}>
+                <option value="">Not linked to a service</option>
+                {draft.serviceKey && !CATALANCE_SERVICES.some((x) => x.key === draft.serviceKey) && <option value={draft.serviceKey}>{serviceLabel(draft.serviceKey)}</option>}
+                {CATALANCE_SERVICES.map((x) => (
+                  <option key={x.key} value={x.key}>
+                    {x.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
             <Field label="One-line outcome" htmlFor="ce-outcome" hint={`Shown on the course card. ${(draft.outcome || "").length}/240`}>
               <Input id="ce-outcome" maxLength={240} value={draft.outcome || ""} onChange={(e) => set({ outcome: e.target.value })} placeholder="Turn a brief into a tested Figma prototype." />
             </Field>
@@ -408,6 +426,8 @@ export default function CourseEditor() {
               </Field>
             </div>
           </Section>
+
+          <BatchesPanel courseId={courseId} courseTitle={draft.title} />
 
           <Section title="Cover" description="Generative art, no images needed.">
             <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_200px]">

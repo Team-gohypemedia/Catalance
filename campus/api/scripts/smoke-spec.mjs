@@ -18,6 +18,10 @@
  * courses with payments can't be deleted, upload allow-list (.exe and > 25 MB rejected), private file links (other
  * students 404), onboarding edits notify admins once, and the scheduler tick (expires an old offer exactly once,
  * milestone reminders once, cron secret required). R2 is replaced by an in-memory stub (no SDK call, no network).
+ * Learn & Earn: batches on course detail, cart add/replace/full 409, cart checkout (offline: one reference, verify one
+ * order verifies all; Razorpay: one order for the cart, signed verify, idempotent retry, webhook capture/failure),
+ * enrolments with batchId, seats counted and freed by a full refund, over-capacity alert, ADMIN + FINANCE payment
+ * alerts, payments summary, admin batch CRUD (seats below taken 409), roster, non-owner checkout 404.
  */
 import crypto from "node:crypto";
 import http from "node:http";
@@ -828,6 +832,218 @@ try {
     r.status === 200 && r.body?.counts?.offersExpired === 0 && r.body?.counts?.milestoneReminders === 0 && pmExpired() === 1 && milestoneNotes() === 2 && (db.ProjectOffer.find((o) => o.id === "of_old").history || []).filter((h) => h.status === "EXPIRED").length === 1,
     { body: r.body, pmExpired: pmExpired(), notes: milestoneNotes() },
   );
+
+  /* ── Learn & Earn: batches, cart, payment alerts ── */
+  section("Learn & Earn: batches, cart, payment alerts");
+  for (const id of ["u_buyer", "u_buyer2", "u_buyer3", "u_buyer4"]) person(id);
+  const inDays = (d) => new Date(Date.now() + d * 86400000);
+  createRow("Course", { id: "co_seo", slug: "seo", title: "SEO", trackId: "t_design", level: "STANDARD", priceINR: 1999, status: "ENROLMENT_OPEN", serviceKey: "seo" });
+  createRow("Course", { id: "co_web", slug: "web-development", title: "Web Development", trackId: "t_design", level: "STANDARD", priceINR: 1999, status: "ENROLMENT_OPEN", serviceKey: "website_uiux" });
+  createRow("CourseBatch", { id: "b_seo_jan", courseId: "co_seo", name: "January 2027", startDate: inDays(30), seats: 2 });
+  createRow("CourseBatch", { id: "b_seo_feb", courseId: "co_seo", name: "February 2027", startDate: inDays(60), seats: 1 });
+  createRow("CourseBatch", { id: "b_seo_old", courseId: "co_seo", name: "Cancelled intake", startDate: inDays(10), seats: 5, status: "CANCELLED" });
+  createRow("CourseBatch", { id: "b_web_jan", courseId: "co_web", name: "January 2027", startDate: inDays(30), seats: 1 });
+  createRow("CourseBatch", { id: "b_web_feb", courseId: "co_web", name: "February 2027", startDate: inDays(60), seats: 5 });
+  const CONSENTS = ["TERMS", "PRIVACY", "REFUND"];
+  const staffNotes = (uid, title) => rows("Notification", (n) => n.userId === uid && n.title === title);
+  const viaHook = (evt, id) => ((e) => [e[0], null, e[1]])(signed(evt, id));
+
+  r = await GET("/api/courses/co_seo");
+  check("course detail returns serviceKey and batches (cancelled hidden) with seat fields", r.status === 200 && r.body?.serviceKey === "seo" && r.body?.batches?.length === 2 && r.body.batches[0].id === "b_seo_jan" && r.body.batches[0].seatsLeft === 2 && r.body.batches[0].displayStatus === "OPEN", r.body?.batches);
+  r = await GET("/api/courses/co_seo/batches");
+  check("public batch list", r.status === 200 && r.body?.length === 2 && r.body.every((b) => "isFull" in b && "seatsTaken" in b), r.body);
+
+  r = await POST("/api/courses/co_web/checkout", { provider: "OFFLINE", consents: CONSENTS }, "u_buyer2");
+  check("single-course checkout without a batch when the course has open batches → 400", r.status === 400, r);
+  r = await POST("/api/courses/co_web/checkout", { provider: "OFFLINE", consents: CONSENTS, batchId: "b_web_jan" }, "u_buyer2");
+  const singleBatchOrder = r.body?.order;
+  check("single-course checkout with a batch → PENDING order carrying batch", r.status === 201 && singleBatchOrder?.batchId === "b_web_jan" && singleBatchOrder?.batch?.name === "January 2027", r.body);
+  const adminPaidBefore = staffNotes("u_admin", "Payment received").length;
+  const financePaidBefore = staffNotes("u_finance", "Payment received").length;
+  r = await POST(`/api/admin/orders/${singleBatchOrder.id}/verify-offline`, {}, "u_finance");
+  const webEnrol = rows("Enrollment", (e) => e.userId === "u_buyer2" && e.courseId === "co_web")[0];
+  check("finance verifies → PAID and the enrolment records the batch", r.status === 200 && r.body?.order?.status === "PAID" && webEnrol?.batchId === "b_web_jan", { body: r.body, webEnrol });
+  const paidOrderRow = db.CourseOrder.find((o) => o.id === singleBatchOrder.id);
+  const alertBody = `₹2,359 · Smoke u_buyer2 · Web Development · January 2027 · ${paidOrderRow.receiptNo}`;
+  const lastAdmin = staffNotes("u_admin", "Payment received").at(-1);
+  const lastFinance = staffNotes("u_finance", "Payment received").at(-1);
+  check(
+    "ADMIN and FINANCE both get the 'Payment received' alert: amount · student · course · batch · receipt",
+    staffNotes("u_admin", "Payment received").length === adminPaidBefore + 1 && staffNotes("u_finance", "Payment received").length === financePaidBefore + 1 && lastAdmin?.body === alertBody && lastFinance?.body === alertBody && lastAdmin?.link === `/admin/payments?order=${singleBatchOrder.id}`,
+    { lastAdmin, lastFinance, alertBody },
+  );
+  check("student gets 'You're in: <course> — <batch> starts <date>'", rows("Notification", (n) => n.userId === "u_buyer2" && n.title.startsWith("You're in: Web Development — January 2027 starts ") && n.link === "/app/courses/co_web").length === 1, rows("Notification", (n) => n.userId === "u_buyer2").map((n) => n.title));
+  r = await GET(`/api/orders/${singleBatchOrder.id}/receipt`, "u_buyer2");
+  check("receipt shows the batch name and start date", r.status === 200 && r.body?.batch?.name === "January 2027" && Boolean(r.body?.batch?.startDate) && r.body?.order?.batch?.id === "b_web_jan", r.body);
+  r = await GET("/api/me/enrollments", "u_buyer2");
+  check("/api/me/enrollments rows carry the batch", r.status === 200 && r.body?.find((e) => e.courseId === "co_web")?.batch?.name === "January 2027", r.body);
+
+  // cart
+  r = await POST("/api/me/cart", { courseId: "co_seo", batchId: "b_seo_jan" }, "u_buyer");
+  check("add to cart → 201 with GST from settings (₹1,999 + 18% = ₹2,359)", r.status === 201 && r.body?.count === 1 && r.body.totalINR === 2359 && r.body.items[0].priceINR === 1999 && r.body.items[0].course.serviceKey === "seo", r.body);
+  r = await POST("/api/me/cart", { courseId: "co_seo", batchId: "b_seo_feb" }, "u_buyer");
+  check("adding the same course again replaces its batch", r.status === 201 && r.body?.count === 1 && r.body.items[0].batch.id === "b_seo_feb", r.body);
+  r = await POST("/api/me/cart", { courseId: "co_web", batchId: "b_web_jan" }, "u_buyer");
+  check("a full batch can't be added → 409", r.status === 409 && /full/i.test(r.body?.error?.message), r);
+  r = await POST("/api/me/cart", { courseId: "co_seo", batchId: "b_seo_old" }, "u_buyer");
+  check("a cancelled batch can't be added → 409", r.status === 409, r);
+  r = await POST("/api/me/cart", { courseId: "co_web", batchId: "b_web_jan" }, "u_buyer2");
+  check("already enrolled → 409", r.status === 409, r);
+  r = await POST("/api/me/cart", { courseId: "co_web", batchId: "b_web_feb" }, "u_buyer");
+  check("second course in the cart → totals ₹4,718", r.status === 201 && r.body?.count === 2 && r.body.totalINR === 4718 && r.body.subtotalINR === 3998 && r.body.gstINR === 720, r.body);
+
+  // a line that becomes unavailable blocks checkout, naming it
+  const feb = db.CourseBatch.find((b) => b.id === "b_web_feb");
+  feb.status = "CLOSED";
+  r = await GET("/api/me/cart", "u_buyer");
+  const closedLine = r.body?.items?.find((l) => l.course.id === "co_web");
+  check("cart flags an unavailable line (totals still include it)", r.status === 200 && closedLine?.available === false && Boolean(closedLine.problem) && r.body.totalINR === 4718, r.body);
+  r = await POST("/api/me/cart/checkout", { provider: "OFFLINE", consents: CONSENTS }, "u_buyer");
+  check("cart checkout with an unavailable line → 409 naming '<course> (<batch>)'", r.status === 409 && String(r.body?.error?.message).startsWith("Web Development (February 2027): "), r);
+  feb.status = "OPEN";
+  r = await POST("/api/me/cart/checkout", { provider: "DEMO", consents: CONSENTS }, "u_buyer");
+  check("DEMO provider on the real API → 400", r.status === 400, r);
+  r = await POST("/api/me/cart/checkout", { provider: "OFFLINE", consents: ["TERMS"] }, "u_buyer");
+  check("cart checkout without all consents → 400", r.status === 400, r);
+
+  r = await POST("/api/me/cart/checkout", { provider: "OFFLINE", consents: CONSENTS }, "u_buyer");
+  const offCheckout = r.body?.checkout;
+  check(
+    "cart checkout OFFLINE → one PENDING checkout with an order per line (batchId + checkoutId)",
+    r.status === 201 && offCheckout?.status === "PENDING" && offCheckout.totalINR === 4718 && r.body.orders.length === 2 && r.body.orders.every((o) => o.checkoutId === offCheckout.id && o.batchId && o.status === "PENDING"),
+    r.body,
+  );
+  r = await POST("/api/me/cart/checkout", { provider: "OFFLINE", consents: CONSENTS }, "u_buyer");
+  check("same cart checked out again reuses the open checkout", r.status === 201 && r.body?.checkout?.id === offCheckout.id && db.CartCheckout.filter((c) => c.userId === "u_buyer").length === 1, r.body);
+  r = await GET(`/api/checkouts/${offCheckout.id}`, "u_other");
+  check("another student can't read the checkout → 404", r.status === 404, r);
+  r = await POST(`/api/checkouts/${offCheckout.id}/offline-reference`, { reference: "UTR 9999 0000" }, "u_other");
+  check("another student can't submit its reference → 404", r.status === 404, r);
+  const verifyBefore = [staffNotes("u_admin", "Offline payment to verify").length, staffNotes("u_finance", "Offline payment to verify").length];
+  r = await POST(`/api/checkouts/${offCheckout.id}/offline-reference`, { reference: "UTR 9999 0000" }, "u_buyer");
+  check(
+    "one offline reference for the whole checkout; ADMIN and FINANCE alerted",
+    r.status === 200 && r.body?.offlineReference === "UTR 9999 0000" && db.CourseOrder.filter((o) => o.checkoutId === offCheckout.id).every((o) => o.offlineReference === "UTR 9999 0000") && staffNotes("u_admin", "Offline payment to verify").length === verifyBefore[0] + 1 && staffNotes("u_finance", "Offline payment to verify").length === verifyBefore[1] + 1,
+    r.body,
+  );
+  r = await GET(`/api/checkouts/${offCheckout.id}`, "u_finance");
+  check("finance can read the checkout", r.status === 200 && r.body?.orders?.length === 2, r);
+  const offOrders = () => db.CourseOrder.filter((o) => o.checkoutId === offCheckout.id);
+  const firstOffOrder = offOrders()[0];
+  r = await POST(`/api/admin/orders/${firstOffOrder.id}/verify-offline`, {}, "u_finance");
+  check(
+    "finance verifies one order → every order of the checkout PAID with its own receipt, checkout PAID",
+    r.status === 200 && offOrders().every((o) => o.status === "PAID" && o.receiptNo) && new Set(offOrders().map((o) => o.receiptNo)).size === 2 && db.CartCheckout.find((c) => c.id === offCheckout.id).status === "PAID",
+    { body: r.body, orders: offOrders() },
+  );
+  const buyerEnrols = rows("Enrollment", (e) => e.userId === "u_buyer");
+  check("enrolments created with batchId, cart emptied", buyerEnrols.length === 2 && buyerEnrols.find((e) => e.courseId === "co_seo")?.batchId === "b_seo_feb" && buyerEnrols.find((e) => e.courseId === "co_web")?.batchId === "b_web_feb" && rows("CartItem", (c) => c.userId === "u_buyer").length === 0, { buyerEnrols, cart: rows("CartItem", (c) => c.userId === "u_buyer") });
+  r = await GET("/api/courses/co_seo/batches");
+  check("seats counted: February batch (1 seat) now FULL", r.body?.find((b) => b.id === "b_seo_feb")?.seatsTaken === 1 && r.body.find((b) => b.id === "b_seo_feb").displayStatus === "FULL", r.body);
+  const notesBefore = rows("Notification").length;
+  r = await POST(`/api/admin/orders/${firstOffOrder.id}/verify-offline`, {}, "u_finance");
+  check("verifying again is a no-op (no duplicate notifications)", r.status === 200 && rows("Notification").length === notesBefore, r);
+
+  // Razorpay cart: one Razorpay order for the cart total, verify with a signed callback
+  await POST("/api/me/cart", { courseId: "co_seo", batchId: "b_seo_jan" }, "u_buyer3");
+  r = await POST("/api/me/cart/checkout", { provider: "RAZORPAY", consents: CONSENTS }, "u_buyer3");
+  const rpCheckout = r.body?.checkout;
+  check("cart checkout RAZORPAY → one Razorpay order for the cart total", r.status === 201 && Boolean(r.body?.razorpay?.orderId) && r.body.razorpay.amount === 2359 * 100 && rpCheckout?.providerOrderId === r.body.razorpay.orderId, r.body);
+  const rpSig = (payId) => crypto.createHmac("sha256", process.env.RAZORPAY_KEY_SECRET).update(`${rpCheckout.providerOrderId}|${payId}`).digest("hex");
+  const verifyBody = (sig) => ({ razorpay_order_id: rpCheckout.providerOrderId, razorpay_payment_id: "pay_cart1", razorpay_signature: sig });
+  r = await POST(`/api/checkouts/${rpCheckout.id}/razorpay/verify`, verifyBody("bad"), "u_buyer3");
+  check("cart verify with a bad signature → 400", r.status === 400, r);
+  r = await POST(`/api/checkouts/${rpCheckout.id}/razorpay/verify`, verifyBody(rpSig("pay_cart1")), "u_other");
+  check("another student can't verify the checkout → 404", r.status === 404, r);
+  r = await POST(`/api/checkouts/${rpCheckout.id}/razorpay/verify`, verifyBody(rpSig("pay_cart1")), "u_buyer3");
+  const firstVerify = r.body;
+  check(
+    "cart verify (stubbed signature) → checkout PAID, orders PAID, enrolment with batchId, cart emptied",
+    r.status === 200 && r.body?.checkout?.status === "PAID" && r.body.orders.every((o) => o.status === "PAID" && o.receiptNo) && r.body.enrollments.length === 1 && r.body.enrollments[0].batchId === "b_seo_jan" && rows("CartItem", (c) => c.userId === "u_buyer3").length === 0,
+    r.body,
+  );
+  const notesAfterVerify = rows("Notification").length;
+  r = await POST(`/api/checkouts/${rpCheckout.id}/razorpay/verify`, verifyBody(rpSig("pay_cart1")), "u_buyer3");
+  check("a retried verify returns the same result and changes nothing", r.status === 200 && r.body?.orders?.[0]?.receiptNo === firstVerify.orders[0].receiptNo && r.body.enrollments.length === 1 && rows("Notification").length === notesAfterVerify, r.body);
+  r = await POST("/api/webhooks/razorpay", ...viaHook({ event: "payment.captured", payload: { payment: { entity: { id: "pay_cart1", order_id: rpCheckout.providerOrderId, amount: 2359 * 100 } } } }, "evt_cart_cap"));
+  check("webhook capture for an already-verified checkout is a no-op", r.status === 200 && rows("Enrollment", (e) => e.userId === "u_buyer3").length === 1 && rows("Notification").length === notesAfterVerify, r);
+
+  // webhook resolves a cart checkout by its Razorpay order id
+  await POST("/api/me/cart", { courseId: "co_web", batchId: "b_web_feb" }, "u_buyer4");
+  r = await POST("/api/me/cart/checkout", { provider: "RAZORPAY", consents: CONSENTS }, "u_buyer4");
+  const failCheckout = r.body?.checkout;
+  const failAlerts = [staffNotes("u_admin", "Payment failed").length, staffNotes("u_finance", "Payment failed").length];
+  r = await POST("/api/webhooks/razorpay", ...viaHook({ event: "payment.failed", payload: { payment: { entity: { id: "pay_cart_fail", order_id: failCheckout.providerOrderId, error_description: "Card declined." } } } }, "evt_cart_fail"));
+  check(
+    "webhook payment.failed on a cart checkout → checkout + orders FAILED, ADMIN and FINANCE alerted, cart kept",
+    r.status === 200 && db.CartCheckout.find((c) => c.id === failCheckout.id).status === "FAILED" && db.CourseOrder.filter((o) => o.checkoutId === failCheckout.id).every((o) => o.status === "FAILED") && staffNotes("u_admin", "Payment failed").length === failAlerts[0] + 1 && staffNotes("u_finance", "Payment failed").length === failAlerts[1] + 1 && rows("CartItem", (c) => c.userId === "u_buyer4").length === 1,
+    r,
+  );
+  r = await POST("/api/me/cart/checkout", { provider: "RAZORPAY", consents: CONSENTS }, "u_buyer4");
+  const retryCheckout = r.body?.checkout;
+  check("retrying after a failure creates a fresh checkout", r.status === 201 && retryCheckout?.id !== failCheckout.id, r.body);
+  r = await POST("/api/webhooks/razorpay", ...viaHook({ event: "payment.captured", payload: { payment: { entity: { id: "pay_cart_ok", order_id: retryCheckout.providerOrderId, amount: 2359 * 100 } } } }, "evt_cart_ok"));
+  check("webhook payment.captured on a cart checkout → PAID and enrolled with the batch", r.status === 200 && db.CartCheckout.find((c) => c.id === retryCheckout.id).status === "PAID" && rows("Enrollment", (e) => e.userId === "u_buyer4" && e.batchId === "b_web_feb").length === 1, r);
+
+  // over capacity: a batch that filled between checkout and payment still takes the money, and the team is told
+  createRow("CourseBatch", { id: "b_web_tiny", courseId: "co_web", name: "Weekend batch", startDate: inDays(20), seats: 1 });
+  await POST("/api/courses/co_web/checkout", { provider: "OFFLINE", consents: CONSENTS, batchId: "b_web_tiny" }, "u_unverified");
+  createRow("CourseOrder", { id: "ord_tiny_paid", userId: "u_other", courseId: "co_web", batchId: "b_web_tiny", amountINR: 1999, gstINR: 360, totalINR: 2359, provider: "OFFLINE", status: "PAID", paidAt: new Date() });
+  const tinyOrder = db.CourseOrder.find((o) => o.userId === "u_unverified" && o.batchId === "b_web_tiny");
+  r = await POST(`/api/admin/orders/${tinyOrder?.id}/verify-offline`, {}, "u_finance");
+  check("paying for a batch that filled meanwhile → still PAID + 'Batch over capacity' alert to ADMIN and FINANCE", r.status === 200 && db.CourseOrder.find((o) => o.id === tinyOrder.id).status === "PAID" && staffNotes("u_finance", "Batch over capacity").length === 1 && staffNotes("u_admin", "Batch over capacity").length === 1, r);
+
+  // full refund of a cart order frees the seat (the refund goes against the checkout's Razorpay payment)
+  const rpCartOrder = db.CourseOrder.find((o) => o.checkoutId === rpCheckout.id);
+  const cartRefundCalls = () => outbound.filter((o) => o.url.includes("/payments/pay_cart1/refund")).length;
+  const refundsBefore = cartRefundCalls();
+  await POST(`/api/admin/orders/${rpCartOrder.id}/refund`, { amountINR: 2359, reason: "Student asked to cancel" }, "u_finance");
+  r = await GET("/api/courses/co_seo/batches");
+  check("full refund of a cart order uses the checkout payment and frees the seat", cartRefundCalls() === refundsBefore + 1 && db.CourseOrder.find((o) => o.id === rpCartOrder.id).status === "REFUNDED" && r.body?.find((b) => b.id === "b_seo_jan")?.seatsTaken === 0, { order: db.CourseOrder.find((o) => o.id === rpCartOrder.id), batches: r.body });
+
+  // finance console
+  r = await GET("/api/admin/orders?batchId=b_seo_feb", "u_finance");
+  check("admin orders filter by batch; rows carry batch + checkoutId", r.status === 200 && r.body?.length === 1 && r.body[0].batch?.name === "February 2027" && r.body[0].checkoutId === offCheckout.id && r.body[0].user?.id === "u_buyer", r.body);
+  r = await GET("/api/admin/orders?courseId=co_web&from=2000-01-01&to=2999-12-31", "u_finance");
+  check("admin orders filter by course and date range", r.status === 200 && r.body?.length > 0 && r.body.every((o) => o.courseId === "co_web"), r.body);
+  r = await GET("/api/admin/orders?courseId=co_web&to=2000-01-01", "u_finance");
+  check("admin orders date range excludes later orders", r.status === 200 && r.body?.length === 0, r.body);
+  r = await GET("/api/admin/payments/summary", "u_student");
+  check("students can't read the payments summary → 403", r.status === 403, r);
+  const paidRows = db.CourseOrder.filter((o) => o.status === "PAID");
+  const netTotal = paidRows.reduce((s, o) => s + o.totalINR - (o.refundINR || 0), 0);
+  r = await GET("/api/admin/payments/summary", "u_finance");
+  const seoFeb = r.body?.byBatch?.find((b) => b.batchId === "b_seo_feb");
+  check(
+    "summary totals: all-time = PAID net of refunds; today counts today's payments; byBatch has seats",
+    r.status === 200 && r.body.allTime.count === paidRows.length && r.body.allTime.totalINR === netTotal && r.body.today.count === paidRows.length && seoFeb?.count === 1 && seoFeb.totalINR === 2359 && seoFeb.seats === 1 && seoFeb.seatsTaken === 1 && seoFeb.courseTitle === "SEO" && r.body.byCourse.some((c) => c.courseId === "co_web"),
+    { body: r.body, expected: { count: paidRows.length, netTotal } },
+  );
+  r = await GET("/api/admin/payments/summary?from=2999-01-01", "u_admin");
+  check("admins can read the summary; from/to narrows only byCourse/byBatch", r.status === 200 && r.body.byCourse.length === 0 && r.body.allTime.count === paidRows.length, r.body);
+
+  // admin batch CRUD
+  const march = { name: "March 2027", startDate: inDays(90).toISOString(), seats: 3 };
+  r = await POST("/api/admin/courses/co_seo/batches", march, "u_finance");
+  check("finance can't manage batches → 403", r.status === 403, r);
+  r = await POST("/api/admin/courses/co_seo/batches", { ...march, endDate: inDays(80).toISOString() }, "u_admin");
+  check("batch ending before it starts → 400", r.status === 400, r);
+  r = await POST("/api/admin/courses/co_seo/batches", march, "u_admin");
+  const marchBatch = r.body;
+  check("admin creates a batch → 201, OPEN, audited", r.status === 201 && marchBatch?.status === "OPEN" && marchBatch.seatsLeft === 3 && rows("AuditLog", (a) => a.action === "batch.create" && a.entityId === marchBatch.id).length === 1, r);
+  r = await PUT(`/api/admin/batches/${marchBatch.id}`, { seats: 5, status: "CLOSED" }, "u_admin");
+  check("admin updates a batch → audited", r.status === 200 && r.body?.seats === 5 && r.body.displayStatus === "CLOSED" && rows("AuditLog", (a) => a.action === "batch.update" && a.entityId === marchBatch.id).length === 1, r);
+  createRow("CourseOrder", { id: "ord_feb_extra", userId: "u_other", courseId: "co_web", batchId: "b_web_feb", amountINR: 1999, gstINR: 360, totalINR: 2359, provider: "OFFLINE", status: "PAID", paidAt: new Date() });
+  r = await PUT("/api/admin/batches/b_web_feb", { seats: 1 }, "u_admin");
+  check("seats can't go below seats taken → 409", r.status === 409 && db.CourseBatch.find((b) => b.id === "b_web_feb").seats === 5, r);
+  r = await GET("/api/admin/courses/co_seo/batches", "u_admin");
+  check("admin batch list includes cancelled batches with seatsTaken", r.status === 200 && r.body?.some((b) => b.id === "b_seo_old") && r.body.find((b) => b.id === "b_seo_feb")?.seatsTaken === 1, r.body);
+  r = await GET("/api/admin/batches/b_seo_feb/students", "u_admin");
+  check("roster lists the paid student with receipt and enrolment date", r.status === 200 && r.body?.length === 1 && r.body[0].user?.id === "u_buyer" && Boolean(r.body[0].order?.receiptNo) && Boolean(r.body[0].enrolledAt), r.body);
+  r = await DEL("/api/admin/batches/b_seo_feb", "u_admin");
+  check("a batch with orders can't be deleted → 409", r.status === 409, r);
+  r = await DEL(`/api/admin/batches/${marchBatch.id}`, "u_admin");
+  check("an unused batch is deleted → audited", r.status === 200 && !db.CourseBatch.some((b) => b.id === marchBatch.id) && rows("AuditLog", (a) => a.action === "batch.delete").length === 1, r);
 
   /* ── flags ── */
   section("Feature flags (spec §19)");

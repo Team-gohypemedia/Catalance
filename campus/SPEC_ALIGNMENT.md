@@ -94,7 +94,7 @@ with a required shortlist reason. The client side stays in Catalance; the PM rec
 - Seeded demo courses keep their old prices (₹0–₹4,999); reprice them if product wants the defaults on existing courses.
 
 ### §7 UX copy
-- Hero ("Learn a skill. Prove it. Get verified."), journey and FAQs come from settings; the no-guarantee note is on the
+- Hero (tagline "Learn & Earn": "Learn the skills clients pay for. *Earn* from real projects."), journey and FAQs come from settings; the no-guarantee note is on the
   landing page, course detail, assessments, skills, opportunities and project pages.
 - Pay-later, earnings and ranking claims were removed from live pages (landing, how it works, pricing, about, colleges, aspirants,
   tracks, sign-in panel, locked lessons). They remain only on pages behind flags that are off (gigs, ladder, wallet, gig applications).
@@ -184,6 +184,15 @@ The build uses the spec's recommended defaults. Each is a setting or flag, so ch
 
 Also needing business or legal input: policy and FAQ text (marked for legal review), the "reply within 2 working days" support promise,
 the 7-day refund rule, and a GST tax invoice (receipts currently say "not a tax invoice" because no GSTIN is configured).
+
+## Learn & Earn launch (Dec 2026)
+
+One ₹1,999 + GST course per Catalance service (`Course.serviceKey`), dated **batches** with seats, a **cart** paid in one Razorpay payment or
+one offline reference (`CartCheckout` groups the `CourseOrder`s), enrolments that record their batch, and a payment alert to every ADMIN and
+FINANCE user for each paid order (plus failed, offline-reference, double-payment and over-capacity alerts). Contract: API_CONTRACT.md
+"Batches, cart & payment alerts" (with an "As built" list). API: `routes/cart.js`, `routes/batches.js`, `services/batches.js`,
+`services/payments.js`; schema change is additive (`api/prisma/sql/2026-12-learn-and-earn.sql`, **not yet applied** to the live database).
+`npm run smoke:spec` covers it (142 checks).
 
 ## 5. Still to do before launch
 

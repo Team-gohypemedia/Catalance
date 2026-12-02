@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from "recharts";
 import {
-  Activity, BadgeCheck, BookOpen, Briefcase, ChevronRight, ClipboardCheck, CreditCard, FolderKanban, GraduationCap, IndianRupee, PieChart, School, Star, UserPlus, Users,
+  Activity, BadgeCheck, BookOpen, Briefcase, CalendarDays, ChevronRight, ClipboardCheck, CreditCard, FolderKanban, GraduationCap, IndianRupee, PieChart, School, Star, UserPlus, Users,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { api } from "@/lib/api/client";
@@ -11,6 +11,8 @@ import { Skeleton } from "@/components/ui/primitives";
 import { EmptyState, ErrorState } from "@/components/ui/campus";
 import { Button } from "@/components/ui/button";
 import { AdminHeader, Kpi, KpiGrid, Panel } from "@/components/admin/kit";
+import { BatchStatus, SeatsMeter } from "@/components/admin/batches/BatchesPanel";
+import { batchDisplayStatus } from "@/components/admin/batches/meta";
 
 const ACTIVITY_ICON = { ENROLLMENT: BookOpen, SUBMISSION: ClipboardCheck, GIG_APPLICATION: Briefcase, SIGNUP: UserPlus };
 const FEED_LIMIT = 8;
@@ -70,6 +72,107 @@ function TrackBars({ tracks }) {
   );
 }
 
+/** Learn & Earn: today's course payments (polls like the Payments page). */
+function PaymentsCard() {
+  const summary = useQuery({ queryKey: ["admin", "payments", "summary"], queryFn: () => api.get("/api/admin/payments/summary"), refetchInterval: 45_000 });
+  const today = summary.data?.today || { count: 0, totalINR: 0 };
+  const week = summary.data?.last7Days || { count: 0, totalINR: 0 };
+  return (
+    <Panel
+      title="Payments"
+      description="Today, incl. GST"
+      action={
+        <Link to="/admin/payments" className="text-xs text-muted transition-colors hover:text-fg">
+          View all
+        </Link>
+      }
+    >
+      {summary.isLoading ? (
+        <Skeleton className="h-24 rounded-xl" />
+      ) : summary.error ? (
+        <ErrorState error={summary.error} onRetry={summary.refetch} />
+      ) : (
+        <Link to="/admin/payments" className="group block">
+          <p className="text-[28px] leading-none font-medium tracking-tight text-fg tabular-nums">{formatINR(today.totalINR || 0)}</p>
+          <p className="mt-2 text-sm text-muted">
+            {formatNumber(today.count || 0)} {today.count === 1 ? "payment" : "payments"} today
+          </p>
+          <p className="mt-4 flex items-center justify-between border-t border-line pt-3 text-xs text-muted">
+            <span>
+              Last 7 days: <span className="text-fg tabular-nums">{formatINR(week.totalINR || 0)}</span> · {formatNumber(week.count || 0)} paid
+            </span>
+            <ChevronRight className="size-4 text-subtle transition-transform group-hover:translate-x-0.5" />
+          </p>
+        </Link>
+      )}
+    </Panel>
+  );
+}
+
+/** Next 5 batches by start date across live courses, with seats taken. */
+function UpcomingBatches() {
+  const upcoming = useQuery({
+    queryKey: ["admin", "upcoming-batches"],
+    queryFn: async () => {
+      const courses = (await api.get("/api/admin/courses")).filter((c) => c.status !== "ARCHIVED" && c.status !== "DRAFT");
+      const lists = await Promise.all(
+        courses.map((c) =>
+          api
+            .get(`/api/admin/courses/${c.id}/batches`)
+            .then((bs) => (bs || []).map((b) => ({ ...b, course: { id: c.id, title: c.title } })))
+            .catch(() => []),
+        ),
+      );
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+      return lists
+        .flat()
+        .filter((b) => b.status !== "CANCELLED" && new Date(b.startDate) >= startOfToday)
+        .sort((a, b) => new Date(a.startDate) - new Date(b.startDate))
+        .slice(0, 5);
+    },
+    staleTime: 60_000,
+  });
+  return (
+    <Panel title="Upcoming batches" description="Next five intakes by start date" flush>
+      {upcoming.isLoading ? (
+        <div className="space-y-2 p-5">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <Skeleton key={i} className="h-10 rounded-lg" />
+          ))}
+        </div>
+      ) : upcoming.error ? (
+        <div className="p-5">
+          <ErrorState error={upcoming.error} onRetry={upcoming.refetch} />
+        </div>
+      ) : !upcoming.data?.length ? (
+        <EmptyState icon={CalendarDays} title="No upcoming batches" description="Add dated batches from a course's editor." className="border-0 py-10" />
+      ) : (
+        <ul className="divide-y divide-line">
+          {upcoming.data.map((b) => (
+            <li key={b.id}>
+              <Link to={`/admin/courses/${b.course.id}`} className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-surface-2/50">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-fg">{b.course.title}</p>
+                  <p className="truncate text-xs text-muted">
+                    {b.name} · starts {formatDate(b.startDate, { day: "numeric", month: "short" })}
+                  </p>
+                </div>
+                {batchDisplayStatus(b) !== "OPEN" && (
+                  <span className="hidden sm:inline-flex">
+                    <BatchStatus batch={b} />
+                  </span>
+                )}
+                <SeatsMeter taken={b.seatsTaken || 0} seats={b.seats} className="w-20 shrink-0 text-right" />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
 /** North star + funnel summary (spec §16). Quiet strip; the full funnel lives on Reports. */
 function FunnelStrip({ funnel }) {
   if (funnel.error) return null;
@@ -107,7 +210,7 @@ export default function Overview() {
   const header = (
     <AdminHeader
       title="Overview"
-      description="Signups, learning, gigs and payouts at a glance."
+      description="Payments, batches, signups and learning at a glance."
       actions={
         <Button variant="outline" size="sm" to="/admin/courses" leftIcon={BookOpen}>
           Manage courses
@@ -166,6 +269,13 @@ export default function Overview() {
       </motion.div>
 
       <FunnelStrip funnel={funnel} />
+
+      <div className="mt-5 grid gap-5 lg:grid-cols-3">
+        <PaymentsCard />
+        <div className="lg:col-span-2">
+          <UpcomingBatches />
+        </div>
+      </div>
 
       <div className="mt-5 grid gap-5 lg:grid-cols-3">
         <Panel

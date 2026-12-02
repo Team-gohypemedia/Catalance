@@ -1,25 +1,24 @@
-import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight } from "lucide-react";
-import { api } from "@/lib/api/client";
 import { formatINR, formatNumber } from "@/lib/utils";
+import { COURSE_PRICE_INR, SERVICES_COUNT } from "../launch";
 import { usePublicStats } from "../hooks";
 import { Reveal } from "../primitives";
 import { AnimatedNumber } from "./AnimatedNumber";
+import { usePublicCourses } from "./ServiceCourses";
 
 const plus = (n) => `${Math.round(n).toLocaleString("en-IN")}+`;
 
 /** Four big numbers on a white band. */
 export function StatsBand() {
   const { data: s } = usePublicStats();
-  const courses = useQuery({ queryKey: ["public", "courses"], queryFn: () => api.get("/api/courses"), retry: false, staleTime: 5 * 60_000 });
-  const courseCount = Array.isArray(courses.data) && courses.data.length ? courses.data.length : 24;
+  const courses = usePublicCourses();
+  const courseCount = Array.isArray(courses.data) && courses.data.length ? courses.data.length : SERVICES_COUNT;
 
   const items = [
     { value: s?.students || 24650, format: plus, label: "learners across India" },
-    { value: courseCount, format: (n) => Math.round(n), label: "courses in 7 languages" },
+    { value: courseCount, format: (n) => Math.round(n), label: "courses, one per Catalance service" },
     { value: s?.mentors || 120, format: plus, label: "working mentors" },
-    { value: 600, format: (n) => formatINR(Math.round(n)), label: "average first paid task" },
+    { value: COURSE_PRICE_INR, format: (n) => formatINR(Math.round(n)), label: "per course + GST" },
   ];
 
   return (
@@ -37,9 +36,9 @@ export function StatsBand() {
         </dl>
         <p className="mt-10 text-center text-sm text-muted">
           Learners from {formatNumber(s?.colleges || 420)}+ colleges, towns and villages.{" "}
-          <Link to="/skills" className="inline-flex items-center gap-0.5 font-medium text-primary underline-offset-4 hover:underline">
-            See the skills you can learn <ArrowUpRight className="size-3.5" aria-hidden="true" />
-          </Link>
+          <a href="#courses" className="inline-flex items-center gap-0.5 font-medium text-primary underline-offset-4 hover:underline">
+            See every course <ArrowUpRight className="size-3.5" aria-hidden="true" />
+          </a>
         </p>
       </div>
     </section>

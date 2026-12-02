@@ -20,10 +20,10 @@ export const DEFAULT_SETTINGS = {
   // §6.2 course price fields (fees exclude GST)
   "pricing.gstPercent": 18,
   "pricing.levelDefaults": {
-    BEGINNER: { priceINR: 2499, durationDays: 10 },
-    INTERMEDIATE: { priceINR: 5000, durationDays: 15 },
-    ADVANCED: { priceINR: 10000, durationDays: 20 },
-    STANDARD: { priceINR: 2499, durationDays: 10 },
+    BEGINNER: { priceINR: 1999, durationDays: 10 },
+    INTERMEDIATE: { priceINR: 1999, durationDays: 15 },
+    ADVANCED: { priceINR: 1999, durationDays: 20 },
+    STANDARD: { priceINR: 1999, durationDays: 10 },
   },
   "payments.advancePercent": 100,
   "payments.offlineEnabled": true,
@@ -53,8 +53,8 @@ export const DEFAULT_SETTINGS = {
   },
   "content.noGuarantee": "Passing an assessment makes you eligible for relevant project opportunities. Projects and earnings are not guaranteed.",
   "content.hero": {
-    title: "Learn a skill. Prove it. Get verified.",
-    subtitle: "Build practical digital skills and become eligible for freelance projects through Catalance.",
+    title: "Learn the skills clients pay for. *Earn* from real projects.",
+    subtitle: "One course for each Catalance service. Learn the exact skills clients hire for, get verified, and become eligible for real Catalance projects.",
   },
   "content.faqs": [],
   "support.email": "support@catalance.in",

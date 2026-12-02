@@ -262,10 +262,10 @@ export function PageHero({ eyebrow, title, description, actions, children, ink =
 export function InkCta({
   title = (
     <>
-      Learn a skill. <em className="accent">Prove it.</em>
+      Learn &amp; <em className="accent">Earn</em>
     </>
   ),
-  description = "Practical lessons, one final assessment and a skill you can get verified.",
+  description = "One course for each Catalance service. Learn the skill, get verified and become eligible for real Catalance projects.",
   primary = { to: "/tracks", label: "Explore Courses" },
   secondary = { to: "/how-it-works", label: "How It Works" },
   className,

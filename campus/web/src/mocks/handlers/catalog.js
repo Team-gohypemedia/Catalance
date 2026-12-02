@@ -25,10 +25,10 @@ export const gstPercentOf = (db) => Number(demoSetting(db, "pricing.gstPercent")
 
 export function levelDefaultsFor(db, level) {
   const all = {
-    BEGINNER: { priceINR: 2499, durationDays: 10 },
-    INTERMEDIATE: { priceINR: 5000, durationDays: 15 },
-    ADVANCED: { priceINR: 10000, durationDays: 20 },
-    STANDARD: { priceINR: 2499, durationDays: 10 },
+    BEGINNER: { priceINR: 1999, durationDays: 10 },
+    INTERMEDIATE: { priceINR: 1999, durationDays: 15 },
+    ADVANCED: { priceINR: 1999, durationDays: 20 },
+    STANDARD: { priceINR: 1999, durationDays: 10 },
     ...(demoSetting(db, "pricing.levelDefaults") || {}),
   };
   return all[level] || all.BEGINNER;

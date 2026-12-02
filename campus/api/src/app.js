@@ -37,6 +37,8 @@ import platformRoutes from "./routes/platform.js";
 import supportRoutes from "./routes/support.js";
 import opsRoutes from "./routes/ops.js";
 import cronRoutes from "./routes/cron.js";
+import batchRoutes from "./routes/batches.js";
+import cartRoutes from "./routes/cart.js";
 
 export function createApp() {
   const app = express();
@@ -86,7 +88,14 @@ export function createApp() {
       message: { error: { message } },
     });
   app.use(
-    ["/api/courses/:id/checkout", "/api/orders/:id/razorpay/verify", "/api/orders/:id/offline-reference"],
+    [
+      "/api/courses/:id/checkout",
+      "/api/orders/:id/razorpay/verify",
+      "/api/orders/:id/offline-reference",
+      "/api/me/cart/checkout",
+      "/api/checkouts/:id/razorpay/verify",
+      "/api/checkouts/:id/offline-reference",
+    ],
     sensitiveLimit(20, 15, "Too many payment attempts. Please wait a few minutes and try again."),
   );
   app.use(
@@ -127,6 +136,8 @@ export function createApp() {
     catalogRoutes,
     assessmentsRoutes,
     paymentsRoutes,
+    batchRoutes,
+    cartRoutes,
     projectsRoutes,
     platformRoutes,
     supportRoutes,

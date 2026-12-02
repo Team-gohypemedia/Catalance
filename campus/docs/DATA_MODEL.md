@@ -15,10 +15,13 @@ of the shared Catalance (Neon) database.
 | User | `User` | `catalanceUserId` (unique link to Catalance), `role`, `status`, profile, `notificationPrefs` (`email` on/off), `availability` (JSON: openToProjects, hoursPerWeek, days, tools…), `aspirant` (private). |
 | Category | `Category` | `slug`, `name`, `order`, `status` text: `DRAFT \| PUBLISHED \| ARCHIVED`. |
 | Skill | `Skill` | per category; `formats` (levels offered), `clientServices`, `status` text: `DRAFT \| PUBLISHED \| PAUSED \| ARCHIVED`. |
-| Course | `Course` | `skillId`, `level` (incl. `STANDARD`), `priceINR` (ex GST), `durationDays`, `capacity`, enrolment window, **`status` stays a `String`** with controlled values `DRAFT \| PUBLISHED \| ENROLMENT_OPEN \| FULL \| PAUSED \| ARCHIVED` (validated in code, not a DB enum, so new states don't need a migration). |
+| Course | `Course` | `skillId`, `level` (incl. `STANDARD`), `priceINR` (ex GST), `durationDays`, `capacity`, enrolment window, `serviceKey?` (Catalance service id, indexed; Learn & Earn), **`status` stays a `String`** with controlled values `DRAFT \| PUBLISHED \| ENROLMENT_OPEN \| FULL \| PAUSED \| ARCHIVED` (validated in code, not a DB enum, so new states don't need a migration). |
 | Module / Lesson | `CourseModule`, `Lesson` | ordered; lesson types VIDEO, ARTICLE, QUIZ, ASSIGNMENT. |
-| Enrolment | `Enrollment` | unique per user + course; `progressPercent`, `completedAt`. |
-| Order / Payment | `CourseOrder` | `amountINR` ex GST, `gstINR`, `totalINR`, `status` `PENDING \| PAID \| FAILED \| REFUNDED \| CANCELLED`, `provider` `RAZORPAY \| OFFLINE \| DEMO \| FREE`, unique provider ids, refund fields. |
+| Enrolment | `Enrollment` | unique per user + course; `progressPercent`, `completedAt`, `batchId?` (the paid batch; SetNull if the batch is deleted). |
+| Order / Payment | `CourseOrder` | `amountINR` ex GST, `gstINR`, `totalINR`, `status` `PENDING \| PAID \| FAILED \| REFUNDED \| CANCELLED`, `provider` `RAZORPAY \| OFFLINE \| DEMO \| FREE`, unique provider ids, refund fields, `batchId?` (seat), `checkoutId?` (cart checkout; both SetNull on delete). |
+| Batch (Learn & Earn) | `CourseBatch` | per course: `name`, `startDate`, `endDate?`, `seats`, `status` text `OPEN \| CLOSED \| CANCELLED`. FULL/STARTED are derived: seats taken = PAID orders with the `batchId` (a full refund frees the seat). Cascades with the course. |
+| Cart line | `CartItem` | unique `(userId, courseId)` → one batch per course; removed when that course is paid. |
+| Cart checkout | `CartCheckout` | groups the `CourseOrder`s paid together: one Razorpay order (`providerOrderId`/`providerPaymentId` unique) or one `offlineReference`; `status` = `OrderStatus`; totals ex/incl. GST. |
 | Webhook log | `WebhookEvent` | unique `(provider, eventId)`: duplicates are no-ops. |
 | Consent | `ConsentRecord` | purpose, `policyVersion`, context, ip, timestamps; `MARKETING` is separate and withdrawable. |
 | Rubric | `Rubric` | versioned by `(key, version)`; edits create a new version; results keep the exact `rubricId`. |
@@ -33,6 +36,9 @@ of the shared Catalance (Neon) database.
 | Legacy (behind flags) | `Gig`, `GigApplication`, `WalletTxn`, `PointsEvent`, `Season`, `UserBadge`, `Thread`, `Reply`, `Booking`, `Cohort`… | kept; hidden by `flags.*` when off. |
 
 ## Migration plan
+
+**Learn & Earn (Dec 2026):** additive only — 3 new tables, 4 nullable columns, indexes and FKs. Reviewed SQL:
+`api/prisma/sql/2026-12-learn-and-earn.sql`. Apply with steps 1–4 below (Neon branch first).
 
 Campus has used `prisma db push` so far (no migration history). For the spec v1.0 release:
 

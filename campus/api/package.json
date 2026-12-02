@@ -24,7 +24,8 @@
     "seed:check": "node prisma/seed.js --dry-run",
     "smoke:spec": "node scripts/smoke-spec.mjs",
     "cron:tick": "node scripts/cron-tick.mjs",
-    "demo:remove-people": "node scripts/check-schema.mjs && node scripts/remove-demo-people.mjs"
+    "demo:remove-people": "node scripts/check-schema.mjs && node scripts/remove-demo-people.mjs",
+    "sync:service-courses": "node scripts/check-schema.mjs && node scripts/sync-service-courses.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1155.0",

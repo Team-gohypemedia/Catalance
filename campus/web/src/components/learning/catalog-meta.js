@@ -17,10 +17,10 @@ export const LEVEL_CONTENT = {
 
 /** Spec §6.2 defaults; settings pricing.levelDefaults overrides these. */
 export const DEFAULT_LEVEL_DEFAULTS = {
-  BEGINNER: { priceINR: 2499, durationDays: 10 },
-  INTERMEDIATE: { priceINR: 5000, durationDays: 15 },
-  ADVANCED: { priceINR: 10000, durationDays: 20 },
-  STANDARD: { priceINR: 2499, durationDays: 10 },
+  BEGINNER: { priceINR: 1999, durationDays: 10 },
+  INTERMEDIATE: { priceINR: 1999, durationDays: 15 },
+  ADVANCED: { priceINR: 1999, durationDays: 20 },
+  STANDARD: { priceINR: 1999, durationDays: 10 },
 };
 
 export const COURSE_STATUSES = [
@@ -57,7 +57,7 @@ export function enrolmentChip(course) {
   return { label: "Enrolment closed", tone: "neutral" };
 }
 
-/** "₹2,499" and "+ 18% GST" (fees exclude GST, spec §6.2). */
+/** "₹1,999" and "+ 18% GST" (fees exclude GST, spec §6.2). */
 export function feeParts(course) {
   if (!course || course.isFree || !course.priceINR) return { fee: "Free", tax: null };
   return { fee: formatINR(course.priceINR), tax: `+ ${course.gstPercent ?? 18}% GST` };

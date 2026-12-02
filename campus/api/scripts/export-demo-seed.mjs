@@ -23,7 +23,7 @@ const dataDir = path.join(webSrc, "mocks/data");
 const outFile = path.join(apiRoot, "prisma/seed-data.json");
 const tmpDir = path.join(apiRoot, ".tmp");
 
-const SEED_FILES = ["core", "learning", "earn", "community", "admin", "assessment", "payments", "catalog", "projects", "platform", "ops"];
+const SEED_FILES = ["core", "learning", "earn", "community", "admin", "assessment", "payments", "catalog", "projects", "platform", "ops", "services"];
 const EXTENSIONS = ["", ".js", ".jsx", ".mjs", ".ts", ".tsx", ".json", "/index.js", "/index.jsx", "/index.ts"];
 
 const resolveFile = (base) => EXTENSIONS.map((ext) => base + ext).find((p) => fs.existsSync(p) && fs.statSync(p).isFile());

@@ -10,6 +10,7 @@ import { Avatar } from "@/components/ui/overlays";
 import { ADMIN_NAV } from "./nav-config";
 import { navItemVisible, usePlatformConfig } from "@/lib/platform";
 import { DemoBanner } from "./AppLayout";
+import { AdminNotificationBell } from "@/components/admin/AdminNotificationBell";
 
 function AdminNav({ onNavigate }) {
   const { user } = useAuth();
@@ -109,6 +110,7 @@ export default function AdminLayout() {
               Campus <span className="font-accent text-[17px]">Admin</span>
             </span>
             <div className="ml-auto flex items-center gap-1">
+              <AdminNotificationBell />
               <button onClick={toggleTheme} className="flex size-9 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-2 hover:text-fg" aria-label="Toggle theme">
                 {theme === "dark" ? <Sun className="size-[18px]" strokeWidth={1.75} /> : <Moon className="size-[18px]" strokeWidth={1.75} />}
               </button>

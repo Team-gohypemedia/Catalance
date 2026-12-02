@@ -280,6 +280,8 @@ model User {
   offersManaged         ProjectOffer[]      @relation("OfferPM")
   supportTickets        SupportTicket[]     @relation("TicketUser")
   auditLogs             AuditLog[]
+  cartItems             CartItem[]
+  cartCheckouts         CartCheckout[]
 
   @@index([role, status])
   @@index([collegeId])
@@ -378,6 +380,8 @@ model Course {
   capacity          Int?
   enrolmentOpensAt  DateTime?
   enrolmentClosesAt DateTime?
+  /// Catalance service id this course teaches (e.g. "seo", "website_uiux"); links back to the Catalance service page.
+  serviceKey        String?
   createdAt         DateTime    @default(now())
   updatedAt         DateTime    @updatedAt
 
@@ -392,10 +396,13 @@ model Course {
   assessment    Assessment?
   orders        CourseOrder[]
   verifications SkillVerification[]
+  batches       CourseBatch[]
+  cartItems     CartItem[]
 
   @@index([trackId])
   @@index([skillId])
   @@index([mentorId])
+  @@index([serviceKey])
   @@schema("campus")
 }
 
@@ -449,13 +456,17 @@ model Enrollment {
   lastLessonId       String?
   startedAt          DateTime  @default(now())
   completedAt        DateTime?
+  /// Intake the student paid for (Learn & Earn batches). Null for self-paced / legacy enrolments.
+  batchId            String?
   updatedAt          DateTime  @updatedAt
 
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course Course       @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  batch  CourseBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
 
   @@unique([userId, courseId])
   @@index([courseId])
+  @@index([batchId])
   @@schema("campus")
 }
 
@@ -1128,13 +1139,88 @@ model CourseOrder {
   refundedAt        DateTime?
   refundedById      String?
   paidAt            DateTime?
+  /// Batch (intake) this order buys a seat in. Seat math counts PAID orders per batch.
+  batchId           String?
+  /// Set when the order was paid together with others from the cart (one Razorpay payment / one offline reference).
+  checkoutId        String?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
 
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course   Course        @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  batch    CourseBatch?  @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  checkout CartCheckout? @relation(fields: [checkoutId], references: [id], onDelete: SetNull)
 
   @@index([userId, courseId])
+  @@index([status, createdAt])
+  @@index([batchId, status])
+  @@index([checkoutId])
+  @@schema("campus")
+}
+
+// ───────────────────────────── Learn & Earn: batches + cart (API_CONTRACT.md "Batches, cart & payment alerts") ─────────────────────────────
+
+/// A dated intake of a course with a fixed number of seats. FULL is derived (PAID orders >= seats), never stored.
+model CourseBatch {
+  id        String    @id @default(cuid())
+  courseId  String
+  name      String
+  startDate DateTime
+  endDate   DateTime?
+  seats     Int
+  /// OPEN | CLOSED | CANCELLED (text, validated in code; see services/batches.js)
+  status    String    @default("OPEN")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  course      Course        @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  orders      CourseOrder[]
+  enrollments Enrollment[]
+  cartItems   CartItem[]
+
+  @@index([courseId, startDate])
+  @@schema("campus")
+}
+
+/// One line of a student's cart: one batch per course.
+model CartItem {
+  id        String   @id @default(cuid())
+  userId    String
+  courseId  String
+  batchId   String
+  createdAt DateTime @default(now())
+
+  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course Course      @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  batch  CourseBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, courseId])
+  @@index([batchId])
+  @@schema("campus")
+}
+
+/// Groups the CourseOrders paid together from the cart: one Razorpay order for the cart total, or one offline reference.
+model CartCheckout {
+  id                String          @id @default(cuid())
+  userId            String
+  subtotalINR       Int // fees excluding GST
+  gstINR            Int             @default(0)
+  totalINR          Int
+  currency          String          @default("INR")
+  provider          PaymentProvider
+  status            OrderStatus     @default(PENDING)
+  providerOrderId   String?         @unique
+  providerPaymentId String?         @unique
+  offlineReference  String?
+  failureReason     String?
+  paidAt            DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  user   User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orders CourseOrder[]
+
+  @@index([userId, createdAt])
   @@index([status, createdAt])
   @@schema("campus")
 }

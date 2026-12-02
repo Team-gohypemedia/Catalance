@@ -11,6 +11,7 @@
 import { daysAgo, daysFromNow, hoursAgo } from "../utils";
 import learning from "./learning";
 import catalog from "./catalog";
+import serviceCourses from "./service-courses";
 
 /* ───────────────────────── skills ───────────────────────── */
 
@@ -124,6 +125,24 @@ for (const [key, def] of Object.entries(RUBRIC_DEFS)) {
     });
   });
 }
+// Learn & Earn launch: each service course has its own rubric (`svc_<serviceKey>`, id `rb_svc_<serviceKey>_v1`) and brief,
+// written with the course content (service-courses/<slug>.js → finalAssessment).
+const serviceRawBySlug = Object.fromEntries(serviceCourses.map((x) => [x.slug, x]));
+for (const raw of serviceCourses) {
+  const fa = raw.finalAssessment;
+  if (!fa) continue;
+  rubrics.push({
+    id: `rb_svc_${raw.serviceKey}_v1`,
+    key: `svc_${raw.serviceKey}`,
+    version: 1,
+    name: `${raw.title.split(":")[0]} final project`,
+    criteria: fa.criteria.map((x) => c(x.id, x.label, x.weight, Boolean(x.critical), x.guide, x.maxScore ?? 10)),
+    status: "ACTIVE",
+    createdById: "u_admin",
+    createdAt: daysAgo(14),
+  });
+}
+
 const latestRubric = (key) => rubrics.filter((r) => r.key === key).sort((a, b) => b.version - a.version)[0];
 
 const TRACK_STYLE = {
@@ -168,6 +187,25 @@ function briefFor(course, style) {
 }
 
 const assessments = learning.courses.map((course) => {
+  const raw = course.serviceKey && serviceRawBySlug[course.slug];
+  if (raw?.finalAssessment) {
+    return {
+      id: `as_${course.slug}`,
+      courseId: course.id,
+      title: `${course.title.split(":")[0]}: final project`,
+      brief: raw.finalAssessment.brief,
+      instructions:
+        "Work on your own. Save a draft any time. When you submit, your work is locked and goes to an evaluator, usually within 3 working days. You pass with 70/100 and at least half marks on every critical criterion. Passing makes you eligible for Catalance verification and real client projects in this service; it does not guarantee work.",
+      allowedFormats: raw.finalAssessment.allowedFormats || ["link", "text"],
+      rubricId: `rb_svc_${raw.serviceKey}_v1`,
+      passScore: 70,
+      maxAttempts: 2,
+      reassessWindowDays: 14,
+      dueDays: null, // batches start weeks after payment, so a due date counted from enrolment would be misleading
+      createdAt: daysAgo(14),
+      updatedAt: daysAgo(10),
+    };
+  }
   const style = styleFor(course);
   return {
     id: `as_${course.slug}`,

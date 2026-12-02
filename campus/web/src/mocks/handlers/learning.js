@@ -5,9 +5,10 @@ import { DIVISIONS } from "@/lib/utils";
 import { tutorReply } from "./learning-tutor";
 import { courseCatalogFields, isListedCourse, matchesCatalogFilters, registerCourseCards } from "./catalog";
 import * as paymentRules from "./payments";
+import { BATCHES, batchRef, courseBatches } from "./batch-rules";
 
 /* ───────────────────────── serializers ───────────────────────── */
-const ENROLLMENT_FIELDS = ["id", "userId", "courseId", "progressPercent", "completedLessonIds", "lastLessonId", "startedAt", "completedAt"];
+const ENROLLMENT_FIELDS = ["id", "userId", "courseId", "batchId", "progressPercent", "completedLessonIds", "lastLessonId", "startedAt", "completedAt"];
 export const toEnrollment = (e) => (e ? Object.fromEntries(ENROLLMENT_FIELDS.map((k) => [k, e[k] ?? null])) : null);
 
 const flatLessons = (course) => (course?.modules || []).flatMap((m) => m.lessons || []);
@@ -33,6 +34,7 @@ function toCourse(db, course, user) {
   return {
     ...rest,
     ...courseCatalogFields(db, course),
+    serviceKey: course.serviceKey ?? null,
     mentor: mentorRef(db, course),
     lessonsCount: lessons.length || course.lessonsCount || 0,
     durationMinutes: lessons.reduce((s, l) => s + (l.durationMinutes || 0), 0) || course.durationMinutes || 0,
@@ -49,6 +51,7 @@ function toCourseDetail(db, course, user) {
   const done = enr ? new Set(enr.completedLessonIds) : null;
   return {
     ...base,
+    batches: courseBatches(db, course.id),
     modules: (course.modules || [])
       .slice()
       .sort((a, b) => a.order - b.order)
@@ -218,7 +221,10 @@ export default {
     else if (sort === "new") list = list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     else if (sort === "price") list = list.sort((a, b) => (a.priceINR || 0) - (b.priceINR || 0));
     else list = list.sort((a, b) => b.studentsCount - a.studentsCount);
-    return list.map((c) => toCourse(db, c, user));
+    return list.map((c) => ({
+      ...toCourse(db, c, user),
+      nextBatch: courseBatches(db, c.id).find((b) => b.displayStatus === "OPEN" || b.displayStatus === "STARTED") || null,
+    }));
   },
 
   "GET /api/courses/:id": ({ params, db, user }) => {
@@ -258,7 +264,7 @@ export default {
       .sort((a, b) => new Date(b.updatedAt || b.startedAt) - new Date(a.updatedAt || a.startedAt))
       .map((e) => {
         const course = db.findById("courses", e.courseId);
-        return course ? { ...toEnrollment(e), course: toCourse(db, course, user) } : null;
+        return course ? { ...toEnrollment(e), batch: batchRef(e.batchId ? db.findById(BATCHES, e.batchId) : null), course: toCourse(db, course, user) } : null;
       })
       .filter(Boolean);
   },

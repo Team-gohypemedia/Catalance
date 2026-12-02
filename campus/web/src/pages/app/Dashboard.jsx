@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from "recharts";
 import {
-  ArrowRight, ArrowUpRight, BadgeCheck, Briefcase, CalendarDays, Clock, Compass, FileCheck2, Flame, Hourglass, Inbox, PlayCircle, Receipt, RotateCcw, Send, Video,
+  ArrowRight, ArrowUpRight, BadgeCheck, Briefcase, CalendarDays, Clock, Compass, FileCheck2, Flame, Hourglass, Inbox, PlayCircle, Receipt, RotateCcw, Send, ShoppingBag, Video,
 } from "lucide-react";
 import { api } from "@/lib/api/client";
 import { useAuth } from "@/context/AuthContext";
@@ -19,6 +19,7 @@ import { ProgressRing } from "@/components/learning/ProgressRing";
 import { AspirantPlanCard } from "@/components/aspirants/AspirantPlanCard";
 import { NoGuarantee } from "@/components/marketing/NoGuarantee";
 import { usePlatformConfig } from "@/lib/platform";
+import { useCart } from "@/components/cart/useCart";
 
 const reveal = { initial: { opacity: 0, y: 12 }, whileInView: { opacity: 1, y: 0 }, viewport: { once: true }, transition: { duration: 0.45, ease: "easeOut" } };
 
@@ -325,6 +326,7 @@ const NEXT_ICONS = {
   VERIFICATION_PENDING: Hourglass,
   OPPORTUNITIES: Inbox,
   EXPLORE: Compass,
+  CART: ShoppingBag,
 };
 
 /** Assessment status chips (spec §8.1 states). */
@@ -445,6 +447,7 @@ export default function Dashboard() {
   const { user: authUser } = useAuth();
   const { flags } = usePlatformConfig();
   const { data, isLoading, error, refetch } = useQuery({ queryKey: ["dashboard"], queryFn: () => api.get("/api/me/dashboard") });
+  const cart = useCart();
 
   if (isLoading) return <DashboardSkeleton />;
   if (error) return <ErrorState error={error} onRetry={refetch} />;
@@ -454,7 +457,18 @@ export default function Dashboard() {
   const [hero, ...moreInProgress] = data.continueLearning || [];
   const today = new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" });
   const gamified = Boolean(flags.gamification && data.rank);
-  const nextAction = data.nextAction;
+  // a waiting cart outranks the generic "explore" / "opportunities" nudges
+  const cartCount = cart.data?.count ?? cart.data?.items?.length ?? 0;
+  const nextAction =
+    cartCount > 0 && (!data.nextAction || ["EXPLORE", "OPPORTUNITIES"].includes(data.nextAction.kind))
+      ? {
+          kind: "CART",
+          title: "Finish booking your seat",
+          body: `${cartCount} ${cartCount === 1 ? "course" : "courses"} in your cart · ${formatINR(cart.data.totalINR)} total. Seats are confirmed when you pay.`,
+          cta: "Go to cart",
+          to: "/app/cart",
+        }
+      : data.nextAction;
   // one primary button per screen: the lesson card's button is primary only when the next action is that lesson
   const lessonIsNext = nextAction?.kind === "CONTINUE_LESSON";
 

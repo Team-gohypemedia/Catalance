@@ -1,10 +1,11 @@
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { CalendarDays, ChevronRight, Star } from "lucide-react";
-import { cn, formatDuration, formatINR } from "@/lib/utils";
+import { cn, formatDate, formatDuration, formatINR } from "@/lib/utils";
 import { Badge, Skeleton } from "@/components/ui/primitives";
 import { CalmCover } from "./Cover";
 import { LEVEL_LABELS, durationLabel, enrolmentChip, feeParts } from "./catalog-meta";
+import { LOW_SEATS, nextOpenBatch } from "@/components/cart/batch";
 
 function Dot() {
   return <span aria-hidden="true" className="size-0.5 rounded-full bg-subtle" />;
@@ -30,6 +31,7 @@ export function CourseCard({ course, className, index = 0, to }) {
   const { fee, tax } = feeParts(course);
   const category = course.skill?.category?.name || course.track?.title;
   const prereq = course.requirements?.[0];
+  const next = !enrolled && !course.isFree ? nextOpenBatch(course) : null;
   return (
     <motion.div
       initial={{ opacity: 0, y: 12 }}
@@ -79,6 +81,12 @@ export function CourseCard({ course, className, index = 0, to }) {
               </>
             ) : null}
           </div>
+          {next?.startDate ? (
+            <p className="mt-2 text-xs text-muted">
+              Next batch <span className="text-fg">{formatDate(next.startDate, { day: "numeric", month: "short" })}</span>
+              {next.seatsLeft != null ? <span className={cn(next.seatsLeft <= LOW_SEATS && "text-warning")}> · {next.seatsLeft} {next.seatsLeft === 1 ? "seat" : "seats"} left</span> : null}
+            </p>
+          ) : null}
           {prereq ? (
             <p className="mt-2 line-clamp-1 text-xs text-subtle">
               <span className="text-muted">Needs:</span> {prereq}

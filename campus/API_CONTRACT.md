@@ -294,6 +294,93 @@ Implementation notes (B):
 - Notifications: PAID → student "Payment received" (receipt link `/app/payments?receipt=<orderId>`) + "Start here: <course>" orientation, finance "Course payment received"; FAILED → student retry/help + finance; offline reference → finance "Offline payment to verify"; refund → student.
 - Rate limits (per user, 1 min): checkout / verify / offline-reference 10, consents 20.
 
+### Batches, cart & payment alerts — Learn & Earn launch (Dec 2026)
+Business rules (decided by the owner):
+- **One course per Catalance service** (20 services: Branding Kit, Web Development, SEO, Social Media Marketing, Paid Advertising,
+  App Development, Software Development, Lead Generation, Video Services, Writing & Content, Customer Support, Influencer Marketing,
+  UGC Marketing, AI Automation, WhatsApp Chatbot, Creative & Design, 3D Modeling, CGI Video Services, CRM & ERP, Voice Agent).
+  Every one costs **₹1,999 + 18% GST = ₹2,359** (`priceINR: 1999`, GST added at checkout as today). Status `ENROLMENT_OPEN`.
+  Each course carries `serviceKey` (Catalance service id, e.g. `seo`, `website_uiux`) so it can link back to the Catalance service.
+  Older demo courses that are not one of the 20 are `ARCHIVED` (hidden from lists; their history stays).
+- Tagline everywhere: **"Learn & Earn"** (hero: "Learn a skill. *Earn* from real projects." style; keep the no-guarantee note).
+- **Batches**: every course has dated intakes with seats. The student picks a batch → adds it to the cart → pays → the seat is theirs.
+  A batch is FULL when paid seats reach `seats`; full/closed/cancelled batches can't be added or paid.
+- **Every successful payment alerts the team**: an in-app notification to **every ADMIN and FINANCE** user (not suspended):
+  title "Payment received", body `"₹2,359 · <student name> · <course title> · <batch name> · <receiptNo>"`, link `/admin/payments?order=<orderId>`.
+  (Replaces the finance-only alert; failed payments and offline references also go to ADMIN + FINANCE.)
+
+Entities (campus schema, all additive):
+- `CourseBatch { id, courseId, name, startDate, endDate|null, seats, status: "OPEN"|"CLOSED"|"CANCELLED", createdAt, updatedAt }`.
+  Derived in responses: `seatsTaken` (PAID orders for the batch, not fully refunded), `seatsLeft`, `isFull`, `displayStatus: "OPEN"|"FULL"|"CLOSED"|"CANCELLED"|"STARTED"` (STARTED = startDate passed; still payable until `endDate` unless CLOSED).
+- `CartItem { id, userId, courseId, batchId, createdAt }`, unique `(userId, courseId)` (one batch per course in the cart).
+- `CartCheckout { id, userId, subtotalINR, gstINR, totalINR, currency, provider, status: OrderStatus, providerOrderId?, providerPaymentId?, paidAt?, createdAt, updatedAt }` — groups the
+  `CourseOrder`s paid together in one Razorpay payment / one offline reference.
+- `CourseOrder` gains `batchId?` and `checkoutId?`. `Enrollment` gains `batchId?`. `Course` gains `serviceKey?`.
+
+Routes:
+| Method | Path | Body / Query | Returns |
+|---|---|---|---|
+| GET | /api/courses (list) | | each course adds `nextBatch: CourseBatch\|null` — the earliest OPEN/STARTED, not-full batch (for cards) |
+| GET | /api/courses/:id/batches | | `CourseBatch[]` (not CANCELLED; ordered by startDate) with derived fields. Course detail (`GET /api/courses/:id`) also returns `batches` and `serviceKey` |
+| GET 🔒 | /api/me/cart | | `Cart { items: CartLine[], count, subtotalINR, gstPercent, gstINR, totalINR }`; `CartLine { id, course: {id,slug,title,level,cover,serviceKey}, batch: CourseBatch, priceINR, gstINR, totalINR, available: boolean, problem: string\|null }` |
+| POST 🔒 | /api/me/cart | `{ courseId, batchId }` | `Cart` (201). Same course already in cart → its batch is replaced. 409 when already enrolled/paid, batch full/closed/cancelled, course not open; 404 unknown/draft |
+| DELETE 🔒 | /api/me/cart/:itemId | | `Cart` |
+| POST 🔒 | /api/me/cart/checkout | `{ provider: "RAZORPAY"\|"OFFLINE"\|"DEMO", consents: ["TERMS","PRIVACY","REFUND"] }` | `{ checkout: CartCheckout, orders: CourseOrder[], razorpay?: { keyId, orderId, amount, currency } }`. Re-validates every line (409 naming the line if one became unavailable). Reuses an open PENDING checkout with identical lines. DEMO (demo engine only) pays instantly and returns `enrollments` too |
+| POST 🔒 | /api/checkouts/:id/razorpay/verify | `{ razorpay_order_id, razorpay_payment_id, razorpay_signature }` | `{ checkout, orders, enrollments }` — every order marked PAID (receipt each), cart lines removed, enrolments created with `batchId`; idempotent |
+| POST 🔒 | /api/checkouts/:id/offline-reference | `{ reference }` | `CartCheckout` (orders stay PENDING until finance verifies; verifying one order of the checkout verifies all) |
+| GET 🔒 | /api/checkouts/:id | | `{ checkout, orders }` (owner or 💰) |
+| GET 🛡 | /api/admin/courses/:id/batches | | `CourseBatch[]` incl. CANCELLED, with `seatsTaken` |
+| POST 🛡 | /api/admin/courses/:id/batches | `{ name, startDate, endDate?, seats, status? }` | `CourseBatch` (201) — audited `batch.create` |
+| PUT 🛡 | /api/admin/batches/:id | same, partial | `CourseBatch` — audited `batch.update`. `seats` can't go below `seatsTaken` (409) |
+| DELETE 🛡 | /api/admin/batches/:id | | `{ ok: true }`; 409 when it has orders (cancel it instead) |
+| GET 🛡 | /api/admin/batches/:id/students | | `[{ user: {id,name,email,username}, order: {id,receiptNo,totalINR,paidAt}, enrolledAt }]` (roster) |
+| GET 💰 | /api/admin/orders | adds `?batchId&courseId&from&to` | rows add `batch: {id,name,startDate}\|null`, `checkoutId` |
+| GET 💰 | /api/admin/payments/summary | `?from&to` | `{ today: {count,totalINR}, last7Days: {count,totalINR}, thisMonth: {count,totalINR}, allTime: {count,totalINR}, byCourse: [{courseId,title,count,totalINR}], byBatch: [{batchId,name,courseTitle,count,totalINR,seats,seatsTaken}] }` (PAID, net of refunds) |
+
+Rules:
+- Paying for a course (cart or the existing single-course `POST /api/courses/:id/checkout`, which now accepts `batchId` and requires it
+  when the course has open batches) checks the batch again inside the payment transaction. If the batch filled meanwhile, the order is still
+  marked PAID (money was taken) and finance gets a "Batch over capacity" alert to move the student or refund.
+- Seat math counts PAID orders with that `batchId` minus fully refunded ones. A full refund frees the seat.
+- `CourseOrder` responses add `batch` and `checkoutId`. Receipts show the batch name and start date.
+- Notifications to the student on PAID: "Payment received" (receipt) and "You're in: <course> — <batch> starts <date>" (link `/app/courses/<id>`).
+- Web: cart icon with count in the app top bar and public navbar; `/app/cart` page; course detail shows a batch picker + "Add to cart" (and
+  "Go to cart" when already in it); after payment `/app/cart/success?checkout=<id>`; `/app/my-learning` and payments show the batch.
+- Admin web: course editor gets a Batches tab (create/edit/close/cancel, seats, roster); `/admin/payments` shows every payment with batch,
+  summary tiles (today / 7 days / month / all time) and by-course / by-batch tables, and opens a payment from `?order=<id>`.
+
+As built (API `routes/cart.js`, `routes/batches.js`, `services/batches.js`, `services/payments.js`; same as the demo engine). Additions to the text above:
+- **Extra fields:** `GET /api/me/enrollments` rows add `batchId` and `batch: {id,name,startDate}|null`. Receipts add a top-level
+  `batch: {id,name,startDate,endDate}|null` (and `order.batch`). Every `CourseOrder` has `batchId`, `batch: {id,name,startDate}|null`, `checkoutId`.
+  `CartCheckout` also returns `offlineReference` and `failureReason`. `CartLine` also returns `gstPercent`. Course list rows carry `serviceKey` too;
+  admin course create/update accept `serviceKey`.
+- **Cart:** totals add up **every** line; unavailable lines have `available: false` and a `problem`, and block checkout with
+  **409 `"<course> (<batch>): <reason>"`**. Free courses can't be added (400). Checkout `provider: "DEMO"` → **400** on the real API.
+  A new checkout cancels the user's other unused PENDING checkouts and single-course PENDING orders for the same courses (409 while a submitted
+  offline reference for one of those courses is being checked). After a FAILED payment the cart is kept; checking out again creates a new checkout.
+- **Single-course checkout:** `batchId` required (400 "Pick a batch") when the course has a batch with status `OPEN`; 404/409 for a batch of another
+  course or one that is full/closed/cancelled. A PENDING order is reused only for the same provider, price and batch.
+- **Checkout payments:** the Razorpay order has notes `{ campusCheckoutId, userId }`; the webhook resolves `payment.captured` / `payment.failed`
+  to a `CartCheckout` (by Razorpay order id, else that note) before single orders; amount ≠ checkout total → ignored, audited `checkout.amount_mismatch`.
+  The Razorpay payment id lives on the checkout (`CourseOrder.providerPaymentId` stays null for cart orders); refunds of a cart order go against it
+  (partial amount = that order), and `refund.processed` is matched by its `campusOrderId` note (dashboard refunds on a multi-course payment are
+  audited `checkout.refund_unmatched` for finance to record by hand). Verifying **or failing** one order of a checkout applies to all of its orders
+  (fail is audited `checkout.fail`). One offline reference is copied onto every order of the checkout.
+- **Alerts (in-app, every non-suspended ADMIN + FINANCE):** "Payment received" (per order, body as above, batch omitted when none),
+  "Payment failed" (one per checkout / order), "Offline payment to verify" (one per checkout), "Possible double payment" (another PAID order for the
+  same user + course), "Batch over capacity" (paid seats > `seats` after this payment). All link `/admin/payments?order=<orderId>`.
+  Orders without a batch keep the "Start here: <course>" student notification instead of "You're in".
+- **`GET /api/admin/orders`:** `from`/`to` (ISO date; a bare `to` date covers the whole day) match `paidAt`, falling back to `createdAt` for unpaid
+  orders; `q` also matches batch name and checkout id.
+- **`GET /api/admin/payments/summary`** (ADMIN or FINANCE): tiles cover all PAID orders, net of partial refunds (fully refunded orders are REFUNDED
+  and left out); "today" and "this month" use India time (IST). `from`/`to` narrow only `byCourse` and `byBatch`; `seatsTaken` is all-time.
+  Both lists are sorted by `totalINR` desc.
+- **Batches:** `displayStatus` is CLOSED once `endDate` has passed. `GET /api/courses/:id/batches` 404s for DRAFT/ARCHIVED courses (staff excepted).
+  Admin batch routes are ADMIN only (finance 403). `DELETE` 409s when the batch has non-cancelled orders; its cart lines are removed.
+  `PUT` with `status` change is audited `batch.update` with the transition as `reason`.
+- Rate limits: cart checkout / checkout verify / checkout offline-reference share the payment limits (10 per user per minute, 20 per token per
+  15 minutes); cart add/remove 60 per user per minute.
+
 ### Assessment & verification (owner: A) — `assessments.js`
 | Method | Path | Body / Query | Returns |
 |---|---|---|---|

@@ -10,6 +10,7 @@ import { getCourse, findEnrollment, enrollmentMap } from "../services/courses.js
 import { COURSE_LEVELS, LISTED_COURSE_STATUSES, LISTED_COURSE_WHERE, enrolmentOpen, levelDefaultsFor } from "../lib/catalog.js";
 import { getSetting } from "../lib/settings.js";
 import { assertCanEnrol, ensureEnrollment, findPaidOrder } from "../services/payments.js";
+import { listBatches, nextBatchMap } from "../services/batches.js";
 
 const router = Router();
 
@@ -76,7 +77,8 @@ router.get("/api/courses", optionalAuth, validate({ query: listQuery }), async (
     });
   }
   const enr = await enrollmentMap(req.user?.id, courses.map((c) => c.id));
-  res.json(courses.map((c) => courseOut(c, { enrollment: enr.get(c.id) || null, gstPercent })));
+  const next = await nextBatchMap(courses.map((c) => c.id));
+  res.json(courses.map((c) => ({ ...courseOut(c, { enrollment: enr.get(c.id) || null, gstPercent }), nextBatch: next.get(c.id) || null })));
 });
 
 router.get("/api/courses/:id", optionalAuth, async (req, res) => {
@@ -88,7 +90,8 @@ router.get("/api/courses/:id", optionalAuth, async (req, res) => {
     throw httpError(404, "Course not found.");
   }
   const gstPercent = await getSetting("pricing.gstPercent");
-  res.json(courseOut(course, { enrollment, modules: true, gstPercent }));
+  // Learn & Earn: dated intakes (not CANCELLED) with seat counts, for the batch picker
+  res.json({ ...courseOut(course, { enrollment, modules: true, gstPercent }), batches: await listBatches(course.id) });
 });
 
 // B (payments) owns this handler: free → enrol; paid → only with a PAID order (100% advance, spec §6.2) → else 402.
@@ -125,7 +128,7 @@ router.post("/api/courses/:id/enroll", requireAuth, async (req, res) => {
 router.get("/api/me/enrollments", requireAuth, async (req, res) => {
   const rows = await prisma.enrollment.findMany({
     where: { userId: req.user.id },
-    include: { course: { include: COURSE_INCLUDE } },
+    include: { course: { include: COURSE_INCLUDE }, batch: { select: { id: true, name: true, startDate: true } } },
     orderBy: { updatedAt: "desc" },
   });
   res.json(rows.map((e) => ({ ...enrollmentOut(e), course: courseOut(e.course, { enrollment: e }) })));

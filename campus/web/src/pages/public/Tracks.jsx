@@ -1,114 +1,113 @@
-import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { motion } from "framer-motion";
-import { ArrowRight, Compass, Landmark } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { ArrowRight, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/primitives";
-import { EmptyState } from "@/components/ui/campus";
-import { cn } from "@/lib/utils";
-import { useTracks } from "@/components/marketing/hooks";
-import { InkCta, PageHero, Reveal, TrackCard, staggerChild, staggerParent } from "@/components/marketing/primitives";
-import { BridgeTrackCard } from "@/components/aspirants/parts";
-import { isBridge } from "@/components/aspirants/data";
+import { useAuth } from "@/context/AuthContext";
+import { formatINR } from "@/lib/utils";
+import { usePlatformConfig } from "@/lib/platform";
+import { InkCta, PageHero, Reveal } from "@/components/marketing/primitives";
+import { NoGuarantee } from "@/components/marketing/NoGuarantee";
+import { CourseGroups } from "@/components/marketing/landing/ServiceCourses";
+import { COURSE_PRICE_INR, SERVICES_COUNT } from "@/components/marketing/launch";
 
-const matches = (t, tab) => tab === "ALL" || (tab === "ASPIRANTS" ? isBridge(t) : t.category === tab);
-
-const TABS = [
-  ["ALL", "All tracks"],
-  ["TECH", "Tech"],
-  ["NON_TECH", "Non-tech"],
-  ["ASPIRANTS", "For aspirants"],
-];
-
+/**
+ * /tracks — the public course list for the Learn & Earn launch: one course per Catalance service, grouped by
+ * service family, each ₹1,999 + GST in dated batches. `?q=` filters (hero search sends guests here).
+ * Legacy track pages (/tracks/:slug) still resolve.
+ */
 export default function Tracks() {
-  const [params] = useSearchParams();
-  const [tab, setTab] = useState(params.get("audience") === "aspirants" ? "ASPIRANTS" : "ALL");
-  const { data, isLoading } = useTracks();
-  const tracks = (data || []).filter((t) => matches(t, tab));
-  const counts = Object.fromEntries(TABS.map(([k]) => [k, (data || []).filter((t) => matches(t, k)).length]));
+  const [params, setParams] = useSearchParams();
+  const q = params.get("q") || "";
+  const [draft, setDraft] = useState(q);
+  const { isAuthed } = useAuth();
+  const { flags } = usePlatformConfig();
+  const id = useId();
+  useEffect(() => setDraft(q), [q]);
+
+  const apply = (value) => {
+    const v = value.trim();
+    setParams(v ? { q: v } : {}, { replace: true });
+  };
 
   return (
     <>
       <PageHero
-        eyebrow="Tracks"
+        eyebrow="Learn & Earn"
         title={
           <>
-            Pick a path. Build <em className="accent">skills you can prove</em>
+            Learn what Catalance clients <em className="accent">hire for</em>
           </>
         }
-        description="Each track is a path of short, practical courses that end in an assessment. Taught by people who do this work."
-        actions={
-          <Button to="/skills" variant="brandOutline" rightIcon={ArrowRight}>
-            Browse by skill
-          </Button>
-        }
-      />
+        description={`${SERVICES_COUNT} courses, one for each Catalance service. Every course ${formatINR(COURSE_PRICE_INR)} + GST, in dated batches with limited seats.`}
+      >
+        <form
+          role="search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            apply(draft);
+          }}
+          className="mx-auto mt-10 flex h-12 max-w-xl items-center gap-2 rounded-2xl border border-line-strong bg-surface p-1.5 pl-4 transition-colors focus-within:border-primary focus-within:ring-4 focus-within:ring-ring"
+        >
+          <Search className="size-4.5 shrink-0 text-subtle" strokeWidth={1.75} aria-hidden="true" />
+          <label htmlFor={id} className="sr-only">
+            Search courses
+          </label>
+          <input
+            id={id}
+            type="search"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Search a service, e.g. SEO or Voice Agent"
+            className="h-full min-w-0 flex-1 bg-transparent text-[15px] text-fg placeholder:text-subtle focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+          />
+          {q && (
+            <button
+              type="button"
+              onClick={() => apply("")}
+              aria-label="Clear search"
+              className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="submit"
+            className="flex h-full shrink-0 cursor-pointer items-center rounded-xl bg-primary px-4 text-sm font-medium text-primary-fg transition-colors hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+          >
+            Search
+          </button>
+        </form>
+      </PageHero>
 
-      <section className="container-campus pb-20 sm:pb-28">
-        <div className="flex justify-center">
-          <div role="tablist" aria-label="Filter tracks" className="inline-flex max-w-full gap-1 overflow-x-auto rounded-full border border-line bg-surface p-1 scrollbar-none">
-            {TABS.map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                role="tab"
-                aria-selected={tab === k}
-                onClick={() => setTab(k)}
-                className={cn(
-                  "shrink-0 cursor-pointer rounded-full px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors",
-                  tab === k ? "bg-primary text-primary-fg" : "text-muted hover:text-fg",
-                )}
-              >
-                {label}
-                {counts[k] ? <span className={cn("ml-1.5 tabular-nums", tab === k ? "opacity-80" : "text-subtle")}>{counts[k]}</span> : null}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {tab === "ASPIRANTS" && (
-          <Reveal className="mx-auto mt-8 flex max-w-4xl flex-col gap-5 rounded-2xl border border-line bg-surface p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8">
-            <div className="flex items-start gap-4">
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-surface-2 text-primary">
-                <Landmark className="size-4.5" strokeWidth={1.75} />
-              </span>
-              <div>
-                <p className="text-lg font-medium tracking-tight">Preparing for a govt exam? Your prep already counts.</p>
-                <p className="mt-1 text-sm text-muted">Bridge tracks start from Quant, DI, English, Hindi and Banking Awareness. 45 minutes a day, alongside your prep.</p>
-              </div>
-            </div>
-            <Button to="/aspirants" variant="brandOutline" rightIcon={ArrowRight} className="shrink-0">
-              How it works
-            </Button>
-          </Reveal>
-        )}
-
-        <div className="mt-10">
-          {isLoading ? (
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <Skeleton key={i} className="h-56 rounded-2xl" />
-              ))}
-            </div>
-          ) : tracks.length === 0 ? (
-            <EmptyState
-              icon={Compass}
-              title="No tracks here yet"
-              description="New tracks open as courses launch. Check the other tab."
-              action={
-                <Button onClick={() => setTab("ALL")} variant="outline">
-                  Show all tracks
-                </Button>
-              }
-            />
-          ) : (
-            <motion.div key={tab} variants={staggerParent} initial="hidden" animate="show" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {tracks.map((t) => (
-                <motion.div key={t.slug} variants={staggerChild}>
-                  {isBridge(t) ? <BridgeTrackCard track={t} /> : <TrackCard track={t} />}
-                </motion.div>
-              ))}
-            </motion.div>
+      <section className="container-campus pb-20 sm:pb-28" aria-label="Courses">
+        <CourseGroups
+          q={q}
+          headingLevel={2}
+          emptyAction={
+            q ? (
+              <Button onClick={() => apply("")} variant="outline">
+                Show all courses
+              </Button>
+            ) : (
+              <Button to="/contact" variant="brandOutline">
+                Ask about the next batch
+              </Button>
+            )
+          }
+        />
+        <div className="mt-12 flex flex-col items-center gap-2 text-center">
+          <p className="inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-full border border-line bg-surface px-4 py-1.5 text-sm shadow-sm">
+            <span className="font-medium">Every course {formatINR(COURSE_PRICE_INR)} + GST.</span>
+            <span className="text-muted">Pay once, learn with your batch.</span>
+          </p>
+          {!isAuthed && <p className="text-sm text-muted">Log in with your Catalance account to see batch dates and join one.</p>}
+          {flags.aspirants && (
+            <p className="text-sm text-muted">
+              Preparing for a government exam?{" "}
+              <Link to="/aspirants" className="text-primary hover:underline">
+                See how Campus fits around your prep
+              </Link>
+            </p>
           )}
         </div>
       </section>
@@ -116,27 +115,28 @@ export default function Tracks() {
       <section className="border-y border-line bg-surface-2/40 py-20 sm:py-28">
         <div className="container-campus">
           <Reveal className="mx-auto max-w-2xl text-center">
-            <p className="eyebrow">Not sure yet?</p>
+            <p className="eyebrow">Before you pick</p>
             <h2 className="mt-3 text-3xl leading-[1.1] font-medium tracking-tight text-balance sm:text-5xl">
-              Can't decide? <em className="accent">Don't overthink it.</em>
+              Same price. <em className="accent">Your choice.</em>
             </h2>
-            <p className="mt-4 text-base text-balance text-muted sm:text-lg">Tell us your goal when you sign up and we will suggest a course. You can switch any time.</p>
+            <p className="mt-4 text-base text-balance text-muted sm:text-lg">Choose the service you want to work in. The fee, the batch rules and the assessment are the same for every course.</p>
           </Reveal>
           <div className="mx-auto mt-12 grid max-w-4xl gap-4 sm:grid-cols-3">
             {[
-              ["Clear prices", "Every course shows its fee, GST and duration before you enrol."],
-              ["Switch any time", "Your progress and verified skills stay with you."],
-              ["Mix tech and non-tech", "Many learners pair design with writing, or data with marketing."],
+              ["Dated batches", "Each course starts on fixed dates. Seats in every batch are limited."],
+              ["Paid before you start", "Pay in full before your batch starts. GST is shown separately."],
+              ["Verified, then offers", "Pass the final assessment to get verified and become eligible for Catalance projects."],
             ].map(([t, d], i) => (
               <Reveal key={t} delay={i * 0.05} className="rounded-2xl border border-line bg-surface p-6">
-                <p className="font-medium tracking-tight">{t}</p>
+                <h3 className="font-medium tracking-tight">{t}</h3>
                 <p className="mt-1.5 text-sm leading-relaxed text-muted">{d}</p>
               </Reveal>
             ))}
           </div>
-          <div className="mt-10 flex justify-center">
-            <Button to="/signup" size="lg" rightIcon={ArrowRight}>
-              Help me choose
+          <NoGuarantee className="mx-auto mt-8 max-w-xl text-center" />
+          <div className="mt-8 flex justify-center">
+            <Button to="/how-it-works" size="lg" variant="brandOutline" rightIcon={ArrowRight}>
+              How Learn &amp; Earn works
             </Button>
           </div>
         </div>
@@ -145,12 +145,12 @@ export default function Tracks() {
       <InkCta
         title={
           <>
-            Start with one skill. <em className="accent">Prove it.</em>
+            Pick a course. <em className="accent">Join a batch.</em>
           </>
         }
-        description="Short courses, a real assessment and a skill badge anyone can check."
-        primary={{ to: "/app/catalog", label: "Explore courses" }}
-        secondary={{ to: "/skills", label: "See all skills" }}
+        description={`Every course ${formatINR(COURSE_PRICE_INR)} + GST. Seats in each batch are limited.`}
+        primary={{ to: isAuthed ? "/app/catalog" : "/login?next=%2Fapp%2Fcatalog", label: isAuthed ? "Open the catalogue" : "Log in to join a batch" }}
+        secondary={{ to: "/pricing", label: "See pricing" }}
       />
     </>
   );
