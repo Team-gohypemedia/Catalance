@@ -4,6 +4,8 @@
  *   backend (5000) · catalance web (5173) · campus api (5100) · campus web (5180)
  * Each line is prefixed with its app. Ctrl+C stops all four; if one crashes, the others keep running.
  * Start only some: `npm run dev:all -- backend web` (names: backend, web, campus-api, campus-web).
+ * `npm run dev` in backend/ starts backend + campus-api; `npm run dev` at the root starts web + campus-web.
+ * Each app runs its own `dev:only` script (backend, web) or `dev` script (campus apps).
  */
 import { execFileSync, execSync, spawn } from "node:child_process";
 import net from "node:net";
@@ -13,8 +15,8 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const APPS = [
-  { name: "backend", port: 5000, dir: "backend", color: 35, url: "http://localhost:5000" },
-  { name: "web", port: 5173, dir: ".", color: 36, url: "http://localhost:5173" },
+  { name: "backend", port: 5000, dir: "backend", script: "dev:only", color: 35, url: "http://localhost:5000" },
+  { name: "web", port: 5173, dir: ".", script: "dev:only", color: 36, url: "http://localhost:5173" },
   { name: "campus-api", port: 5100, dir: "campus/api", color: 33, url: "http://localhost:5100/api/health" },
   { name: "campus-web", port: 5180, dir: "campus/web", color: 32, url: "http://localhost:5180" },
 ];
@@ -63,7 +65,7 @@ const width = Math.max(...apps.map((a) => a.name.length));
 const tag = (a) => `\x1b[${a.color}m${a.name.padEnd(width)} |\x1b[0m `;
 
 const children = toStart.map((app) => {
-  const child = spawn("npm", ["run", "dev"], {
+  const child = spawn("npm", ["run", app.script || "dev"], {
     cwd: path.join(root, app.dir),
     shell: true, // npm is npm.cmd on Windows
     env: { ...process.env, FORCE_COLOR: "1" },

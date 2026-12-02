@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "nodemon --watch prisma\\schema.prisma --watch src --ext js,json,prisma --ignore .tmp\\** --ignore node_modules\\** --exec node scripts/dev-with-prisma.js",
+    "dev": "node ../scripts/dev-all.mjs backend campus-api",
+    "dev:only": "nodemon --watch prisma\\schema.prisma --watch src --ext js,json,prisma --ignore .tmp\\** --ignore node_modules\\** --exec node scripts/dev-with-prisma.js",
     "test:budget": "node --test src/services/__tests__/ai.budget.test.mjs",
     "build": "prisma generate",
     "vercel-build": "prisma generate",
