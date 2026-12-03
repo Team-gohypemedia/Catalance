@@ -1,14 +1,16 @@
 import { useEffect, useState } from "react";
+import { mentorPhotoSrc } from "@/components/community/mentor-utils";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { ArrowRight, GraduationCap, Search, Star } from "lucide-react";
+import { ArrowRight, Briefcase, CalendarClock, Gift, GraduationCap, Languages, Search, Star, Users } from "lucide-react";
 import { api, qs } from "@/lib/api/client";
 import { cn, formatNumber } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input, Select, Skeleton } from "@/components/ui/primitives";
 import { Avatar, Switch } from "@/components/ui/overlays";
-import { EmptyState, ErrorState, PageHeader } from "@/components/ui/campus";
+import { ErrorState } from "@/components/ui/campus";
+import { StatRow, StatTile, WorkEmpty, WorkHero } from "@/components/work/WorkUI";
 import { PriceTag } from "@/components/community/PriceTag";
 import { EXPERTISE_CHIPS, formatSlot, langLabel } from "@/components/community/constants";
 
@@ -42,15 +44,19 @@ export default function Mentors() {
 
   return (
     <div>
-      <PageHeader
+      <WorkHero
         eyebrow="Mentors"
-        title={
-          <>
-            Learn from people who do this <em className="accent">for a living</em>
-          </>
-        }
-        description="Every mentor is a working freelancer. Book a 1:1 to review your portfolio, price a gig or get unstuck. Many sessions are free."
-      />
+        icon={GraduationCap}
+        tone="success"
+        title="Learn from working freelancers"
+        description="Book a 1:1 to review your portfolio, price your work or get unstuck on a project. Many sessions are free."
+      >
+        <StatRow cols={3} className="grid-cols-3">
+          <StatTile dense icon={Users} tone="success" label="Mentors" value={data ? data.length : "–"} />
+          <StatTile dense icon={Gift} tone="primary" label="Free 1:1s" value={data ? data.filter((m) => !m.mentorProfile?.priceINR).length : "–"} />
+          <StatTile dense icon={Languages} tone="sky" label="Languages" value={data ? new Set(data.flatMap((m) => m.mentorProfile?.languages || [])).size : "–"} />
+        </StatRow>
+      </WorkHero>
 
       {/* Filters */}
       <div className="flex flex-col gap-2.5 md:flex-row md:items-center">
@@ -78,7 +84,7 @@ export default function Mentors() {
           </label>
         </div>
       </div>
-      <div className="scrollbar-none -mx-1 mt-4 flex gap-1.5 overflow-x-auto px-1 pb-1">
+      <div className="scrollbar-none -mx-4 mt-4 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0">
         <Chip active={!expertise} onClick={() => setExpertise("")}>
           All
         </Chip>
@@ -91,7 +97,7 @@ export default function Mentors() {
 
       <div className="mt-8">
         {isLoading ? (
-          <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {Array.from({ length: 6 }).map((_, i) => (
               <Skeleton key={i} className="h-72 rounded-2xl" />
             ))}
@@ -99,7 +105,9 @@ export default function Mentors() {
         ) : error ? (
           <ErrorState error={error} onRetry={refetch} />
         ) : !data?.length ? (
-          <EmptyState
+          <WorkEmpty
+            compact
+            tone="success"
             icon={GraduationCap}
             title="No mentors match these filters"
             description="Try another skill or language, or ask your doubt in the community. Mentors answer there too."
@@ -111,8 +119,8 @@ export default function Mentors() {
           />
         ) : (
           <>
-            <p className="mb-4 text-sm text-muted">{data.length} mentors available</p>
-            <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+            <p className="mb-4 text-sm font-medium text-muted">{data.length} mentors available</p>
+            <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
               {data.map((m, i) => (
                 <motion.div key={m.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, delay: Math.min(i, 8) * 0.03 }}>
                   <MentorCard mentor={m} />
@@ -132,8 +140,8 @@ function Chip({ active, children, ...props }) {
       type="button"
       aria-pressed={active}
       className={cn(
-        "shrink-0 cursor-pointer rounded-full border px-3.5 py-1.5 text-sm whitespace-nowrap transition-colors",
-        active ? "border-primary bg-primary text-primary-fg" : "border-line bg-surface text-muted hover:border-line-strong hover:text-fg",
+        "min-h-10 shrink-0 cursor-pointer rounded-full border px-4 text-sm font-semibold whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:outline-none",
+        active ? "border-fg bg-fg text-bg" : "border-line bg-surface text-muted hover:border-line-strong hover:text-fg",
       )}
       {...props}
     >
@@ -148,50 +156,61 @@ function MentorCard({ mentor }) {
   return (
     <Link
       to={`/app/mentors/${mentor.id}`}
-      className="group flex h-full flex-col rounded-2xl border border-line bg-surface p-6 transition-colors duration-200 hover:border-line-strong"
+      className="group relative flex h-full flex-col overflow-hidden rounded-xl border border-line bg-surface transition-colors hover:border-line-strong focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:outline-none"
     >
-      <div className="flex items-start justify-between gap-3">
-        <Avatar name={mentor.name} src={mentor.avatarUrl} size="lg" />
-        <PriceTag price={p.priceINR} />
-      </div>
-      <h3 className="mt-4 text-base font-medium tracking-tight text-fg">{mentor.name}</h3>
-      <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted">{p.headline || mentor.headline}</p>
-      <p className="mt-2 text-xs text-subtle">
-        {p.company}
-        {p.yearsExperience ? ` · ${p.yearsExperience} yrs freelancing` : ""}
-      </p>
-      {(p.expertise || []).length > 0 && (
-        <div className="mt-4 flex flex-wrap gap-1.5">
-          {p.expertise.slice(0, 3).map((e) => (
-            <span key={e} className="rounded-full border border-line px-2.5 py-0.5 text-xs text-muted">
-              {e}
-            </span>
-          ))}
+      <div className="relative flex flex-1 flex-col p-5 sm:p-6">
+        <div className="flex items-end justify-between gap-3">
+          <Avatar name={mentor.name} src={mentorPhotoSrc(mentor, 160)} size="lg" className="size-16" />
+          <PriceTag price={p.priceINR} className="rounded-full border border-line px-2.5 py-1" />
         </div>
-      )}
+        <h3 className="mt-4 font-display text-lg font-bold tracking-tight text-fg group-hover:text-primary">{mentor.name}</h3>
+        <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted">{p.headline || mentor.headline}</p>
+        {(p.company || p.yearsExperience) && (
+          <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-fg/70">
+            <Briefcase className="size-3.5" aria-hidden="true" />
+            {p.company}
+            {p.yearsExperience ? `${p.company ? " · " : ""}${p.yearsExperience} yrs freelancing` : ""}
+          </p>
+        )}
+        {(p.expertise || []).length > 0 && (
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            {p.expertise.slice(0, 3).map((e) => (
+              <span key={e} className="rounded-full bg-surface-2 px-2.5 py-0.5 text-xs font-medium text-fg/80">
+                {e}
+              </span>
+            ))}
+          </div>
+        )}
 
-      <div className="mt-auto pt-5">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-4 text-xs text-muted">
-          <span className="inline-flex items-center gap-1">
-            <Star className="size-3.5 fill-warning text-warning" />
-            <span className="font-medium text-fg">{Number(p.rating || 0).toFixed(1)}</span>
-            <span className="text-subtle">({formatNumber(p.reviewsCount || 0)})</span>
-          </span>
-          <span className="text-line-strong">·</span>
-          <span>{formatNumber(p.sessionsCount || 0)} sessions</span>
-        </div>
-        <p className="mt-1.5 truncate text-xs text-subtle">Speaks {(p.languages || []).map(langLabel).join(", ")}</p>
-        <div className="mt-3 flex items-center justify-between gap-2 text-xs">
-          <span className="min-w-0 truncate text-subtle">
+        <div className="mt-auto pt-5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-4 text-xs text-muted">
+            <span className="inline-flex items-center gap-1">
+              <Star className="size-3.5 fill-warning text-warning" aria-hidden="true" />
+              <span className="font-semibold text-fg">{Number(p.rating || 0).toFixed(1)}</span>
+              <span className="text-subtle">({formatNumber(p.reviewsCount || 0)})</span>
+            </span>
+            <span className="text-line-strong" aria-hidden="true">·</span>
+            <span>{formatNumber(p.sessionsCount || 0)} sessions</span>
+            {(p.languages || []).length > 0 && (
+              <>
+                <span className="text-line-strong" aria-hidden="true">·</span>
+                <span className="truncate">{(p.languages || []).map(langLabel).join(", ")}</span>
+              </>
+            )}
+          </div>
+          <p className="mt-2 flex items-center gap-1.5 truncate text-xs text-muted">
+            <CalendarClock className="size-3.5 shrink-0 text-success" aria-hidden="true" />
             {mentor.nextAvailable ? (
               <>
-                Next free slot <span className="text-fg">{formatSlot(mentor.nextAvailable.date, mentor.nextAvailable.time)}</span>
+                Next slot <span className="font-semibold text-fg">{formatSlot(mentor.nextAvailable.date, mentor.nextAvailable.time)}</span>
               </>
             ) : (
               "See availability"
             )}
+          </p>
+          <span className="mt-4 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary text-sm font-semibold text-primary-fg transition-colors group-hover:bg-primary-hover">
+            Book a session <ArrowRight className="size-4" aria-hidden="true" />
           </span>
-          <ArrowRight className="size-4 shrink-0 text-subtle transition-all group-hover:translate-x-0.5 group-hover:text-primary" />
         </div>
       </div>
     </Link>

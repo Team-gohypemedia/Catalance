@@ -8,7 +8,8 @@ import { useAuth } from "@/context/AuthContext";
 import { cn, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/primitives";
-import { EmptyState, ErrorState, PageHeader } from "@/components/ui/campus";
+import { EmptyState, ErrorState } from "@/components/ui/campus";
+import { StudentHeader } from "@/components/student/ui";
 import { LogoMark } from "@/components/brand/Logo";
 
 /** Quiet seal: hairline rings with ring text and a small star, in the brand colour. */
@@ -41,8 +42,8 @@ function CertificateCard({ cert, userName, onPrint, printing }) {
   };
   return (
     <motion.div initial={{ opacity: 0, y: 12 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.5 }} className={cn(printing && "cert-print-target")}>
-      <div className="cert-sheet rounded-2xl border border-line bg-surface p-2 shadow-sm sm:p-3">
-        <div className="relative rounded-xl border border-line px-6 py-10 text-center sm:px-12 sm:py-14">
+      <div className="cert-sheet rounded-2xl border border-line bg-surface p-2 shadow-md sm:p-3">
+        <div className="relative overflow-hidden rounded-xl border border-line px-5 py-10 text-center sm:px-12 sm:py-14">
           <div className="flex items-center justify-center gap-2.5">
             <LogoMark className="size-7" />
             <span className="text-sm font-medium tracking-tight">Catalance Campus</span>
@@ -52,7 +53,7 @@ function CertificateCard({ cert, userName, onPrint, printing }) {
           <p className="mt-3 font-serif text-4xl leading-tight break-words text-fg sm:text-5xl">{userName}</p>
           <div className="mx-auto mt-5 h-px w-16 bg-line-strong" />
           <p className="mt-5 text-sm text-muted">has successfully completed</p>
-          <p className="mx-auto mt-2 max-w-md text-xl leading-snug font-medium tracking-tight text-balance sm:text-2xl">{cert.courseTitle}</p>
+          <p className="font-display mx-auto mt-2 max-w-md text-xl leading-snug font-bold tracking-tight text-balance sm:text-2xl">{cert.courseTitle}</p>
           <p className="mt-2 text-sm text-muted">
             {cert.trackTitle}
             {cert.score != null ? ` · assessment score ${cert.score}/100` : ""}
@@ -111,17 +112,19 @@ export default function Certificates() {
   return (
     <div>
       <style>{PRINT_CSS}</style>
-      <PageHeader
+      <StudentHeader
+        icon={Award}
+        tone="violet"
         eyebrow="Completion"
         title="Course certificates"
         description="A course certificate shows you finished a course. It is not a skill verification: for that, pass the course's assessment."
-        actions={<Button to="/app/skills" variant="brandOutline">My skills</Button>}
+        actions={<Button to="/app/skills" variant="outline" className="font-semibold">My skills</Button>}
       />
-      <div className="mb-6 flex flex-col gap-3 rounded-2xl border border-line bg-surface p-5 text-sm sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-muted">
+      <div className="mb-8 flex flex-col gap-3 rounded-xl border border-line bg-surface-2 p-4 text-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
+        <p className="text-fg/80">
           <span className="font-medium text-fg">Certificate</span> = lessons finished. <span className="font-medium text-fg">Skill badge</span> = practical assessment passed and approved. Only badges count for project opportunities.
         </p>
-        <Button to="/app/assessments" size="sm" variant="outline" className="shrink-0">Assessments</Button>
+        <Button to="/app/assessments" variant="outline" className="shrink-0 font-semibold">Assessments</Button>
       </div>
       {isLoading ? (
         <div className="grid gap-10 xl:grid-cols-2">{Array.from({ length: 2 }).map((_, i) => <Skeleton key={i} className="h-[28rem] rounded-2xl" />)}</div>

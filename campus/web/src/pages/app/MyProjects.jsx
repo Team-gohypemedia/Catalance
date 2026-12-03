@@ -1,14 +1,13 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
-import { ArrowRight, CalendarClock, FolderOpen } from "lucide-react";
+import { Archive, BadgeCheck, Briefcase, FolderKanban, Hammer, Inbox, IndianRupee } from "lucide-react";
 import { api } from "@/lib/api/client";
-import { cn, formatDate, formatINR } from "@/lib/utils";
+import { formatINR } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Card, Skeleton } from "@/components/ui/primitives";
-import { EmptyState, ErrorState, PageHeader } from "@/components/ui/campus";
-import { OfferChip, PayoutChip } from "@/components/projects/parts";
-import { skillLine } from "@/components/projects/meta";
+import { Skeleton } from "@/components/ui/primitives";
+import { ErrorState } from "@/components/ui/campus";
+import { SegTabs, StatRow, StatTile, WorkEmpty, WorkHero } from "@/components/work/WorkUI";
+import { ProjectRow } from "@/components/work/OfferCards";
 
 const TABS = [
   { key: "active", label: "Active" },
@@ -17,9 +16,9 @@ const TABS = [
 ];
 
 const EMPTY = {
-  active: { title: "No active projects", description: "Projects you accept show up here with their milestones and deliveries." },
-  open: { title: "No open offers", description: "New offers from your PM will appear here." },
-  past: { title: "Nothing here yet", description: "Completed, declined and expired offers are kept here." },
+  active: { icon: Hammer, title: "No active projects", description: "Projects you accept show up here with their milestones, deliveries and payout status." },
+  open: { icon: Inbox, title: "No open offers", description: "New offers from your PM will appear here. You need a verified skill to be eligible." },
+  past: { icon: Archive, title: "Nothing here yet", description: "Completed, declined and expired offers are kept here." },
 };
 
 /** My projects (spec §4.2): active work first, then open offers, then history. */
@@ -33,89 +32,77 @@ export default function MyProjects() {
     past: (data || []).filter((o) => ["COMPLETED", "CANCELLED", "DECLINED", "EXPIRED", "WITHDRAWN"].includes(o.status)),
   };
   const list = buckets[tab];
+  const completed = (data || []).filter((o) => o.status === "COMPLETED");
+  const paid = completed.filter((o) => o.payoutStatus === "PAID").reduce((s, o) => s + (o.netPayoutINR ?? o.payoutINR ?? 0), 0);
+  const inProgressValue = buckets.active.reduce((s, o) => s + (o.payoutINR || 0), 0);
+  const dash = (v) => (isLoading ? "–" : v);
+  const empty = EMPTY[tab];
 
   return (
     <div>
-      <PageHeader eyebrow="Work" title="My projects" description="Track milestones, submit work and see payout status." />
+      <WorkHero
+        eyebrow="Work"
+        icon={FolderKanban}
+        tone="sky"
+        title="My projects"
+        description="Track milestones, submit your work and see when you get paid."
+        actions={
+          <Button variant="outline" to="/app/opportunities" leftIcon={Briefcase}>
+            Opportunities
+          </Button>
+        }
+      >
+        <StatRow>
+          <StatTile icon={Hammer} tone="sky" label="Active" value={dash(buckets.active.length)} hint={buckets.active.length ? `${formatINR(inProgressValue)} in progress` : "Nothing in progress"} />
+          <StatTile icon={Inbox} tone="primary" label="Open offers" value={dash(buckets.open.length)} hint={buckets.open.length ? "Waiting for your reply" : "None right now"} />
+          <StatTile icon={BadgeCheck} tone="violet" label="Completed" value={dash(completed.length)} hint="Client accepted" />
+          <StatTile icon={IndianRupee} tone="success" label="Paid to you" value={dash(formatINR(paid))} hint="Completed work" />
+        </StatRow>
+      </WorkHero>
 
-      <div role="tablist" aria-label="Project filter" className="mb-6 inline-flex rounded-full border border-line bg-surface p-1">
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            role="tab"
-            type="button"
-            aria-selected={tab === t.key}
-            onClick={() => setTab(t.key)}
-            className={cn(
-              "cursor-pointer rounded-full px-4 py-1.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:outline-none",
-              tab === t.key ? "bg-primary text-primary-fg" : "text-muted hover:text-fg",
-            )}
-          >
-            {t.label}
-            {data && <span className="ml-1.5 tabular-nums opacity-80">{buckets[t.key].length}</span>}
-          </button>
-        ))}
-      </div>
+      <SegTabs
+        label="Project filter"
+        value={tab}
+        onChange={setTab}
+        className="mb-5"
+        tabs={TABS.map((t) => ({ ...t, count: data ? buckets[t.key].length : null }))}
+      />
 
       {isLoading ? (
         <div className="space-y-3">
           {[0, 1, 2].map((i) => (
-            <Skeleton key={i} className="h-24" />
+            <Skeleton key={i} className="h-32 rounded-2xl" />
           ))}
         </div>
       ) : error ? (
         <ErrorState error={error} onRetry={refetch} />
       ) : !list.length ? (
-        <EmptyState
-          icon={FolderOpen}
-          title={EMPTY[tab].title}
-          description={EMPTY[tab].description}
+        <WorkEmpty
+          compact
+          icon={empty.icon}
+          tone={tab === "past" ? "neutral" : tab === "open" ? "primary" : "sky"}
+          title={empty.title}
+          description={empty.description}
           action={
-            <Button variant="outline" to="/app/opportunities">
+            <Button to="/app/opportunities" rightIcon={Briefcase}>
               Explore opportunities
             </Button>
+          }
+          secondary={
+            tab !== "past" && (
+              <Button variant="ghost" to="/app/assessments">
+                Get verified
+              </Button>
+            )
           }
         />
       ) : (
         <ul className="space-y-3">
-          {list.map((o) => {
-            const next = o.milestones?.find((m) => m.status !== "APPROVED");
-            return (
-              <li key={o.id}>
-                <Card interactive className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:gap-6">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <OfferChip offer={o} />
-                      {["COMPLETED", "ACCEPTED", "IN_PROGRESS", "SUBMITTED"].includes(o.status) && o.payoutStatus !== "NOT_DUE" && <PayoutChip status={o.payoutStatus} />}
-                    </div>
-                    <Link to={`/app/projects/${o.id}`} className="mt-2 block truncate text-base font-medium tracking-tight hover:underline">
-                      {o.title}
-                    </Link>
-                    <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
-                      <span>{skillLine(o)}</span>
-                      {next ? (
-                        <span className={cn("inline-flex items-center gap-1", next.overdue && "text-danger")}>
-                          <CalendarClock className="size-3.5" /> {next.title} · {formatDate(next.dueAt)}
-                        </span>
-                      ) : (
-                        o.deadline && (
-                          <span className="inline-flex items-center gap-1">
-                            <CalendarClock className="size-3.5" /> Due {formatDate(o.deadline)}
-                          </span>
-                        )
-                      )}
-                    </p>
-                  </div>
-                  <div className="flex items-center justify-between gap-4 sm:justify-end">
-                    <span className="text-lg font-medium tracking-tight tabular-nums">{formatINR(o.payoutINR)}</span>
-                    <Button size="sm" variant="outline" to={`/app/projects/${o.id}`} rightIcon={ArrowRight}>
-                      View project
-                    </Button>
-                  </div>
-                </Card>
-              </li>
-            );
-          })}
+          {list.map((o) => (
+            <li key={o.id}>
+              <ProjectRow offer={o} />
+            </li>
+          ))}
         </ul>
       )}
     </div>

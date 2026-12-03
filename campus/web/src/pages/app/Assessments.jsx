@@ -3,8 +3,10 @@ import { ArrowRight, CalendarClock, FileCheck2 } from "lucide-react";
 import { api } from "@/lib/api/client";
 import { formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Card, Skeleton } from "@/components/ui/primitives";
-import { EmptyState, PageHeader } from "@/components/ui/campus";
+import { Skeleton } from "@/components/ui/primitives";
+import { EmptyState } from "@/components/ui/campus";
+import { CoursePoster } from "@/components/learning/CoursePoster";
+import { StudentHeader } from "@/components/student/ui";
 import { NoGuarantee } from "@/components/marketing/NoGuarantee";
 import { ATTEMPT_STATUS, AttemptStatus, LevelBadge, QueryError, daysLeft } from "@/components/assessment/meta";
 
@@ -32,14 +34,15 @@ function AssessmentRow({ row }) {
   const left = status === "REASSESSMENT_REQUIRED" ? daysLeft(row.reassessUntil) : null;
   const primary = ["NOT_STARTED", "IN_PROGRESS", "REASSESSMENT_REQUIRED"].includes(status) || (status === "PASSED" && !row.attempt?.onboarding?.submittedAt);
   return (
-    <Card interactive className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:p-6">
+    <div className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 shadow-sm transition-colors hover:border-line-strong sm:flex-row sm:items-center sm:p-5">
+      <CoursePoster course={row.course} size="thumb" className="hidden size-16 sm:flex" />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <AttemptStatus status={status} />
           <LevelBadge level={row.course.level} />
           {row.attempt?.totalScore != null && <span className="text-xs text-muted tabular-nums">Score {row.attempt.totalScore}/100</span>}
         </div>
-        <h3 className="mt-2.5 truncate text-base font-medium tracking-tight">{row.course.title}</h3>
+        <h3 className="font-display mt-2.5 line-clamp-2 text-[17px] leading-snug font-bold tracking-tight">{row.course.title}</h3>
         <p className="mt-1 text-sm text-muted">
           {status === "REASSESSMENT_REQUIRED" && row.reassessUntil ? (
             <span className="inline-flex items-center gap-1.5">
@@ -52,10 +55,10 @@ function AssessmentRow({ row }) {
           )}
         </p>
       </div>
-      <Button to={status === "VERIFIED" ? "/app/skills" : `/app/assessments/${row.course.id}`} variant={primary ? "primary" : "outline"} rightIcon={ArrowRight} className="w-full sm:w-auto">
+      <Button to={status === "VERIFIED" ? "/app/skills" : `/app/assessments/${row.course.id}`} variant={primary ? "primary" : "outline"} rightIcon={ArrowRight} className="w-full font-bold sm:w-auto">
         {actionFor(row)}
       </Button>
-    </Card>
+    </div>
   );
 }
 
@@ -66,10 +69,13 @@ export default function Assessments() {
 
   return (
     <div>
-      <PageHeader
+      <StudentHeader
+        icon={FileCheck2}
+        tone="violet"
         eyebrow="Prove it"
         title="Assessments"
         description="Each course ends with one practical project, scored with a rubric. Pass it to get your skill verified."
+        actions={<Button to="/app/skills" variant="outline" className="font-semibold">My skills</Button>}
       />
       {isLoading ? (
         <div className="space-y-3">{Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-28 rounded-2xl" />)}</div>
@@ -80,13 +86,14 @@ export default function Assessments() {
       ) : (
         <div className="space-y-8">
           {active.length > 0 && (
-            <section className="space-y-3">
+            <section className="space-y-3" aria-labelledby="as-active">
+              <h2 id="as-active" className="font-display text-lg font-bold tracking-tight">To do</h2>
               {active.map((r) => <AssessmentRow key={r.course.id} row={r} />)}
             </section>
           )}
           {done.length > 0 && (
             <section>
-              <h2 className="mb-3 text-sm font-medium text-muted">Completed</h2>
+              <h2 className="font-display mb-3 text-lg font-bold tracking-tight">Completed</h2>
               <div className="space-y-3">{done.map((r) => <AssessmentRow key={r.course.id} row={r} />)}</div>
             </section>
           )}

@@ -57,7 +57,7 @@ export function usePaymentMethods() {
 
 export function MethodPicker({ methods, value, onChange, disabled }) {
   return (
-    <div role="radiogroup" aria-label="Payment method" className="grid gap-2">
+    <div role="radiogroup" aria-label="Payment method" className="grid gap-2.5">
       {methods.map((m) => {
         const on = value === m.id;
         return (
@@ -69,17 +69,18 @@ export function MethodPicker({ methods, value, onChange, disabled }) {
             disabled={disabled}
             onClick={() => onChange(m.id)}
             className={cn(
-              "flex cursor-pointer items-start gap-3 rounded-xl border bg-surface p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60",
-              on ? "border-primary ring-1 ring-primary" : "border-line hover:border-line-strong",
+              "flex min-h-16 w-full cursor-pointer items-center gap-3.5 rounded-lg border bg-surface px-4 py-3 text-left transition-colors focus-visible:ring-4 focus-visible:ring-[var(--ring)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60",
+              on ? "border-primary bg-primary-soft/40 ring-1 ring-primary" : "border-line-strong hover:border-subtle",
             )}
           >
-            <span className={cn("flex size-9 shrink-0 items-center justify-center rounded-full", on ? "bg-primary-soft text-primary" : "bg-surface-2 text-muted")}>
-              <m.icon className="size-4" strokeWidth={1.75} />
+            <span className={cn("flex size-5 shrink-0 items-center justify-center rounded-full border-2", on ? "border-primary" : "border-line-strong")} aria-hidden="true">
+              {on && <span className="size-2.5 rounded-full bg-primary" />}
             </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-medium">{m.title}</span>
-              <span className="mt-0.5 block text-xs text-muted">{m.desc}</span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-semibold">{m.title}</span>
+              <span className="mt-0.5 block text-xs leading-snug text-muted">{m.desc}</span>
             </span>
+            <m.icon className="size-5 shrink-0 text-subtle" strokeWidth={1.75} aria-hidden="true" />
           </button>
         );
       })}
@@ -237,11 +238,11 @@ export function CheckoutDialog({ open, onOpenChange, course, existingOrder = nul
         {stage === "review" && (
           <div className="space-y-6">
             {existingOrder?.status === "FAILED" && (
-              <p className="flex items-start gap-2 rounded-xl bg-danger-soft px-3.5 py-3 text-sm text-danger">
+              <p className="flex items-start gap-2 rounded-2xl bg-danger-soft px-4 py-3 text-sm text-danger">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" /> Your last payment didn't go through. No money was taken. Try again below.
               </p>
             )}
-            <div className="rounded-xl border border-line p-4">
+            <div className="rounded-2xl bg-surface-2 p-4 sm:p-5">
               <PriceRows price={shown} totalLabel="Total today" />
               <p className="mt-3 text-xs text-muted">
                 {preview.advancePercent === 100 ? "100% advance." : `${preview.advancePercent}% advance.`} Your course unlocks once payment is confirmed. Refunds follow the{" "}
@@ -254,7 +255,7 @@ export function CheckoutDialog({ open, onOpenChange, course, existingOrder = nul
 
             {methods.length ? (
               <div>
-                <p className="mb-2 text-sm font-medium">Payment method</p>
+                <p className="mb-2.5 text-sm font-bold">Payment method</p>
                 <MethodPicker methods={methods} value={method} onChange={setMethod} disabled={checkout.isPending} />
               </div>
             ) : (
@@ -265,7 +266,7 @@ export function CheckoutDialog({ open, onOpenChange, course, existingOrder = nul
             <NoGuarantee />
 
             <div className="flex flex-col gap-2">
-              <Button size="lg" className="w-full" onClick={() => pay()} loading={checkout.isPending} disabled={!methods.length} rightIcon={ArrowRight}>
+              <Button size="xl" className="w-full rounded-xl font-bold" onClick={() => pay()} loading={checkout.isPending} disabled={!methods.length} rightIcon={ArrowRight}>
                 {method === "OFFLINE" ? "Continue" : `Pay ${formatINR(shown.totalINR)}`}
               </Button>
               {IS_DEMO && method === "DEMO" && (
@@ -293,7 +294,7 @@ export function CheckoutDialog({ open, onOpenChange, course, existingOrder = nul
               submitRef.mutate();
             }}
           >
-            <div className="rounded-xl border border-line p-4">
+            <div className="rounded-2xl bg-surface-2 p-4 sm:p-5">
               <PriceRows price={order} totalLabel="Amount to pay" />
             </div>
             <div className="text-sm">
@@ -306,7 +307,7 @@ export function CheckoutDialog({ open, onOpenChange, course, existingOrder = nul
             <Field label="UTR or reference number" htmlFor="offline-ref" hint="You'll find it in your bank or UPI app after paying.">
               <Input id="offline-ref" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="e.g. 412598730021" autoComplete="off" maxLength={80} />
             </Field>
-            <Button type="submit" size="lg" className="w-full" loading={submitRef.isPending}>
+            <Button type="submit" size="xl" className="w-full rounded-xl font-bold" loading={submitRef.isPending}>
               Submit reference
             </Button>
           </form>
@@ -314,8 +315,8 @@ export function CheckoutDialog({ open, onOpenChange, course, existingOrder = nul
 
         {stage === "pending" && (
           <div className="text-center">
-            <span className="mx-auto flex size-12 items-center justify-center rounded-full bg-surface-2 text-muted">
-              <Clock className="size-5" strokeWidth={1.75} />
+            <span className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-warning-soft text-warning">
+              <Clock className="size-6" strokeWidth={1.9} />
             </span>
             <p className="mt-4 text-sm text-muted">We're checking your payment{order?.offlineReference ? ` (ref ${order.offlineReference})` : ""}. This takes up to one working day. We'll notify you when your course unlocks.</p>
             <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
@@ -331,8 +332,8 @@ export function CheckoutDialog({ open, onOpenChange, course, existingOrder = nul
 
         {stage === "success" && (
           <div className="text-center">
-            <span className="mx-auto flex size-12 items-center justify-center rounded-full bg-primary-soft text-primary">
-              <CheckCircle2 className="size-6" strokeWidth={1.75} />
+            <span className="mx-auto flex size-16 items-center justify-center rounded-full bg-success text-white shadow-lg shadow-success/30">
+              <CheckCircle2 className="size-8" strokeWidth={2} />
             </span>
             <p className="mt-4 text-sm text-muted">Payment received{order?.receiptNo ? `. Receipt ${order.receiptNo}` : ""}. Your course is unlocked. Start with the first lesson, then read the assessment brief.</p>
             <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
@@ -357,8 +358,8 @@ export function CheckoutDialog({ open, onOpenChange, course, existingOrder = nul
 
         {stage === "failed" && (
           <div className="text-center">
-            <span className="mx-auto flex size-12 items-center justify-center rounded-full bg-danger-soft text-danger">
-              <AlertTriangle className="size-5" strokeWidth={1.75} />
+            <span className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-danger-soft text-danger">
+              <AlertTriangle className="size-6" strokeWidth={1.9} />
             </span>
             <p className="mt-4 text-sm text-muted">{failure}</p>
             <p className="mt-2 text-xs text-muted">If money left your account, it is returned by your bank in 5–7 working days, or contact support with your order details.</p>

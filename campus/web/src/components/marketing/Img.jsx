@@ -92,9 +92,9 @@ export function Img({
         <div
           role={label ? "img" : undefined}
           aria-label={label || undefined}
-          className="absolute inset-0 -z-10 flex items-center justify-center bg-[radial-gradient(ellipse_at_30%_20%,var(--primary-soft),var(--surface-2)_70%)]"
+          className="absolute inset-0 -z-10 flex items-center justify-center bg-surface-2"
         >
-          <span className="flex size-14 items-center justify-center rounded-full bg-surface/70 text-primary/70 ring-1 ring-line">
+          <span className="flex size-14 items-center justify-center text-subtle">
             <Icon className="size-6" strokeWidth={1.5} aria-hidden="true" />
           </span>
         </div>

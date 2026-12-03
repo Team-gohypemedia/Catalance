@@ -3,22 +3,22 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ───────────────────────── Catalance Campus design tokens ─────────────────────────
-   Catalance design language: warm cream + burnt orange (light), neutral black + Catalance yellow (dark).
-   Calm, simple, premium. Always use these semantic tokens, never hard-coded hex in components. */
+   Catalance design language (Learn & Earn refresh): bright white + energetic Catalance orange, bold Plus Jakarta Sans
+   headings, vibrant course posters (components/learning/CoursePoster.jsx). Dark: neutral black + Catalance yellow. Always use these semantic tokens, never hard-coded hex in components. */
 :root {
-  --bg: #faf6f0;
+  --bg: #fbfaf7;
   --surface: #ffffff;
-  --surface-2: #f4efe7;
-  --surface-3: #ebe5db;
+  --surface-2: #f5f2ec;
+  --surface-3: #ece7de;
   --fg: #1c1b1f;
   --muted: #5f5c66;
   --subtle: #8e8a94;
-  --line: #ece6dc;
-  --line-strong: #ddd5c8;
+  --line: #ebe6de;
+  --line-strong: #dbd3c6;
 
-  --primary: #d9692a;
-  --primary-hover: #c45b1f;
-  --primary-soft: #fbeadf;
+  --primary: #e2621d;
+  --primary-hover: #c9530f;
+  --primary-soft: #fdebdf;
   --primary-fg: #ffffff;
 
   --accent: #f9d949;
@@ -46,7 +46,7 @@
   --shadow-sm: 0 1px 2px rgb(28 27 31 / 0.04);
   --shadow-md: 0 1px 3px rgb(28 27 31 / 0.06), 0 8px 24px -12px rgb(28 27 31 / 0.1);
   --shadow-lg: 0 2px 6px rgb(28 27 31 / 0.05), 0 24px 48px -24px rgb(28 27 31 / 0.18);
-  --ring: rgb(217 105 42 / 0.25);
+  --ring: rgb(226 98 29 / 0.25);
 }
 
 .dark {
@@ -125,7 +125,7 @@
   --color-ink-muted: var(--ink-muted);
   --color-ink-line: var(--ink-line);
 
-  --font-display: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-serif: "Instrument Serif", ui-serif, Georgia, serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -155,7 +155,7 @@
     text-rendering: optimizeLegibility;
     overflow-x: hidden;
   }
-  h1, h2, h3, h4, .font-display { font-family: var(--font-display); letter-spacing: -0.025em; }
+  h1, h2, h3, h4, .font-display { font-family: var(--font-display); letter-spacing: -0.02em; }
   ::selection { background: var(--primary); color: var(--primary-fg); }
   :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 6px; }
   *, ::before, ::after { border-color: var(--line); }
@@ -166,8 +166,11 @@
 
 @layer components {
   /* page width container: 16px gutter on phones */
-  .container-campus { width: 100%; max-width: 1200px; margin-inline: auto; padding-inline: 1rem; }
+  /* full-width page container: 16px gutter on phones, growing gutters on big screens, capped only on ultra-wide monitors */
+  .container-campus { width: 100%; max-width: 2200px; margin-inline: auto; padding-inline: 1rem; }
   @media (min-width: 640px) { .container-campus { padding-inline: 1.5rem; } }
+  @media (min-width: 1024px) { .container-campus { padding-inline: 2.5rem; } }
+  @media (min-width: 1536px) { .container-campus { padding-inline: 3.5rem; } }
 
   /* Catalance signature: one italic serif phrase in the brand colour inside a headline.
      <h1>Learn skills that <em className="accent">pay</em></h1>  or  <span className="font-accent">…</span> */
@@ -179,6 +182,12 @@
   /* legacy texture helpers: intentionally disabled (Catalance style is texture-free) */
   .bg-dots { background-image: none; }
   .bg-grid-ink { background-image: none; }
+
+  /* hero background: plain (glows read as "AI-made"; kept as a no-op so old class names stay harmless) */
+  .bg-hero-glow { background: none; }
+  /* lift-on-hover card */
+  .card-lift { transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease; }
+  .card-lift:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
 
   .skeleton { background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 50%, var(--surface-2) 75%); background-size: 200% 100%; animation: var(--animate-shimmer); }
 

@@ -229,7 +229,7 @@ export function TutorComposer({ onSend, pending, language, placeholder = "Ask an
       onSubmit={submit}
       className={cn(
         "flex items-end gap-1.5 border border-line bg-surface p-1.5 transition-colors focus-within:border-line-strong",
-        compact ? "rounded-2xl" : "rounded-3xl p-2 shadow-sm",
+        compact ? "rounded-2xl" : "rounded-xl p-2 shadow-sm",
       )}
     >
       <label htmlFor="tutor-input" className="sr-only">Message the AI tutor</label>

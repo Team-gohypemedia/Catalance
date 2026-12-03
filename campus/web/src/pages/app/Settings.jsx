@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
-import { Bell, KeyRound, Languages, LogOut, Monitor, Moon, Palette, RotateCcw, ShieldCheck, Sun, TriangleAlert, User } from "lucide-react";
+import { Bell, KeyRound, Languages, LogOut, Monitor, Moon, Palette, RotateCcw, Settings2, ShieldCheck, Sun, TriangleAlert, User } from "lucide-react";
 import { toast } from "sonner";
 import { api, IS_DEMO } from "@/lib/api/client";
 import { useAuth } from "@/context/AuthContext";
@@ -10,17 +10,17 @@ import { cn, LANGUAGES } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, Field, Input, Select, Skeleton } from "@/components/ui/primitives";
 import { Switch } from "@/components/ui/overlays";
-import { PageHeader } from "@/components/ui/campus";
+import { StudentHeader } from "@/components/student/ui";
 import { ConsentsList } from "@/components/legal/ConsentsList";
 
 function Section({ icon: Icon, title, description, children, tone }) {
   return (
-    <Card className={cn(tone === "danger" && "border-danger/25")}>
-      <CardContent className="grid gap-6 p-6 sm:p-8 md:grid-cols-[240px_minmax(0,1fr)] md:gap-10">
+    <Card className={cn("shadow-none", tone === "danger" && "border-danger/25")}>
+      <CardContent className="grid gap-6 p-5 sm:p-8 md:grid-cols-[240px_minmax(0,1fr)] md:gap-10">
         <div>
-          <p className={cn("flex items-center gap-2.5 font-medium tracking-tight", tone === "danger" && "text-danger")}>
-            <span className={cn("flex size-8 items-center justify-center rounded-full bg-surface-2", tone === "danger" ? "text-danger" : "text-muted")}><Icon className="size-4" strokeWidth={1.75} /></span> {title}
-          </p>
+          <h2 className={cn("font-display flex items-center gap-2 text-base font-bold tracking-tight", tone === "danger" && "text-danger")}>
+            <Icon className={cn("size-[18px]", tone === "danger" ? "text-danger" : "text-subtle")} strokeWidth={1.9} aria-hidden="true" /> {title}
+          </h2>
           {description && <p className="mt-2 text-sm text-muted">{description}</p>}
         </div>
         <div className="min-w-0">{children}</div>
@@ -65,7 +65,7 @@ export default function Settings() {
     onError: (e) => toast.error(e.message),
   });
 
-  if (!user) return <Skeleton className="h-96 rounded-3xl" />;
+  if (!user) return <Skeleton className="h-96 rounded-xl" />;
 
   const prefs = user.notificationPrefs || { email: true, whatsapp: true, push: true };
   const pwMismatch = pw.confirm && pw.newPassword !== pw.confirm;
@@ -73,7 +73,7 @@ export default function Settings() {
 
   return (
     <div className="mx-auto max-w-4xl">
-      <PageHeader eyebrow="Account" title="Settings" description="Your account, notifications and how Campus looks." />
+      <StudentHeader icon={Settings2} tone="neutral" eyebrow="Account" title="Settings" description="Your account, notifications and how Campus looks." />
       <div className="space-y-5">
         <Section icon={User} title="Account" description="Your login details.">
           <Field label="Email" htmlFor="st-email" hint="Contact support to change your email.">

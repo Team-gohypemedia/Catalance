@@ -251,7 +251,7 @@ function Celebration({ name, aspirant = false }) {
         >
           <Check className="size-7" strokeWidth={2.5} />
         </motion.span>
-        <h2 className="mt-6 text-4xl leading-[1.1] font-medium tracking-tight sm:text-5xl">
+        <h2 className="mt-6 text-4xl leading-[1.1] font-display font-bold tracking-tight sm:text-5xl">
           You're in, <em className="accent">{name}</em>
         </h2>
         <p className="mt-3 text-base text-muted sm:text-lg">{aspirant ? "Your backup plan is ready. Your preparation already counts." : "Your path is ready."} +50 coins to get you started.</p>
@@ -458,7 +458,7 @@ export default function Onboarding() {
             transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
           >
             <p className="eyebrow sm:hidden">{STEP_LABELS[stepKey]}</p>
-            <h1 className="mt-2 text-3xl leading-[1.1] font-medium tracking-tight text-balance sm:mt-0 sm:text-5xl">{titles[stepKey].t}</h1>
+            <h1 className="mt-2 text-3xl leading-[1.1] font-display font-bold tracking-tight text-balance sm:mt-0 sm:text-5xl">{titles[stepKey].t}</h1>
             <p className="mt-3 max-w-2xl text-base text-muted sm:text-lg">{titles[stepKey].d}</p>
 
             <div className="mt-10">
@@ -471,7 +471,7 @@ export default function Onboarding() {
                           <g.icon className="size-5" strokeWidth={1.75} />
                         </span>
                         <div className={cn("mt-5", g.value === ASPIRANT_GOAL && "sm:mt-0")}>
-                          <p className="flex flex-wrap items-center gap-2 text-lg font-medium tracking-tight">
+                          <p className="flex flex-wrap items-center gap-2 text-lg font-display font-bold tracking-tight">
                             {g.title}
                             {g.badge && <span className="rounded-full border border-line px-2.5 py-0.5 text-xs font-normal text-muted">{g.badge}</span>}
                           </p>
@@ -538,7 +538,7 @@ export default function Onboarding() {
                           <l.icon className="size-5" strokeWidth={1.75} />
                         </span>
                         <div>
-                          <p className="text-lg font-medium tracking-tight">{l.title}</p>
+                          <p className="text-lg font-display font-bold tracking-tight">{l.title}</p>
                           <p className="mt-0.5 text-sm text-muted">{l.desc}</p>
                         </div>
                       </div>
@@ -551,7 +551,7 @@ export default function Onboarding() {
                 <div role="radiogroup" aria-label="Learning language" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                   {LANGUAGES.map((l) => (
                     <ChoiceCard key={l.code} selected={data.language === l.code} onClick={() => set({ language: l.code })} className="p-4 sm:p-5">
-                      <p className="pr-7 text-lg font-medium tracking-tight">{l.label}</p>
+                      <p className="pr-7 text-lg font-display font-bold tracking-tight">{l.label}</p>
                       <p className="mt-1 text-sm text-muted" lang={l.code === "hinglish" ? "en" : l.code}>
                         {LANG_HINTS[l.code]}
                       </p>

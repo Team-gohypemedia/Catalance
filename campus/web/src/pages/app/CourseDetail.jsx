@@ -1,236 +1,51 @@
-import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "sonner";
-import { ArrowLeft, ArrowRight, BadgeCheck, CalendarDays, Check, CheckCircle2, ChevronDown, ClipboardCheck, Clock, Compass, Globe, Hammer, LifeBuoy, Lock, PlayCircle, ShieldCheck, Star } from "lucide-react";
+import { ArrowRight, Compass } from "lucide-react";
 import { api } from "@/lib/api/client";
 import { useAuth } from "@/context/AuthContext";
-import { cn, formatDate, formatDuration, formatINR, formatNumber } from "@/lib/utils";
+import { formatDuration, formatINR } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge, Skeleton } from "@/components/ui/primitives";
 import { Avatar } from "@/components/ui/overlays";
 import { EmptyState, ErrorState } from "@/components/ui/campus";
 import { LANGUAGE_SHORT, LESSON_TYPES } from "@/components/learning/meta";
-import { COURSE_STATUS, LEVEL_CONTENT, LEVEL_LABELS, enrolmentChip, feeParts, timeCommitment } from "@/components/learning/catalog-meta";
+import { COURSE_STATUS, LEVEL_CONTENT, LEVEL_LABELS, enrolmentChip, feeParts } from "@/components/learning/catalog-meta";
+import { courseVisual } from "@/components/learning/course-visuals";
 import { EnrolButton } from "@/components/payments/EnrolButton";
 import { CourseAssessmentPanel } from "@/components/assessment/CourseAssessmentPanel";
 import { NoGuarantee } from "@/components/marketing/NoGuarantee";
 import { usePlatformConfig } from "@/lib/platform";
-import { CalmCover } from "@/components/learning/Cover";
 import { ThinProgress } from "@/components/learning/CourseCard";
-import { CourseCartPanel, CoursePriceBlock } from "@/components/cart/CourseCartPanel";
 import { lineForCourse, useCart } from "@/components/cart/useCart";
-import { batchStartLabel } from "@/components/cart/batch";
-
-/** Batch courses (Learn & Earn launch) are bought through the cart; others keep the single-course checkout. */
-const usesBatches = (course) => !course.isFree && (course.priceINR || 0) > 0 && (course.batches?.length || 0) > 0;
-const enrolledBatch = (course, e) => e?.batch || (e?.batchId ? (course.batches || []).find((b) => b.id === e.batchId) : null) || null;
+import { CourseHero } from "@/components/course/CourseHero";
+import { PurchaseCard, usesBatches } from "@/components/course/PurchaseCard";
+import { BuildCards, Checklist, Curriculum, FaqList, JourneySteps, SectionHeading } from "@/components/course/CourseSections";
 
 function DetailSkeleton() {
   return (
-    <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_360px]">
+    <div className="mx-auto grid max-w-[1320px] gap-x-12 xl:grid-cols-[minmax(0,1fr)_360px]">
       <div className="space-y-4">
-        <Skeleton className="h-4 w-28" />
-        <Skeleton className="h-12 w-3/4" />
+        <Skeleton className="h-4 w-48" />
+        <Skeleton className="h-10 w-3/4" />
         <Skeleton className="h-5 w-2/3" />
-        <Skeleton className="mt-8 h-40 w-full rounded-2xl" />
-        <Skeleton className="h-72 w-full rounded-2xl" />
+        <Skeleton className="h-4 w-1/2" />
+        <Skeleton className="mt-8 h-48 w-full rounded-lg" />
+        <Skeleton className="h-72 w-full rounded-lg" />
       </div>
-      <Skeleton className="h-96 w-full rounded-2xl" />
+      <Skeleton className="hidden h-[34rem] w-full rounded-xl xl:block" />
     </div>
-  );
-}
-
-function SectionTitle({ children, aside }) {
-  return (
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-      <h2 className="text-xl font-medium tracking-tight sm:text-2xl">{children}</h2>
-      {aside}
-    </div>
-  );
-}
-
-function SyllabusModule({ module, index, courseId, enrolled, defaultOpen }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const mins = module.lessons.reduce((s, l) => s + l.durationMinutes, 0);
-  const done = module.lessons.filter((l) => l.completed).length;
-  const allDone = enrolled && done === module.lessons.length;
-  return (
-    <div className="border-b border-line last:border-b-0">
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full cursor-pointer items-center gap-4 px-5 py-4 text-left transition-colors hover:bg-surface-2/50 sm:px-6 sm:py-5">
-        <span className="w-6 shrink-0 text-sm text-subtle tabular-nums">{String(index + 1).padStart(2, "0")}</span>
-        <span className="min-w-0 flex-1">
-          <span className="block font-medium">{module.title}</span>
-          <span className="mt-0.5 block text-xs text-muted">
-            {module.lessons.length} lessons · {formatDuration(mins)}
-            {enrolled && ` · ${done} of ${module.lessons.length} done`}
-          </span>
-        </span>
-        {allDone && <CheckCircle2 className="size-4 shrink-0 text-success" aria-label="Module complete" />}
-        <ChevronDown className={cn("size-4 shrink-0 text-subtle transition-transform duration-200", open && "rotate-180")} />
-      </button>
-      <AnimatePresence initial={false}>
-        {open && (
-          <motion.ul initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }} className="overflow-hidden pb-2">
-            {module.lessons.map((l) => {
-              const meta = LESSON_TYPES[l.type];
-              const canOpen = enrolled || l.isPreview;
-              const row = (
-                <>
-                  <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-full", l.completed ? "bg-success-soft text-success" : "text-subtle")}>
-                    {l.completed ? <Check className="size-3.5" strokeWidth={2.4} /> : <meta.icon className="size-4" strokeWidth={1.6} />}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-sm">{l.title}</span>
-                  {l.isPreview && !enrolled && <span className="hidden text-xs text-primary sm:inline">Preview</span>}
-                  <span className="shrink-0 text-xs text-subtle tabular-nums">{formatDuration(l.durationMinutes)}</span>
-                  {!canOpen && <Lock className="size-3.5 shrink-0 text-subtle" aria-label="Locked" />}
-                </>
-              );
-              return (
-                <li key={l.id}>
-                  {canOpen ? (
-                    <Link to={`/app/courses/${courseId}/learn/${l.id}`} className="flex items-center gap-3 py-2.5 pr-5 pl-12 transition-colors hover:bg-surface-2/60 sm:pr-6 sm:pl-14">{row}</Link>
-                  ) : (
-                    <div className="flex items-center gap-3 py-2.5 pr-5 pl-12 text-muted sm:pr-6 sm:pl-14">{row}</div>
-                  )}
-                </li>
-              );
-            })}
-          </motion.ul>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-function FeeBlock({ course }) {
-  const { fee, tax } = feeParts(course);
-  return (
-    <div>
-      <div className="flex flex-wrap items-baseline gap-x-2">
-        <p className="text-4xl font-medium tracking-tight tabular-nums">{fee}</p>
-        {tax && <span className="text-sm text-muted">{tax}</span>}
-      </div>
-      {!course.isFree && course.priceWithGstINR ? (
-        <p className="mt-1 text-xs text-muted">{formatINR(course.priceWithGstINR)} total, paid in full before you start.</p>
-      ) : null}
-    </div>
-  );
-}
-
-function closedReason(course) {
-  if (course.status === "FULL" || course.seatsLeft === 0) return "This course is full right now.";
-  if (course.status === "PAUSED") return "Enrolment is paused for now.";
-  if (course.enrolmentOpensAt && new Date(course.enrolmentOpensAt) > new Date()) return `Enrolment opens ${formatDate(course.enrolmentOpensAt)}.`;
-  return "Enrolment is closed.";
-}
-
-function ClosedNote({ course }) {
-  return (
-    <div className="mt-6 rounded-xl border border-line bg-surface-2/60 p-4">
-      <p className="text-sm text-muted">{closedReason(course)} Ask us to tell you when it opens.</p>
-      <Button to="/contact" variant="brandOutline" size="sm" className="mt-3">
-        Contact support
-      </Button>
-    </div>
-  );
-}
-
-function EnrollCard({ course, resumeTo, onEnrolled, maxAttempts }) {
-  const e = course.enrollment;
-  const chip = enrolmentChip(course);
-  return (
-    <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-sm">
-      <div className="p-6">
-        {e ? (
-          <>
-            {enrolledBatch(course, e) && (
-              <div className="mb-5 rounded-xl border border-line bg-surface-2/50 px-3.5 py-3">
-                <p className="text-xs text-muted">Your batch</p>
-                <p className="mt-0.5 text-sm font-medium">{enrolledBatch(course, e).name}</p>
-                <p className="text-xs text-muted">{batchStartLabel(enrolledBatch(course, e))}</p>
-              </div>
-            )}
-            <p className="text-sm text-muted">{e.completedAt ? "Completed" : "Your progress"}</p>
-            <p className="mt-1 text-4xl font-medium tracking-tight tabular-nums">{e.progressPercent}%</p>
-            <ThinProgress value={e.progressPercent} done={Boolean(e.completedAt)} className="mt-4 h-1.5" />
-            <p className="mt-2 text-xs text-muted">
-              {e.completedLessonIds.length} of {course.lessonsCount} lessons done
-            </p>
-            <Button to={resumeTo} size="lg" className="mt-6 w-full" rightIcon={ArrowRight}>
-              {e.completedAt ? "Revisit course" : e.progressPercent ? "Continue learning" : "Start learning"}
-            </Button>
-            {e.completedAt && (
-              <Button to="/app/certificates" variant="brandOutline" size="lg" className="mt-2 w-full" leftIcon={BadgeCheck}>
-                Course certificate
-              </Button>
-            )}
-          </>
-        ) : (
-          <>
-            <div className="mb-4 flex items-center justify-between gap-2">
-              {chip && <Badge tone={chip.tone}>{chip.label}</Badge>}
-              {course.enrolmentClosesAt && course.enrolmentOpen ? <span className="text-xs text-muted">Closes {formatDate(course.enrolmentClosesAt)}</span> : null}
-            </div>
-            {usesBatches(course) ? (
-              course.enrolmentOpen ? (
-                <CourseCartPanel course={course} />
-              ) : (
-                <>
-                  <CoursePriceBlock course={course} />
-                  <ClosedNote course={course} />
-                </>
-              )
-            ) : (
-            <>
-            <FeeBlock course={course} />
-            {course.enrolmentOpen ? (
-              <div className="mt-6">
-                <EnrolButton course={course} enrollment={course.enrollment} onEnrolled={onEnrolled} />
-              </div>
-            ) : (
-              <ClosedNote course={course} />
-            )}
-            </>
-            )}
-          </>
-        )}
-      </div>
-      <ul className="space-y-3 border-t border-line px-6 py-5 text-sm text-muted">
-        {course.durationDays ? (
-          <li className="flex items-center gap-3">
-            <CalendarDays className="size-4 shrink-0 text-subtle" strokeWidth={1.6} /> {course.durationDays} days{timeCommitment(course) ? ` · ${timeCommitment(course)}` : ""}
-          </li>
-        ) : null}
-        <li className="flex items-center gap-3">
-          <PlayCircle className="size-4 shrink-0 text-subtle" strokeWidth={1.6} /> {course.lessonsCount} lessons · {formatDuration(course.durationMinutes)}
-        </li>
-        <li className="flex items-center gap-3">
-          <ClipboardCheck className="size-4 shrink-0 text-subtle" strokeWidth={1.6} /> Final assessment{maxAttempts > 1 ? `, ${maxAttempts - 1} reassessment included` : ""}
-        </li>
-        <li className="flex items-center gap-3">
-          <ShieldCheck className="size-4 shrink-0 text-subtle" strokeWidth={1.6} /> Get verified when you pass
-        </li>
-      </ul>
-    </div>
-  );
-}
-
-function Bullets({ items, icon: Icon = Check }) {
-  return (
-    <ul className="grid gap-x-8 gap-y-4 rounded-2xl border border-line bg-surface p-6 sm:grid-cols-2 sm:p-8">
-      {items.map((w) => (
-        <li key={w} className="flex gap-3 text-[15px] leading-relaxed">
-          <Icon className="mt-1 size-4 shrink-0 text-primary" strokeWidth={2} />
-          <span>{w}</span>
-        </li>
-      ))}
-    </ul>
   );
 }
 
 const cleanModuleTitle = (t = "") => t.replace(/^module\s*\d+\s*[:.\-–]\s*/i, "");
+
+const SECTIONS = [
+  { id: "overview", label: "Overview" },
+  { id: "curriculum", label: "Curriculum" },
+  { id: "assessment", label: "Assessment" },
+  { id: "faqs", label: "FAQs" },
+];
 
 export default function CourseDetail() {
   const { courseId } = useParams();
@@ -275,260 +90,276 @@ export default function CourseDetail() {
 
   const typeCounts = lessons.reduce((acc, l) => ({ ...acc, [l.type]: (acc[l.type] || 0) + 1 }), {});
   const maxAttempts = config.assessment?.maxAttempts ?? 2;
-  const enrollCard = <EnrollCard course={course} resumeTo={resumeTo} onEnrolled={onEnrolled} maxAttempts={maxAttempts} />;
-  const category = course.skill?.category;
   const levelInfo = LEVEL_CONTENT[course.level];
-  const learn = (course.modules || []).map((m) => cleanModuleTitle(m.title)).filter(Boolean).slice(0, 6);
+  const learn = (course.modules || []).map((m) => cleanModuleTitle(m.title)).filter(Boolean).slice(0, 8);
   const statusMeta = COURSE_STATUS[course.status];
   const isStaffView = user && (user.role === "ADMIN" || user.id === course.mentorId);
   const chip = enrolmentChip(course);
   const { fee, tax } = feeParts(course);
+  const { tools } = courseVisual(course);
+  const batchCourse = usesBatches(course);
+  const gst = course.gstPercent ?? config.pricing?.gstPercent ?? 18;
+  const langs = (course.languages || []).map((l) => LANGUAGE_SHORT[l] || l).join(", ");
+  const cardProps = { course, resumeTo, onEnrolled, maxAttempts };
+
+  const steps = [
+    { title: "Learn by doing", text: `${course.lessonsCount} short lessons with practice tasks${course.durationDays ? ` over ${course.durationDays} days` : ""}.` },
+    { title: "Submit your project", text: "Finish the final project. It is scored with a clear, published rubric." },
+    { title: "Get verified", text: `Pass and your skill${course.skill?.name ? ` in ${course.skill.name}` : ""} is verified on your profile.` },
+    { title: "Become eligible", text: "Verified learners can be shortlisted for real Catalance client projects." },
+  ];
+
+  const faqs = [
+    !course.isFree && {
+      q: "How much does this course cost?",
+      a: (
+        <>
+          {fee} + {gst}% GST{course.priceWithGstINR ? ` = ${formatINR(course.priceWithGstINR)} in total` : ""}. You pay once, in full, before you start. Every payment gets a receipt on your Payments page.
+        </>
+      ),
+    },
+    batchCourse && {
+      q: "What is a batch?",
+      a: "A batch is a group of learners that starts on a fixed date. Each batch has limited seats. Your seat is confirmed when your payment is confirmed. If a batch fills up before you pay, you can pick another one.",
+    },
+    !course.isFree && {
+      q: "How can I pay?",
+      a: "Pick a payment method at checkout: pay online, or pay by bank transfer or UPI and share the reference number. Your course unlocks once the payment is confirmed.",
+    },
+    {
+      q: "What happens after I finish the lessons?",
+      a: `You submit a final project for assessment.${maxAttempts > 1 ? ` If you don't pass the first time, you get feedback and ${maxAttempts - 1 === 1 ? "one reassessment" : `${maxAttempts - 1} reassessments`}.` : ""} When you pass, your skill is verified.`,
+    },
+    {
+      q: "Will I get client projects?",
+      a: (
+        <>
+          Verified learners become eligible for relevant Catalance projects, and you can accept or decline any offer. <NoGuarantee className="mt-2 !text-sm" />
+        </>
+      ),
+    },
+    langs && { q: "What language is the course in?", a: `This course is taught in ${langs}.` },
+    {
+      q: "Can I get a refund?",
+      a: (
+        <>
+          Refunds follow our{" "}
+          <Link to="/legal/refund" className="font-semibold text-primary underline underline-offset-2">
+            refund policy
+          </Link>
+          . Please read it before you pay.
+        </>
+      ),
+    },
+  ].filter(Boolean);
+
+  const skillChips = [...new Set([...(tools || []), ...(course.skills || []).map((x) => (typeof x === "string" ? x : x?.name)).filter(Boolean)])].slice(0, 12);
 
   return (
-    <div className="pb-28 lg:pb-0">
-      <Link to="/app/catalog" className="inline-flex items-center gap-1.5 text-sm text-muted transition-colors hover:text-fg">
-        <ArrowLeft className="size-4" /> All courses
-      </Link>
-
+    <div className="mx-auto max-w-[1320px] pb-28 lg:pb-16">
       {["DRAFT", "ARCHIVED"].includes(course.status) && isStaffView && (
-        <div className="mt-4 rounded-xl border border-line bg-surface-2/60 px-4 py-3 text-sm text-muted" role="status">
+        <div className="mb-4 rounded-lg border border-line bg-surface-2/60 px-4 py-3 text-sm text-muted" role="status">
           <span className="font-medium text-fg">{statusMeta?.label}.</span> {statusMeta?.hint}
         </div>
       )}
 
-      <div className="mt-6 grid gap-10 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-14">
+      <div className="grid gap-x-12 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="min-w-0">
-          {/* Hero */}
-          <header>
-            <div className="flex items-center gap-3">
-              <CalmCover slug={course.track?.slug} size="xs" className="size-10 shrink-0 rounded-xl border border-line" />
-              <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-sm text-muted">
-                {category ? (
-                  <Link to={`/app/catalog?category=${category.slug}`} className="hover:text-fg">
-                    {category.name}
-                  </Link>
-                ) : (
-                  <span>{course.track?.title}</span>
-                )}
-                {course.skill && (
-                  <>
-                    <span aria-hidden="true" className="text-subtle">/</span>
-                    <Link to={`/app/catalog?skill=${course.skill.slug}`} className="hover:text-fg">
-                      {course.skill.name}
-                    </Link>
-                  </>
-                )}
-                <span aria-hidden="true" className="text-subtle">/</span>
-                <span>{LEVEL_LABELS[course.level] || course.level}</span>
-              </div>
-            </div>
-            <h1 className="mt-6 text-3xl leading-[1.1] font-medium tracking-tight text-balance sm:text-5xl">{course.title}</h1>
-            <p className="mt-4 max-w-2xl text-base text-muted sm:text-lg">{course.outcome || course.subtitle}</p>
-            <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-3 text-sm text-muted">
-              {course.mentor && (
-                <Link to={`/app/mentors/${course.mentor.id}`} className="flex items-center gap-2 text-fg hover:text-primary">
-                  <Avatar name={course.mentor.name} src={course.mentor.avatarUrl} size="sm" />
-                  {course.mentor.name}
-                </Link>
-              )}
-              {course.ratingsCount ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <Star className="size-4 fill-warning text-warning" aria-hidden="true" />
-                  <span className="text-fg">{Number(course.rating || 0).toFixed(1)}</span> ({formatNumber(course.ratingsCount || 0)})
-                </span>
-              ) : null}
-              {course.durationDays ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <CalendarDays className="size-4" strokeWidth={1.6} /> {course.durationDays} days
-                </span>
-              ) : null}
-              <span className="inline-flex items-center gap-1.5">
-                <Clock className="size-4" strokeWidth={1.6} /> {timeCommitment(course) || formatDuration(course.durationMinutes)}
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <Globe className="size-4" strokeWidth={1.6} /> {(course.languages || []).map((l) => LANGUAGE_SHORT[l] || l).join(", ")}
-              </span>
-            </div>
-          </header>
+          <CourseHero course={course} posterClassName="mx-auto max-w-2xl" />
 
-          {/* Enrol card on mobile */}
-          <div id="enrol-mobile" className="mt-8 scroll-mt-24 lg:hidden">{enrollCard}</div>
+          {/* Mobile / tablet: purchase card right after the header */}
+          <div id="enrol-mobile" className="mt-6 max-w-xl scroll-mt-24 xl:hidden">
+            <PurchaseCard {...cardProps} idPrefix="batch-mobile" />
+          </div>
 
-          <div className="mt-14 space-y-14">
+          {/* in-page navigation */}
+          <nav aria-label="Course sections" className="scrollbar-none -mx-4 mt-8 flex gap-6 overflow-x-auto border-b border-line px-4 sm:mx-0 sm:px-0">
+            {SECTIONS.map((s) => (
+              <a
+                key={s.id}
+                href={`#${s.id}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  document.getElementById(s.id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
+                className="-mb-px inline-flex h-11 shrink-0 items-center border-b-2 border-transparent text-sm font-semibold text-muted transition-colors hover:border-fg hover:text-fg"
+              >
+                {s.label}
+              </a>
+            ))}
+          </nav>
+
+          <div className="mt-8 space-y-10 sm:space-y-12">
             {learn.length > 0 && (
-              <section>
-                <SectionTitle>What you will learn</SectionTitle>
-                <Bullets items={learn} />
+              <section id="overview" className="scroll-mt-24" aria-labelledby="learn-title">
+                <SectionHeading id="learn-title" title="What you'll learn" />
+                <Checklist items={learn} />
               </section>
             )}
 
-            <section>
-              <SectionTitle>What you will make</SectionTitle>
-              {course.whatYouBuild?.length > 0 && <Bullets items={course.whatYouBuild.slice(0, 6)} icon={Hammer} />}
-              {levelInfo && (
-                <div className="mt-4 rounded-2xl border border-line bg-surface p-6 sm:p-8">
-                  <p className="text-sm text-muted">{LEVEL_LABELS[course.level]} level</p>
-                  <p className="mt-1 text-[15px] leading-relaxed">{levelInfo.focus}</p>
-                  <p className="mt-1 text-[15px] leading-relaxed text-muted">You finish with: {levelInfo.output}</p>
-                </div>
-              )}
+            {skillChips.length > 0 && (
+              <section aria-labelledby="skills-title" id={learn.length ? undefined : "overview"} className="scroll-mt-24">
+                <SectionHeading id="skills-title" title="Skills and tools you'll use" />
+                <ul className="flex flex-wrap gap-2">
+                  {skillChips.map((c) => (
+                    <li key={c} className="rounded-full border border-line bg-surface px-3 py-1 text-sm">
+                      {c}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {(course.whatYouBuild?.length > 0 || levelInfo) && (
+              <section aria-labelledby="build-title">
+                <SectionHeading id="build-title" title="What you'll build" description="Real deliverables, the same kind of work clients pay freelancers for." />
+                {course.whatYouBuild?.length > 0 && <BuildCards items={course.whatYouBuild.slice(0, 6)} />}
+                {levelInfo && (
+                  <p className="mt-3 text-sm leading-relaxed text-muted">
+                    <span className="font-semibold text-fg">{LEVEL_LABELS[course.level]} level.</span> {levelInfo.focus} You finish with: {levelInfo.output}
+                  </p>
+                )}
+              </section>
+            )}
+
+            <section id="curriculum" className="scroll-mt-24" aria-labelledby="curriculum-title">
+              <SectionHeading id="curriculum-title" title="Course content" />
+              <Curriculum
+                modules={course.modules}
+                courseId={course.id}
+                enrolled={Boolean(enrollment)}
+                summary={`${course.modules.length} sections · ${lessons.length} lessons · ${formatDuration(course.durationMinutes)} total${
+                  Object.keys(typeCounts).length
+                    ? ` (${Object.entries(typeCounts)
+                        .map(([t, n]) => `${n} ${(LESSON_TYPES[t]?.label || t).toLowerCase()}${n > 1 ? "s" : ""}`)
+                        .join(", ")})`
+                    : ""
+                }`}
+                defaultOpenIds={course.modules.filter((m, i) => i === 0 || m.lessons.some((l) => l.id === resumeLesson?.id)).map((m) => m.id)}
+              />
             </section>
 
-            {(course.whoFor || course.requirements?.length > 0) && (
-              <section>
-                <SectionTitle>Who this is for</SectionTitle>
-                {course.whoFor && <p className="max-w-[68ch] text-base leading-relaxed text-fg/90 sm:text-[17px]">{course.whoFor}</p>}
-                {course.requirements?.length > 0 && (
-                  <>
-                    <p className="mt-6 mb-3 text-sm font-medium">Before you start</p>
-                    <ul className="space-y-2.5">
-                      {course.requirements.map((r) => (
-                        <li key={r} className="flex gap-3 text-[15px] text-fg/90">
-                          <span className="mt-2.5 size-1 shrink-0 rounded-full bg-subtle" aria-hidden="true" /> {r}
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
+            {course.requirements?.length > 0 && (
+              <section aria-labelledby="req-title">
+                <SectionHeading id="req-title" title="Requirements" />
+                <ul className="list-disc space-y-1.5 pl-5 text-[15px] leading-relaxed marker:text-subtle">
+                  {course.requirements.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {course.whoFor && (
+              <section aria-labelledby="who-title">
+                <SectionHeading id="who-title" title="Who this course is for" />
+                <ul className="list-disc space-y-1.5 pl-5 text-[15px] leading-relaxed marker:text-subtle">
+                  <li>{course.whoFor}</li>
+                </ul>
               </section>
             )}
 
             {course.description && (
-              <section>
-                <SectionTitle>About this course</SectionTitle>
-                <p className="max-w-[68ch] text-base leading-relaxed text-fg/90 sm:text-[17px]">{course.description}</p>
+              <section aria-labelledby="about-title">
+                <SectionHeading id="about-title" title="Description" />
+                <p className="max-w-[72ch] text-[15px] leading-relaxed text-fg/90">{course.description}</p>
               </section>
             )}
 
-            <section>
-              <SectionTitle
-                aside={
-                  <p className="text-sm text-muted">
-                    {Object.entries(typeCounts)
-                      .map(([t, n]) => `${n} ${(LESSON_TYPES[t]?.label || t).toLowerCase()}${n > 1 ? "s" : ""}`)
-                      .join(" · ")}
-                  </p>
-                }
-              >
-                Syllabus
-              </SectionTitle>
-              <p className="-mt-3 mb-5 text-sm text-muted">
-                {course.modules.length} modules · {lessons.length} lessons · {formatDuration(course.durationMinutes)}
-              </p>
-              <div className="overflow-hidden rounded-2xl border border-line bg-surface">
-                {course.modules.map((m, i) => (
-                  <SyllabusModule key={m.id} module={m} index={i} courseId={course.id} enrolled={Boolean(enrollment)} defaultOpen={i === 0 || m.lessons.some((l) => l.id === resumeLesson?.id)} />
-                ))}
+            <section id="assessment" className="scroll-mt-24" aria-labelledby="assessment-title">
+              <SectionHeading id="assessment-title" title="Assessment and verification" description="How you go from lessons to a verified skill." />
+              <div className="rounded-lg border border-line bg-surface p-5 sm:p-6">
+                <JourneySteps steps={steps} />
               </div>
-            </section>
-
-            <section>
-              <SectionTitle>Fee and payment</SectionTitle>
-              <div className="rounded-2xl border border-line bg-surface p-6 sm:p-8">
-                <FeeBlock course={course} />
-                <ul className="mt-5 space-y-2.5 text-sm text-muted">
-                  <li>{course.isFree ? "This course is free." : "Pay the full fee before you start. GST is added at checkout."}</li>
-                  <li>The fee includes the final assessment{maxAttempts > 1 ? ` and ${maxAttempts - 1} reassessment` : ""}.</li>
-                  <li>
-                    Refunds follow the{" "}
-                    <Link to="/legal/refund" className="text-fg underline underline-offset-2 hover:text-primary">
-                      refund policy
-                    </Link>
-                    .
-                  </li>
-                </ul>
+              <div className="mt-4">
+                <CourseAssessmentPanel course={course} enrollment={enrollment} />
               </div>
-            </section>
-
-            <section>
-              <SectionTitle>Assessment and verification</SectionTitle>
-              <CourseAssessmentPanel course={course} enrollment={enrollment} />
-              <div className="mt-4 rounded-2xl border border-line bg-surface p-6 sm:p-8">
-                <p className="font-medium">Project eligibility</p>
-                <p className="mt-1.5 text-sm text-muted">Verified learners can be shortlisted for relevant Catalance projects. You can accept or decline any offer.</p>
-                <NoGuarantee className="mt-3" />
+              <div className="mt-4 rounded-lg border border-line bg-surface-2/60 p-5">
+                <p className="font-semibold">About project eligibility</p>
+                <p className="mt-1 text-sm leading-relaxed text-muted">Verified learners can be shortlisted for relevant Catalance projects. You can accept or decline any offer.</p>
               </div>
             </section>
 
             {course.mentor && (
-              <section>
-                <SectionTitle>Your instructor</SectionTitle>
-                <div className="flex flex-col gap-5 rounded-2xl border border-line bg-surface p-6 sm:flex-row sm:items-center sm:p-8">
+              <section aria-labelledby="mentor-title">
+                <SectionHeading id="mentor-title" title="Your mentor" />
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
                   <Avatar name={course.mentor.name} src={course.mentor.avatarUrl} size="lg" />
                   <div className="min-w-0 flex-1">
-                    <p className="text-lg font-medium tracking-tight">{course.mentor.name}</p>
-                    <p className="mt-0.5 text-sm text-muted">{course.mentor.headline}</p>
+                    <Link to={`/app/mentors/${course.mentor.id}`} className="text-lg font-bold text-primary underline-offset-4 hover:underline">
+                      {course.mentor.name}
+                    </Link>
+                    {course.mentor.headline && <p className="mt-0.5 text-sm text-muted">{course.mentor.headline}</p>}
                   </div>
-                  <Button to={`/app/mentors/${course.mentor.id}`} variant="brandOutline" rightIcon={ArrowRight}>
+                  <Button to={`/app/mentors/${course.mentor.id}`} variant="outline" rightIcon={ArrowRight} className="self-start sm:self-auto">
                     View profile
                   </Button>
                 </div>
               </section>
             )}
 
-            <section>
-              <SectionTitle>Questions</SectionTitle>
-              <div className="flex flex-col gap-4 rounded-2xl border border-line bg-surface p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8">
-                <div className="flex items-start gap-3">
-                  <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-surface-2 text-primary">
-                    <LifeBuoy className="size-4.5" strokeWidth={1.75} />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="font-medium">Need help before you enrol?</p>
-                    <p className="mt-0.5 text-sm break-words text-muted">
-                      Read the FAQs or write to{" "}
-                      <a href={`mailto:${config.support?.email}`} className="text-fg hover:text-primary">
-                        {config.support?.email}
-                      </a>
-                      .
-                    </p>
-                  </div>
-                </div>
-                <div className="flex shrink-0 gap-2">
-                  <Button to="/faqs" variant="outline">
-                    FAQs
-                  </Button>
-                  <Button to="/contact" variant="brandOutline">
-                    Contact
-                  </Button>
-                </div>
-              </div>
+            <section id="faqs" className="scroll-mt-24" aria-labelledby="faq-title">
+              <SectionHeading id="faq-title" title="Frequently asked questions" />
+              <FaqList items={faqs} />
+              <p className="mt-4 text-sm break-words text-muted">
+                Still have a question? Write to{" "}
+                <a href={`mailto:${config.support?.email}`} className="font-semibold text-primary underline-offset-4 hover:underline">
+                  {config.support?.email}
+                </a>
+                , read{" "}
+                <Link to="/faqs" className="font-semibold text-primary underline-offset-4 hover:underline">
+                  all FAQs
+                </Link>{" "}
+                or{" "}
+                <Link to="/contact" className="font-semibold text-primary underline-offset-4 hover:underline">
+                  contact us
+                </Link>
+                .
+              </p>
             </section>
           </div>
         </div>
 
-        <aside className="hidden lg:block">
-          <div className="sticky top-24">{enrollCard}</div>
+        {/* Desktop: purchase card in the right column, sticky while you scroll */}
+        <aside className="hidden xl:block" aria-label="Enrol">
+          <div className="sticky top-24">
+            <PurchaseCard {...cardProps} showPoster idPrefix="batch-desktop" />
+          </div>
         </aside>
       </div>
 
-      {/* Mobile sticky CTA: one primary action */}
-      <div className="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 border-t border-line bg-surface/95 px-4 py-3 backdrop-blur-xl lg:hidden">
-        <div className="flex items-center gap-3">
+      {/* Mobile sticky CTA: price + one primary action */}
+      <div className="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 border-t border-line bg-surface px-4 py-3 shadow-[0_-4px_12px_-6px_rgb(0_0_0/0.12)] lg:bottom-0 lg:left-64 xl:hidden">
+        <div className="mx-auto flex max-w-xl items-center gap-3">
           <div className="min-w-0 flex-1">
             {enrollment ? (
               <>
-                <p className="text-xs text-muted">{enrollment.progressPercent}% complete</p>
+                <p className="text-xs font-semibold text-muted">{enrollment.progressPercent}% complete</p>
                 <ThinProgress value={enrollment.progressPercent} done={Boolean(enrollment.completedAt)} className="mt-1.5" />
               </>
             ) : (
               <>
-                <p className="text-lg leading-none font-medium tabular-nums">{fee}</p>
-                <p className="mt-1 text-[11px] text-muted">{tax || chip?.label}</p>
+                <p className="font-display text-xl leading-none font-bold tabular-nums">{fee}</p>
+                <p className="mt-1 truncate text-[11px] text-muted">
+                  {tax}
+                  {course.priceWithGstINR ? ` · ${formatINR(course.priceWithGstINR)} total` : !tax ? chip?.label : ""}
+                </p>
               </>
             )}
           </div>
           {enrollment ? (
-            <Button to={resumeTo} rightIcon={ArrowRight}>
-              Continue
+            <Button to={resumeTo} size="lg" className="rounded-lg font-semibold" rightIcon={ArrowRight}>
+              Continue learning
             </Button>
-          ) : usesBatches(course) && course.enrolmentOpen ? (
+          ) : batchCourse && course.enrolmentOpen ? (
             lineForCourse(cart.data, course.id) ? (
-              <Button to="/app/cart" rightIcon={ArrowRight}>
+              <Button to="/app/cart" size="lg" className="rounded-lg font-semibold" rightIcon={ArrowRight}>
                 Go to cart
               </Button>
             ) : (
-              <Button onClick={() => document.getElementById("enrol-mobile")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Choose a batch</Button>
+              <Button size="lg" className="rounded-lg font-semibold" onClick={() => document.getElementById("enrol-mobile")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+                Choose a batch
+              </Button>
             )
           ) : course.enrolmentOpen ? (
             <div className="shrink-0">

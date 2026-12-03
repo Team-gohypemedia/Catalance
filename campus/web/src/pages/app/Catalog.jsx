@@ -1,32 +1,37 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Compass, Search, X } from "lucide-react";
+import { Compass, LayoutGrid, Search, SlidersHorizontal, X } from "lucide-react";
 import { api, qs } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
-import { EmptyState, ErrorState, PageHeader } from "@/components/ui/campus";
+import { EmptyState, ErrorState } from "@/components/ui/campus";
 import { Button } from "@/components/ui/button";
 import { Select, Skeleton } from "@/components/ui/primitives";
 import { CourseCard, CourseCardSkeleton } from "@/components/learning/CourseCard";
 import { COURSE_LEVELS, LEVEL_LABELS } from "@/components/learning/catalog-meta";
+import { courseVisual } from "@/components/learning/course-visuals";
 
-function Chip({ active, onClick, children }) {
+function Chip({ active, onClick, children, theme, icon: Icon }) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={active}
       className={cn(
-        "inline-flex shrink-0 cursor-pointer items-center rounded-full border px-3.5 py-1.5 text-sm transition-colors",
-        active ? "border-primary/40 bg-primary-soft text-primary" : "border-line bg-surface text-muted hover:border-line-strong hover:text-fg",
+        "inline-flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-full border px-4 text-sm font-semibold transition-colors",
+        active ? "border-fg bg-fg text-bg" : "border-line bg-surface text-fg/80 hover:border-line-strong hover:text-fg",
       )}
     >
+      {Icon ? <Icon className="size-4" aria-hidden="true" /> : null}
+      {theme ? <span className="size-2 rounded-full" style={{ background: theme.from }} aria-hidden="true" /> : null}
       {children}
     </button>
   );
 }
 
-const quietSelect = "h-10 rounded-full border-line pl-4 text-sm text-muted hover:border-line-strong";
+// note: no bg-* utilities here, tailwind-merge would drop the Select's chevron background position
+const quietSelect = "h-10 w-auto min-w-[9.5rem] max-w-[14rem] shrink-0 rounded-full border-line pl-4 text-sm font-medium text-muted shadow-sm hover:border-line-strong";
+const activeSelect = "border-primary font-semibold text-primary ring-2 ring-[var(--ring)]";
 
 // spec §13.1 discovery filters: duration and price bands map to the API's maxDays / minPrice / maxPrice
 const DURATIONS = [
@@ -84,7 +89,7 @@ export default function Catalog() {
     for (const c of all.data || []) {
       if (!c.skill?.category) continue;
       const key = c.skill.category.slug;
-      if (!cats.has(key)) cats.set(key, { ...c.skill.category, skills: new Map() });
+      if (!cats.has(key)) cats.set(key, { ...c.skill.category, theme: courseVisual(c).theme, skills: new Map() });
       cats.get(key).skills.set(c.skill.slug, c.skill);
     }
     return [...cats.values()].map((c) => ({ ...c, skills: [...c.skills.values()].sort((a, b) => a.name.localeCompare(b.name)) }));
@@ -99,115 +104,129 @@ export default function Catalog() {
     setParams({}, { replace: true });
   };
 
+  const activeFilters = [skill, level, days, price, open].filter(Boolean).length;
+
   return (
     <div>
-      <PageHeader eyebrow="Explore" title="Find your course" description="Practical courses by skill and level. Pass the assessment to get verified." />
+      {/* Plain header with the big search */}
+      <section className="mb-6 border-b border-line pb-6">
+        <h1 className="font-display max-w-2xl text-2xl leading-tight font-bold tracking-tight text-balance sm:text-[30px]">Explore courses</h1>
+        <p className="mt-1.5 max-w-xl text-sm text-muted sm:text-[15px]">Practical courses in dated batches. Pass the final assessment to get verified.</p>
 
-      {/* Search */}
-      <div className="relative">
-        <label htmlFor="catalog-search" className="sr-only">Search courses</label>
-        <Search className="pointer-events-none absolute top-1/2 left-4 size-4 -translate-y-1/2 text-subtle" aria-hidden="true" />
-        <input
-          id="catalog-search"
-          type="search"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search UI/UX, Reels, React, SEO, Excel"
-          className="h-12 w-full rounded-full border border-line bg-surface pr-11 pl-11 text-[15px] text-fg shadow-sm transition-colors placeholder:text-subtle hover:border-line-strong focus:border-line-strong focus:ring-4 focus:ring-[var(--ring)] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
-        />
-        {search && (
-          <button type="button" onClick={() => setSearch("")} className="absolute top-1/2 right-3 -translate-y-1/2 cursor-pointer rounded-full p-1.5 text-subtle hover:bg-surface-2 hover:text-fg" aria-label="Clear search">
-            <X className="size-4" />
-          </button>
-        )}
-      </div>
+        <div className="relative mt-5 max-w-2xl">
+          <label htmlFor="catalog-search" className="sr-only">Search courses</label>
+          <Search className="pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2 text-subtle" aria-hidden="true" />
+          <input
+            id="catalog-search"
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search SEO, video editing, React"
+            className="h-12 w-full rounded-lg border border-line-strong bg-surface pr-12 pl-12 text-base text-fg transition-colors placeholder:font-normal placeholder:text-subtle focus:border-primary focus:ring-4 focus:ring-[var(--ring)] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+          />
+          {search && (
+            <button type="button" onClick={() => setSearch("")} className="absolute top-1/2 right-3 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-subtle hover:bg-surface-2 hover:text-fg" aria-label="Clear search">
+              <X className="size-4" />
+            </button>
+          )}
+        </div>
+      </section>
 
-      {/* Category chips */}
-      <div className="mt-5">
+      {/* Category pills */}
+      <div>
         {all.isLoading ? (
           <div className="flex gap-2 overflow-hidden">
-            {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-9 w-32 shrink-0 rounded-full" />)}
+            {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-10 w-32 shrink-0 rounded-full" />)}
           </div>
         ) : (
           <div className="scrollbar-none -mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0" role="group" aria-label="Category">
-            <Chip active={!category} onClick={() => update({ category: "", skill: "" })}>All</Chip>
+            <Chip active={!category} onClick={() => update({ category: "", skill: "" })} icon={LayoutGrid}>All courses</Chip>
             {facets.map((c) => (
-              <Chip key={c.slug} active={category === c.slug} onClick={() => update({ category: category === c.slug ? "" : c.slug, skill: "" })}>
+              <Chip key={c.slug} active={category === c.slug} onClick={() => update({ category: category === c.slug ? "" : c.slug, skill: "" })} theme={c.theme}>
                 {c.name}
               </Chip>
             ))}
             {track && (
               <Chip active onClick={() => update({ track: "" })}>
-                Track: {track.replace(/-/g, " ")} <X className="ml-1.5 size-3.5" aria-hidden="true" />
+                Track: {track.replace(/-/g, " ")} <X className="ml-1 size-3.5" aria-hidden="true" />
               </Chip>
             )}
           </div>
         )}
       </div>
 
-      {/* Filters */}
-      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        <label className="sr-only" htmlFor="f-skill">Skill</label>
-        <Select id="f-skill" value={skill} onChange={(e) => update({ skill: e.target.value })} className={cn(quietSelect, skill && "text-fg")}>
-          <option value="">All skills</option>
-          {skillOptions.map((s) => (
-            <option key={s.slug} value={s.slug}>{s.name}</option>
-          ))}
-        </Select>
-        <label className="sr-only" htmlFor="f-level">Level</label>
-        <Select id="f-level" value={level} onChange={(e) => update({ level: e.target.value })} className={cn(quietSelect, level && "text-fg")}>
-          <option value="">All levels</option>
-          {COURSE_LEVELS.map((l) => (
-            <option key={l} value={l}>{LEVEL_LABELS[l]}</option>
-          ))}
-        </Select>
-        <label className="sr-only" htmlFor="f-days">Duration</label>
-        <Select id="f-days" value={days} onChange={(e) => update({ days: e.target.value })} className={cn(quietSelect, days && "text-fg")}>
-          <option value="">Any duration</option>
-          {DURATIONS.map(([v, l]) => (
-            <option key={v} value={v}>{l}</option>
-          ))}
-        </Select>
-        <label className="sr-only" htmlFor="f-price">Price</label>
-        <Select id="f-price" value={price} onChange={(e) => update({ price: e.target.value })} className={cn(quietSelect, price && "text-fg")}>
-          <option value="">Any price</option>
-          {Object.entries(PRICES).map(([v, p]) => (
-            <option key={v} value={v}>{p.label}</option>
-          ))}
-        </Select>
-        <label className="sr-only" htmlFor="f-open">Enrolment</label>
-        <Select id="f-open" value={open} onChange={(e) => update({ open: e.target.value })} className={cn(quietSelect, open && "text-fg")}>
-          <option value="">Open or closed</option>
-          <option value="1">Enrolment open</option>
-          <option value="0">Enrolment closed</option>
-        </Select>
-        <label className="sr-only" htmlFor="f-sort">Sort by</label>
-        <Select id="f-sort" value={sort} onChange={(e) => update({ sort: e.target.value === "popular" ? "" : e.target.value })} className={quietSelect}>
-          <option value="popular">Most popular</option>
-          <option value="price">Lowest price</option>
-          <option value="rating">Highest rated</option>
-          <option value="new">Newest</option>
-        </Select>
+      {/* Filters: one tidy row; scrolls sideways on phones */}
+      <div className="mt-4 flex items-center gap-2">
+        <span className="hidden shrink-0 items-center gap-1.5 pr-1 text-sm font-semibold text-fg sm:inline-flex">
+          <SlidersHorizontal className="size-4 text-muted" aria-hidden="true" /> Filters
+          {activeFilters ? <span className="rounded-full bg-primary px-1.5 py-px text-[11px] font-bold text-primary-fg tabular-nums">{activeFilters}</span> : null}
+        </span>
+        <div className="scrollbar-none -mx-4 flex flex-1 gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0">
+          <label className="sr-only" htmlFor="f-skill">Skill</label>
+          <Select id="f-skill" value={skill} onChange={(e) => update({ skill: e.target.value })} className={cn(quietSelect, skill && activeSelect)}>
+            <option value="">All skills</option>
+            {skillOptions.map((s) => (
+              <option key={s.slug} value={s.slug}>{s.name}</option>
+            ))}
+          </Select>
+          <label className="sr-only" htmlFor="f-level">Level</label>
+          <Select id="f-level" value={level} onChange={(e) => update({ level: e.target.value })} className={cn(quietSelect, level && activeSelect)}>
+            <option value="">All levels</option>
+            {COURSE_LEVELS.map((l) => (
+              <option key={l} value={l}>{LEVEL_LABELS[l]}</option>
+            ))}
+          </Select>
+          <label className="sr-only" htmlFor="f-days">Duration</label>
+          <Select id="f-days" value={days} onChange={(e) => update({ days: e.target.value })} className={cn(quietSelect, days && activeSelect)}>
+            <option value="">Any duration</option>
+            {DURATIONS.map(([v, l]) => (
+              <option key={v} value={v}>{l}</option>
+            ))}
+          </Select>
+          <label className="sr-only" htmlFor="f-price">Price</label>
+          <Select id="f-price" value={price} onChange={(e) => update({ price: e.target.value })} className={cn(quietSelect, price && activeSelect)}>
+            <option value="">Any price</option>
+            {Object.entries(PRICES).map(([v, p]) => (
+              <option key={v} value={v}>{p.label}</option>
+            ))}
+          </Select>
+          <label className="sr-only" htmlFor="f-open">Enrolment</label>
+          <Select id="f-open" value={open} onChange={(e) => update({ open: e.target.value })} className={cn(quietSelect, open && activeSelect)}>
+            <option value="">Open or closed</option>
+            <option value="1">Enrolment open</option>
+            <option value="0">Enrolment closed</option>
+          </Select>
+        </div>
       </div>
 
-      {/* Results */}
-      <div className="mt-10 mb-5 flex min-h-8 flex-wrap items-center justify-between gap-2">
+      {/* Results bar */}
+      <div className="mt-6 mb-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
         <p className="text-sm text-muted" aria-live="polite">
-          {isLoading ? "Finding courses" : `${courses?.length ?? 0} course${courses?.length === 1 ? "" : "s"}`}
-          {activeSkill ? <> in <span className="text-fg">{activeSkill.name}</span></> : activeCategory ? <> in <span className="text-fg">{activeCategory.name}</span></> : null}
-          {q && <> for “<span className="text-fg">{q}</span>”</>}
+          <span className="font-display text-lg font-bold text-fg tabular-nums">{isLoading ? "…" : courses?.length ?? 0}</span>{" "}
+          {isLoading ? "Finding courses" : `course${courses?.length === 1 ? "" : "s"}`}
+          {activeSkill ? <> in <span className="font-semibold text-fg">{activeSkill.name}</span></> : activeCategory ? <> in <span className="font-semibold text-fg">{activeCategory.name}</span></> : null}
+          {q && <> for “<span className="font-semibold text-fg">{q}</span>”</>}
         </p>
-        {hasFilters && (
-          <Button variant="ghost" size="sm" leftIcon={X} onClick={clearAll}>
-            Clear filters
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          {hasFilters && (
+            <Button variant="ghost" size="sm" leftIcon={X} onClick={clearAll} className="h-10">
+              Clear filters
+            </Button>
+          )}
+          <label className="sr-only" htmlFor="f-sort">Sort by</label>
+          <Select id="f-sort" value={sort} onChange={(e) => update({ sort: e.target.value === "popular" ? "" : e.target.value })} className={cn(quietSelect, "w-auto font-semibold text-fg")}>
+            <option value="popular">Sort: Most popular</option>
+            <option value="price">Sort: Lowest price</option>
+            <option value="rating">Sort: Highest rated</option>
+            <option value="new">Sort: Newest</option>
+          </Select>
+        </div>
       </div>
 
       {error ? (
         <ErrorState error={error} onRetry={refetch} />
       ) : isLoading ? (
-        <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-5 sm:grid-cols-2 sm:gap-6 xl:grid-cols-3 2xl:grid-cols-4">
           {Array.from({ length: 6 }).map((_, i) => <CourseCardSkeleton key={i} />)}
         </div>
       ) : !courses?.length ? (
@@ -218,7 +237,7 @@ export default function Catalog() {
           action={<Button variant="outline" onClick={clearAll}>Show all courses</Button>}
         />
       ) : (
-        <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-5 sm:grid-cols-2 sm:gap-6 xl:grid-cols-3 2xl:grid-cols-4">
           {courses.map((c, i) => <CourseCard key={c.id} course={c} index={i} />)}
         </div>
       )}

@@ -1,14 +1,15 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Check, Copy, ExternalLink, FolderKanban, Plus, Share2 } from "lucide-react";
+import { BadgeCheck, Briefcase, Check, Copy, ExternalLink, FolderGit2, FolderKanban, GraduationCap, Plus, Share2 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Skeleton, Textarea } from "@/components/ui/primitives";
-import { Dialog, DialogContent, Tabs, TabsList, TabsTrigger } from "@/components/ui/overlays";
-import { EmptyState, ErrorState, PageHeader } from "@/components/ui/campus";
+import { Dialog, DialogContent } from "@/components/ui/overlays";
+import { ErrorState } from "@/components/ui/campus";
+import { SegTabs, StatRow, StatTile, WorkEmpty, WorkHero } from "@/components/work/WorkUI";
 import { PortfolioCard } from "@/components/earn/EarnUI";
 
 const empty = { title: "", description: "", link: "", skills: "" };
@@ -86,19 +87,19 @@ function Completeness({ items, user }) {
     <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
       <div className="flex items-center gap-4">
         <svg viewBox="0 0 80 80" className="size-16 shrink-0 -rotate-90" aria-hidden="true">
-          <circle cx="40" cy="40" r={R} fill="none" stroke="var(--surface-2)" strokeWidth="5" />
-          <circle cx="40" cy="40" r={R} fill="none" stroke="var(--primary)" strokeWidth="5" strokeLinecap="round" strokeDasharray={C} strokeDashoffset={C * (1 - pct / 100)} style={{ transition: "stroke-dashoffset 1s ease-out" }} />
+          <circle cx="40" cy="40" r={R} fill="none" stroke="var(--surface-2)" strokeWidth="6" />
+          <circle cx="40" cy="40" r={R} fill="none" stroke="var(--success)" strokeWidth="6" strokeLinecap="round" strokeDasharray={C} strokeDashoffset={C * (1 - pct / 100)} style={{ transition: "stroke-dashoffset 1s ease-out" }} />
         </svg>
         <div>
-          <p className="text-sm text-muted">Passport strength</p>
-          <p className="text-2xl font-medium tracking-tight tabular-nums">{pct}%</p>
-          <p className="text-xs text-subtle">{pct === 100 ? "Ready for recruiters" : "Complete passports get shortlisted 3x more"}</p>
+          <h2 className="font-display text-sm font-bold text-fg">Passport strength</h2>
+          <p className="font-display text-3xl font-bold tracking-tight tabular-nums">{pct}%</p>
+          <p className="text-xs text-subtle">{pct === 100 ? "Every check is done" : "Finish the checks below to make it stronger"}</p>
         </div>
       </div>
       <ul className="mt-5 space-y-2.5 border-t border-line pt-4">
         {checks.map((c) => (
           <li key={c.label} className={cn("flex items-center gap-2 text-sm", c.done ? "text-fg" : "text-muted")}>
-            <span className={cn("flex size-4 shrink-0 items-center justify-center rounded-full", c.done ? "bg-primary text-primary-fg" : "border border-line-strong")}>{c.done && <Check className="size-2.5" strokeWidth={3} />}</span>
+            <span className={cn("flex size-4 shrink-0 items-center justify-center rounded-full", c.done ? "bg-success text-white" : "border border-line-strong")}>{c.done && <Check className="size-2.5" strokeWidth={3} />}</span>
             {c.label}
           </li>
         ))}
@@ -139,42 +140,63 @@ export default function Portfolio() {
   };
 
   const items = data || [];
+  const verifiedCount = items.filter((i) => i.verified).length;
   const shown = items.filter((i) => filter === "all" || (filter === "verified" ? i.verified : !i.verified));
   const openNew = () => setDialog((d) => ({ open: true, item: null, key: d.key + 1 }));
 
   return (
     <div>
-      <PageHeader
-        eyebrow="Rank · Proof portfolio"
-        title={<>Proof, not <em className="accent">PDFs</em></>}
-        description="Verified work from mentor-reviewed assignments and approved client gigs. This is what companies see on your Skill Passport."
+      <WorkHero
+        eyebrow="Portfolio"
+        icon={FolderKanban}
+        tone="violet"
+        title="Proof of your work"
+        description="Mentor-reviewed assignments and approved client work, plus your own projects. This is what people see on your public Skill Passport."
         actions={
           <>
-            <Button variant="brandOutline" leftIcon={ExternalLink} to={`/u/${user?.username}`}>View passport</Button>
-            <Button leftIcon={Plus} onClick={openNew}>Add project</Button>
+            <Button variant="outline" leftIcon={ExternalLink} to={`/u/${user?.username}`}>
+              View passport
+            </Button>
+            <Button leftIcon={Plus} onClick={openNew}>
+              Add project
+            </Button>
           </>
         }
-      />
+      >
+        <StatRow>
+          <StatTile icon={FolderKanban} tone="primary" label="All pieces" value={isLoading ? "–" : items.length} hint="On your passport" />
+          <StatTile icon={BadgeCheck} tone="success" label="Verified" value={isLoading ? "–" : verifiedCount} hint="Reviewed or approved" />
+          <StatTile icon={Briefcase} tone="sky" label="Client work" value={isLoading ? "–" : items.filter((i) => i.source === "GIG").length} hint="Approved by clients" />
+          <StatTile icon={FolderGit2} tone="violet" label="Personal" value={isLoading ? "–" : items.filter((i) => !i.verified).length} hint="Self-reported" />
+        </StatRow>
+      </WorkHero>
 
       <div className="grid gap-6 lg:grid-cols-[1fr_320px] lg:items-start">
         <div className="min-w-0">
-          <Tabs value={filter} onValueChange={setFilter} className="mb-5">
-            <TabsList>
-              <TabsTrigger value="all">All <span className="ml-1 opacity-60">{items.length}</span></TabsTrigger>
-              <TabsTrigger value="verified">Verified <span className="ml-1 opacity-60">{items.filter((i) => i.verified).length}</span></TabsTrigger>
-              <TabsTrigger value="personal">Personal <span className="ml-1 opacity-60">{items.filter((i) => !i.verified).length}</span></TabsTrigger>
-            </TabsList>
-          </Tabs>
+          <SegTabs
+            label="Portfolio filter"
+            value={filter}
+            onChange={setFilter}
+            className="mb-5"
+            tabs={[
+              { key: "all", label: "All", count: items.length },
+              { key: "verified", label: "Verified", count: verifiedCount },
+              { key: "personal", label: "Personal", count: items.filter((i) => !i.verified).length },
+            ]}
+          />
           {isLoading ? (
             <div className="grid gap-4 sm:grid-cols-2">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-60 rounded-2xl" />)}</div>
           ) : error ? (
             <ErrorState error={error} onRetry={refetch} />
           ) : !shown.length ? (
-            <EmptyState
+            <WorkEmpty
+              compact
               icon={FolderKanban}
+              tone="violet"
               title={items.length ? "Nothing in this view" : "Your portfolio is empty"}
-              description="Assignments reviewed by mentors and approved gigs land here automatically. You can also add personal projects."
+              description="Assignments reviewed by mentors and approved client projects land here on their own. You can also add your personal projects."
               action={<Button leftIcon={Plus} onClick={openNew}>Add a project</Button>}
+              secondary={<Button variant="ghost" leftIcon={GraduationCap} to="/app/learn">Go to my courses</Button>}
             />
           ) : (
             <div className="grid gap-4 sm:grid-cols-2">
@@ -186,23 +208,21 @@ export default function Portfolio() {
         </div>
 
         <aside className="space-y-4 lg:sticky lg:top-24">
-          <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
-            <div>
-              <p className="text-sm text-muted">Your public Skill Passport</p>
-              <p className="mt-2 truncate rounded-lg bg-surface-2 px-3 py-2 text-sm text-fg">{passportUrl.replace(/^https?:\/\//, "")}</p>
-              <div className="mt-3 flex gap-2">
-                <Button size="sm" leftIcon={Share2} onClick={share} className="flex-1">Share</Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  leftIcon={Copy}
-                  onClick={() => navigator.clipboard?.writeText(passportUrl).then(() => toast.success("Link copied"), () => toast.error("Couldn't copy"))}
-                >
-                  Copy
-                </Button>
-              </div>
-              <p className="mt-3 text-xs text-subtle">Add it to your resume, LinkedIn and Instagram bio.</p>
+          <section className="rounded-xl border border-line bg-surface p-5 sm:p-6">
+            <p className="text-[13px] font-medium text-muted">Your public Skill Passport</p>
+            <p className="mt-1 font-display text-lg font-bold tracking-tight">Share one link with everyone</p>
+            <p className="mt-3 truncate rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm">{passportUrl.replace(/^https?:\/\//, "")}</p>
+            <div className="mt-3 flex gap-2">
+              <Button leftIcon={Share2} onClick={share} className="flex-1">Share</Button>
+              <Button
+                variant="outline"
+                leftIcon={Copy}
+                onClick={() => navigator.clipboard?.writeText(passportUrl).then(() => toast.success("Link copied"), () => toast.error("Couldn't copy"))}
+              >
+                Copy
+              </Button>
             </div>
+            <p className="mt-3 text-xs text-muted">Add it to your resume, LinkedIn and Instagram bio.</p>
           </section>
           {!isLoading && !error && <Completeness items={items} user={user} />}
         </aside>

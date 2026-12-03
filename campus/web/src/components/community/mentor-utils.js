@@ -1,3 +1,5 @@
+import { MENTOR_PHOTOS, photoSrc } from "@/components/marketing/photos";
+
 /** Build and download an .ics calendar file for a booking (client-side). */
 export function downloadIcs({ date, time, topic, mentorName, meetLink, durationMinutes = 45 }) {
   const [y, m, d] = date.split("-").map(Number);
@@ -38,4 +40,12 @@ export function downloadIcs({ date, time, topic, mentorName, meetLink, durationM
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Portrait for a mentor: their own avatar, else the seeded mentor photo (MENTOR_PHOTOS, Unsplash, credited on About). */
+export function mentorPhotoSrc(person, size = 160) {
+  if (!person) return undefined;
+  if (person.avatarUrl) return person.avatarUrl;
+  const photo = MENTOR_PHOTOS[person.id];
+  return photo ? photoSrc(photo, size, { height: size }) : undefined;
 }

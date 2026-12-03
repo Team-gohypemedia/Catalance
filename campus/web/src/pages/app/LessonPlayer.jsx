@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import { toast } from "sonner";
-import { ArrowLeft, Check, ChevronLeft, ChevronRight, Lock, PanelLeft, Sparkles, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronLeft, ChevronRight, ListVideo, Lock, PanelLeft, Sparkles, X } from "lucide-react";
 import { api } from "@/lib/api/client";
 import { useAuth } from "@/context/AuthContext";
 import { cn, formatDuration } from "@/lib/utils";
@@ -13,6 +13,7 @@ import { ErrorState } from "@/components/ui/campus";
 import { LESSON_TYPES } from "@/components/learning/meta";
 import { Celebration } from "@/components/learning/Celebration";
 import { ThinProgress } from "@/components/learning/CourseCard";
+import { CoursePoster } from "@/components/learning/CoursePoster";
 import { ArticleLesson, AssignmentLesson, QuizLesson, VideoLesson } from "@/components/learning/LessonViews";
 import { TutorComposer, TutorMark, TutorMessages, useTutorChat } from "@/components/learning/tutor";
 import { EnrolButton } from "@/components/payments/EnrolButton";
@@ -32,22 +33,32 @@ function Syllabus({ course, currentId, onNavigate }) {
   }, [currentId]);
   return (
     <div className="flex h-full flex-col">
-      <div className="px-5 pt-5 pb-4">
-        <Link to={`/app/courses/${course.id}`} className="line-clamp-2 text-[15px] leading-snug font-medium tracking-tight hover:text-primary">{course.title}</Link>
+      <div className="border-b border-line px-5 pt-5 pb-4">
+        <div className="flex items-start gap-3">
+          <CoursePoster course={course} size="thumb" className="size-11" />
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] font-medium text-subtle">Course content</p>
+            <Link to={`/app/courses/${course.id}`} className="font-display mt-0.5 line-clamp-2 text-[15px] leading-snug font-bold tracking-tight hover:text-primary">{course.title}</Link>
+          </div>
+        </div>
         {course.enrollment && (
-          <div className="mt-4">
-            <ThinProgress value={course.enrollment.progressPercent} done={Boolean(course.enrollment.completedAt)} />
-            <p className="mt-2 text-xs text-muted">
-              {course.enrollment.completedLessonIds.length} of {course.lessonsCount} lessons · {course.enrollment.progressPercent}%
-            </p>
+          <div className="mt-4 rounded-xl bg-surface-2 p-3">
+            <div className="mb-2 flex items-center justify-between text-xs font-semibold">
+              <span className="text-muted">{course.enrollment.completedLessonIds.length} of {course.lessonsCount} lessons</span>
+              <span className={cn("tabular-nums", course.enrollment.completedAt ? "text-success" : "text-fg")}>{course.enrollment.progressPercent}%</span>
+            </div>
+            <ThinProgress value={course.enrollment.progressPercent} done={Boolean(course.enrollment.completedAt)} className="h-1.5 bg-surface-3" />
           </div>
         )}
       </div>
-      <nav ref={navRef} className="scrollbar-none relative flex-1 overflow-y-auto px-3 pb-6" aria-label="Course syllabus">
+      <nav ref={navRef} className="scrollbar-none relative flex-1 overflow-y-auto px-3 pt-3 pb-6" aria-label="Course syllabus">
         {course.modules.map((m, mi) => (
-          <div key={m.id} className="mt-4 first:mt-1">
-            <p className="px-2 pb-1.5 text-xs text-subtle">
-              Module {mi + 1} · <span className="text-muted">{m.title}</span>
+          <div key={m.id} className="mt-5 first:mt-1">
+            <p className="flex items-baseline justify-between gap-2 px-2 pb-2">
+              <span className="min-w-0 text-[13px] leading-snug font-bold text-fg">
+                <span className="text-primary">Module {mi + 1}</span> · {m.title}
+              </span>
+              <span className="shrink-0 text-[11px] font-semibold text-subtle tabular-nums">{m.lessons.filter((l) => l.completed).length}/{m.lessons.length}</span>
             </p>
             <ul className="space-y-0.5">
               {m.lessons.map((l) => {
@@ -65,22 +76,25 @@ function Syllabus({ course, currentId, onNavigate }) {
                       aria-current={active ? "page" : undefined}
                       aria-disabled={locked}
                       className={cn(
-                        "flex items-start gap-3 rounded-lg px-2 py-2 text-sm transition-colors",
-                        active ? "bg-surface-2 text-fg" : "text-muted hover:bg-surface-2/60 hover:text-fg",
+                        "relative flex min-h-11 items-start gap-3 rounded-xl px-2.5 py-2.5 text-sm transition-colors",
+                        active ? "bg-primary-soft text-fg" : "text-muted hover:bg-surface-2 hover:text-fg",
                         locked && "cursor-not-allowed opacity-50",
                       )}
                     >
+                      {active && <span aria-hidden="true" className="absolute top-2 bottom-2 left-0 w-1 rounded-full bg-primary" />}
                       <span
                         className={cn(
-                          "mt-0.5 flex size-4.5 shrink-0 items-center justify-center rounded-full border",
-                          l.completed ? "border-success bg-success text-white" : active ? "border-primary text-primary" : "border-line-strong text-subtle",
+                          "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border-2",
+                          l.completed ? "border-success bg-success text-white" : active ? "border-primary bg-surface text-primary" : "border-line-strong text-subtle",
                         )}
                       >
-                        {l.completed ? <Check className="size-2.5" strokeWidth={3} /> : locked ? <Lock className="size-2.5" /> : active ? <span className="size-1.5 rounded-full bg-primary" /> : null}
+                        {l.completed ? <Check className="size-3" strokeWidth={3} /> : locked ? <Lock className="size-2.5" /> : active ? <span className="size-2 rounded-full bg-primary" /> : null}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className={cn("line-clamp-2 leading-snug", active && "font-medium")}>{l.title}</span>
-                        <span className="mt-0.5 block text-xs text-subtle">{meta.label} · {formatDuration(l.durationMinutes)}</span>
+                        <span className={cn("line-clamp-2 leading-snug", active ? "font-bold" : "font-medium")}>{l.title}</span>
+                        <span className="mt-0.5 flex items-center gap-1.5 text-xs text-subtle">
+                          <meta.icon className="size-3.5" aria-hidden="true" /> {meta.label} · {formatDuration(l.durationMinutes)}
+                        </span>
                       </span>
                     </Link>
                   </li>
@@ -301,22 +315,22 @@ export default function LessonPlayer() {
       {/* Main */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* minimal top bar */}
-        <div className="sticky top-16 z-20 border-b border-line bg-bg/85 backdrop-blur-xl">
+        <div className="sticky top-16 z-20 border-b border-line bg-bg/90 backdrop-blur-xl">
           <div className="flex h-12 items-center gap-1 px-2 sm:px-4">
-            <button type="button" onClick={() => setDrawerOpen(true)} className="cursor-pointer rounded-lg p-2 text-muted hover:bg-surface-2 hover:text-fg lg:hidden" aria-label="Open syllabus">
-              <PanelLeft className="size-4.5" strokeWidth={1.6} />
+            <button type="button" onClick={() => setDrawerOpen(true)} className="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-sm font-semibold text-muted hover:bg-surface-2 hover:text-fg lg:hidden" aria-label="Open course content">
+              <ListVideo className="size-[18px]" strokeWidth={1.9} /> <span className="hidden min-[380px]:inline">Content</span>
             </button>
             <button type="button" onClick={() => setSidebarOpen((o) => !o)} className="hidden cursor-pointer rounded-lg p-2 text-muted hover:bg-surface-2 hover:text-fg lg:block" aria-label={sidebarOpen ? "Hide syllabus" : "Show syllabus"}>
               <PanelLeft className="size-4.5" strokeWidth={1.6} />
             </button>
-            <Link to={`/app/courses/${course.id}`} className="hidden items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm text-muted hover:text-fg sm:flex">
+            <Link to={`/app/courses/${course.id}`} className="hidden items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-semibold text-muted hover:text-fg sm:flex">
               <ArrowLeft className="size-4" /> Course
             </Link>
             <p className="min-w-0 flex-1 truncate px-2 text-center text-sm text-muted">
-              <span className="tabular-nums">{index + 1} / {flat.length}</span>
+              <span className="font-semibold text-fg tabular-nums">Lesson {index + 1} of {flat.length}</span>
               <span className="hidden md:inline"> · {course.title}</span>
             </p>
-            {course.enrollment && <span className="hidden pr-2 text-xs text-subtle tabular-nums sm:inline">{pct}%</span>}
+            {course.enrollment && <span className="hidden rounded-full bg-surface-2 px-2.5 py-1 text-xs font-bold text-fg tabular-nums sm:inline">{pct}% done</span>}
             {showTutor && (
               <Button size="sm" variant={tutorOpen ? "secondary" : "ghost"} leftIcon={Sparkles} onClick={() => setTutorOpen((o) => !o)} disabled={!lesson} className="font-medium">
                 <span className="hidden sm:inline">Ask AI tutor</span>
@@ -325,17 +339,17 @@ export default function LessonPlayer() {
             )}
           </div>
           {course.enrollment && (
-            <div className="h-0.5 w-full bg-transparent">
+            <div className="h-1 w-full bg-surface-2">
               <div className={cn("h-full transition-[width] duration-700", course.enrollment.completedAt ? "bg-success" : "bg-primary")} style={{ width: `${pct}%` }} />
             </div>
           )}
         </div>
 
-        <div className="mx-auto w-full max-w-3xl flex-1 px-5 pt-10 pb-16 sm:px-8 sm:pt-16">
+        <div className="mx-auto w-full max-w-3xl flex-1 px-4 pt-6 pb-28 sm:px-8 sm:pt-12 sm:pb-16">
           {locked ? (
             <div className="rounded-2xl border border-line bg-surface px-6 py-12 text-center sm:px-12 sm:py-16">
-              <span className="mx-auto flex size-12 items-center justify-center rounded-full bg-surface-2 text-muted"><Lock className="size-5" strokeWidth={1.6} /></span>
-              <h1 className="mt-6 text-2xl font-medium tracking-tight sm:text-3xl">{summary?.title || "This lesson is locked"}</h1>
+              <span className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-primary-soft text-primary"><Lock className="size-6" strokeWidth={2} aria-hidden="true" /></span>
+              <h1 className="font-display mt-6 text-2xl font-bold tracking-tight sm:text-3xl">{summary?.title || "This lesson is locked"}</h1>
               <p className="mx-auto mt-3 max-w-md text-sm text-muted">Enrol to unlock every lesson, quiz and assignment.</p>
               <div className="mt-8 flex justify-center">
                 <EnrolButton course={course} enrollment={course.enrollment} onEnrolled={onEnrolled} />
@@ -353,17 +367,15 @@ export default function LessonPlayer() {
             </div>
           ) : (
             <motion.div key={lesson.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease: EASE }}>
-              <header className="mb-10">
-                <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted">
-                  {moduleIndex >= 0 && <span>Module {moduleIndex + 1}</span>}
-                  <span aria-hidden="true" className="text-subtle">·</span>
-                  <span className="inline-flex items-center gap-1.5"><meta.icon className="size-3.5" strokeWidth={1.8} /> {meta.label}</span>
-                  <span aria-hidden="true" className="text-subtle">·</span>
-                  <span>{formatDuration(lesson.durationMinutes)}</span>
-                  {completed && <span className="ml-1 inline-flex items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 text-xs text-success"><Check className="size-3" strokeWidth={2.5} /> Done</span>}
-                  {lesson.isPreview && !enrolled && <span className="ml-1 rounded-full bg-primary-soft px-2 py-0.5 text-xs text-primary">Free preview</span>}
+              <header className="mb-8 sm:mb-10">
+                <p className="flex flex-wrap items-center gap-2 text-xs font-semibold text-muted">
+                  {moduleIndex >= 0 && <span className="rounded-full bg-primary-soft px-2.5 py-1 font-bold text-primary">Module {moduleIndex + 1}{module?.title ? ` · ${module.title}` : ""}</span>}
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-2.5 py-1"><meta.icon className="size-3.5" strokeWidth={2} aria-hidden="true" /> {meta.label}</span>
+                  <span className="rounded-full bg-surface-2 px-2.5 py-1">{formatDuration(lesson.durationMinutes)}</span>
+                  {completed && <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2.5 py-1 text-success"><Check className="size-3" strokeWidth={2.5} aria-hidden="true" /> Done</span>}
+                  {lesson.isPreview && !enrolled && <span className="rounded-full bg-accent-soft px-2.5 py-1 text-fg">Free preview</span>}
                 </p>
-                <h1 className="mt-4 text-3xl leading-[1.15] font-medium tracking-tight text-balance sm:text-[2.5rem]">{lesson.title}</h1>
+                <h1 className="font-display mt-4 text-[28px] leading-[1.15] font-bold tracking-tight text-balance sm:text-[2.4rem]">{lesson.title}</h1>
               </header>
 
               {lesson.type === "VIDEO" && <VideoLesson lesson={lesson} course={course} />}
@@ -385,19 +397,32 @@ export default function LessonPlayer() {
               )}
 
               {/* Footer nav */}
-              <div className={cn("flex flex-col-reverse gap-3 border-t border-line pt-6 sm:flex-row sm:items-center sm:justify-between", tutorOpen ? "mt-14" : "mt-6")}>
-                <Button variant="ghost" leftIcon={ChevronLeft} disabled={!lesson.prevLessonId} onClick={() => navigate(`/app/courses/${courseId}/learn/${lesson.prevLessonId}`)}>
-                  Previous
+              <div
+                className={cn(
+                  "fixed inset-x-0 bottom-0 z-30 flex items-center gap-2 border-t border-line bg-surface/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_-16px_rgb(0_0_0/0.3)] backdrop-blur-xl",
+                  "sm:static sm:z-auto sm:justify-between sm:gap-3 sm:rounded-2xl sm:border sm:bg-surface sm:p-4 sm:shadow-sm sm:backdrop-blur-none",
+                  tutorOpen ? "sm:mt-14" : "sm:mt-8",
+                )}
+              >
+                <Button
+                  variant="outline"
+                  leftIcon={ChevronLeft}
+                  disabled={!lesson.prevLessonId}
+                  onClick={() => navigate(`/app/courses/${courseId}/learn/${lesson.prevLessonId}`)}
+                  className="h-11 shrink-0 px-3 font-semibold sm:px-4"
+                  aria-label="Previous lesson"
+                >
+                  <span className="hidden sm:inline">Previous</span>
                 </Button>
-                <div className="flex flex-col items-stretch gap-2 sm:items-end">
+                <div className="flex min-w-0 flex-1 flex-col items-stretch gap-1 sm:flex-none sm:items-end">
                   {enrolled ? (
-                    <Button size="lg" onClick={goNext} loading={complete.isPending} disabled={Boolean(blockedReason)} rightIcon={completed ? ChevronRight : Check}>
-                      {completed ? (lesson.nextLessonId ? "Next lesson" : "Back to course") : lesson.nextLessonId ? "Complete and continue" : "Complete course"}
+                    <Button size="lg" onClick={goNext} loading={complete.isPending} disabled={Boolean(blockedReason)} rightIcon={completed ? ChevronRight : Check} className="w-full font-bold sm:w-auto">
+                      {completed ? (lesson.nextLessonId ? "Next lesson" : "Back to course") : lesson.nextLessonId ? "Mark complete and continue" : "Complete course"}
                     </Button>
                   ) : (
                     <EnrolButton course={course} enrollment={course.enrollment} onEnrolled={onEnrolled} />
                   )}
-                  {enrolled && blockedReason && <p className="text-center text-xs text-subtle sm:text-right">{blockedReason}</p>}
+                  {enrolled && blockedReason && <p className="truncate text-center text-xs text-subtle sm:text-right">{blockedReason}</p>}
                 </div>
               </div>
             </motion.div>

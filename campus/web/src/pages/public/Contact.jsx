@@ -1,7 +1,8 @@
 import { Link } from "react-router-dom";
-import { LifeBuoy, Mail, Megaphone, Scale } from "lucide-react";
+import { ArrowRight, LifeBuoy, Mail, Megaphone, Scale, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { PageHero, Reveal } from "@/components/marketing/primitives";
+import { PageHero } from "@/components/marketing/primitives";
+import { IconTile, StepCards } from "@/components/marketing/discover/kit";
 import { useAuth } from "@/context/AuthContext";
 import { usePlatformConfig } from "@/lib/platform";
 
@@ -21,51 +22,49 @@ export default function Contact() {
     <>
       <PageHero
         eyebrow="Contact"
-        title={
-          <>
-            We're here to <em className="accent">help</em>
-          </>
-        }
+        title="We're here to help"
         description="Questions about payments, courses, assessments or projects. One place to ask."
         actions={
-          <Button to={helpTo} size="lg">
+          <Button to={helpTo} size="lg" rightIcon={ArrowRight}>
             Contact Support
           </Button>
         }
       />
 
-      <section className="container-campus pb-16 sm:pb-24">
-        <div className="grid gap-5 md:grid-cols-3">
-          {steps.map((s, i) => (
-            <Reveal key={s.title} delay={i * 0.05} className="rounded-2xl border border-line bg-surface p-6 sm:p-8">
-              <span className="flex size-10 items-center justify-center rounded-full bg-surface-2 text-primary">
-                <s.icon className="size-5" strokeWidth={1.75} />
-              </span>
-              <h2 className="mt-5 text-lg font-medium tracking-tight">{s.title}</h2>
-              <p className="mt-2 text-sm leading-relaxed text-muted">{s.body}</p>
-            </Reveal>
-          ))}
-        </div>
+      <section className="container-campus py-12 sm:py-16" aria-labelledby="contact-steps">
+        <h2 id="contact-steps" className="font-display text-xl font-bold tracking-tight sm:text-2xl">
+          How to get help
+        </h2>
+        <StepCards steps={steps} cols={3} className="mt-6" />
 
-        <Reveal className="mx-auto mt-10 flex max-w-2xl flex-col items-center gap-2 text-center text-sm text-muted">
-          <p className="inline-flex items-center gap-2">
-            <Mail className="size-4" strokeWidth={1.75} /> Email:{" "}
-            <a href={`mailto:${support.email}`} className="text-primary hover:underline">
-              {support.email}
-            </a>
-          </p>
-          <p>
-            Read the{" "}
-            <Link to="/faqs" className="text-primary hover:underline">
-              FAQs
-            </Link>{" "}
-            and{" "}
-            <Link to="/legal/refund" className="text-primary hover:underline">
-              refund policy
-            </Link>{" "}
-            first. Never share passwords or OTPs with anyone, including us.
-          </p>
-        </Reveal>
+        <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <div className="flex items-start gap-4 rounded-xl border border-line bg-surface p-5 sm:p-6">
+            <IconTile icon={Mail} className="mt-1" />
+            <div className="min-w-0">
+              <p className="font-display text-base font-semibold">Email us</p>
+              <a href={`mailto:${support.email}`} className="mt-1 block font-semibold break-all text-primary hover:underline">
+                {support.email}
+              </a>
+            </div>
+          </div>
+          <div className="flex items-start gap-4 rounded-xl border border-line bg-surface p-5 sm:p-6">
+            <IconTile icon={ShieldAlert} className="mt-1" />
+            <div className="min-w-0 text-sm text-muted">
+              <p className="font-display text-base font-semibold text-fg">Stay safe</p>
+              <p className="mt-1">
+                Read the{" "}
+                <Link to="/faqs" className="font-semibold text-primary hover:underline">
+                  FAQs
+                </Link>{" "}
+                and{" "}
+                <Link to="/legal/refund" className="font-semibold text-primary hover:underline">
+                  refund policy
+                </Link>{" "}
+                first. Never share passwords or OTPs with anyone, including us.
+              </p>
+            </div>
+          </div>
+        </div>
       </section>
     </>
   );

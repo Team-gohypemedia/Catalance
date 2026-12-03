@@ -1,5 +1,5 @@
 /**
- * Marketing building blocks (Catalance design language: calm, centered, font-medium headlines):
+ * Marketing building blocks (calm, content-first style: plain light sections, thin borders, real photos):
  * Reveal, Eyebrow, SectionTitle, Pill, TrackIcon, Marquee, Faq, CountUp, PageHero, InkCta, ContactForm, TrackCard, Feature.
  */
 import { useEffect, useId, useRef, useState } from "react";
@@ -36,14 +36,14 @@ import { Field, Input, Select, Textarea } from "@/components/ui/primitives";
 import { cn, formatCompact, formatINR } from "@/lib/utils";
 
 /* ── Reveal on scroll (subtle fade-up, once) ── */
-export function Reveal({ as = "div", delay = 0, y = 12, className, children, ...props }) {
+export function Reveal({ as = "div", delay = 0, y = 8, className, children, ...props }) {
   const M = motion[as] || motion.div;
   return (
     <M
       initial={{ opacity: 0, y }}
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, margin: "-60px" }}
-      transition={{ duration: 0.5, delay, ease: [0.22, 1, 0.36, 1] }}
+      transition={{ duration: 0.4, delay, ease: [0.22, 1, 0.36, 1] }}
       className={className}
       {...props}
     >
@@ -57,7 +57,7 @@ export const staggerParent = {
   show: { transition: { staggerChildren: 0.06 } },
 };
 export const staggerChild = {
-  hidden: { opacity: 0, y: 12 },
+  hidden: { opacity: 0, y: 8 },
   show: { opacity: 1, y: 0, transition: { duration: 0.5, ease: [0.22, 1, 0.36, 1] } },
 };
 
@@ -72,14 +72,16 @@ export function Eyebrow({ children, className, lines = true }) {
   );
 }
 
-/* ── Section title: font-medium headline + muted line, centered by default ── */
+/* ── Section title: small label, headline and muted line, centred by default ── */
 export function SectionTitle({ eyebrow, title, description, align = "center", as: H = "h2", className, children }) {
   const center = align === "center";
   return (
     <div className={cn(center ? "mx-auto max-w-3xl text-center" : "max-w-2xl", className)}>
-      {eyebrow && (center ? <Eyebrow className="mb-5">{eyebrow}</Eyebrow> : <p className="eyebrow mb-4">{eyebrow}</p>)}
-      <H className="text-3xl leading-[1.1] font-medium tracking-tight text-balance sm:text-5xl">{title}</H>
-      {description && <p className={cn("mt-4 text-base text-muted sm:text-lg", center && "mx-auto max-w-2xl")}>{description}</p>}
+      {eyebrow && (
+        <p className="mb-2 text-sm font-semibold text-primary">{eyebrow}</p>
+      )}
+      <H className="font-display text-2xl leading-tight font-bold tracking-tight text-balance sm:text-[2rem]">{title}</H>
+      {description && <p className={cn("mt-3 text-base text-muted", center && "mx-auto max-w-xl text-balance")}>{description}</p>}
       {children}
     </div>
   );
@@ -192,23 +194,23 @@ export function Faq({ items, className, dark = false }) {
   const [open, setOpen] = useState(0);
   const baseId = useId();
   return (
-    <div className={cn("space-y-3", className)}>
+    <div className={cn("divide-y rounded-xl border", dark ? "divide-ink-line border-ink-line" : "divide-line border-line bg-surface", className)}>
       {items.map((it, i) => {
         const isOpen = open === i;
         const id = `${baseId}-${i}`;
         return (
-          <div key={it.q} className={cn("rounded-2xl border transition-colors", dark ? "border-ink-line bg-ink-2 text-ink-fg" : "border-line bg-surface", isOpen && !dark && "border-line-strong")}>
+          <div key={it.q} className={cn(dark && "text-ink-fg")}>
             <h3>
               <button
                 type="button"
-                className="flex w-full cursor-pointer items-center justify-between gap-4 px-5 py-4 text-left text-base font-medium sm:px-6 sm:py-5 sm:text-lg"
+                className="flex min-h-14 w-full cursor-pointer items-center justify-between gap-4 px-5 py-4 text-left text-[15px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset sm:px-6 sm:text-base"
                 aria-expanded={isOpen}
                 aria-controls={id}
                 onClick={() => setOpen(isOpen ? -1 : i)}
               >
                 {it.q}
-                <span className={cn("flex size-7 shrink-0 items-center justify-center rounded-full transition-colors", isOpen ? "bg-primary text-primary-fg" : dark ? "bg-ink text-ink-fg" : "bg-surface-2 text-muted")}>
-                  {isOpen ? <Minus className="size-3.5" /> : <Plus className="size-3.5" />}
+                <span className={cn("shrink-0", dark ? "text-ink-muted" : "text-muted")}>
+                  {isOpen ? <Minus className="size-4" aria-hidden="true" /> : <Plus className="size-4" aria-hidden="true" />}
                 </span>
               </button>
             </h3>
@@ -220,10 +222,10 @@ export function Faq({ items, className, dark = false }) {
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: "auto", opacity: 1 }}
                   exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+                  transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
                   className="overflow-hidden"
                 >
-                  <p className={cn("max-w-3xl px-5 pb-5 text-[15px] leading-relaxed sm:px-6 sm:pb-6", dark ? "text-ink-muted" : "text-muted")}>{it.a}</p>
+                  <p className={cn("max-w-3xl px-5 pb-5 text-[15px] leading-relaxed sm:px-6", dark ? "text-ink-muted" : "text-muted")}>{it.a}</p>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -235,30 +237,30 @@ export function Faq({ items, className, dark = false }) {
 }
 
 /**
- * Centered Catalance hero for inner marketing pages: outline pill, font-medium headline, muted line, actions.
- * `ink` is accepted for backwards compatibility but renders light (Catalance pages avoid dark heroes).
- * align="left" gives a left-aligned variant.
+ * Inner-page hero: plain light background, title, muted line and actions.
+ * align="left" (or any `aside`) gives a two-column layout with `aside` (e.g. a real photo) on the right on large screens.
+ * `children` render under the actions (search boxes, chips…). `ink` is accepted for backwards compatibility.
  */
 // eslint-disable-next-line no-unused-vars
-export function PageHero({ eyebrow, title, description, actions, children, ink = false, align = "center", className }) {
-  const center = align === "center";
+export function PageHero({ eyebrow, title, description, actions, children, ink = false, align = "center", aside, className }) {
+  const center = align === "center" && !aside;
   return (
-    <section className={cn("relative overflow-hidden", className)}>
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-[420px] bg-[radial-gradient(ellipse_50%_60%_at_50%_0%,var(--primary-soft),transparent)] opacity-70" aria-hidden="true" />
-      <div className="container-campus relative pt-14 pb-14 sm:pt-20 sm:pb-20">
-        <Reveal className={cn(center && "mx-auto flex max-w-4xl flex-col items-center text-center")}>
-          {eyebrow && <Pill className="mb-6 text-muted">{eyebrow}</Pill>}
-          <h1 className="text-4xl leading-[1.1] font-medium tracking-tight text-balance sm:text-6xl">{title}</h1>
-          {description && <p className="mt-5 max-w-2xl text-base text-balance text-muted sm:text-lg">{description}</p>}
-          {actions && <div className={cn("mt-8 flex flex-wrap gap-3", center && "justify-center")}>{actions}</div>}
+    <section className={cn("border-b border-line bg-surface", className)}>
+      <div className={cn("container-campus pt-10 pb-12 sm:pt-14 sm:pb-16", aside && "grid items-center gap-10 lg:grid-cols-[1.05fr_0.95fr] lg:gap-14")}>
+        <Reveal className={cn("min-w-0", center ? "mx-auto flex max-w-3xl flex-col items-center text-center" : "max-w-2xl")}>
+          {eyebrow && <p className="mb-3 text-sm font-semibold text-primary">{eyebrow}</p>}
+          <h1 className="font-display text-[2rem] leading-[1.12] font-bold tracking-tight text-balance sm:text-5xl">{title}</h1>
+          {description && <p className={cn("mt-4 max-w-2xl text-base text-pretty text-muted sm:text-lg", center && "mx-auto")}>{description}</p>}
+          {actions && <div className={cn("mt-7 flex flex-col gap-3 sm:flex-row sm:flex-wrap", center && "sm:justify-center")}>{actions}</div>}
         </Reveal>
-        {children}
+        {aside ? <div className="min-w-0">{aside}</div> : null}
+        {children ? <div className={cn(aside && "lg:col-span-2")}>{children}</div> : null}
       </div>
     </section>
   );
 }
 
-/* ── Final CTA: soft brand gradient band (Catalance "Freelance services at your fingertips") ── */
+/* ── Closing call to action: a plain light block (title + line on the left, buttons on the right) ── */
 export function InkCta({
   title = (
     <>
@@ -271,45 +273,41 @@ export function InkCta({
   className,
 }) {
   return (
-    <section className={cn("container-campus py-16 sm:py-24", className)}>
-      <Reveal className="relative isolate overflow-hidden rounded-3xl border border-line bg-surface px-6 pt-20 pb-14 text-center sm:px-14 sm:pt-28 sm:pb-20">
-        <div
-          className="absolute inset-0 -z-10 bg-[linear-gradient(180deg,var(--primary)_0%,color-mix(in_srgb,var(--primary)_30%,var(--surface))_45%,var(--surface)_100%)] opacity-90 dark:opacity-30"
-          aria-hidden="true"
-        />
-        <h2 className="mx-auto max-w-3xl text-3xl leading-[1.1] font-medium tracking-tight text-balance text-fg sm:text-5xl lg:text-6xl [&_em.accent]:text-fg dark:[&_em.accent]:text-primary">{title}</h2>
-        {description && <p className="mx-auto mt-5 max-w-xl text-base text-balance text-muted sm:text-lg">{description}</p>}
-        <div className="mt-8 flex flex-wrap justify-center gap-3">
-          <Button to={primary.to} size="lg">
+    <section className={cn("container-campus py-14 sm:py-20", className)}>
+      <div className="flex flex-col gap-6 rounded-2xl border border-line bg-surface-2 px-6 py-8 sm:px-10 sm:py-10 lg:flex-row lg:items-center lg:justify-between">
+        <div className="max-w-2xl">
+          <h2 className="font-display text-2xl leading-tight font-bold tracking-tight text-balance sm:text-3xl [&_em.accent]:font-[inherit] [&_em.accent]:not-italic [&_em.accent]:text-primary">{title}</h2>
+          {description && <p className="mt-2 text-base text-muted">{description}</p>}
+        </div>
+        <div className="flex shrink-0 flex-col gap-3 sm:flex-row">
+          <Button to={primary.to} size="lg" rightIcon={ArrowRight}>
             {primary.label}
           </Button>
           {secondary && (
-            <Button to={secondary.to} size="lg" variant="brandOutline">
+            <Button to={secondary.to} size="lg" variant="outline">
               {secondary.label}
             </Button>
           )}
         </div>
-      </Reveal>
+      </div>
     </section>
   );
 }
 
-/* ── Track card (calm white card) ── */
+/* ── Track card ── */
 export function TrackCard({ track, className }) {
   return (
     <Link
       to={`/tracks/${track.slug}`}
-      className={cn("group flex h-full flex-col rounded-2xl border border-line bg-surface p-6 transition-colors duration-200 hover:border-line-strong sm:p-7", className)}
+      className={cn("group flex h-full flex-col rounded-xl border border-line bg-surface p-5 transition-colors hover:border-line-strong sm:p-6", className)}
     >
       <div className="flex items-start justify-between gap-3">
-        <span className="flex size-11 items-center justify-center rounded-full bg-surface-2 text-primary">
-          <TrackIcon name={track.icon} slug={track.slug} className="size-5" strokeWidth={1.75} />
-        </span>
-        <ArrowUpRight className="size-5 text-subtle transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-primary" />
+        <TrackIcon name={track.icon} slug={track.slug} className="size-6 text-primary" strokeWidth={1.75} aria-hidden="true" />
+        <ArrowUpRight className="size-5 text-subtle transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-primary" aria-hidden="true" />
       </div>
-      <h3 className="mt-6 text-lg font-medium tracking-tight">{track.title}</h3>
+      <h3 className="font-display mt-4 text-lg font-semibold tracking-tight">{track.title}</h3>
       <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-muted">{track.tagline}</p>
-      <div className="mt-auto flex flex-wrap items-center gap-x-1.5 gap-y-1 pt-6 text-xs text-subtle">
+      <div className="mt-auto flex flex-wrap items-center gap-x-1.5 gap-y-1 pt-6 text-xs font-medium text-subtle">
         {[
           track.durationWeeks ? `${track.durationWeeks} weeks` : null,
           track.coursesCount ? `${track.coursesCount} courses` : null,
@@ -399,15 +397,20 @@ export function ContactForm({ kind = "college", className }) {
   );
 }
 
-/* ── Small feature tile (icon in a plain circle; `tone` kept for compatibility) ── */
-// eslint-disable-next-line no-unused-vars
+/* ── Small feature card (plain icon, title, text; `tone` picks the icon colour) ── */
+const FEATURE_TONES = {
+  primary: "bg-primary-soft text-primary",
+  violet: "bg-violet-soft text-violet",
+  sky: "bg-sky-soft text-sky",
+  success: "bg-success-soft text-success",
+  warning: "bg-warning-soft text-warning",
+  accent: "bg-accent-soft text-fg",
+};
 export function Feature({ icon: Icon, title, children, tone = "primary", className }) {
   return (
-    <div className={cn("rounded-2xl border border-line bg-surface p-6 sm:p-7", className)}>
-      <span className="flex size-11 items-center justify-center rounded-full bg-surface-2 text-primary">
-        <Icon className="size-5" strokeWidth={1.75} />
-      </span>
-      <h3 className="mt-5 text-lg font-medium tracking-tight">{title}</h3>
+    <div className={cn("rounded-xl border border-line bg-surface p-5 sm:p-6", className)}>
+      <Icon className={cn("size-5", (FEATURE_TONES[tone] || FEATURE_TONES.primary).split(" ").find((c) => c.startsWith("text-")))} strokeWidth={1.75} aria-hidden="true" />
+      <h3 className="font-display mt-3 text-base font-semibold sm:text-[17px]">{title}</h3>
       <p className="mt-1.5 text-sm leading-relaxed text-muted">{children}</p>
     </div>
   );

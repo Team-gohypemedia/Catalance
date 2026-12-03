@@ -48,9 +48,9 @@ export function PriceRows({ price, className, totalLabel = "Total" }) {
         <dt className="text-muted">GST ({price.gstPercent}%)</dt>
         <dd className="tabular-nums">{formatINR(price.gstINR)}</dd>
       </div>
-      <div className="flex justify-between gap-4 border-t border-line pt-2 text-base font-medium">
-        <dt>{totalLabel}</dt>
-        <dd className="tabular-nums">{formatINR(price.totalINR)}</dd>
+      <div className="flex items-baseline justify-between gap-4 border-t border-dashed border-line-strong pt-2.5">
+        <dt className="font-bold">{totalLabel}</dt>
+        <dd className="font-display text-xl font-bold tracking-tight tabular-nums">{formatINR(price.totalINR)}</dd>
       </div>
     </dl>
   );
@@ -62,7 +62,7 @@ export function ReceiptView({ receipt, className }) {
   const batch = receipt.batch || order?.batch || null;
   const refunded = order.status === "REFUNDED";
   return (
-    <div className={cn("rounded-2xl border border-line bg-surface p-6 sm:p-8", className)} id="campus-receipt">
+    <div className={cn("rounded-xl border border-line bg-surface p-6 sm:p-8", className)} id="campus-receipt">
       <style>{`@media print { body * { visibility: hidden !important; } #campus-receipt, #campus-receipt * { visibility: visible !important; } #campus-receipt { position: absolute; inset: 0 auto auto 0; width: 100%; border: 0; } .receipt-noprint { display: none !important; } }`}</style>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -90,10 +90,10 @@ export function ReceiptView({ receipt, className }) {
         </div>
       </div>
 
-      <div className="mt-8 rounded-xl border border-line p-4 sm:p-5">
+      <div className="mt-8 rounded-2xl bg-surface-2 p-4 sm:p-5">
         <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
-            <p className="font-medium">{receipt.course?.title}</p>
+            <p className="font-display font-bold">{receipt.course?.title}</p>
             {batch && (
               <p className="mt-0.5 text-sm text-muted">
                 {batch.name}

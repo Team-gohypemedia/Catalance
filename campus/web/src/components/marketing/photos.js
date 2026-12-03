@@ -520,3 +520,300 @@ export function photoSrc(photo, width = 1200, { height, quality = 75 } = {}) {
 export function photoSrcSet(photo, widths = [480, 800, 1200, 1600], opts) {
   return widths.map((w) => `${photoSrc(photo, w, opts)} ${w}w`).join(", ");
 }
+
+/**
+ * Course thumbnails: one real photo per Catalance service (serviceKey). Free Unsplash License, hotlinked from
+ * images.unsplash.com and credited on the About page. Used by <CoursePoster>.
+ */
+export const COURSE_PHOTOS = {
+  "seo": {
+    "id": "KNQUEQwTCY4",
+    "src": "https://images.unsplash.com/photo-1763038311036-6d18805537e5?ixlib=rb-4.1.0",
+    "alt": "Woman working on a laptop showing charts",
+    "color": "#2b3a55",
+    "credit": {
+      "name": "Apex Virtual Education",
+      "url": "https://unsplash.com/@apexvirtualeducation?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/woman-working-on-laptop-with-charts-and-graphs-KNQUEQwTCY4?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "social_media_marketing_organic": {
+    "id": "0cpyFsSUiSc",
+    "src": "https://images.unsplash.com/photo-1724862936518-ae7fcfc052c1?ixlib=rb-4.1.0",
+    "alt": "Phone showing social media apps",
+    "color": "#1d1d24",
+    "credit": {
+      "name": "Berke Citak",
+      "url": "https://unsplash.com/@berctk?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/a-person-holding-a-smart-phone-with-social-media-on-the-screen-0cpyFsSUiSc?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "paid_advertising_performance": {
+    "id": "eveI7MOcSmw",
+    "src": "https://images.unsplash.com/photo-1599658880436-c61792e70672?ixlib=rb-4.1.0",
+    "alt": "Laptop showing an ads analytics dashboard",
+    "color": "#2a2a2a",
+    "credit": {
+      "name": "Myriam Jessier",
+      "url": "https://unsplash.com/@mjessier?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/person-using-macbook-pro-on-black-table-eveI7MOcSmw?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "lead_generation": {
+    "id": "BXLy_lXu5j0",
+    "src": "https://images.unsplash.com/photo-1713946598501-d6b32e7c2464?ixlib=rb-4.1.0",
+    "alt": "Woman on a sales call at her laptop",
+    "color": "#c9b9a6",
+    "credit": {
+      "name": "Vitaly Gariev",
+      "url": "https://unsplash.com/@silverkblack?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/a-woman-talking-on-a-cell-phone-while-using-a-laptop-BXLy_lXu5j0?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "influencer_marketing": {
+    "id": "z9ZB6KvHPt4",
+    "src": "https://images.unsplash.com/photo-1758272421492-1efdb36a441f?ixlib=rb-4.1.0",
+    "alt": "Creator recording a video at home",
+    "color": "#5d6b6a",
+    "credit": {
+      "name": "Vitaly Gariev",
+      "url": "https://unsplash.com/@silverkblack?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/woman-recording-video-in-a-living-room-z9ZB6KvHPt4?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "ugc_marketing": {
+    "id": "3FTq0q3QZc8",
+    "src": "https://images.unsplash.com/photo-1759393852314-59dc00faeed3?ixlib=rb-4.1.0",
+    "alt": "Creator filming herself on a phone tripod",
+    "color": "#cfc6bb",
+    "credit": {
+      "name": "Afffect",
+      "url": "https://unsplash.com/@afffect?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/woman-recording-herself-on-a-smartphone-tripod-3FTq0q3QZc8?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "branding": {
+    "id": "8dgFq8Vbelo",
+    "src": "https://images.unsplash.com/photo-1716471330463-f475b00f0506?ixlib=rb-4.1.0",
+    "alt": "Desk with colour swatches and sketches",
+    "color": "#8a8278",
+    "credit": {
+      "name": "Andy Brown",
+      "url": "https://unsplash.com/@basallt?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/a-desk-with-a-keyboard-pencils-and-various-color-samples-8dgFq8Vbelo?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "creative_design": {
+    "id": "CGpifH3FjOA",
+    "src": "https://images.unsplash.com/photo-1572044162444-ad60f128bdea?ixlib=rb-4.1.0",
+    "alt": "Designer using a drawing tablet and laptop",
+    "color": "#e9e6e2",
+    "credit": {
+      "name": "Theme Photos",
+      "url": "https://unsplash.com/@themephotos?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/designer-using-tablet-and-laptop-workspace-CGpifH3FjOA?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "writing_content": {
+    "id": "c4Fp1Y-BQDQ",
+    "src": "https://images.unsplash.com/photo-1759984782050-981de6a25d55?ixlib=rb-4.1.0",
+    "alt": "Writer working with a laptop and notebook",
+    "color": "#d8d4cf",
+    "credit": {
+      "name": "Julio Lopez",
+      "url": "https://unsplash.com/@juliolopez?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/woman-working-on-laptop-and-notebook-at-desk-c4Fp1Y-BQDQ?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "video_services": {
+    "id": "udRj4qXyAPs",
+    "src": "https://images.unsplash.com/photo-1779896412277-c4fd15c7a89c?ixlib=rb-4.1.0",
+    "alt": "Editor cutting video on several monitors",
+    "color": "#1b1d22",
+    "credit": {
+      "name": "Sandisk",
+      "url": "https://unsplash.com/@sandisk?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/smiling-man-editing-video-on-multiple-computer-monitors-udRj4qXyAPs?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "modeling_3d": {
+    "id": "f5j-a8M1KEw",
+    "src": "https://images.unsplash.com/photo-1547194936-28214bd75193?ixlib=rb-4.1.0",
+    "alt": "3D artist modelling at a dual-monitor desk",
+    "color": "#2c4146",
+    "credit": {
+      "name": "Ion (Ivan) Sipilov",
+      "url": "https://unsplash.com/@ion66574?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/man-sitting-and-using-computer-f5j-a8M1KEw?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "cgi_video_services": {
+    "id": "rsL06-rwpt4",
+    "src": "https://images.unsplash.com/photo-1682078234868-412ec5566118?ixlib=rb-4.1.0",
+    "alt": "Camera on a tripod during a product shoot",
+    "color": "#3a4a48",
+    "credit": {
+      "name": "Onur Binay",
+      "url": "https://unsplash.com/@onurbinay?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/a-person-holding-a-camera-up-to-take-a-picture-rsL06-rwpt4?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "website_uiux": {
+    "id": "Mo08jadTWYc",
+    "src": "https://images.unsplash.com/photo-1761122827167-159d1d272313?ixlib=rb-4.1.0",
+    "alt": "Developer working at a computer and tablet",
+    "color": "#2f3236",
+    "credit": {
+      "name": "Mahmudul Hasan",
+      "url": "https://unsplash.com/@mhmanik02?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/man-working-at-a-desk-with-computer-and-tablet-Mo08jadTWYc?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "app_development": {
+    "id": "v-FOvoL3onk",
+    "src": "https://images.unsplash.com/photo-1633250391894-397930e3f5f2?ixlib=rb-4.1.0",
+    "alt": "Testing an app on a phone in front of code",
+    "color": "#1e2128",
+    "credit": {
+      "name": "Fahim Muntashir",
+      "url": "https://unsplash.com/@f12r?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/a-person-holding-a-cell-phone-in-front-of-a-laptop-v-FOvoL3onk?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "software_development": {
+    "id": "Q3xWisdE54Q",
+    "src": "https://images.unsplash.com/photo-1758873267964-66a045a75e25?ixlib=rb-4.1.0",
+    "alt": "Developer working on a laptop in an office",
+    "color": "#4a4f4c",
+    "credit": {
+      "name": "Vitaly Gariev",
+      "url": "https://unsplash.com/@silverkblack?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/man-working-on-laptop-in-modern-office-with-whiteboard-Q3xWisdE54Q?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "crm_erp_integrated_solutions": {
+    "id": "NNFACGKyzZw",
+    "src": "https://images.unsplash.com/photo-1758873269181-270f5b7fc6aa?ixlib=rb-4.1.0",
+    "alt": "Team reviewing a business dashboard",
+    "color": "#4b4f4b",
+    "credit": {
+      "name": "Vitaly Gariev",
+      "url": "https://unsplash.com/@silverkblack?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/woman-presenting-a-business-strategy-to-colleagues-NNFACGKyzZw?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "ai_automation": {
+    "id": "wOEgbsw72bE",
+    "src": "https://images.unsplash.com/photo-1742459785723-667110cf8326?ixlib=rb-4.1.0",
+    "alt": "Person working alongside a robot",
+    "color": "#2a3140",
+    "credit": {
+      "name": "Brey",
+      "url": "https://unsplash.com/@breyrez?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/a-man-shakes-hands-with-a-robot-wOEgbsw72bE?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "whatsapp_chatbot": {
+    "id": "J2e34-1CVVs",
+    "src": "https://images.unsplash.com/photo-1519944518895-f08a12d6dfd5?ixlib=rb-4.1.0",
+    "alt": "Man messaging on his phone",
+    "color": "#9aa59a",
+    "credit": {
+      "name": "Thom Holmes",
+      "url": "https://unsplash.com/@thomholmes?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/man-holding-a-smartphone-near-the-window-J2e34-1CVVs?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "voice_agent": {
+    "id": "mHusyBu4bxM",
+    "src": "https://images.unsplash.com/photo-1626863905121-3b0c0ed7b94c?ixlib=rb-4.1.0",
+    "alt": "Agents taking calls with headsets",
+    "color": "#c7b48f",
+    "credit": {
+      "name": "Charanjeet Dhiman",
+      "url": "https://unsplash.com/@charanjeet_dhiman?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/women-wearing-headsets-in-workspace-mHusyBu4bxM?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "customer_support": {
+    "id": "N9GPReiNkt0",
+    "src": "https://images.unsplash.com/photo-1758873272222-ccd8c4296864?ixlib=rb-4.1.0",
+    "alt": "Support agent helping a customer by phone",
+    "color": "#545a55",
+    "credit": {
+      "name": "Vitaly Gariev",
+      "url": "https://unsplash.com/@silverkblack?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/woman-talking-on-phone-in-modern-office-with-chalkboard-wall-N9GPReiNkt0?utm_source=catalance_campus&utm_medium=referral"
+  }
+};
+
+/** Extra section photos (home, how it works, auth). Same licence and crediting as PHOTOS. */
+export const SECTION_PHOTOS = {
+  "heroLearner": {
+    "id": "uA8_uSOxFt4",
+    "src": "https://images.unsplash.com/photo-1675664532731-c8caede9ef6b?ixlib=rb-4.1.0",
+    "alt": "Student working on a laptop outdoors",
+    "color": "#6f7f62",
+    "credit": {
+      "name": "Sanket Mishra",
+      "url": "https://unsplash.com/@sanketgraphy?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/a-woman-sitting-on-a-bench-using-a-laptop-computer-uA8_uSOxFt4?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "friendsStudying": {
+    "id": "SPO0ST4nVbY",
+    "src": "https://images.unsplash.com/photo-1686624386665-4cd01b96d0f6?ixlib=rb-4.1.0",
+    "alt": "Friends studying together at a table",
+    "color": "#c9bfb1",
+    "credit": {
+      "name": "Aswin Thomas Bony",
+      "url": "https://unsplash.com/@aswintb?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/a-group-of-men-sitting-at-a-table-writing-on-paper-SPO0ST4nVbY?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "freelancerHome": {
+    "id": "LkV4zv2ybJM",
+    "src": "https://images.unsplash.com/photo-1654063841940-76939eeb1c73?ixlib=rb-4.1.0",
+    "alt": "Freelancer working from home",
+    "color": "#1aa39a",
+    "credit": {
+      "name": "Yash Parashar",
+      "url": "https://unsplash.com/@lookforyash?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/a-woman-sitting-on-a-bed-with-a-laptop-LkV4zv2ybJM?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "mentorPairing": {
+    "id": "JyJwO0K5fWM",
+    "src": "https://images.unsplash.com/photo-1561346745-5db62ae43861?ixlib=rb-4.1.0",
+    "alt": "Mentor helping a learner at a laptop",
+    "color": "#d5d3d0",
+    "credit": {
+      "name": "NEXT Academy",
+      "url": "https://unsplash.com/@next_academy?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/man-standing-behind-sitting-man-JyJwO0K5fWM?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "onlineLesson": {
+    "id": "uxKWqvDCma8",
+    "src": "https://images.unsplash.com/photo-1758874573194-a98be0ed3ff5?ixlib=rb-4.1.0",
+    "alt": "Learner in headphones taking an online lesson",
+    "color": "#5b6360",
+    "credit": {
+      "name": "Vitaly Gariev",
+      "url": "https://unsplash.com/@silverkblack?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/man-with-headphones-working-on-laptop-at-home-office-uxKWqvDCma8?utm_source=catalance_campus&utm_medium=referral"
+  },
+  "lectureHall": {
+    "id": "NGLWZV4xOPg",
+    "src": "https://images.unsplash.com/photo-1758270704524-596810e891b5?ixlib=rb-4.1.0",
+    "alt": "Students smiling in a lecture hall",
+    "color": "#8a6a4e",
+    "credit": {
+      "name": "Vitaly Gariev",
+      "url": "https://unsplash.com/@silverkblack?utm_source=catalance_campus&utm_medium=referral"
+    },
+    "photoUrl": "https://unsplash.com/photos/students-smiling-in-a-lecture-hall-classroom-NGLWZV4xOPg?utm_source=catalance_campus&utm_medium=referral"
+  }
+};

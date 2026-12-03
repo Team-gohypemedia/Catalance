@@ -2,13 +2,14 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowLeft, CheckCircle2, SearchX } from "lucide-react";
+import { ArrowLeft, CheckCircle2, LifeBuoy, SearchX } from "lucide-react";
 import { api } from "@/lib/api/client";
 import { formatDate } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Card, Skeleton, Textarea } from "@/components/ui/primitives";
-import { EmptyState, ErrorState, PageHeader } from "@/components/ui/campus";
+import { EmptyState, ErrorState } from "@/components/ui/campus";
+import { WorkHero } from "@/components/work/WorkUI";
 import { NewTicketDialog, TicketStatus, TicketThread, categoryLabel } from "@/components/support/ticket-kit";
 
 /** One support ticket: the thread, a reply box, and complaint escalation (spec §4.2 Help, §11). */
@@ -64,7 +65,7 @@ export default function TicketDetail() {
       <Link to="/app/help" className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted hover:text-fg">
         <ArrowLeft className="size-4" /> Help & support
       </Link>
-      <PageHeader title={t.subject} description={`${categoryLabel(t.category)} · opened ${formatDate(t.createdAt)}`} actions={<TicketStatus status={t.status} />} />
+      <WorkHero eyebrow="Support ticket" icon={LifeBuoy} tone="sky" title={t.subject} description={`${categoryLabel(t.category)} · opened ${formatDate(t.createdAt)}`} actions={<TicketStatus status={t.status} />} />
 
       {closed && t.resolution && (
         <Card className="mb-5 flex gap-3 p-4 sm:p-5">

@@ -15,7 +15,7 @@ import { Markdown, splitVideoContent } from "./Markdown";
 const EASE = [0.22, 1, 0.36, 1];
 
 function SectionLabel({ children, className }) {
-  return <p className={cn("mb-3 text-xs font-medium tracking-wide text-subtle uppercase", className)}>{children}</p>;
+  return <p className={cn("mb-2 text-[13px] font-medium text-muted", className)}>{children}</p>;
 }
 
 /* ───────────── VIDEO ───────────── */
@@ -32,7 +32,6 @@ export function VideoLesson({ lesson, course }) {
           </video>
         ) : (
           <div className="relative aspect-video w-full overflow-hidden text-ink-fg">
-            <div aria-hidden="true" className="absolute inset-0" style={{ background: "radial-gradient(80% 70% at 50% 35%, var(--ink-2) 0%, transparent 75%)" }} />
             <div className="relative flex h-full flex-col justify-between p-5 sm:p-8">
               <div className="flex items-center justify-between gap-3 text-xs text-ink-muted">
                 <span>Lesson video · {formatDuration(lesson.durationMinutes)}</span>
@@ -43,10 +42,10 @@ export function VideoLesson({ lesson, course }) {
                   {playing && points.length ? (
                     <>
                       <p className="text-xs text-ink-muted">Key point {chapter + 1} of {points.length}</p>
-                      <p className="mt-2 text-lg leading-snug font-medium tracking-tight sm:text-2xl">{points[chapter].replace(/`/g, "")}</p>
+                      <p className="mt-2 text-lg leading-snug font-display font-bold tracking-tight sm:text-2xl">{points[chapter].replace(/`/g, "")}</p>
                     </>
                   ) : (
-                    <p className="text-xl leading-tight font-medium tracking-tight sm:text-3xl">{lesson.title}</p>
+                    <p className="text-xl leading-tight font-display font-bold tracking-tight sm:text-3xl">{lesson.title}</p>
                   )}
                 </motion.div>
               </AnimatePresence>
@@ -159,11 +158,11 @@ export function QuizLesson({ lesson, onPassed }) {
     return (
       <div>
         <Markdown className="text-base sm:text-[17px] [&>*:first-child]:mt-0">{lesson.content}</Markdown>
-        <div className="mt-8 rounded-2xl border border-line bg-surface p-6 sm:p-8">
+        <div className="mt-8 rounded-2xl border border-line bg-surface p-5 shadow-sm sm:p-8">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
             <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-surface-2 text-primary"><ListChecks className="size-5" strokeWidth={1.6} /></span>
             <div className="flex-1">
-              <p className="text-lg font-medium tracking-tight">{questions.length} questions · pass at 60%</p>
+              <p className="text-lg font-display font-bold tracking-tight">{questions.length} questions · pass at 60%</p>
               <p className="mt-1 text-sm text-muted">You see the answer after each question. Retake as often as you like; points come on your first pass.</p>
             </div>
             <Button size="lg" onClick={() => setStarted(true)}>Start quiz</Button>
@@ -180,10 +179,10 @@ export function QuizLesson({ lesson, onPassed }) {
         <div className="rounded-2xl border border-line bg-surface p-6 text-center sm:p-10">
           <div className="flex flex-col items-center">
             <ProgressRing value={pct} size={112} stroke={6} color={result.passed ? "var(--success)" : "var(--primary)"} track="var(--surface-2)">
-              <span className="text-2xl font-medium tracking-tight tabular-nums">{result.score}/{result.total}</span>
+              <span className="text-2xl font-display font-bold tracking-tight tabular-nums">{result.score}/{result.total}</span>
               <span className="text-xs text-muted">{pct}%</span>
             </ProgressRing>
-            <p className="mt-6 text-2xl font-medium tracking-tight">
+            <p className="mt-6 text-2xl font-display font-bold tracking-tight">
               {result.passed ? (pct === 100 ? "A perfect score" : "You passed. Shabaash.") : "Almost there"}
             </p>
             <p className="mt-2 max-w-md text-sm text-muted">
@@ -231,7 +230,7 @@ export function QuizLesson({ lesson, onPassed }) {
             <span
               key={x.id}
               className={cn(
-                "h-1 flex-1 rounded-full transition-colors",
+                "h-1.5 flex-1 rounded-full transition-colors",
                 i < index || revealed[x.id] ? (answers[x.id] === x.correctOptionId ? "bg-success" : "bg-danger") : i === index ? "bg-fg/60" : "bg-surface-3",
               )}
             />
@@ -240,7 +239,7 @@ export function QuizLesson({ lesson, onPassed }) {
       </div>
       <AnimatePresence mode="wait">
         <motion.div key={q.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.25, ease: EASE }}>
-          <h2 className="text-xl leading-snug font-medium tracking-tight sm:text-2xl">{q.prompt}</h2>
+          <h2 className="text-xl leading-snug font-display font-bold tracking-tight sm:text-2xl">{q.prompt}</h2>
           <div className="mt-6 space-y-2.5" role="radiogroup" aria-label={q.prompt}>
             {q.options.map((o, oi) => {
               const isChosen = chosen === o.id;
@@ -257,8 +256,8 @@ export function QuizLesson({ lesson, onPassed }) {
                     setRevealed((r) => ({ ...r, [q.id]: true }));
                   }}
                   className={cn(
-                    "flex w-full cursor-pointer items-center gap-4 rounded-xl border bg-surface px-4 py-3.5 text-left text-[15px] transition-colors disabled:cursor-default",
-                    !isRevealed && "border-line hover:border-line-strong hover:bg-surface-2/60",
+                    "flex min-h-12 w-full cursor-pointer items-center gap-4 rounded-xl border-2 bg-surface px-4 py-3.5 text-left text-[15px] font-medium transition-colors disabled:cursor-default",
+                    !isRevealed && "border-line hover:border-primary/50 hover:bg-primary-soft/40",
                     isRevealed && isCorrect && "border-success/50 bg-success-soft",
                     isRevealed && isChosen && !isCorrect && "border-danger/50 bg-danger-soft",
                     isRevealed && !isChosen && !isCorrect && "border-line opacity-55",
@@ -266,7 +265,7 @@ export function QuizLesson({ lesson, onPassed }) {
                 >
                   <span
                     className={cn(
-                      "flex size-6 shrink-0 items-center justify-center rounded-full border text-xs text-muted",
+                      "flex size-7 shrink-0 items-center justify-center rounded-full border-2 text-xs font-bold text-muted",
                       isRevealed && isCorrect ? "border-success bg-success text-white" : isRevealed && isChosen ? "border-danger bg-danger text-white" : "border-line-strong",
                     )}
                   >
@@ -336,13 +335,13 @@ export function AssignmentLesson({ lesson }) {
     <div>
       <Markdown className="text-base sm:text-[17px] [&>*:first-child]:mt-0">{lesson.content}</Markdown>
 
-      <section className="mt-10 rounded-2xl border border-line bg-surface p-6 sm:p-8">
+      <section className="mt-10 rounded-2xl border border-line bg-surface p-5 shadow-sm sm:p-8">
         <SectionLabel className="mb-1">The brief</SectionLabel>
         <Markdown className="text-[15px] sm:text-base [&>*:first-child]:mt-2 [&>*:last-child]:mb-0">{a.brief}</Markdown>
       </section>
 
       {a.rubric.length > 0 && (
-        <section className="mt-6 rounded-2xl border border-line bg-surface p-6 sm:p-8">
+        <section className="mt-6 rounded-2xl border border-line bg-surface p-5 shadow-sm sm:p-8">
           <div className="mb-5 flex items-center justify-between">
             <SectionLabel className="mb-0">How it is graded</SectionLabel>
             <span className="text-xs text-muted">{total} points</span>
@@ -364,7 +363,7 @@ export function AssignmentLesson({ lesson }) {
       )}
 
       {latest && (
-        <section className="mt-6 rounded-2xl border border-line bg-surface p-6 sm:p-8">
+        <section className="mt-6 rounded-2xl border border-line bg-surface p-5 shadow-sm sm:p-8">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <span className={cn("flex size-9 items-center justify-center rounded-full", reviewed ? "bg-success-soft text-success" : "bg-warning-soft text-warning")}>
@@ -376,7 +375,7 @@ export function AssignmentLesson({ lesson }) {
               </div>
             </div>
             {reviewed && (
-              <span className="text-2xl font-medium tracking-tight tabular-nums">{latest.score}<span className="text-sm text-muted">/{latest.maxScore}</span></span>
+              <span className="text-2xl font-display font-bold tracking-tight tabular-nums">{latest.score}<span className="text-sm text-muted">/{latest.maxScore}</span></span>
             )}
           </div>
           {latest.link && (
@@ -396,14 +395,14 @@ export function AssignmentLesson({ lesson }) {
 
       {showForm && (
         <form
-          className="mt-6 space-y-5 rounded-2xl border border-line bg-surface p-6 sm:p-8"
+          className="mt-6 space-y-5 rounded-2xl border border-line bg-surface p-5 shadow-sm sm:p-8"
           onSubmit={(e) => {
             e.preventDefault();
             submit.mutate();
           }}
         >
           <div>
-            <p className="text-lg font-medium tracking-tight">Submit your work</p>
+            <p className="text-lg font-display font-bold tracking-tight">Submit your work</p>
             <p className="mt-1 text-sm text-muted">A mentor reviews it, and it becomes verified proof on your Skill Passport.</p>
           </div>
           <Field label={a.submissionType === "LINK" ? "Link to your work" : "Link (optional)"} hint="GitHub, Figma, Google Drive, Behance or a live site. Make sure it is viewable." htmlFor="sub-link">

@@ -1,12 +1,14 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { ArrowRight, Users } from "lucide-react";
+import { ArrowRight, CalendarClock, DoorOpen, UserCheck, Users } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api/client";
 import { Skeleton } from "@/components/ui/primitives";
-import { EmptyState, ErrorState, PageHeader } from "@/components/ui/campus";
-import { CohortCard, CohortStatus, TrackLabel } from "@/components/community/CohortCard";
+import { Button } from "@/components/ui/button";
+import { ErrorState } from "@/components/ui/campus";
+import { SectionTitle, StatRow, StatTile, WorkEmpty, WorkHero } from "@/components/work/WorkUI";
+import { CohortCard, CohortStatus, TrackLabel, cohortStatus } from "@/components/community/CohortCard";
 
 export default function Cohorts() {
   const qc = useQueryClient();
@@ -27,21 +29,27 @@ export default function Cohorts() {
 
   const mine = (data || []).filter((c) => c.isMember);
   const others = (data || []).filter((c) => !c.isMember);
+  const openCount = others.filter((c) => c.membersCount < c.maxMembers).length;
+  const soonCount = (data || []).filter((c) => cohortStatus(c).upcoming).length;
 
   return (
     <div>
-      <PageHeader
+      <WorkHero
         eyebrow="Cohorts"
-        title={
-          <>
-            Learn together, <em className="accent">not alone</em>
-          </>
-        }
-        description="Small study groups with a lead mentor, a fixed weekly schedule and a shared feed. People who learn in cohorts finish far more often."
-      />
+        icon={Users}
+        tone="sky"
+        title="Learn together in a small group"
+        description="Each cohort has a lead mentor, a fixed weekly time and a shared feed, so you keep going week after week."
+      >
+        <StatRow cols={3} className="grid-cols-3">
+          <StatTile dense icon={UserCheck} tone="sky" label="Joined" value={data ? mine.length : "–"} />
+          <StatTile dense icon={DoorOpen} tone="success" label="Open to join" value={data ? openCount : "–"} />
+          <StatTile dense icon={CalendarClock} tone="violet" label="Starting soon" value={data ? soonCount : "–"} />
+        </StatRow>
+      </WorkHero>
 
       {isLoading ? (
-        <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {Array.from({ length: 6 }).map((_, i) => (
             <Skeleton key={i} className="h-80 rounded-2xl" />
           ))}
@@ -49,24 +57,27 @@ export default function Cohorts() {
       ) : error ? (
         <ErrorState error={error} onRetry={refetch} />
       ) : !data?.length ? (
-        <EmptyState icon={Users} title="No cohorts open right now" description="New batches open every month. We'll notify you when one starts in your track." />
+        <WorkEmpty icon={Users} tone="sky" title="No cohorts open right now" description="New batches open every month. We'll notify you when one starts in your track." action={<Button to="/app/community" variant="outline">Ask in the community</Button>} />
       ) : (
         <>
           {mine.length > 0 && (
             <section className="mb-12">
-              <h2 className="mb-4 text-lg font-medium tracking-tight">Your cohorts</h2>
-              <div className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface">
+              <SectionTitle title="Your cohorts" count={mine.length} />
+              <div className="grid gap-3 md:grid-cols-2">
                 {mine.map((c) => (
-                  <Link key={c.id} to={`/app/cohorts/${c.id}`} className="group flex items-center gap-4 px-5 py-4 transition-colors hover:bg-surface-2/50 sm:px-6">
+                  <Link key={c.id} to={`/app/cohorts/${c.id}`} className="transition-colors hover:border-line-strong group flex items-center gap-4 rounded-2xl border border-line bg-surface p-4 sm:p-5">
+                    <span aria-hidden="true" className="flex size-11 shrink-0 items-center justify-center rounded-full border border-line text-muted">
+                      <Users className="size-5" strokeWidth={1.8} />
+                    </span>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium group-hover:text-primary">{c.title}</p>
+                      <p className="truncate font-display font-bold group-hover:text-primary">{c.title}</p>
                       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
                         <TrackLabel track={c.track} />
                         <span className="text-xs text-subtle">{c.schedule}</span>
                         <CohortStatus cohort={c} />
                       </div>
                     </div>
-                    <ArrowRight className="size-4 shrink-0 text-subtle transition-all group-hover:translate-x-0.5 group-hover:text-primary" />
+                    <span className="inline-flex h-10 shrink-0 items-center gap-1 rounded-lg bg-primary-soft px-3 text-sm font-semibold text-primary">Open <ArrowRight className="size-4" aria-hidden="true" /></span>
                   </Link>
                 ))}
               </div>
@@ -74,11 +85,11 @@ export default function Cohorts() {
           )}
 
           <section>
-            <h2 className="mb-4 text-lg font-medium tracking-tight">{mine.length ? "Explore more cohorts" : "Open cohorts"}</h2>
+            <SectionTitle title={mine.length ? "Explore more cohorts" : "Open cohorts"} count={others.length} />
             {others.length === 0 ? (
-              <EmptyState icon={Users} title="You've joined every open cohort" description="New batches open every month." />
+              <WorkEmpty compact icon={UserCheck} tone="success" title="You've joined every open cohort" description="New batches open every month." />
             ) : (
-              <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+              <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                 {others.map((c, i) => (
                   <motion.div
                     key={c.id}

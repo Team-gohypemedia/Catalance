@@ -10,9 +10,10 @@ import { cn, formatINR, formatNumber, timeAgo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Skeleton, Textarea } from "@/components/ui/primitives";
 import { Avatar } from "@/components/ui/overlays";
-import { CourseCover, EmptyState, ErrorState, StarRating } from "@/components/ui/campus";
+import { EmptyState, ErrorState, StarRating } from "@/components/ui/campus";
+import { CoursePoster } from "@/components/learning/CoursePoster";
 import { formatSlot, formatTime, langLabel, parseYMD } from "@/components/community/constants";
-import { downloadIcs } from "@/components/community/mentor-utils";
+import { downloadIcs, mentorPhotoSrc } from "@/components/community/mentor-utils";
 import { PriceTag } from "@/components/community/PriceTag";
 
 const GOOD_FOR = ["Portfolio and case study review", "Pricing your first gigs", "Getting unstuck on a project", "Career and internship advice"];
@@ -54,13 +55,13 @@ export default function MentorDetail() {
       </Link>
 
       {/* Profile header */}
-      <motion.section initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="rounded-2xl border border-line bg-surface p-6 sm:p-8">
+      <motion.section initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25 }} className="relative isolate overflow-hidden rounded-xl border border-line bg-surface p-5 sm:p-8">
         <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-            <Avatar name={mentor.name} src={mentor.avatarUrl} size="xl" />
+            <Avatar name={mentor.name} src={mentorPhotoSrc(mentor, 240)} size="xl" className="size-24 sm:size-28" />
             <div className="min-w-0">
-              <p className="eyebrow">Mentor · working freelancer</p>
-              <h1 className="mt-2 text-3xl leading-[1.1] font-medium tracking-tight sm:text-4xl">{mentor.name}</h1>
+              <p className="text-[13px] font-medium text-muted">Mentor · working freelancer</p>
+              <h1 className="mt-1 font-display text-2xl leading-tight font-bold tracking-tight sm:text-[32px]">{mentor.name}</h1>
               <p className="mt-2 max-w-xl text-muted">{p.headline}</p>
               <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-subtle">
                 {p.company && (
@@ -79,7 +80,7 @@ export default function MentorDetail() {
               </div>
             </div>
           </div>
-          <dl className="grid shrink-0 grid-cols-3 divide-x divide-line rounded-xl border border-line">
+          <dl className="grid shrink-0 grid-cols-3 gap-2">
             <HeroStat
               value={
                 <span className="inline-flex items-center gap-1">
@@ -98,43 +99,44 @@ export default function MentorDetail() {
       <div className="mt-8 grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="min-w-0 space-y-10">
           <section className="rounded-2xl border border-line bg-surface p-6 sm:p-8">
-            <h2 className="text-lg font-medium tracking-tight">About</h2>
+            <h2 className="font-display text-xl font-bold tracking-tight">About</h2>
             <p className="mt-3 leading-relaxed text-muted">{mentor.bio || p.headline}</p>
 
-            <h3 className="mt-8 text-sm font-medium">Expertise</h3>
+            <h3 className="mt-8 font-display text-base font-bold">Expertise</h3>
             <div className="mt-3 flex flex-wrap gap-2">
               {(p.expertise || []).map((e) => (
-                <span key={e} className="rounded-full border border-line px-3 py-1 text-sm text-fg">
+                <span key={e} className="rounded-full border border-line px-3 py-1 text-sm font-medium text-fg/80">
                   {e}
                 </span>
               ))}
             </div>
 
-            <h3 className="mt-8 text-sm font-medium">Good to book for</h3>
+            <h3 className="mt-8 font-display text-base font-bold">Good to book for</h3>
             <ul className="mt-3 grid gap-2.5 text-sm text-muted sm:grid-cols-2">
               {GOOD_FOR.map((t) => (
                 <li key={t} className="flex items-center gap-2.5">
-                  <Check className="size-4 shrink-0 text-primary" /> {t}
+                  <Check className="size-4 shrink-0 text-success" aria-hidden="true" /> {t}
                 </li>
               ))}
             </ul>
           </section>
 
           <section>
-            <h2 className="mb-4 text-lg font-medium tracking-tight">Courses by {first}</h2>
+            <h2 className="mb-4 font-display text-xl font-bold tracking-tight">Courses by {first}</h2>
             {mentor.courses?.length ? (
               <div className="grid gap-5 sm:grid-cols-2">
                 {mentor.courses.map((c) => (
                   <Link
                     key={c.id}
                     to={`/app/courses/${c.slug || c.id}`}
-                    className="group overflow-hidden rounded-2xl border border-line bg-surface transition-colors hover:border-line-strong"
+                    className="transition-colors hover:border-line-strong group overflow-hidden rounded-2xl border border-line bg-surface"
                   >
-                    <CourseCover cover={c.cover} title={c.title} className="h-28" />
+                    <CoursePoster course={c} />
                     <div className="p-5">
-                      <p className="line-clamp-1 text-sm text-muted">{c.subtitle || c.track?.title}</p>
+                      <p className="line-clamp-2 font-display text-base leading-snug font-bold text-fg group-hover:text-primary">{c.title}</p>
+                      <p className="mt-1 line-clamp-1 text-sm text-muted">{c.subtitle || c.track?.title}</p>
                       <div className="mt-3 flex items-center justify-between text-sm">
-                        <StarRating rating={c.rating || 0} count={c.ratingsCount} />
+                        {c.ratingsCount > 0 ? <StarRating rating={c.rating || 0} count={c.ratingsCount} /> : <span className="text-xs font-semibold text-primary">View course</span>}
                         <span className="text-subtle">{c.lessonsCount || 0} lessons</span>
                       </div>
                     </div>
@@ -147,7 +149,7 @@ export default function MentorDetail() {
           </section>
 
           <section>
-            <h2 className="mb-4 text-lg font-medium tracking-tight">What students say</h2>
+            <h2 className="mb-4 font-display text-xl font-bold tracking-tight">What students say</h2>
             {mentor.reviews?.length ? (
               <div className="grid gap-4 sm:grid-cols-2">
                 {mentor.reviews.map((r) => (
@@ -195,8 +197,8 @@ export default function MentorDetail() {
 
 function HeroStat({ value, label }) {
   return (
-    <div className="px-4 py-3 text-center sm:px-6">
-      <dd className="text-lg font-medium tracking-tight tabular-nums">{value}</dd>
+    <div className="rounded-2xl bg-surface-2 px-3 py-3 text-center sm:px-5">
+      <dd className="font-display text-xl font-bold tracking-tight tabular-nums">{value}</dd>
       <dt className="mt-0.5 text-xs text-subtle">{label}</dt>
     </div>
   );
@@ -204,8 +206,8 @@ function HeroStat({ value, label }) {
 
 function StepLabel({ n, children }) {
   return (
-    <p className="mb-3 flex items-center gap-2 text-sm font-medium">
-      <span className="flex size-5 items-center justify-center rounded-full bg-surface-2 text-[11px] text-muted tabular-nums">{n}</span>
+    <p className="mb-3 flex items-center gap-2 text-sm font-semibold">
+      <span className="flex size-6 items-center justify-center rounded-full bg-primary text-[11px] font-bold text-primary-fg tabular-nums">{n}</span>
       {children}
     </p>
   );
@@ -257,11 +259,11 @@ function BookingWidget({ mentor }) {
   };
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-line bg-surface">
+    <section className="overflow-hidden rounded-xl border border-line bg-surface">
       <div className="flex items-center justify-between gap-3 border-b border-line px-6 py-5">
         <div>
-          <h2 className="text-base font-medium">Book a 1:1</h2>
-          <p className="mt-0.5 text-xs text-subtle">45 min · Google Meet</p>
+          <h2 className="font-display text-lg font-bold">Book a 1:1</h2>
+          <p className="mt-0.5 text-xs text-muted">45 min · Google Meet</p>
         </div>
         <PriceTag price={p.priceINR} suffix="" className={p.priceINR ? "text-base" : ""} />
       </div>
@@ -272,7 +274,7 @@ function BookingWidget({ mentor }) {
             <span className="mx-auto flex size-12 items-center justify-center rounded-full bg-success-soft text-success">
               <Check className="size-6" strokeWidth={2.25} />
             </span>
-            <p className="mt-4 text-lg font-medium tracking-tight">You're booked</p>
+            <p className="mt-4 font-display text-xl font-bold tracking-tight">You're booked</p>
             <p className="mt-1 text-sm text-muted">
               {formatSlot(booked.date, booked.time)} with {mentor.name.split(" ")[0]}
             </p>
@@ -407,7 +409,7 @@ function MySessions({ mentorId }) {
   if (!mine.length) return null;
   return (
     <section className="rounded-2xl border border-line bg-surface p-6">
-      <h2 className="text-sm font-medium">Your upcoming sessions</h2>
+      <h2 className="font-display text-base font-bold">Your upcoming sessions</h2>
       <ul className="mt-3 divide-y divide-line">
         {mine.map((b) => (
           <li key={b.id} className="py-3 first:pt-1 last:pb-0">

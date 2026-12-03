@@ -4,8 +4,8 @@ import { prisma } from "../lib/prisma.js";
 const router = Router();
 
 /**
- * Marketing stats. Mirrors the demo engine: real platform counts on top of
- * the pre-Campus Catalance baseline (students, colleges, mentors, payouts).
+ * Marketing stats: real platform counts only (no baseline padding). Mirrors the demo engine.
+ * avgFirstEarningDays is null until it can be measured.
  */
 router.get("/api/public/stats", async (_req, res) => {
   const [students, colleges, mentors, done] = await Promise.all([
@@ -15,14 +15,14 @@ router.get("/api/public/stats", async (_req, res) => {
     prisma.gigApplication.findMany({ where: { status: { in: ["APPROVED", "PAID"] } }, select: { gig: { select: { payoutINR: true } } } }),
   ]);
   const paidOut = done.reduce((n, a) => n + (a.gig?.payoutINR || 0), 0);
+  // real counts only: never pad these numbers
   res.json({
-    students: 24000 + students * 13,
-    colleges: 410 + colleges,
-    mentors: 180 + mentors,
-    paidOutINR: 3860000 + paidOut,
-    gigsCompleted: 4100 + done.length,
-    avgFirstEarningDays: 41,
-  });
-});
+    students,
+    colleges,
+    mentors,
+    paidOutINR: paidOut,
+    gigsCompleted: done.length,
+    avgFirstEarningDays: null,
+  });});
 
 export default router;

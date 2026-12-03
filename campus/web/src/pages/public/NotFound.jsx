@@ -10,20 +10,15 @@ export default function NotFound() {
         <Logo />
       </header>
       <main className="container-campus flex flex-1 flex-col items-center justify-center pt-8 pb-24 text-center">
-        <span className="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-4 py-1.5 text-sm">
-          <span className="font-medium tabular-nums">404</span>
-          <span className="text-muted">Page not found</span>
-        </span>
-        <h1 className="mt-8 text-4xl leading-[1.1] font-medium tracking-tight text-balance sm:text-6xl">
-          This page <em className="accent">bunked class</em>
-        </h1>
-        <p className="mx-auto mt-5 max-w-md text-base text-balance text-muted sm:text-lg">We looked everywhere: the canteen, the library, even the back bench. The page you want isn't here.</p>
-        <div className="mt-9 flex flex-col gap-3 sm:flex-row">
-          <Button to="/" size="xl" leftIcon={Home}>
+        <p className="text-sm font-semibold text-primary">Error 404</p>
+        <h1 className="font-display mt-3 text-3xl leading-tight font-bold tracking-tight text-balance sm:text-5xl">We can't find that page</h1>
+        <p className="mx-auto mt-4 max-w-md text-base text-balance text-muted sm:text-lg">The link may be old or the page may have moved. Try the home page or browse the courses.</p>
+        <div className="mt-8 flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
+          <Button to="/" size="lg" leftIcon={Home}>
             Back to home
           </Button>
-          <Button to="/tracks" size="xl" variant="brandOutline" leftIcon={ArrowLeft}>
-            Browse tracks
+          <Button to="/tracks" size="lg" variant="outline" leftIcon={ArrowLeft}>
+            Browse courses
           </Button>
         </div>
       </main>

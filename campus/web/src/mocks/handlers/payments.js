@@ -94,7 +94,7 @@ export function orderOut(db, o, { withUser = false } = {}) {
     id: o.id,
     userId: o.userId,
     courseId: o.courseId,
-    course: c ? { id: c.id, slug: c.slug, title: c.title, level: c.level } : null,
+    course: c ? { id: c.id, slug: c.slug, title: c.title, level: c.level, serviceKey: c.serviceKey ?? null } : null,
     batchId: o.batchId ?? null,
     batch: batchRef(o.batchId ? db.findById(BATCHES, o.batchId) : null),
     checkoutId: o.checkoutId ?? null,

@@ -23,39 +23,35 @@ export function SolvedBadge({ className }) {
   );
 }
 
-/** One row in the community list. Render inside a divided container. */
+/** One doubt in the community list, as a standalone card. */
 export function ThreadCard({ thread, onTagClick }) {
   const track = trackById(thread.trackId);
   const a = thread.author;
+  const unanswered = !thread.solved && thread.repliesCount === 0;
   return (
-    <article className="group relative flex gap-4 px-4 py-5 transition-colors hover:bg-surface-2/50 sm:px-6">
+    <article className="transition-colors hover:border-line-strong group relative flex gap-3 rounded-2xl border border-line bg-surface p-4 sm:gap-4 sm:p-5">
       <div className="relative z-10 pt-0.5">
         <VoteButton path={`/api/threads/${thread.id}/upvote`} upvotes={thread.upvotes} hasUpvoted={thread.hasUpvoted} />
       </div>
       <div className="min-w-0 flex-1">
-        <div className="flex items-start justify-between gap-3">
-          <h3 className="text-[15px] leading-snug font-medium tracking-tight text-fg sm:text-base">
-            <Link to={`/app/community/${thread.id}`} className="after:absolute after:inset-0 group-hover:text-primary focus-visible:outline-none">
-              {thread.title}
-            </Link>
-          </h3>
-          <span
-            className={cn(
-              "mt-0.5 hidden shrink-0 items-center gap-1.5 text-xs tabular-nums sm:inline-flex",
-              thread.repliesCount === 0 ? "text-subtle" : "text-muted",
-            )}
-          >
-            <MessageCircle className="size-3.5" />
-            {thread.repliesCount}
-          </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {thread.solved && <SolvedBadge />}
+          {unanswered && <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-semibold text-warning">Needs an answer</span>}
+          {track && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-fg/80">
+              <span className="size-1.5 rounded-full" style={{ background: track.color }} aria-hidden="true" />
+              {track.title}
+            </span>
+          )}
         </div>
-        <p className="mt-1 line-clamp-1 text-sm text-muted">{excerpt(thread.body)}</p>
+        <h3 className="mt-2 font-display text-[15px] leading-snug font-bold tracking-tight text-fg sm:text-base">
+          <Link to={`/app/community/${thread.id}`} className="after:absolute after:inset-0 after:rounded-2xl group-hover:text-primary focus-visible:outline-none">
+            {thread.title}
+          </Link>
+        </h3>
+        <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted">{excerpt(thread.body)}</p>
 
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-subtle">
-          {thread.solved && <SolvedBadge />}
-          {!thread.solved && thread.repliesCount === 0 && (
-            <span className="rounded-full border border-line px-2 py-0.5 text-[11px] font-medium text-muted">Unanswered</span>
-          )}
           {a && (
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <Avatar name={a.name} src={a.avatarUrl} size="xs" />
@@ -64,14 +60,8 @@ export function ThreadCard({ thread, onTagClick }) {
             </span>
           )}
           <span>{timeAgo(thread.createdAt)}</span>
-          {track && (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="size-1.5 rounded-full" style={{ background: track.color }} />
-              {track.title}
-            </span>
-          )}
-          <span className="inline-flex items-center gap-1 sm:hidden">
-            <MessageCircle className="size-3.5" /> {thread.repliesCount}
+          <span className={cn("inline-flex items-center gap-1 font-medium tabular-nums", thread.repliesCount ? "text-muted" : "text-subtle")}>
+            <MessageCircle className="size-3.5" aria-hidden="true" /> {thread.repliesCount} {thread.repliesCount === 1 ? "reply" : "replies"}
           </span>
           {thread.tags?.length > 0 && (
             <span className="relative z-10 flex flex-wrap gap-1">
@@ -80,7 +70,7 @@ export function ThreadCard({ thread, onTagClick }) {
                   key={t}
                   type="button"
                   onClick={() => onTagClick?.(t)}
-                  className="cursor-pointer rounded-md px-1 text-subtle hover:bg-surface-2 hover:text-primary"
+                  className="cursor-pointer rounded-md bg-violet-soft px-1.5 py-0.5 font-medium text-violet hover:brightness-95"
                 >
                   #{t}
                 </button>

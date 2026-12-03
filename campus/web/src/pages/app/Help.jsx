@@ -7,7 +7,8 @@ import { timeAgo } from "@/lib/utils";
 import { usePlatformConfig } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Card, Skeleton } from "@/components/ui/primitives";
-import { EmptyState, ErrorState, PageHeader } from "@/components/ui/campus";
+import { EmptyState, ErrorState } from "@/components/ui/campus";
+import { StudentHeader } from "@/components/student/ui";
 import { Faq } from "@/components/marketing/primitives";
 import { NewTicketDialog, TicketStatus, categoryLabel } from "@/components/support/ticket-kit";
 
@@ -19,18 +20,21 @@ export default function Help() {
 
   return (
     <div>
-      <PageHeader
+      <StudentHeader
+        icon={LifeBuoy}
+        tone="sky"
+        eyebrow="Support"
         title="Help & support"
         description="Ask a question, report a problem or raise a complaint. We usually reply within 2 working days."
         actions={
-          <Button leftIcon={Plus} onClick={() => setOpen(true)}>
+          <Button leftIcon={Plus} onClick={() => setOpen(true)} className="font-bold">
             New ticket
           </Button>
         }
       />
 
       <section aria-labelledby="my-tickets">
-        <h2 id="my-tickets" className="mb-3 text-base font-medium tracking-tight">
+        <h2 id="my-tickets" className="font-display mb-3 text-lg font-bold tracking-tight">
           Your tickets
         </h2>
         {isLoading ? (
@@ -56,9 +60,10 @@ export default function Help() {
           <ul className="space-y-3">
             {tickets.map((t) => (
               <li key={t.id}>
-                <Link to={`/app/help/${t.id}`} className="group flex items-center gap-4 rounded-2xl border border-line bg-surface p-4 transition-colors hover:border-line-strong sm:p-5">
+                <Link to={`/app/help/${t.id}`} className="group flex items-center gap-4 rounded-xl border border-line bg-surface p-4 transition-colors hover:border-line-strong sm:p-5">
+                  <LifeBuoy className="hidden size-[18px] shrink-0 text-subtle sm:block" aria-hidden="true" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium transition-colors group-hover:text-primary sm:text-base">{t.subject}</p>
+                    <p className="truncate text-sm font-bold transition-colors group-hover:text-primary sm:text-base">{t.subject}</p>
                     <p className="mt-1 truncate text-xs text-muted">
                       {categoryLabel(t.category)} · updated {timeAgo(t.updatedAt)}
                       {t.messages?.length ? ` · ${t.messages.length} ${t.messages.length === 1 ? "reply" : "replies"}` : ""}
@@ -75,22 +80,20 @@ export default function Help() {
 
       <section aria-labelledby="faqs" className="mt-10">
         <div className="mb-3 flex items-end justify-between gap-3">
-          <h2 id="faqs" className="text-base font-medium tracking-tight">
+          <h2 id="faqs" className="font-display text-lg font-bold tracking-tight">
             Common questions
           </h2>
-          <Link to="/faqs" className="text-sm text-muted hover:text-primary">
+          <Link to="/faqs" className="inline-flex min-h-10 items-center text-sm font-semibold text-primary hover:underline">
             All FAQs
           </Link>
         </div>
         <Faq items={content.faqs.slice(0, 6)} />
       </section>
 
-      <Card className="mt-10 flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:p-6">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-surface-2 text-muted">
-          <Mail className="size-4" strokeWidth={1.75} />
-        </span>
+      <Card className="mt-10 flex flex-col gap-4 bg-surface-2 p-5 sm:flex-row sm:items-center sm:p-6">
+        <Mail className="size-5 shrink-0 text-subtle" strokeWidth={1.75} aria-hidden="true" />
         <div className="min-w-0 flex-1 text-sm">
-          <p className="font-medium">Not happy with an answer?</p>
+          <p className="font-bold">Not happy with an answer?</p>
           <p className="mt-0.5 text-muted">
             Open the ticket and choose Raise a complaint. Complaints go to a senior team member. You can also email{" "}
             <a href={`mailto:${support.email}`} className="text-primary hover:underline">

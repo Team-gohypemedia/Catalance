@@ -4,7 +4,7 @@
  */
 
 export const ORDER_INCLUDE = {
-  course: { select: { id: true, slug: true, title: true, level: true } },
+  course: { select: { id: true, slug: true, title: true, level: true, serviceKey: true } },
   user: { select: { id: true, name: true, email: true, username: true } },
   batch: { select: { id: true, name: true, startDate: true, endDate: true } },
   checkout: { select: { id: true, providerPaymentId: true, offlineReference: true } },
@@ -13,7 +13,7 @@ export const ORDER_INCLUDE = {
 /** Batch ref on orders and receipts (Learn & Earn): { id, name, startDate } or null. */
 const batchRef = (b) => (b ? { id: b.id, name: b.name, startDate: b.startDate } : null);
 
-const courseRef = (c) => (c ? { id: c.id, slug: c.slug ?? null, title: c.title, level: c.level ?? null } : null);
+const courseRef = (c) => (c ? { id: c.id, slug: c.slug ?? null, title: c.title, level: c.level ?? null, serviceKey: c.serviceKey ?? null } : null);
 const userRef = (u) => (u ? { id: u.id, name: u.name, email: u.email, username: u.username ?? null } : null);
 
 /** CourseOrder. `withUser` adds { id, name, email } (staff views only). */

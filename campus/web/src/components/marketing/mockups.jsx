@@ -38,7 +38,7 @@ const BOARD = [
 ];
 export function MockLeaderboardCard({ className, dark = false }) {
   return (
-    <div className={cn("w-full max-w-sm rounded-2xl border p-4 shadow-sm backdrop-blur", dark ? "border-ink-line bg-ink-2/90 text-ink-fg" : "border-line bg-surface/95", className)}>
+    <div className={cn("w-full max-w-sm rounded-2xl border p-4 shadow-sm", dark ? "border-ink-line bg-ink-2 text-ink-fg" : "border-line bg-surface", className)}>
       <div className="mb-3 flex items-center justify-between">
         <div>
           <p className={cn("eyebrow", dark && "text-ink-muted")}>Season 7 · National</p>
@@ -182,7 +182,6 @@ export function EarnLadder({ dark = true, className }) {
             transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
             className={cn("relative h-full overflow-hidden rounded-2xl border p-6 sm:p-8", dark ? "border-ink-line bg-ink-2 text-ink-fg" : "border-line bg-surface")}
           >
-            <div className="absolute -top-16 -right-16 size-48 rounded-full bg-primary/30 blur-3xl" aria-hidden="true" />
             <div className="relative">
               <span className="flex size-14 items-center justify-center rounded-2xl bg-primary text-primary-fg">
                 <Icon className="size-7" />

@@ -1,6 +1,8 @@
 import { ArrowRight, BadgeCheck, ClipboardList, FileCheck2, MessagesSquare, ShieldCheck, UserCheck, Workflow } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { PageHero, Reveal } from "@/components/marketing/primitives";
+import { PageHero } from "@/components/marketing/primitives";
+import { Img } from "@/components/marketing/Img";
+import { Band, SectionHead, StepCards } from "@/components/marketing/discover/kit";
 import { CATALANCE_URL } from "@/lib/catalance";
 
 /**
@@ -8,16 +10,6 @@ import { CATALANCE_URL } from "@/lib/catalance";
  * so "Share a Project" goes to the Catalance brief flow; a Catalance project manager matches verified Campus talent.
  */
 const BRIEF_URL = `${CATALANCE_URL}/service`;
-
-function SectionHeader({ eyebrow, title, description }) {
-  return (
-    <Reveal className="mx-auto max-w-2xl text-center">
-      {eyebrow && <p className="eyebrow">{eyebrow}</p>}
-      <h2 className="mt-3 text-3xl leading-[1.1] font-medium tracking-tight text-balance sm:text-5xl">{title}</h2>
-      {description && <p className="mt-4 text-base text-balance text-muted sm:text-lg">{description}</p>}
-    </Reveal>
-  );
-}
 
 const STEPS = [
   { icon: ClipboardList, title: "Share your project", body: "Tell us what you need, your budget and your deadline. It takes a few minutes on Catalance." },
@@ -37,66 +29,51 @@ export default function ForCompanies() {
     <>
       <PageHero
         eyebrow="For businesses"
-        title={
-          <>
-            Managed talent, <em className="accent">PM-led</em> delivery
-          </>
-        }
+        title="Managed talent, PM-led delivery"
         description="Share your project. A Catalance project manager delivers it with verified talent, trained in Campus courses built around each Catalance service."
         actions={
-          <Button href={BRIEF_URL} size="xl" rightIcon={ArrowRight}>
+          <Button href={BRIEF_URL} size="lg" rightIcon={ArrowRight}>
             Share a Project
           </Button>
         }
+        aside={<Img photo="officeTeam" alt="" ratio="4/3" priority sizes="(min-width:1024px) 45vw, 100vw" />}
       />
 
-      <section className="container-campus pb-20 sm:pb-28">
-        <SectionHeader eyebrow="How it works" title={<>From brief to <em className="accent">accepted</em> work</>} />
-        <ol className="mx-auto mt-14 grid max-w-5xl gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {STEPS.map((s, i) => (
-            <Reveal as="li" key={s.title} delay={i * 0.05} className="flex h-full flex-col rounded-2xl border border-line bg-surface p-6">
-              <div className="flex items-center justify-between gap-3">
-                <span className="flex size-10 items-center justify-center rounded-full bg-surface-2 text-primary">
-                  <s.icon className="size-4.5" strokeWidth={1.75} />
-                </span>
-                <span className="text-sm font-medium text-subtle tabular-nums">{i + 1}</span>
-              </div>
-              <h3 className="mt-6 text-lg font-medium tracking-tight">{s.title}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-muted">{s.body}</p>
-            </Reveal>
-          ))}
-        </ol>
+      <section className="container-campus py-14 sm:py-20">
+        <SectionHead kicker="How it works" title="From brief to accepted work" />
+        <StepCards steps={STEPS} className="mt-10" />
       </section>
 
-      <section className="border-y border-line bg-surface-2/40 py-20 sm:py-28">
-        <div className="container-campus">
-          <SectionHeader eyebrow="Why Catalance" title={<>Quality you can <em className="accent">count on</em></>} />
-          <div className="mx-auto mt-14 grid max-w-5xl gap-4 md:grid-cols-3">
-            {WHY.map((w, i) => (
-              <Reveal key={w.t} delay={i * 0.05} className="rounded-2xl border border-line bg-surface p-6 sm:p-8">
-                <span className="flex size-10 items-center justify-center rounded-full bg-surface-2 text-primary">
-                  <w.icon className="size-4.5" strokeWidth={1.75} />
-                </span>
-                <h3 className="mt-5 text-lg font-medium tracking-tight">{w.t}</h3>
-                <p className="mt-2 text-sm leading-relaxed text-muted">{w.d}</p>
-              </Reveal>
-            ))}
+      <Band tone="soft">
+        <div className="grid gap-10 lg:grid-cols-2 lg:items-center lg:gap-16">
+          <div>
+            <SectionHead align="left" kicker="Why Catalance" title="Quality you can count on" />
+            <ul className="mt-8 space-y-6">
+              {WHY.map((w) => (
+                <li key={w.t} className="flex gap-4">
+                  <w.icon className="mt-0.5 size-5 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
+                  <div>
+                    <h3 className="font-display text-lg font-semibold">{w.t}</h3>
+                    <p className="mt-1 text-[15px] leading-relaxed text-muted">{w.d}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
           </div>
+          <Img photo="professional" alt="" ratio="4/3" sizes="(min-width:1024px) 45vw, 100vw" />
         </div>
-      </section>
+      </Band>
 
-      <section className="container-campus py-20 text-center sm:py-28">
-        <Reveal className="mx-auto max-w-2xl">
-          <h2 className="text-3xl leading-[1.1] font-medium tracking-tight text-balance sm:text-5xl">
-            Have a project in <em className="accent">mind?</em>
-          </h2>
-          <p className="mt-4 text-base text-muted sm:text-lg">Design, marketing, websites and business support. Tell us what you need.</p>
-          <div className="mt-8 flex justify-center">
-            <Button href={BRIEF_URL} size="lg" rightIcon={ArrowRight}>
-              Share a Project
-            </Button>
+      <section className="container-campus py-14 sm:py-20">
+        <div className="flex flex-col gap-6 rounded-2xl border border-line bg-surface-2 px-6 py-8 sm:px-10 sm:py-10 lg:flex-row lg:items-center lg:justify-between">
+          <div className="max-w-2xl">
+            <h2 className="font-display text-2xl leading-tight font-bold tracking-tight sm:text-3xl">Have a project in mind?</h2>
+            <p className="mt-2 text-base text-muted">Design, marketing, websites and business support. Tell us what you need.</p>
           </div>
-        </Reveal>
+          <Button href={BRIEF_URL} size="lg" rightIcon={ArrowRight} className="shrink-0">
+            Share a Project
+          </Button>
+        </div>
       </section>
     </>
   );

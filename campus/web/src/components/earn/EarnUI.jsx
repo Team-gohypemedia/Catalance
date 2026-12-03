@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
 import { motion } from "framer-motion";
-import { ArrowUpRight, BadgeCheck, CalendarClock, Check, Clock, Lock, Pencil, Trash2, Users, X } from "lucide-react";
+import { ArrowUpRight, BadgeCheck, Briefcase, CalendarClock, Check, Clock, FolderGit2, GraduationCap, Lock, Pencil, Trash2, Users, X } from "lucide-react";
 import { cn, formatDate, formatINR, initials, timeAgo } from "@/lib/utils";
 import { Tooltip } from "@/components/ui/overlays";
 import { APP_FLOW, APP_STATUS, DIFFICULTY, badgeIcon, trackMeta } from "./meta";
@@ -221,8 +221,8 @@ export function VerifiedSeal({ source, className }) {
   const label = source === "GIG" ? "Verified client gig" : "Mentor-reviewed assignment";
   return (
     <Tooltip content={label}>
-      <span className={cn("inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-fg", className)}>
-        <BadgeCheck className="size-3.5 text-primary" strokeWidth={2} /> Verified
+      <span className={cn("inline-flex items-center gap-1 rounded-full bg-success px-2 py-0.5 text-[11px] font-semibold text-white", className)}>
+        <BadgeCheck className="size-3.5" strokeWidth={2} aria-hidden="true" /> Verified
       </span>
     </Tooltip>
   );
@@ -230,50 +230,63 @@ export function VerifiedSeal({ source, className }) {
 
 export const SOURCE_LABEL = { GIG: "Client gig", ASSIGNMENT: "Assignment", PERSONAL: "Personal project" };
 
+const SOURCE_STYLE = {
+  GIG: { band: "from-success/25 via-success/10 to-transparent", chip: "bg-success-soft text-success", icon: Briefcase },
+  ASSIGNMENT: { band: "from-violet/25 via-violet/10 to-transparent", chip: "bg-violet-soft text-violet", icon: GraduationCap },
+  PERSONAL: { band: "from-sky/25 via-sky/10 to-transparent", chip: "bg-sky-soft text-sky", icon: FolderGit2 },
+};
+
 /** Portfolio tile. Pass onEdit / onDelete for the owner's manager view. */
 export function PortfolioCard({ item, onEdit, onDelete, index = 0 }) {
   const t = item.category ? trackMeta(item.category) : null;
+  const st = SOURCE_STYLE[item.source] || SOURCE_STYLE.PERSONAL;
+  const SrcIcon = st.icon;
   return (
     <motion.article
       initial={{ opacity: 0, y: 12 }}
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true }}
       transition={{ delay: Math.min(index, 6) * 0.04, duration: 0.4 }}
-      className="group flex h-full flex-col rounded-2xl border border-line bg-surface p-5 transition-colors hover:border-line-strong sm:p-6"
+      className="transition-colors hover:border-line-strong group relative flex h-full flex-col overflow-hidden rounded-2xl border border-line bg-surface"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-muted">{SOURCE_LABEL[item.source] || item.source}</span>
-        {item.verified ? <VerifiedSeal source={item.source} /> : <span className="text-[11px] text-subtle">Self-reported</span>}
-      </div>
-      <h3 className="mt-3 text-base leading-snug font-medium text-fg">{item.title}</h3>
-      {item.description && <p className="mt-1.5 line-clamp-3 text-sm leading-relaxed text-muted">{item.description}</p>}
-      <div className="mt-4 flex flex-wrap gap-1.5">
-        {t && <Tag icon={t.icon}>{t.short}</Tag>}
-        {(item.skills || []).slice(0, 4).map((s) => (
-          <Tag key={s}>{s}</Tag>
-        ))}
-      </div>
-      <div className="mt-auto pt-5">
-      <div className="flex items-center justify-between gap-2 border-t border-line pt-4">
-        <span className="text-xs text-subtle">{timeAgo(item.createdAt)}</span>
-        <div className="flex items-center gap-1">
-          {item.link && (
-            <a href={item.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary hover:bg-primary-soft">
-              View work <ArrowUpRight className="size-3.5" />
-            </a>
-          )}
-          {onEdit && item.source === "PERSONAL" && (
-            <button onClick={() => onEdit(item)} className="rounded-md p-1.5 text-muted hover:bg-surface-2 hover:text-fg" aria-label={`Edit ${item.title}`}>
-              <Pencil className="size-3.5" />
-            </button>
-          )}
-          {onDelete && item.source === "PERSONAL" && (
-            <button onClick={() => onDelete(item)} className="rounded-md p-1.5 text-muted hover:bg-danger-soft hover:text-danger" aria-label={`Delete ${item.title}`}>
-              <Trash2 className="size-3.5" />
-            </button>
-          )}
+      <div className="relative flex flex-1 flex-col p-5 sm:p-6">
+        <div className="flex items-center justify-between gap-2">
+          <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold", st.chip)}>
+            <SrcIcon className="size-3.5" aria-hidden="true" />
+            {SOURCE_LABEL[item.source] || item.source}
+          </span>
+          {item.verified ? <VerifiedSeal source={item.source} /> : <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-muted">Self-reported</span>}
         </div>
-      </div>
+        <h3 className="mt-4 font-display text-lg leading-snug font-bold tracking-tight text-fg">{item.title}</h3>
+        {item.description && <p className="mt-1.5 line-clamp-3 text-sm leading-relaxed text-muted">{item.description}</p>}
+        <div className="mt-4 flex flex-wrap gap-1.5">
+          {t && <Tag icon={t.icon}>{t.short}</Tag>}
+          {(item.skills || []).slice(0, 4).map((s) => (
+            <Tag key={s}>{s}</Tag>
+          ))}
+        </div>
+        <div className="mt-auto pt-5">
+          <div className="flex items-center justify-between gap-2 border-t border-line pt-4">
+            <span className="text-xs text-subtle">{timeAgo(item.createdAt)}</span>
+            <div className="flex items-center gap-1">
+              {item.link && (
+                <a href={item.link} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2.5 text-sm font-semibold text-primary hover:bg-primary-soft">
+                  View work <ArrowUpRight className="size-4" aria-hidden="true" />
+                </a>
+              )}
+              {onEdit && item.source === "PERSONAL" && (
+                <button onClick={() => onEdit(item)} className="flex size-9 cursor-pointer items-center justify-center rounded-lg text-muted hover:bg-surface-2 hover:text-fg" aria-label={`Edit ${item.title}`}>
+                  <Pencil className="size-4" />
+                </button>
+              )}
+              {onDelete && item.source === "PERSONAL" && (
+                <button onClick={() => onDelete(item)} className="flex size-9 cursor-pointer items-center justify-center rounded-lg text-muted hover:bg-danger-soft hover:text-danger" aria-label={`Delete ${item.title}`}>
+                  <Trash2 className="size-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       </div>
     </motion.article>
   );

@@ -103,17 +103,17 @@ export default function Thread() {
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_280px]">
         <div className="min-w-0">
           {/* Question */}
-          <motion.article initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="rounded-2xl border border-line bg-surface p-5 sm:p-8">
+          <motion.article initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="relative isolate overflow-hidden rounded-xl border border-line bg-surface p-5 sm:p-8">
             <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted">
-              {thread.solved ? <SolvedBadge /> : <span className="rounded-full border border-line px-2 py-0.5 text-[11px] font-medium">Open</span>}
+              {thread.solved ? <SolvedBadge /> : <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-semibold text-warning">Open</span>}
               {track && (
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="size-1.5 rounded-full" style={{ background: track.color }} />
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-fg/80">
+                  <span className="size-1.5 rounded-full" style={{ background: track.color }} aria-hidden="true" />
                   {track.title}
                 </span>
               )}
             </div>
-            <h1 className="text-2xl leading-[1.2] font-medium tracking-tight text-balance sm:text-[28px]">{thread.title}</h1>
+            <h1 className="font-display text-[26px] leading-[1.15] font-bold tracking-tight text-balance sm:text-[32px]">{thread.title}</h1>
             <AuthorLine author={thread.author} createdAt={thread.createdAt} className="mt-5" size="sm" />
 
             <div className="mt-6 border-t border-line pt-6">
@@ -124,7 +124,7 @@ export default function Thread() {
                     <Link
                       key={t}
                       to={`/app/community?tag=${encodeURIComponent(t)}`}
-                      className="rounded-full border border-line px-2.5 py-0.5 text-xs text-muted transition-colors hover:border-line-strong hover:text-fg"
+                      className="rounded-full bg-surface-2 px-2.5 py-1 text-xs font-medium text-fg/80 transition-colors hover:bg-surface-3"
                     >
                       #{t}
                     </Link>
@@ -146,15 +146,18 @@ export default function Thread() {
 
           {/* Replies */}
           <div className="mt-10 mb-4 flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-lg font-medium tracking-tight">
+            <h2 className="font-display text-xl font-bold tracking-tight">
               {replyCount} {replyCount === 1 ? "answer" : "answers"}
             </h2>
             {isAuthor && !thread.solved && replyCount > 0 && <p className="text-xs text-muted">Found your answer? Accept it to reward the helper.</p>}
           </div>
 
           {replyCount === 0 ? (
-            <div className="rounded-2xl border border-dashed border-line-strong px-6 py-10 text-center">
-              <p className="font-medium">No answers yet</p>
+            <div className="rounded-xl border border-dashed border-line-strong bg-surface px-6 py-10 text-center">
+              <span className="mx-auto mb-4 flex size-12 items-center justify-center rounded-2xl bg-violet-soft text-violet">
+                <MessageCircleQuestion className="size-5" aria-hidden="true" />
+              </span>
+              <p className="font-display text-lg font-bold">No answers yet</p>
               <p className="mx-auto mt-1 max-w-sm text-sm text-muted">
                 {isAuthor ? "Helpers have been notified. Adding code or screenshots helps." : "Be the first to help. An accepted answer is worth +50 season points."}
               </p>
@@ -185,7 +188,7 @@ export default function Thread() {
               }}
             >
               <div className="mb-3 flex items-center justify-between gap-2">
-                <label htmlFor="reply-body" className="text-base font-medium">
+                <label htmlFor="reply-body" className="font-display text-lg font-bold">
                   {isAuthor ? "Add more details" : "Your answer"}
                 </label>
                 {!isAuthor && <span className="text-xs text-subtle">+5 pts for a reply, +50 if accepted</span>}
@@ -209,11 +212,11 @@ export default function Thread() {
 
         <aside className="space-y-5 lg:sticky lg:top-24 lg:self-start">
           <section className="rounded-2xl border border-line bg-surface p-5">
-            <h2 className="text-sm font-medium">Answers that get accepted</h2>
+            <h2 className="font-display text-base font-bold tracking-tight">Answers that get accepted</h2>
             <ul className="mt-3 space-y-2.5 text-sm text-muted">
               {["Start with the fix, then the why", "Show code, not just words", "Hinglish is welcome. Be clear and kind."].map((t) => (
                 <li key={t} className="flex gap-2.5">
-                  <Check className="mt-0.5 size-4 shrink-0 text-primary" />
+                  <Check className="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" />
                   {t}
                 </li>
               ))}
@@ -221,7 +224,7 @@ export default function Thread() {
           </section>
           {relatedList.length > 0 && (
             <section className="rounded-2xl border border-line bg-surface p-5">
-              <h2 className="mb-3 text-sm font-medium">More in {track.title}</h2>
+              <h2 className="mb-3 font-display text-base font-bold tracking-tight">More in {track.title}</h2>
               <ul className="-mx-2 space-y-0.5">
                 {relatedList.map((t) => (
                   <li key={t.id}>
@@ -239,13 +242,13 @@ export default function Thread() {
           )}
           <Link
             to="/app/mentors"
-            className="group flex items-start justify-between gap-3 rounded-2xl border border-line bg-surface p-5 transition-colors hover:border-line-strong"
+            className="group flex items-start justify-between gap-3 rounded-xl border border-line bg-surface p-5 transition-colors hover:border-line-strong"
           >
             <div>
-              <p className="text-sm font-medium">Need a deeper walkthrough?</p>
+              <p className="font-display text-base font-bold text-fg">Need a deeper walkthrough?</p>
               <p className="mt-1 text-sm text-muted">Book a 1:1 with a mentor. Many sessions are free.</p>
             </div>
-            <ArrowUpRight className="size-4 shrink-0 text-subtle transition-colors group-hover:text-primary" />
+            <ArrowUpRight className="size-5 shrink-0 text-primary" aria-hidden="true" />
           </Link>
         </aside>
       </div>
@@ -255,11 +258,11 @@ export default function Thread() {
 
 function ReplyCard({ reply, canAccept, onAccept, accepting }) {
   return (
-    <article className={cn("rounded-2xl border bg-surface p-5 sm:p-6", reply.isAccepted ? "border-success/40" : "border-line")}>
+    <article className={cn("rounded-2xl border bg-surface p-5 sm:p-6", reply.isAccepted ? "border-success/40 ring-1 ring-success/20" : "border-line")}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <AuthorLine author={reply.author} createdAt={reply.createdAt} />
         {reply.isAccepted && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 text-xs font-medium text-success">
+          <span className="inline-flex items-center gap-1 rounded-full bg-success px-2.5 py-0.5 text-xs font-semibold text-white">
             <Check className="size-3.5" strokeWidth={2.5} /> Accepted answer
           </span>
         )}

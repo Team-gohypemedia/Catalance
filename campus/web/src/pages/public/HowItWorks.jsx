@@ -1,21 +1,16 @@
 import { Link } from "react-router-dom";
 import { ArrowRight, BadgeCheck, BriefcaseBusiness, CalendarDays, ClipboardCheck, Compass, Eye, FileText, IndianRupee, MessagesSquare, PlayCircle, RotateCcw, Scale, ShieldCheck, Users, Video } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Faq, InkCta, PageHero, Reveal } from "@/components/marketing/primitives";
+import { Faq, InkCta, PageHero } from "@/components/marketing/primitives";
+import { Img } from "@/components/marketing/Img";
+import { SECTION_PHOTOS } from "@/components/marketing/photos";
 import { NoGuarantee } from "@/components/marketing/NoGuarantee";
+import { Band, FeatureGrid, SectionHead } from "@/components/marketing/discover/kit";
 import { usePlatformConfig } from "@/lib/platform";
 import { COURSE_PRICE_INR, priceParts } from "@/components/marketing/launch";
 import { formatINR } from "@/lib/utils";
 
-function SectionHeader({ eyebrow, title, description }) {
-  return (
-    <Reveal className="mx-auto max-w-2xl text-center">
-      {eyebrow && <p className="eyebrow">{eyebrow}</p>}
-      <h2 className="mt-3 text-3xl leading-[1.1] font-medium tracking-tight text-balance sm:text-5xl">{title}</h2>
-      {description && <p className="mt-4 text-base text-balance text-muted sm:text-lg">{description}</p>}
-    </Reveal>
-  );
-}
+const SectionHeader = ({ eyebrow, title, description, ...rest }) => <SectionHead kicker={eyebrow} title={title} description={description} {...rest} />;
 
 /** Learn & Earn journey (Dec 2026 launch). */
 const steps = (fee, advance) => [
@@ -57,125 +52,118 @@ export default function HowItWorks() {
     <>
       <PageHero
         eyebrow="How Learn & Earn works"
-        title={
-          <>
-            Learn the skill. Get verified. <em className="accent">Earn.</em>
-          </>
-        }
+        title="Learn the skill. Get verified. Earn."
         description="Pick a course, join a batch, learn with a mentor, get verified and become eligible for real Catalance projects."
         actions={
           <>
-            <Button to="/tracks" size="xl" rightIcon={ArrowRight}>
+            <Button to="/tracks" size="lg" rightIcon={ArrowRight}>
               See the courses
             </Button>
-            <Button to="/pricing" size="xl" variant="brandOutline">
+            <Button to="/pricing" size="lg" variant="outline">
               Pricing
             </Button>
           </>
         }
+        aside={<Img photo={SECTION_PHOTOS.onlineLesson} alt="" ratio="4/3" priority sizes="(min-width:1024px) 45vw, 100vw" />}
       />
 
-      <section className="container-campus pb-20 sm:pb-28">
-        <ol className="mx-auto grid max-w-5xl gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          {STEPS.map((s, i) => (
-            <Reveal as="li" key={s.title} delay={i * 0.05} className="flex h-full flex-col rounded-2xl border border-line bg-surface p-6">
-              <div className="flex items-center justify-between gap-3">
-                <span className="flex size-10 items-center justify-center rounded-full bg-surface-2 text-primary">
-                  <s.icon className="size-4.5" strokeWidth={1.75} />
-                </span>
-                <span className="text-sm font-medium text-subtle tabular-nums">{i + 1}</span>
-              </div>
-              <h2 className="mt-6 text-lg font-medium tracking-tight">{s.title}</h2>
-              <p className="mt-2 text-sm leading-relaxed text-muted">{s.body}</p>
-            </Reveal>
-          ))}
-        </ol>
-        <NoGuarantee className="mx-auto mt-8 max-w-xl text-center" />
-      </section>
-
-      <section className="border-y border-line bg-surface-2/40 py-20 sm:py-28">
-        <div className="container-campus">
-          <SectionHeader eyebrow="The assessment" title={<>Clear rules, <em className="accent">fair</em> results</>} description="The same rubric for everyone. Paying or finishing lessons never verifies a skill on its own." />
-          <div className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {rules(assessment).map((f, i) => (
-              <Reveal key={f.title} delay={i * 0.05} className="rounded-2xl border border-line bg-surface p-6 sm:p-7">
-                <span className="flex size-10 items-center justify-center rounded-full bg-surface-2 text-primary">
-                  <f.icon className="size-4.5" strokeWidth={1.75} />
-                </span>
-                <h3 className="mt-5 text-lg font-medium tracking-tight">{f.title}</h3>
-                <p className="mt-2 text-sm leading-relaxed text-muted">{f.body}</p>
-              </Reveal>
-            ))}
+      <section className="container-campus py-14 sm:py-20" aria-label="The five steps">
+        <div className="grid gap-10 lg:grid-cols-[0.9fr_1.1fr] lg:items-center lg:gap-16">
+          <Img photo="mentorTeaching" alt="" ratio="4/5" position="35% 50%" sizes="(min-width:1024px) 40vw, 100vw" className="max-lg:hidden" />
+          <div>
+            <SectionHead align="left" kicker="Five steps" title="From your first lesson to real client work" />
+            <ol className="mt-8 space-y-6">
+              {STEPS.map((s, i) => (
+                <li key={s.title} className="flex gap-4">
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary-soft text-sm font-bold text-primary tabular-nums" aria-hidden="true">
+                    {i + 1}
+                  </span>
+                  <div className="min-w-0 border-b border-line pb-6">
+                    <h3 className="font-display text-lg font-semibold">
+                      <span className="sr-only">Step {i + 1}: </span>
+                      {s.title}
+                    </h3>
+                    <p className="mt-1 text-[15px] leading-relaxed text-muted">{s.body}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+            <NoGuarantee />
           </div>
         </div>
       </section>
 
-      <section className="container-campus py-20 sm:py-28">
-        <div className="mx-auto grid max-w-5xl gap-4 lg:grid-cols-2">
-          <Reveal className="rounded-2xl border border-line bg-surface p-6 sm:p-8">
-            <p className="eyebrow">What verified means</p>
-            <h2 className="mt-3 text-2xl leading-[1.15] font-medium tracking-tight sm:text-3xl">A skill someone checked</h2>
-            <ul className="mt-6 space-y-4 text-sm leading-relaxed">
-              {[
+      <Band tone="soft">
+        <SectionHeader eyebrow="The assessment" title="Clear rules, fair results" description="The same rubric for everyone. Paying or finishing lessons never verifies a skill on its own." />
+        <FeatureGrid cols={4} className="mt-10" items={rules(assessment).map((f) => ({ icon: f.icon, title: f.title, body: f.body }))} />
+      </Band>
+
+      <Band>
+        <div className="mx-auto grid max-w-7xl gap-4 lg:grid-cols-2">
+          {[
+            {
+              kicker: "What verified means",
+              tone: "success",
+              icon: ShieldCheck,
+              title: "A skill someone checked",
+              items: [
                 [ClipboardCheck, "You passed the final practical assessment for that skill and level, scored by an evaluator."],
                 [ShieldCheck, "You completed your profile. Paying or finishing lessons never verifies a skill on its own."],
                 [Eye, "Your verification shows on your profile, and anyone can check it with its code."],
-              ].map(([Icon, t]) => (
-                <li key={t} className="flex gap-3">
-                  <Icon className="mt-0.5 size-4 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
-                  <span className="text-muted">{t}</span>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-6 text-xs text-muted">A Campus verification is a skill credential, not a degree or a government diploma.</p>
-          </Reveal>
-          <Reveal delay={0.06} className="rounded-2xl border border-line bg-surface p-6 sm:p-8">
-            <p className="eyebrow">How earning works</p>
-            <h2 className="mt-3 text-2xl leading-[1.15] font-medium tracking-tight sm:text-3xl">Real projects, through Catalance</h2>
-            <ul className="mt-6 space-y-4 text-sm leading-relaxed">
-              {[
+              ],
+              foot: <p className="mt-6 text-xs text-muted">A Campus verification is a skill credential, not a degree or a government diploma.</p>,
+            },
+            {
+              kicker: "How earning works",
+              tone: "primary",
+              icon: BriefcaseBusiness,
+              title: "Real projects, through Catalance",
+              items: [
                 [BriefcaseBusiness, "When a Catalance client project needs your verified skill, a project manager can send you an offer."],
                 [IndianRupee, "Every offer shows the exact payout, the deliverables and the deadline before you accept."],
                 [Scale, "You can decline an offer without penalty. Accepted work follows the project policy."],
-              ].map(([Icon, t]) => (
-                <li key={t} className="flex gap-3">
-                  <Icon className="mt-0.5 size-4 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
-                  <span className="text-muted">{t}</span>
-                </li>
-              ))}
-            </ul>
-            <NoGuarantee className="mt-6" />
-            <p className="mt-2 text-xs text-muted">
-              Read the{" "}
-              <Link to="/legal/project" className="text-primary hover:underline">
-                project policy
-              </Link>
-              .
-            </p>
-          </Reveal>
+              ],
+              foot: (
+                <>
+                  <NoGuarantee className="mt-6" />
+                  <p className="mt-2 text-xs text-muted">
+                    Read the{" "}
+                    <Link to="/legal/project" className="font-semibold text-primary hover:underline">
+                      project policy
+                    </Link>
+                    .
+                  </p>
+                </>
+              ),
+            },
+          ].map((c) => (
+            <div key={c.title} className="flex h-full flex-col rounded-xl border border-line bg-surface p-6 sm:p-8">
+              <p className="text-sm font-semibold text-primary">{c.kicker}</p>
+              <h2 className="font-display mt-1 text-2xl leading-tight font-bold tracking-tight">{c.title}</h2>
+              <ul className="mt-5 space-y-3 text-[15px] leading-relaxed">
+                {c.items.map(([Icon, t]) => (
+                  <li key={t} className="flex gap-3">
+                    <Icon className="mt-1 size-4 shrink-0 text-muted" strokeWidth={2} aria-hidden="true" />
+                    <span className="text-fg/90">{t}</span>
+                  </li>
+                ))}
+              </ul>
+              {c.foot}
+            </div>
+          ))}
         </div>
-      </section>
+      </Band>
 
       {together.length > 0 && (
-        <section className="container-campus py-20 sm:py-28">
-          <SectionHeader eyebrow="Support" title={<>You're not <em className="accent">alone</em></>} description="Help is built into every step." />
-          <div className={`mx-auto mt-14 grid max-w-5xl gap-4 sm:grid-cols-2 ${together.length > 2 ? "lg:grid-cols-3" : ""}`}>
-            {together.map((f, i) => (
-              <Reveal key={f.title} delay={i * 0.05} className="rounded-2xl border border-line bg-surface p-6 sm:p-7">
-                <span className="flex size-10 items-center justify-center rounded-full bg-surface-2 text-primary">
-                  <f.icon className="size-4.5" strokeWidth={1.75} />
-                </span>
-                <h3 className="mt-5 text-lg font-medium tracking-tight">{f.title}</h3>
-                <p className="mt-2 text-sm leading-relaxed text-muted">{f.body}</p>
-              </Reveal>
-            ))}
-          </div>
-        </section>
+        <Band tone="soft">
+          <SectionHeader eyebrow="Support" title="You're not alone" description="Help is built into every step." />
+          <FeatureGrid cols={together.length > 2 ? 3 : 2} className="mx-auto mt-10 max-w-6xl" items={together.map((f) => ({ icon: f.icon, title: f.title, body: f.body }))} />
+        </Band>
       )}
 
-      <section className="container-campus border-t border-line py-20 sm:py-28">
-        <SectionHeader eyebrow="Questions" title={<>Before you <em className="accent">start</em></>} />
-        <Reveal className="mx-auto mt-12 max-w-3xl">
+      <Band>
+        <SectionHeader eyebrow="Questions" title="Before you start" />
+        <div className="mx-auto mt-10 max-w-3xl">
           <Faq items={content.faqs.slice(0, 6)} />
           <p className="mt-6 text-center text-sm text-muted">
             Refunds follow the{" "}
@@ -183,19 +171,15 @@ export default function HowItWorks() {
               refund and cancellation policy
             </Link>
             .{" "}
-            <Link to="/faqs" className="text-primary hover:underline">
+            <Link to="/faqs" className="font-semibold text-primary hover:underline">
               All FAQs
             </Link>
           </p>
-        </Reveal>
-      </section>
+        </div>
+      </Band>
 
       <InkCta
-        title={
-          <>
-            Pick a course. <em className="accent">Join a batch.</em>
-          </>
-        }
+        title="Pick a course. Join a batch."
         description={`Every course ${formatINR(fee)} + GST. Pay once, learn with your batch.`}
         primary={{ to: "/tracks", label: "See the courses" }}
         secondary={{ to: "/pricing", label: "See pricing" }}

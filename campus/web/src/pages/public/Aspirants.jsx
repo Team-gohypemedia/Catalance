@@ -19,10 +19,6 @@ const SIGNUP = "/signup?goal=aspirant";
 function Hero({ primaryCta }) {
   return (
     <section className="relative overflow-hidden">
-      <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-[560px] bg-[radial-gradient(ellipse_45%_55%_at_50%_10%,var(--primary-soft),transparent)] opacity-80"
-        aria-hidden="true"
-      />
       <div className="container-campus relative flex flex-col items-center pt-16 pb-20 text-center sm:pt-24 sm:pb-28">
         <Reveal>
           <Pill className="text-muted">

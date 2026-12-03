@@ -365,12 +365,12 @@ export default {
     const paid = db.filter("gigApplications", (a) => DONE_STATUSES.includes(a.status));
     const paidOut = paid.reduce((n, a) => n + (db.findById("gigs", a.gigId)?.payoutINR || 0), 0);
     return {
-      students: 24000 + students.length * 13,
-      colleges: 410 + db.all("colleges").length,
-      mentors: 180 + db.filter("users", (u) => u.role === "MENTOR").length,
-      paidOutINR: 3860000 + paidOut,
-      gigsCompleted: 4100 + paid.length,
-      avgFirstEarningDays: 41,
+      students: students.length,
+      colleges: db.all("colleges").length,
+      mentors: db.filter("users", (u) => u.role === "MENTOR").length,
+      paidOutINR: paidOut,
+      gigsCompleted: paid.length,
+      avgFirstEarningDays: null,
     };
   },
 

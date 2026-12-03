@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from "recharts";
-import { Check, ExternalLink, Video } from "lucide-react";
+import { Check, ClipboardCheck, ExternalLink, GraduationCap, IndianRupee, Star, Users, Video } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api/client";
 import { useAuth } from "@/context/AuthContext";
@@ -10,7 +10,8 @@ import { cn, formatINR, formatNumber, timeAgo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Skeleton, Textarea } from "@/components/ui/primitives";
 import { Avatar, Dialog, DialogContent } from "@/components/ui/overlays";
-import { ErrorState, PageHeader } from "@/components/ui/campus";
+import { ErrorState } from "@/components/ui/campus";
+import { StatRow, StatTile, WorkHero } from "@/components/work/WorkUI";
 import { Markdown } from "@/components/community/Markdown";
 import { formatSlot } from "@/components/community/constants";
 
@@ -24,23 +25,22 @@ export default function MentorStudio() {
 function BecomeMentor() {
   return (
     <div>
-      <PageHeader
+      <WorkHero
         eyebrow="Mentor studio"
-        title={
-          <>
-            Teach what you've <em className="accent">earned</em>
-          </>
-        }
+        icon={GraduationCap}
+        tone="success"
+        title="Teach what you've learned"
+        description="Mentors are working freelancers who review assignments, run 1:1 sessions and lead cohorts."
       />
-      <section className="max-w-3xl rounded-2xl border border-line bg-surface p-6 sm:p-10">
-        <h2 className="text-2xl leading-[1.15] font-medium tracking-tight sm:text-3xl">Become a Campus mentor</h2>
+      <section className="max-w-3xl rounded-xl border border-line bg-surface p-5 sm:p-10">
+        <h2 className="font-display text-2xl leading-[1.15] font-bold tracking-tight sm:text-3xl">Become a Campus mentor</h2>
         <p className="mt-3 leading-relaxed text-muted">
           Mentors are working freelancers who review assignments, run 1:1 sessions and lead cohorts. Reach Diamond division, complete 5 paid gigs, and keep a 4.5+ helper rating to apply.
         </p>
         <ul className="mt-6 space-y-2.5 text-sm text-muted">
           {["Earn per session and per reviewed assignment", "Build your name with students across India", "Start today by answering doubts in the community"].map((t) => (
             <li key={t} className="flex gap-2.5">
-              <Check className="mt-0.5 size-4 shrink-0 text-primary" /> {t}
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-success text-white"><Check className="size-3" strokeWidth={3} aria-hidden="true" /></span> {t}
             </li>
           ))}
         </ul>
@@ -55,21 +55,11 @@ function BecomeMentor() {
   );
 }
 
-function Kpi({ label, value, hint, className }) {
-  return (
-    <div className={cn("px-5 py-5 sm:px-6", className)}>
-      <p className="text-sm text-muted">{label}</p>
-      <p className="mt-2 text-2xl font-medium tracking-tight tabular-nums sm:text-3xl">{value}</p>
-      {hint && <p className="mt-1 text-xs text-subtle">{hint}</p>}
-    </div>
-  );
-}
-
 function Panel({ title, description, children, className }) {
   return (
     <section className={cn("min-w-0 rounded-2xl border border-line bg-surface", className)}>
       <div className="px-6 pt-5">
-        <h2 className="text-base font-medium">{title}</h2>
+        <h2 className="font-display text-lg font-bold tracking-tight">{title}</h2>
         {description && <p className="mt-0.5 text-sm text-muted">{description}</p>}
       </div>
       <div className="p-6 pt-4">{children}</div>
@@ -83,7 +73,7 @@ function Studio({ user }) {
 
   return (
     <div>
-      <PageHeader eyebrow="Mentor studio" title={`Namaste, ${user.name.split(" ")[0]}`} description="Your sessions, review queue and impact in one place." />
+      <WorkHero eyebrow="Mentor studio" icon={GraduationCap} tone="success" title={`Namaste, ${user.name.split(" ")[0]}`} description="Your sessions, review queue and impact in one place." />
       {isLoading ? (
         <div className="space-y-6">
           <Skeleton className="h-28 rounded-2xl" />
@@ -96,12 +86,12 @@ function Studio({ user }) {
         <ErrorState error={error} onRetry={refetch} />
       ) : (
         <div className="space-y-8">
-          <div className="grid grid-cols-2 rounded-2xl border border-line bg-surface lg:grid-cols-4">
-            <Kpi label="Earnings" value={formatINR(data.earningsINR)} hint="Lifetime on Campus" className="border-r border-b border-line lg:border-b-0" />
-            <Kpi label="Rating" value={data.rating ? Number(data.rating).toFixed(1) : "–"} hint="From student reviews" className="border-b border-line lg:border-r lg:border-b-0" />
-            <Kpi label="Students helped" value={formatNumber(data.studentsHelped)} hint="Sessions, reviews, answers" className="border-r border-line" />
-            <Kpi label="To review" value={data.pendingSubmissions.length} hint="Assignments waiting" />
-          </div>
+          <StatRow>
+            <StatTile icon={IndianRupee} tone="success" label="Earnings" value={formatINR(data.earningsINR)} hint="Lifetime on Campus" />
+            <StatTile icon={Star} tone="warning" label="Rating" value={data.rating ? Number(data.rating).toFixed(1) : "–"} hint="From student reviews" />
+            <StatTile icon={Users} tone="sky" label="Students helped" value={formatNumber(data.studentsHelped)} hint="Sessions, reviews, answers" />
+            <StatTile icon={ClipboardCheck} tone="primary" label="To review" value={data.pendingSubmissions.length} hint="Assignments waiting" />
+          </StatRow>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
             <Panel title="Sessions this week" description={`${data.weekly.reduce((s, d) => s + d.sessions, 0)} sessions in the last 7 days`}>

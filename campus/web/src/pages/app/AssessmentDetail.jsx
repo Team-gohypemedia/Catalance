@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, BadgeCheck, CalendarClock, CheckCircle2, ExternalLink, FileText, Flag, Link2, Lock, Plus, Save, Send, Trash2, Upload } from "lucide-react";
+import { AlertTriangle, BadgeCheck, CalendarClock, CheckCircle2, ExternalLink, FileCheck2, FileText, Flag, Link2, Lock, Plus, Save, Send, Trash2, Upload } from "lucide-react";
 import { api } from "@/lib/api/client";
 import { cn, formatDate, timeAgo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, Field, Input, Skeleton, Textarea } from "@/components/ui/primitives";
 import { Dialog, DialogContent, Progress } from "@/components/ui/overlays";
-import { PageHeader } from "@/components/ui/campus";
+import { StudentHeader } from "@/components/student/ui";
 import { Markdown } from "@/components/learning/Markdown";
 import { NoGuarantee } from "@/components/marketing/NoGuarantee";
 import { ATTEMPT_STATUS, AttemptStatus, LevelBadge, QueryError, daysLeft, weightShare } from "@/components/assessment/meta";
@@ -19,10 +19,10 @@ const FORMAT_LABEL = { link: "Link", text: "Written note", file: "File" };
 
 function Section({ title, action, children, className }) {
   return (
-    <Card className={cn("p-5 sm:p-6", className)}>
+    <Card className={cn("p-5 shadow-sm sm:p-6", className)}>
       {(title || action) && (
         <div className="mb-4 flex items-center justify-between gap-3">
-          {title && <h2 className="text-base font-medium tracking-tight">{title}</h2>}
+          {title && <h2 className="font-display text-lg font-bold tracking-tight">{title}</h2>}
           {action}
         </div>
       )}
@@ -80,7 +80,7 @@ function ResultView({ attempt, passScore }) {
   return (
     <Section title="Result" action={<span className="text-xs text-subtle">Rubric v{attempt.rubricVersion} · {formatDate(attempt.reviewedAt)}</span>}>
       <div className="flex flex-wrap items-end gap-x-4 gap-y-1">
-        <p className="text-4xl font-medium tracking-tight tabular-nums">
+        <p className="font-display text-4xl font-bold tracking-tight tabular-nums">
           {attempt.totalScore}
           <span className="text-lg text-subtle">/100</span>
         </p>
@@ -553,7 +553,9 @@ export default function AssessmentDetail() {
 
   return (
     <div className="mx-auto max-w-3xl">
-      <PageHeader
+      <StudentHeader
+        icon={FileCheck2}
+        tone="violet"
         eyebrow="Assessment"
         title={course.title}
         description={assessment.title}
@@ -633,7 +635,7 @@ export default function AssessmentDetail() {
         )}
 
         <Card className="p-5 sm:p-6">
-          <h2 className="text-base font-medium tracking-tight">Course certificate or skill badge?</h2>
+          <h2 className="font-display text-lg font-bold tracking-tight">Course certificate or skill badge?</h2>
           <p className="mt-2 text-sm text-muted">
             A <span className="font-medium text-fg">course certificate</span> shows you finished the lessons. A{" "}
             <span className="font-medium text-fg">skill badge</span> shows you passed this assessment and were approved. Only the badge makes you eligible for project

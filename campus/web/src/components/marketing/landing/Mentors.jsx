@@ -18,9 +18,7 @@ const STATIC = MENTORS.map((m, i) => ({
   id: MENTOR_IDS[i],
   name: MENTOR_PHOTOS[MENTOR_IDS[i]]?.alt || m.name,
   headline: m.role,
-  company: m.company,
   skills: [m.skill],
-  years: m.years,
 }));
 
 function MentorCard({ m, to }) {
@@ -36,13 +34,14 @@ function MentorCard({ m, to }) {
         position="50% 25%"
         credit={false}
         icon={UserRound}
-        className="rounded-2xl border-0 transition-shadow group-hover:shadow-[0_20px_40px_-24px_rgb(0_0_0/0.4)] group-focus-visible:ring-2 group-focus-visible:ring-primary"
+        className="rounded-xl border border-line group-focus-visible:ring-2 group-focus-visible:ring-primary"
         imgClassName="transition-transform duration-500 group-hover:scale-[1.03] motion-reduce:transition-none"
       >
-        {m.skills?.[0] && <span className="absolute top-3 left-3 rounded-full bg-surface/95 px-2.5 py-1 text-[11px] font-medium text-fg shadow-sm backdrop-blur">{m.skills[0]}</span>}
       </Img>
-      <p className="mt-4 text-[17px] font-medium tracking-tight">{m.name}</p>
+      <p className="mt-3 text-base font-semibold text-fg transition-colors group-hover:text-primary">{m.name}</p>
       <p className="mt-0.5 line-clamp-1 text-sm text-muted">{m.headline}</p>
+      {m.skills?.[0] && <p className="mt-1 line-clamp-1 text-[13px] font-medium text-primary">{m.skills[0]}</p>}
+      {m.rating || m.company ? (
       <p className="mt-1 flex items-center gap-1.5 text-[13px] text-subtle">
         {m.rating ? (
           <>
@@ -51,8 +50,9 @@ function MentorCard({ m, to }) {
             <span aria-hidden="true">·</span>
           </>
         ) : null}
-        <span className="truncate">{m.company}</span>
+        {m.company ? <span className="truncate">{m.company}</span> : null}
       </p>
+      ) : null}
     </Link>
       {/* Credit sits outside the link (no nested anchors), over the photo's bottom-right corner. */}
       <div className="pointer-events-none absolute inset-x-0 top-0 aspect-[4/5]">
@@ -88,21 +88,20 @@ export function Mentors() {
   const carousel = useCarousel([list.length]);
 
   return (
-    <section id="mentors" className="py-20 sm:py-28">
+    <section id="mentors" className="bg-surface py-14 sm:py-20">
       <div className="container-campus">
         <Reveal className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
           <div className="max-w-2xl">
-            <p className="eyebrow mb-4">Mentors</p>
-            <h2 className="text-3xl leading-[1.1] font-medium tracking-tight text-balance sm:text-5xl">Learn from people who do the job</h2>
-            <p className="mt-4 text-base text-muted sm:text-lg">Working accountants, designers, editors and developers. Book a 1:1 when you are stuck.</p>
+            <h2 className="font-display text-[1.75rem] leading-tight font-bold tracking-tight text-balance text-fg sm:text-4xl">Learn from people who do the job</h2>
+            <p className="mt-2 text-base text-muted">Working designers, marketers, editors and developers. Book a 1:1 when you are stuck.</p>
           </div>
           <CarouselArrows carousel={carousel} label="mentors" className="shrink-0" />
         </Reveal>
 
-        <div className="mt-10">
+        <div className="mt-8">
           <CarouselTrack carousel={carousel} label="Mentors">
             {list.map((m) => (
-              <li key={m.id} className="w-[62%] shrink-0 snap-start sm:w-[calc((100%-2.5rem)/3)] lg:w-[calc((100%-3.75rem)/4)]">
+              <li key={m.id} className="w-[62%] shrink-0 snap-start sm:w-[calc((100%-2.5rem)/3)] lg:w-[calc((100%-3.75rem)/4)] xl:w-[calc((100%-5rem)/5)] 2xl:w-[calc((100%-6.25rem)/6)]">
                 <MentorCard m={m} to={isAuthed ? `/app/mentors/${m.id}` : "/signup"} />
               </li>
             ))}
@@ -110,7 +109,7 @@ export function Mentors() {
         </div>
 
         <div className="mt-6">
-          <Button to={isAuthed ? "/app/mentors" : "/signup"} variant="link" rightIcon={ArrowRight} className="px-0">
+          <Button to={isAuthed ? "/app/mentors" : "/signup"} variant="outline" size="lg" rightIcon={ArrowRight} className="font-display rounded-lg font-semibold">
             {isAuthed ? "See all mentors" : "Sign up to book a mentor"}
           </Button>
         </div>

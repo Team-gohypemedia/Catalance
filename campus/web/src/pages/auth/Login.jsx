@@ -67,7 +67,7 @@ function DemoLogin() {
   return (
     <AuthShell
       title="Welcome back"
-      description="Log in to pick up where you left off. Your streak is waiting."
+      description="Log in to pick up where you left off."
       footer={
         <>
           New to Campus?{" "}

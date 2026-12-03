@@ -1,8 +1,8 @@
 import {
-  LayoutDashboard, BookOpen, Compass, Bot, Award, TrendingUp, Briefcase, Wallet, Trophy, FolderKanban,
+  BookOpen, Compass, Bot, Award, TrendingUp, Briefcase, Wallet, Trophy, FolderKanban,
   MessagesSquare, Users, GraduationCap, Presentation, BarChart3, Library, ClipboardCheck, School, UserCog, Settings2,
   BadgeCheck, FileCheck2, Inbox, FolderOpen, Receipt, LifeBuoy, Shapes, ScrollText, UserSearch, Send, IndianRupee, LineChart,
-  ShieldCheck, Headset,
+  ShieldCheck, Headset, Home, UserRound,
 } from "lucide-react";
 
 // Items may declare `flag` (hidden when that platform feature flag is off) and `roles` (who may see it).
@@ -10,12 +10,12 @@ import {
 
 /** Student app sidebar. */
 export const APP_NAV = [
-  { items: [{ to: "/app", label: "Home", icon: LayoutDashboard, end: true }] },
+  { items: [{ to: "/app", label: "Home", icon: Home, end: true }] },
   {
     label: "Learn",
     items: [
-      { to: "/app/learn", label: "My courses", icon: BookOpen },
       { to: "/app/catalog", label: "Explore courses", icon: Compass },
+      { to: "/app/learn", label: "My learning", icon: BookOpen },
       { to: "/app/assessments", label: "Assessments", icon: FileCheck2 },
       { to: "/app/skills", label: "My skills", icon: BadgeCheck },
       { to: "/app/certificates", label: "Certificates", icon: Award },
@@ -23,7 +23,7 @@ export const APP_NAV = [
     ],
   },
   {
-    label: "Work",
+    label: "Earn",
     items: [
       { to: "/app/opportunities", label: "Project opportunities", icon: Inbox },
       { to: "/app/projects", label: "My projects", icon: FolderOpen },
@@ -35,7 +35,7 @@ export const APP_NAV = [
     ],
   },
   {
-    label: "Together",
+    label: "Community",
     items: [
       { to: "/app/community", label: "Community", icon: MessagesSquare, flag: "community" },
       { to: "/app/mentors", label: "Mentors", icon: GraduationCap, flag: "mentorBooking" },
@@ -53,13 +53,13 @@ export const APP_NAV = [
 
 export const MENTOR_NAV_ITEM = { to: "/app/mentor", label: "Mentor studio", icon: Presentation };
 
-/** Mobile bottom bar (5 slots). */
+/** Mobile bottom bar (5 slots). Everything else lives in the drawer (APP_NAV). */
 export const MOBILE_NAV = [
-  { to: "/app", label: "Home", icon: LayoutDashboard, end: true },
-  { to: "/app/learn", label: "Learn", icon: BookOpen },
-  { to: "/app/assessments", label: "Assess", icon: FileCheck2 },
-  { to: "/app/opportunities", label: "Work", icon: Inbox },
-  { to: "/app/skills", label: "Skills", icon: BadgeCheck },
+  { to: "/app", label: "Home", icon: Home, end: true },
+  { to: "/app/catalog", label: "Courses", icon: Compass },
+  { to: "/app/learn", label: "My learning", icon: BookOpen },
+  { to: "/app/opportunities", label: "Work", icon: Briefcase },
+  { to: "/app/profile", label: "Profile", icon: UserRound },
 ];
 
 /** Staff console (/admin). `roles` = who may open the page; the route guard in App.jsx uses the same lists. */

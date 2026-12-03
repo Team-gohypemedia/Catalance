@@ -35,19 +35,20 @@ export function PayoutChip({ status, className }) {
 /** Payout, deadline, hours, revisions: the four facts a student decides on. */
 export function OfferFacts({ offer, className }) {
   const facts = [
-    { icon: IndianRupee, label: "You receive", value: formatINR(offer.payoutINR), strong: true },
-    { icon: CalendarClock, label: "Deadline", value: offer.deadline ? formatDate(offer.deadline) : "To be agreed" },
-    { icon: Clock, label: "Estimated effort", value: offer.expectedHours ? `${offer.expectedHours} hours` : "To be agreed" },
-    { icon: RotateCcw, label: "Revisions", value: `${offer.revisionsUsed || 0} of ${offer.revisionLimit ?? 0} used` },
+    { icon: IndianRupee, label: "You receive", value: formatINR(offer.payoutINR), strong: true, tile: "bg-success-soft", ic: "text-success" },
+    { icon: CalendarClock, label: "Deadline", value: offer.deadline ? formatDate(offer.deadline) : "To be agreed", tile: "bg-sky-soft", ic: "text-sky" },
+    { icon: Clock, label: "Effort", value: offer.expectedHours ? `${offer.expectedHours} hours` : "To be agreed", tile: "bg-violet-soft", ic: "text-violet" },
+    { icon: RotateCcw, label: "Revisions", value: `${offer.revisionsUsed || 0} of ${offer.revisionLimit ?? 0} used`, tile: "bg-warning-soft", ic: "text-warning" },
   ];
   return (
-    <dl className={cn("grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-line bg-line sm:grid-cols-4", className)}>
+    <dl className={cn("grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3", className)}>
       {facts.map(({ icon: Icon, label, value, strong }) => (
-        <div key={label} className="min-w-0 bg-surface p-4">
-          <dt className="flex items-center gap-1.5 text-xs text-muted">
-            <Icon className="size-3.5 shrink-0" strokeWidth={1.75} /> {label}
+        <div key={label} className="min-w-0 rounded-xl border border-line bg-surface p-3.5 sm:p-4">
+          <dt className="flex items-center gap-1.5 text-[13px] text-muted">
+            <Icon className="size-4 shrink-0 text-subtle" strokeWidth={1.9} aria-hidden="true" />
+            <span className="truncate">{label}</span>
           </dt>
-          <dd className={cn("mt-1.5 truncate tabular-nums", strong ? "text-xl font-medium tracking-tight text-fg" : "text-sm font-medium text-fg")}>{value}</dd>
+          <dd className={cn("mt-2.5 truncate text-fg tabular-nums", strong ? "text-xl font-semibold text-success" : "text-sm font-semibold sm:text-base")}>{value}</dd>
         </div>
       ))}
     </dl>
@@ -57,7 +58,7 @@ export function OfferFacts({ offer, className }) {
 function Block({ title, children }) {
   return (
     <section className="space-y-2">
-      <h3 className="text-sm font-medium text-fg">{title}</h3>
+      <h3 className="font-display text-sm font-bold tracking-tight text-fg">{title}</h3>
       {children}
     </section>
   );
@@ -100,7 +101,7 @@ export function OfferBody({ offer, pmName, showMilestones = true }) {
         {offer.tools?.length ? (
           <div className="flex flex-wrap gap-1.5">
             {offer.tools.map((t) => (
-              <span key={t} className="rounded-full border border-line px-2.5 py-0.5 text-xs text-fg/80">
+              <span key={t} className="rounded-full bg-surface-2 px-2.5 py-1 text-xs font-medium text-fg/80">
                 {t}
               </span>
             ))}
@@ -132,7 +133,9 @@ export function MilestoneList({ milestones, renderAction }) {
         const s = MILESTONE_STATUS[m.status] || MILESTONE_STATUS.PENDING;
         return (
           <li key={m.id || i} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3">
-            <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-2 text-xs text-muted tabular-nums">{i + 1}</span>
+            <span className={cn("flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-bold tabular-nums", m.status === "APPROVED" ? "bg-success text-white" : m.status === "SUBMITTED" ? "bg-warning-soft text-warning" : "bg-surface-2 text-muted")}>
+              {m.status === "APPROVED" ? <Check className="size-3.5" strokeWidth={3} aria-hidden="true" /> : i + 1}
+            </span>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium text-fg">{m.title}</p>
               {m.dueAt && <p className={cn("text-xs", m.overdue ? "text-danger" : "text-subtle")}>{m.overdue ? "Overdue · " : "Due "}{dateTime(m.dueAt)}</p>}

@@ -5,7 +5,7 @@
  */
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowRight, Clock, ShoppingBag } from "lucide-react";
+import { ArrowRight, Clock } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { usePlatformConfig } from "@/lib/platform";
@@ -26,11 +26,11 @@ export function CoursePriceBlock({ course, className }) {
   return (
     <div className={className}>
       <div className="flex flex-wrap items-baseline gap-x-2">
-        <p className="text-4xl font-medium tracking-tight tabular-nums">{formatINR(course.priceINR)}</p>
+        <p className="font-display text-[2rem] leading-none font-bold tabular-nums">{formatINR(course.priceINR)}</p>
         <span className="text-sm text-muted">+ {gst}% GST</span>
       </div>
-      <p className="mt-1 text-sm text-muted">
-        <span className="font-medium text-fg tabular-nums">{formatINR(total)}</span> total, paid in full before your batch starts.
+      <p className="mt-1.5 text-[13px] text-muted">
+        <span className="font-semibold text-fg tabular-nums">{formatINR(total)}</span> total with GST. Pay once, before your batch starts.
       </p>
     </div>
   );
@@ -79,42 +79,45 @@ export function CourseCartPanel({ course, idPrefix = "batch" }) {
   return (
     <div>
       <CoursePriceBlock course={course} />
-      <div className="mt-6">
-        <p id={`${idPrefix}-label`} className="mb-2 text-sm font-medium">
-          Choose a batch
-        </p>
+      <div className="mt-5">
+        <div className="mb-2 flex items-baseline justify-between gap-2">
+          <p id={`${idPrefix}-label`} className="text-sm font-semibold">
+            Choose your batch
+          </p>
+          <span className="text-xs text-subtle">Limited seats</span>
+        </div>
         {isAuthed && cart.isLoading ? (
           <div className="space-y-2">
-            <Skeleton className="h-16 rounded-xl" />
-            <Skeleton className="h-16 rounded-xl" />
+            <Skeleton className="h-20 rounded-lg" />
+            <Skeleton className="h-20 rounded-lg" />
           </div>
         ) : (
           <BatchPicker batches={batches} value={batchId} onChange={setBatchId} inCartBatchId={line?.batch?.id} disabled={add.isPending} />
         )}
       </div>
 
-      <div className="mt-6 space-y-2">
+      <div className="mt-5 space-y-2">
         {pendingOrder ? (
           <>
-            <Button size="lg" variant="outline" className="w-full" leftIcon={Clock} to="/app/payments">
+            <Button size="xl" variant="outline" className="w-full rounded-lg" leftIcon={Clock} to="/app/payments">
               Payment being checked
             </Button>
             <p className="text-center text-xs text-muted">We're confirming your bank or UPI payment. Your course unlocks when it's verified.</p>
           </>
         ) : !line ? (
-          <Button size="lg" className="w-full" leftIcon={ShoppingBag} onClick={addToCart} loading={add.isPending} disabled={!batches.some(batchAvailable)}>
+          <Button size="xl" className="w-full rounded-lg font-semibold" onClick={addToCart} loading={add.isPending} disabled={!batches.some(batchAvailable)}>
             Add to cart
           </Button>
         ) : inCartSame ? (
-          <Button size="lg" className="w-full" to="/app/cart" rightIcon={ArrowRight}>
+          <Button size="xl" className="w-full rounded-lg font-semibold" to="/app/cart" rightIcon={ArrowRight}>
             Go to cart
           </Button>
         ) : (
           <>
-            <Button size="lg" className="w-full" onClick={addToCart} loading={add.isPending} disabled={!selectedOk}>
+            <Button size="xl" className="w-full rounded-lg font-semibold" onClick={addToCart} loading={add.isPending} disabled={!selectedOk}>
               Change batch
             </Button>
-            <Button size="lg" variant="brandOutline" className="w-full" to="/app/cart" rightIcon={ArrowRight}>
+            <Button size="lg" variant="brandOutline" className="w-full rounded-lg" to="/app/cart" rightIcon={ArrowRight}>
               Go to cart
             </Button>
           </>

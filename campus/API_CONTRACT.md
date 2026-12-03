@@ -121,7 +121,7 @@ Notification { id, userId, type: "COURSE"|"GIG"|"COMMUNITY"|"MENTOR"|"RANK"|"SYS
 | GET | /api/colleges/search | `?q=` | `College[]` (max 10) |
 
 ### Public / marketing (owner: learning + earn)
-| GET | /api/public/stats | | `{ students, colleges, mentors, paidOutINR, gigsCompleted, avgFirstEarningDays }` |
+| GET | /api/public/stats | | `{ students, colleges, mentors, paidOutINR, gigsCompleted, avgFirstEarningDays: number\|null }` — real counts only, never padded |
 | GET | /api/tracks | `?category=TECH|NON_TECH&audience=aspirants` | `Track[]` (`audience=aspirants` → only `forAspirants` tracks) |
 | GET | /api/tracks/:slug | | `Track & { courses: Course[] }` |
 
@@ -354,6 +354,7 @@ As built (API `routes/cart.js`, `routes/batches.js`, `services/batches.js`, `ser
   `batch: {id,name,startDate,endDate}|null` (and `order.batch`). Every `CourseOrder` has `batchId`, `batch: {id,name,startDate}|null`, `checkoutId`.
   `CartCheckout` also returns `offlineReference` and `failureReason`. `CartLine` also returns `gstPercent`. Course list rows carry `serviceKey` too;
   admin course create/update accept `serviceKey`.
+- **Order course ref:** `CourseOrder.course` (orders, receipts, checkouts) is `{id,slug,title,level,serviceKey}` so the web app can draw the course poster.
 - **Cart:** totals add up **every** line; unavailable lines have `available: false` and a `problem`, and block checkout with
   **409 `"<course> (<batch>): <reason>"`**. Free courses can't be added (400). Checkout `provider: "DEMO"` → **400** on the real API.
   A new checkout cancels the user's other unused PENDING checkouts and single-course PENDING orders for the same courses (409 while a submitted

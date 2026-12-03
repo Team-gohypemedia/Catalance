@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
-import { BookOpenCheck, ExternalLink, Github, Globe, Landmark, Linkedin, MapPin, Palette, Save } from "lucide-react";
+import { BookOpenCheck, ExternalLink, Github, Globe, Landmark, Linkedin, MapPin, Palette, Save, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api/client";
 import { useAuth } from "@/context/AuthContext";
@@ -9,7 +9,8 @@ import { LANGUAGES } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, Field, Input, Select, Skeleton, Textarea } from "@/components/ui/primitives";
 import { Avatar, Switch } from "@/components/ui/overlays";
-import { DivisionBadge, PageHeader } from "@/components/ui/campus";
+import { DivisionBadge } from "@/components/ui/campus";
+import { StudentHeader } from "@/components/student/ui";
 import { TagInput } from "@/components/community/TagInput";
 import { AspirantFields } from "@/components/aspirants/AspirantFields";
 import { AvailabilityCard } from "@/components/profile/AvailabilityCard";
@@ -88,18 +89,19 @@ export default function Profile() {
     onError: (e) => toast.error(e.message),
   });
 
-  if (!user) return <Skeleton className="h-96 rounded-3xl" />;
+  if (!user) return <Skeleton className="h-96 rounded-xl" />;
 
   const linkIcons = { github: Github, linkedin: Linkedin, portfolio: Globe, behance: Palette };
 
   return (
     <div>
-      <PageHeader
+      <StudentHeader
+        icon={UserRound}
         eyebrow="Account"
         title="Your profile"
         description="This is what companies and mentors see on your public Skill Passport."
         actions={
-          <Button variant="outline" size="sm" to={`/u/${user.username}`} rightIcon={ExternalLink}>
+          <Button variant="outline" to={`/u/${user.username}`} rightIcon={ExternalLink} className="font-semibold">
             View passport
           </Button>
         }
@@ -113,12 +115,12 @@ export default function Profile() {
             if (!usernameError && form.name.trim()) save.mutate();
           }}
         >
-          <Card>
-            <CardContent className="space-y-5 p-6 sm:p-8">
+          <Card className="shadow-sm">
+            <CardContent className="space-y-5 p-5 sm:p-8">
               <div className="flex items-center gap-4">
                 <Avatar name={form.name || user.name} src={user.avatarUrl} size="xl" />
                 <div>
-                  <p className="font-medium">Profile picture</p>
+                  <p className="font-display text-lg font-bold tracking-tight">{form.name || "Profile picture"}</p>
                   <p className="text-sm text-muted">We use your initials — clean, consistent, no awkward selfies needed.</p>
                 </div>
               </div>
@@ -139,9 +141,9 @@ export default function Profile() {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent className="space-y-5 p-6 sm:p-8">
-              <h2 className="text-base font-medium tracking-tight">College & learning</h2>
+          <Card className="shadow-sm">
+            <CardContent className="space-y-5 p-5 sm:p-8">
+              <h2 className="font-display text-lg font-bold tracking-tight">College &amp; learning</h2>
               <div className="grid gap-4 sm:grid-cols-3">
                 <Field label="City" htmlFor="pf-city">
                   <Input id="pf-city" value={form.city} onChange={(e) => set("city")(e.target.value)} placeholder="Jabalpur" />
@@ -181,15 +183,15 @@ export default function Profile() {
             </CardContent>
           </Card>
 
-          <Card id="aspirant" className="scroll-mt-24">
-            <CardContent className="space-y-5 p-6 sm:p-8">
+          <Card id="aspirant" className="scroll-mt-24 shadow-sm">
+            <CardContent className="space-y-5 p-5 sm:p-8">
               <div className="flex items-start justify-between gap-4">
                 <div className="flex min-w-0 items-start gap-3">
-                  <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-surface-2 text-muted">
+                  <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-fg">
                     <Landmark className="size-[18px]" strokeWidth={1.75} />
                   </span>
                   <div className="min-w-0">
-                    <label htmlFor="pf-aspirant" className="flex flex-wrap items-center gap-2 text-base font-medium tracking-tight sm:text-lg">
+                    <label htmlFor="pf-aspirant" className="font-display flex flex-wrap items-center gap-2 text-lg font-bold tracking-tight">
                       Aspirant mode
                       <Badge tone="accent">Taiyari bhi, career bhi</Badge>
                     </label>
@@ -210,9 +212,9 @@ export default function Profile() {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent className="space-y-5 p-6 sm:p-8">
-              <h2 className="text-base font-medium tracking-tight">Links</h2>
+          <Card className="shadow-sm">
+            <CardContent className="space-y-5 p-5 sm:p-8">
+              <h2 className="font-display text-lg font-bold tracking-tight">Links</h2>
               <div className="grid gap-4 sm:grid-cols-2">
                 {Object.entries(linkIcons).map(([k, Icon]) => (
                   <Field key={k} label={k[0].toUpperCase() + k.slice(1)} htmlFor={`pf-${k}`}>
@@ -227,7 +229,7 @@ export default function Profile() {
             <Button type="button" variant="ghost" disabled={!dirty} onClick={() => setForm(fromUser(user))}>
               Reset
             </Button>
-            <Button type="submit" leftIcon={Save} loading={save.isPending} disabled={!dirty || !!usernameError || !form.name.trim() || aspirantInvalid}>
+            <Button type="submit" leftIcon={Save} className="font-bold" loading={save.isPending} disabled={!dirty || !!usernameError || !form.name.trim() || aspirantInvalid}>
               Save changes
             </Button>
           </div>
@@ -235,15 +237,15 @@ export default function Profile() {
 
         {/* Live passport preview */}
         <aside className="lg:sticky lg:top-24 lg:self-start">
-          <p className="mb-3 px-1 text-xs text-muted">Live preview · public passport</p>
-          <div className="overflow-hidden rounded-2xl border border-line bg-surface">
-            <div className="h-20 bg-[radial-gradient(120%_140%_at_0%_0%,var(--primary-soft),transparent_70%)]" aria-hidden="true" />
+          <p className="mb-3 px-1 text-xs font-medium text-subtle">Live preview · public passport</p>
+          <div className="overflow-hidden rounded-xl border border-line bg-surface">
+            <div className="h-20 bg-surface-2" aria-hidden="true" />
             <div className="-mt-10 px-6 pb-6">
               <div className="flex items-end justify-between">
                 <Avatar name={form.name || "?"} src={user.avatarUrl} size="xl" className="ring-4 ring-surface" />
                 <DivisionBadge division={user.division} size="md" />
               </div>
-              <p className="mt-4 text-xl leading-tight font-medium tracking-tight">{form.name || "Your name"}</p>
+              <p className="font-display mt-4 text-xl leading-tight font-bold tracking-tight">{form.name || "Your name"}</p>
               <p className="mt-0.5 text-sm text-subtle">@{form.username || "username"}</p>
               <p className="mt-3 text-sm text-muted">{form.headline || "Add a headline so people know what you do."}</p>
               <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
@@ -258,7 +260,7 @@ export default function Profile() {
               {form.skills.length > 0 && (
                 <div className="mt-4 flex flex-wrap gap-1.5">
                   {form.skills.slice(0, 8).map((s) => (
-                    <span key={s} className="rounded-full border border-line px-2.5 py-0.5 text-xs">
+                    <span key={s} className="rounded-full bg-primary-soft px-2.5 py-0.5 text-xs font-semibold text-primary">
                       {s}
                     </span>
                   ))}

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { mentorPhotoSrc } from "@/components/community/mentor-utils";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
@@ -72,30 +73,30 @@ export default function CohortDetail() {
         <ArrowLeft className="size-4" /> Cohorts
       </Link>
 
-      <motion.section initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="rounded-2xl border border-line bg-surface p-6 sm:p-8">
+      <motion.section initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="relative isolate overflow-hidden rounded-xl border border-line bg-surface p-5 sm:p-8">
         <div className="grid gap-8 md:grid-cols-[minmax(0,1fr)_280px] md:items-end">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <TrackLabel track={c.track} />
+            <div className="flex flex-wrap items-center gap-2">
+              <TrackLabel track={c.track} className="rounded-full bg-surface px-2.5 py-1 font-semibold text-fg/80" />
               <CohortStatus cohort={c} />
             </div>
-            <h1 className="mt-3 text-3xl leading-[1.1] font-medium tracking-tight sm:text-4xl">{c.title}</h1>
+            <h1 className="mt-3 font-display text-[28px] leading-[1.1] font-bold tracking-tight sm:text-4xl">{c.title}</h1>
             <p className="mt-3 max-w-2xl leading-relaxed text-muted">{c.description}</p>
-            <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted">
-              <span className="inline-flex items-center gap-1.5">
-                <Clock className="size-4 text-subtle" /> {c.schedule}
+            <div className="mt-5 flex flex-wrap gap-2 text-sm text-muted">
+              <span className="inline-flex items-center gap-1.5 rounded-xl bg-surface-2 px-3 py-1.5 font-medium text-fg/80">
+                <Clock className="size-4 text-subtle" aria-hidden="true" /> {c.schedule}
               </span>
-              <span className="inline-flex items-center gap-1.5">
-                <CalendarDays className="size-4 text-subtle" /> {status.upcoming ? "Starts" : "Started"} {formatDate(c.startDate)}
+              <span className="inline-flex items-center gap-1.5 rounded-xl bg-surface-2 px-3 py-1.5 font-medium text-fg/80">
+                <CalendarDays className="size-4 text-subtle" aria-hidden="true" /> {status.upcoming ? "Starts" : "Started"} {formatDate(c.startDate)}
               </span>
               {c.leadMentor && (
-                <Link to={`/app/mentors/${c.leadMentor.id}`} className="inline-flex items-center gap-1.5 hover:text-fg">
-                  <Avatar name={c.leadMentor.name} src={c.leadMentor.avatarUrl} size="xs" /> Led by <span className="text-fg">{c.leadMentor.name}</span>
+                <Link to={`/app/mentors/${c.leadMentor.id}`} className="inline-flex items-center gap-1.5 rounded-xl bg-surface-2 px-3 py-1.5 font-medium hover:text-fg">
+                  <Avatar name={c.leadMentor.name} src={mentorPhotoSrc(c.leadMentor, 64)} size="xs" /> Led by <span className="text-fg">{c.leadMentor.name}</span>
                 </Link>
               )}
             </div>
           </div>
-          <div className="space-y-4 rounded-xl border border-line p-4">
+          <div className="space-y-4 rounded-2xl border border-line bg-bg p-4">
             <SeatsMeter membersCount={c.membersCount} maxMembers={c.maxMembers} />
             {isLead ? (
               <p className="text-sm text-muted">You lead this cohort.</p>
@@ -114,7 +115,7 @@ export default function CohortDetail() {
 
       <div className="mt-10 grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
         <section className="min-w-0">
-          <h2 className="mb-4 text-lg font-medium tracking-tight">Cohort feed</h2>
+          <h2 className="mb-4 font-display text-xl font-bold tracking-tight">Cohort feed</h2>
           {canPost ? (
             <form
               onSubmit={(e) => {
@@ -165,12 +166,12 @@ export default function CohortDetail() {
 
         <aside className="space-y-5">
           <section className="rounded-2xl border border-line bg-surface p-5">
-            <h2 className="text-sm font-medium">Schedule</h2>
-            <p className="mt-2 text-lg font-medium tracking-tight">{c.schedule}</p>
+            <h2 className="font-display text-base font-bold">Schedule</h2>
+            <p className="mt-2 font-display text-xl font-bold tracking-tight text-sky">{c.schedule}</p>
             <p className="mt-1 text-sm text-muted">Live on Google Meet. Recordings are shared in the feed.</p>
           </section>
           <section className="rounded-2xl border border-line bg-surface p-5">
-            <h2 className="mb-4 text-sm font-medium">
+            <h2 className="mb-4 font-display text-base font-bold">
               Members <span className="font-normal text-subtle">· {c.membersCount}</span>
             </h2>
             {members.length ? (
