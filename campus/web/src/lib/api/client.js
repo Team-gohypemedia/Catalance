@@ -15,7 +15,7 @@ export class ApiError extends Error {
 
 // Production default: the API is served on the same site at /campus/api/* (main vercel.json proxies it to the backend).
 // An explicitly empty VITE_CAMPUS_API_URL (e.g. .env.demo.local) keeps demo mode.
-export const API_URL = (import.meta.env.VITE_CAMPUS_API_URL ?? (import.meta.env.PROD ? import.meta.env.BASE_URL : "")).replace(/\/$/, "");
+export const API_URL = (import.meta.env.VITE_CAMPUS_API_URL ?? (import.meta.env.PROD ? import.meta.env.BASE_URL || "/" : "")).replace(/\/$/, "");
 export const IS_DEMO = !API_URL;
 
 const TOKEN_KEY = "campus_token";
