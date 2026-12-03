@@ -5,7 +5,7 @@ import { BookOpenCheck, ExternalLink, Github, Globe, Landmark, Linkedin, MapPin,
 import { toast } from "sonner";
 import { api } from "@/lib/api/client";
 import { useAuth } from "@/context/AuthContext";
-import { LANGUAGES } from "@/lib/utils";
+import { LANGUAGES, appUrl } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardContent, Field, Input, Select, Skeleton, Textarea } from "@/components/ui/primitives";
 import { Avatar, Switch } from "@/components/ui/overlays";
@@ -128,7 +128,7 @@ export default function Profile() {
                 <Field label="Full name" htmlFor="pf-name" error={!form.name.trim() ? "Name is required" : null}>
                   <Input id="pf-name" value={form.name} onChange={(e) => set("name")(e.target.value)} />
                 </Field>
-                <Field label="Username" htmlFor="pf-username" error={usernameError} hint={`campus.catalance.in/u/${form.username || "you"}`}>
+                <Field label="Username" htmlFor="pf-username" error={usernameError} hint={`${appUrl("/u/").replace(/^https?:\/\//, "")}${form.username || "you"}`}>
                   <Input id="pf-username" value={form.username} onChange={(e) => set("username")(e.target.value.toLowerCase())} />
                 </Field>
               </div>

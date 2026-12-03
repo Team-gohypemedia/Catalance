@@ -10,7 +10,7 @@ import { AlertTriangle, ArrowRight, Building2, CalendarCheck, Lock, Plus } from 
 import { toast } from "sonner";
 import { api, IS_DEMO } from "@/lib/api/client";
 import { useAuth } from "@/context/AuthContext";
-import { formatINR } from "@/lib/utils";
+import { formatINR, appPath } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Skeleton, Spinner } from "@/components/ui/primitives";
 import { ErrorState } from "@/components/ui/campus";
@@ -384,7 +384,7 @@ export default function Cart() {
                     <TotalRows cart={data} />
                     <p className="mt-3 text-xs leading-relaxed text-muted">
                       100% advance. Your courses unlock once payment is confirmed. Refunds follow the{" "}
-                      <a href="/legal/refund" target="_blank" rel="noreferrer" className="font-semibold text-primary underline-offset-4 hover:underline">
+                      <a href={appPath("/legal/refund")} target="_blank" rel="noreferrer" className="font-semibold text-primary underline-offset-4 hover:underline">
                         refund policy
                       </a>
                       .

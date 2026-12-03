@@ -1,8 +1,15 @@
 import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
 
-/** The main Catalance site (Campus is a Catalance product). Override with VITE_CATALANCE_URL. */
-export const CATALANCE_URL = (import.meta.env.VITE_CATALANCE_URL || (import.meta.env.DEV ? "http://localhost:5173" : "https://catalance.in")).replace(/\/$/, "");
+/** The main Catalance site. In production Campus is served by it at /campus, so it is the same origin. Override with VITE_CATALANCE_URL. */
+export const CATALANCE_URL = (import.meta.env.VITE_CATALANCE_URL || (import.meta.env.DEV ? "http://localhost:5173" : window.location.origin)).replace(/\/$/, "");
+
+/** Where Campus is mounted ("/campus"). React Router links add it on their own; plain <a href> and copied links need it. */
+export const BASE_PATH = import.meta.env.BASE_URL.replace(/\/$/, "");
+/** appPath("/legal/refund") → "/campus/legal/refund" (for plain <a href> / window.location). */
+export const appPath = (path = "/") => `${BASE_PATH}${path}`;
+/** appUrl("/verify/x") → "https://catalance.org/campus/verify/x" (for links people copy and share). */
+export const appUrl = (path = "/") => `${window.location.origin}${appPath(path)}`;
 
 export function cn(...inputs) {
   return twMerge(clsx(inputs));

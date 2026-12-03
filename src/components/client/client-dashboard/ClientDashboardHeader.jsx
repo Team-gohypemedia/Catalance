@@ -3,12 +3,13 @@ import { useNavigate } from "react-router-dom";
 import ClientWorkspaceHeader from "@/components/features/client/ClientWorkspaceHeader";
 import { useNotifications } from "@/shared/context/NotificationContext";
 import { useOptionalClientDashboardData } from "./useClientDashboardData.js";
+import { CAMPUS_BRIDGE_PATH } from "@/shared/lib/campus";
 
 const siteRoutes = {
   home: "/",
   marketplace: "/marketplace",
   service: "/service",
-  campus: "/campus",
+  campus: CAMPUS_BRIDGE_PATH,
   contact: "/contact",
 };
 

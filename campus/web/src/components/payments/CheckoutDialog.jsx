@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { api, IS_DEMO } from "@/lib/api/client";
 import { useAuth } from "@/context/AuthContext";
 import { usePlatformConfig } from "@/lib/platform";
-import { cn, formatINR } from "@/lib/utils";
+import { cn, formatINR, appPath } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Spinner } from "@/components/ui/primitives";
 import { Dialog, DialogContent } from "@/components/ui/overlays";
@@ -246,7 +246,7 @@ export function CheckoutDialog({ open, onOpenChange, course, existingOrder = nul
               <PriceRows price={shown} totalLabel="Total today" />
               <p className="mt-3 text-xs text-muted">
                 {preview.advancePercent === 100 ? "100% advance." : `${preview.advancePercent}% advance.`} Your course unlocks once payment is confirmed. Refunds follow the{" "}
-                <a href="/legal/refund" target="_blank" rel="noreferrer" className="text-primary underline-offset-4 hover:underline">
+                <a href={appPath("/legal/refund")} target="_blank" rel="noreferrer" className="text-primary underline-offset-4 hover:underline">
                   refund policy
                 </a>
                 .

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { BadgeCheck, Copy, ExternalLink, Link2 } from "lucide-react";
 import { api } from "@/lib/api/client";
-import { formatDate } from "@/lib/utils";
+import { formatDate, appPath, appUrl } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, Skeleton } from "@/components/ui/primitives";
 import { EmptyState } from "@/components/ui/campus";
@@ -11,7 +11,7 @@ import { NoGuarantee } from "@/components/marketing/NoGuarantee";
 import { LevelBadge, QueryError, VerificationChip, levelLabel } from "@/components/assessment/meta";
 
 function SkillCard({ v }) {
-  const url = `${window.location.origin}/verify/skill/${v.verifyCode}`;
+  const url = appUrl(`/verify/skill/${v.verifyCode}`);
   const active = v.status === "ACTIVE";
   const copy = async () => {
     try {
@@ -77,7 +77,7 @@ function SkillCard({ v }) {
         <Button size="sm" variant="outline" leftIcon={Copy} onClick={copy} disabled={!active}>
           Copy verify link
         </Button>
-        <Button size="sm" variant="ghost" leftIcon={ExternalLink} href={`/verify/skill/${v.verifyCode}`} target="_blank" rel="noreferrer">
+        <Button size="sm" variant="ghost" leftIcon={ExternalLink} href={appPath(`/verify/skill/${v.verifyCode}`)} target="_blank" rel="noreferrer">
           Open
         </Button>
       </div>

@@ -5,6 +5,18 @@
       "destination": "/api/webhooks/whatsapp"
     },
     {
+      "source": "/campus/api/(.*)",
+      "destination": "https://catalance-backend.vercel.app/campus/api/$1"
+    },
+    {
+      "source": "/campus",
+      "destination": "/campus/index.html"
+    },
+    {
+      "source": "/campus/(.*)",
+      "destination": "/campus/index.html"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "https://catalance-backend.vercel.app/api/$1"
     },

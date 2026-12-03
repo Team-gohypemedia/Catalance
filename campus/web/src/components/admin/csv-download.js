@@ -3,9 +3,7 @@
  *   await downloadCsv("/api/admin/reports/finance.csv?from=2026-10-01", "campus-finance.csv")
  * The JSON api client can't read CSV, so real mode uses fetch with the same bearer token.
  */
-import { api, ApiError, IS_DEMO, tokenStore } from "@/lib/api/client";
-
-const API_URL = (import.meta.env.VITE_CAMPUS_API_URL || "").replace(/\/$/, "");
+import { api, API_URL, ApiError, IS_DEMO, tokenStore } from "@/lib/api/client";
 
 export async function downloadCsv(path, filename) {
   let text;

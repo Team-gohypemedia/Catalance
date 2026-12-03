@@ -222,6 +222,7 @@ const RefundPolicy = lazy(() => import("@/components/pages/RefundPolicy"));
 const FeesPricing = lazy(() => import("@/components/pages/FeesPricing"));
 const Security = lazy(() => import("@/components/pages/Security"));
 import Loader from "@/components/common/Loader";
+import { CAMPUS_BRIDGE_PATH } from "@/shared/lib/campus";
 
 const GuestAIDemo = lazy(() => import("@/components/pages/GuestAIDemo"));
 const CampusBridge = lazy(() => import("@/components/pages/CampusBridge"));
@@ -341,7 +342,7 @@ const App = () => {
               }
             />
             <Route path="/get-started" element={<NoIndexRoute><GetStarted /></NoIndexRoute>} />
-            <Route path="/campus" element={<NoIndexRoute><CampusBridge /></NoIndexRoute>} />
+            <Route path={CAMPUS_BRIDGE_PATH} element={<NoIndexRoute><CampusBridge /></NoIndexRoute>} />
             <Route path="/signup" element={<NoIndexRoute><PublicRoute><LegacyLoginRedirect /></PublicRoute></NoIndexRoute>} />
             <Route path="/signin/phone" element={<NoIndexRoute><PublicRoute><PhoneAuthPage /></PublicRoute></NoIndexRoute>} />
             <Route path="/signin/email" element={<NoIndexRoute><PublicRoute><EmailAuthPage /></PublicRoute></NoIndexRoute>} />

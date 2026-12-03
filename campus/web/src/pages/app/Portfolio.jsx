@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { BadgeCheck, Briefcase, Check, Copy, ExternalLink, FolderGit2, FolderKanban, GraduationCap, Plus, Share2 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api/client";
-import { cn } from "@/lib/utils";
+import { cn, appUrl } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Skeleton, Textarea } from "@/components/ui/primitives";
 import { Dialog, DialogContent } from "@/components/ui/overlays";
@@ -115,7 +115,7 @@ export default function Portfolio() {
   const [dialog, setDialog] = useState({ open: false, item: null, key: 0 });
   const [toDelete, setToDelete] = useState(null);
   const [filter, setFilter] = useState("all");
-  const passportUrl = `${window.location.origin}/u/${user?.username}`;
+  const passportUrl = appUrl(`/u/${user?.username}`);
 
   const del = useMutation({
     mutationFn: (id) => api.delete(`/api/me/portfolio/${id}`),

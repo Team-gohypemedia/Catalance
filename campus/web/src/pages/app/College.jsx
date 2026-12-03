@@ -6,7 +6,7 @@ import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip as RToolti
 import { ArrowDown, ArrowLeft, ArrowUp, BadgeCheck, Copy, MapPin, Megaphone, School } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api/client";
-import { cn, divisionFor, formatCompact, formatNumber } from "@/lib/utils";
+import { cn, divisionFor, formatCompact, formatNumber, appUrl } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/primitives";
 import { Avatar } from "@/components/ui/overlays";
@@ -44,7 +44,7 @@ export default function College() {
     );
 
   const mine = user?.collegeId === c.id;
-  const inviteLink = `${window.location.origin}/signup?college=${c.id}&ref=${user?.username || ""}`;
+  const inviteLink = appUrl(`/signup?college=${c.id}&ref=${user?.username || ""}`);
   const copyInvite = async () => {
     try {
       await navigator.clipboard.writeText(inviteLink);

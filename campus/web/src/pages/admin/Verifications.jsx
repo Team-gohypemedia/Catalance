@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { BadgeCheck, ExternalLink, Link2, RotateCcw, ShieldOff } from "lucide-react";
 import { api, qs } from "@/lib/api/client";
-import { formatDate, timeAgo } from "@/lib/utils";
+import { formatDate, timeAgo, appPath } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Field, Textarea } from "@/components/ui/primitives";
 import { Avatar, Dialog, DialogContent } from "@/components/ui/overlays";
@@ -127,7 +127,7 @@ function VerificationDrawer({ v, onClose, onAction }) {
       description={v.user?.name}
       footer={
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" leftIcon={ExternalLink} href={`/verify/skill/${v.verifyCode}`} target="_blank" rel="noreferrer">
+          <Button variant="ghost" leftIcon={ExternalLink} href={appPath(`/verify/skill/${v.verifyCode}`)} target="_blank" rel="noreferrer">
             Public page
           </Button>
           {v.status === "ACTIVE" || v.status === "EXPIRED" ? (

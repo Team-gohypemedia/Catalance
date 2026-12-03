@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Award, Copy, ExternalLink, Printer } from "lucide-react";
 import { api } from "@/lib/api/client";
 import { useAuth } from "@/context/AuthContext";
-import { cn, formatDate } from "@/lib/utils";
+import { cn, formatDate, appPath, appUrl } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/primitives";
 import { EmptyState, ErrorState } from "@/components/ui/campus";
@@ -31,7 +31,7 @@ function Seal({ className, id }) {
 }
 
 function CertificateCard({ cert, userName, onPrint, printing }) {
-  const url = `${window.location.origin}/verify/${cert.verifyCode}`;
+  const url = appUrl(`/verify/${cert.verifyCode}`);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(url);
@@ -76,7 +76,7 @@ function CertificateCard({ cert, userName, onPrint, printing }) {
       </div>
       <div className="cert-actions mt-4 flex flex-wrap justify-center gap-2 sm:justify-start">
         <Button size="sm" variant="outline" leftIcon={Copy} onClick={copy}>Copy verify link</Button>
-        <Button size="sm" variant="ghost" leftIcon={ExternalLink} href={`/verify/${cert.verifyCode}`} target="_blank" rel="noreferrer">Open</Button>
+        <Button size="sm" variant="ghost" leftIcon={ExternalLink} href={appPath(`/verify/${cert.verifyCode}`)} target="_blank" rel="noreferrer">Open</Button>
         <Button size="sm" variant="ghost" leftIcon={Printer} onClick={onPrint}>Print or save PDF</Button>
       </div>
     </motion.div>

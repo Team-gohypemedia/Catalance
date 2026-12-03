@@ -8,7 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import { CalendarClock, Check, Clock, ExternalLink, IndianRupee, LifeBuoy, RotateCcw } from "lucide-react";
 import { api } from "@/lib/api/client";
-import { cn, formatDate, formatINR } from "@/lib/utils";
+import { cn, formatDate, formatINR, appPath } from "@/lib/utils";
 import { Badge, Skeleton } from "@/components/ui/primitives";
 import { Dialog, DialogContent } from "@/components/ui/overlays";
 import { Button } from "@/components/ui/button";
@@ -116,7 +116,7 @@ export function OfferBody({ offer, pmName, showMilestones = true }) {
       <Block title="Contact">
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
           <span>Project manager: {pmName || "Catalance PM"}</span>
-          <a href="/app/help" className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
+          <a href={appPath("/app/help")} className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
             <LifeBuoy className="size-3.5" /> Help & support
           </a>
         </p>

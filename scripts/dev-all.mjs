@@ -18,7 +18,7 @@ const APPS = [
   { name: "backend", port: 5000, dir: "backend", script: "dev:only", color: 35, url: "http://localhost:5000" },
   { name: "web", port: 5173, dir: ".", script: "dev:only", color: 36, url: "http://localhost:5173" },
   { name: "campus-api", port: 5100, dir: "campus/api", color: 33, url: "http://localhost:5100/api/health" },
-  { name: "campus-web", port: 5180, dir: "campus/web", color: 32, url: "http://localhost:5180" },
+  { name: "campus-web", port: 5180, dir: "campus/web", color: 32, url: "http://localhost:5180/campus/" },
 ];
 
 const wanted = process.argv.slice(2);
