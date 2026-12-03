@@ -10,8 +10,13 @@ import { notFoundHandler } from "./middlewares/not-found.js";
 import { initSocket } from "./lib/socket.js";
 import { startCronJobs } from "./services/cron.service.js";
 import { requestContextMiddleware } from "./lib/request-context.js";
+import { handleCampusRequest, isCampusRequest } from "./lib/campus-mount.js";
 
 const app = express();
+
+// Catalance Campus API at /campus/* (its own Express app, see lib/campus-mount.js). First, so the main
+// app's body parsers and middleware never touch Campus requests (Campus checks raw webhook bodies).
+app.use((req, res, next) => (isCampusRequest(req) ? handleCampusRequest(req, res) : next()));
 
 // Middlewares
 app.use(helmet({

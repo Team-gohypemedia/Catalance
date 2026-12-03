@@ -1,8 +1,5 @@
 import app from "../src/index.js";
-import { handleCampusRequest, isCampusRequest } from "../src/lib/campus-mount.js";
 
-// /campus/* is the Catalance Campus API (see src/lib/campus-mount.js); everything else is the main API.
-export default function handler(req, res) {
-  if (isCampusRequest(req)) return handleCampusRequest(req, res);
-  return app(req, res);
-}
+// The Campus API (/campus/*) is mounted inside the app itself (src/index.js), so Vercel and a plain
+// Node server (npm start) behave the same.
+export default app;
