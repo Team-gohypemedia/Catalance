@@ -904,6 +904,14 @@ export const verifyWhatsappOtp = async ({ countryCode, phoneNumber, otp, role })
   return authPayload;
 };
 
+// One-time "continue from WhatsApp" link: exchanges the token for a normal session.
+export const exchangeWhatsappAgentLink = (token) => {
+  return request("/whatsapp-agent/link/exchange", {
+    method: "POST",
+    body: JSON.stringify({ token })
+  });
+};
+
 export const submitContactInquiry = ({ name, email, phone, subject, message }) => {
   return request("/contact/inquiry", {
     method: "POST",

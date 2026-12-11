@@ -1,0 +1,461 @@
+// Adapter between the WhatsApp agent and the existing Catalance backend. Everything the agent does
+// to real data goes through here, and wherever possible through the existing controllers/services
+// (invoked in-process) so the website and WhatsApp follow identical rules.
+
+import crypto from "crypto";
+import jwt from "jsonwebtoken";
+import { prisma } from "../../lib/prisma.js";
+import { env } from "../../config/env.js";
+import { invokeController } from "./invoke-controller.js";
+import { digitsOnly, lastTenDigits, ADMIN_PAUSE_MS } from "./config.js";
+
+const PHONE_ONLY_EMAIL_DOMAIN = "phone.catalance.local"; // same as modules/users/user.service.js
+
+export const FALLBACK_SERVICES = Object.freeze([
+  { id: "website_uiux", name: "Web Development" },
+  { id: "app_development", name: "App Development (Android / iOS / Cross-Platform)" },
+  { id: "software_development", name: "Software Development (Web / SaaS / Custom Systems)" },
+  { id: "ai_automation", name: "AI Automation" },
+  { id: "whatsapp_chatbot", name: "WhatsApp Chatbot" },
+  { id: "voice_agent", name: "Voice Agent" },
+  { id: "branding", name: "Branding Kit" },
+  { id: "creative_design", name: "Creative & Design" },
+  { id: "seo", name: "SEO (Search Engine Optimisation)" },
+  { id: "social_media_marketing_organic", name: "Social Media Marketing (Organic)" },
+  { id: "paid_advertising_performance", name: "Paid Advertising" },
+  { id: "lead_generation", name: "Lead Generation" },
+  { id: "video_services", name: "Video Services" },
+  { id: "writing_content", name: "Writing & Content" },
+  { id: "crm_erp_integrated_solutions", name: "CRM & ERP Integrated Solutions" },
+]);
+
+const normalizeRole = (value) => String(value || "").trim().toUpperCase();
+
+const toAgentUser = (user) =>
+  user
+    ? {
+        id: user.id,
+        fullName: user.fullName || "",
+        email: user.email || "",
+        role: normalizeRole(user.role),
+        roles: Array.isArray(user.roles) ? user.roles.map(normalizeRole) : [],
+        status: user.status,
+        phone: user.phoneNumber || user.phone || "",
+      }
+    : null;
+
+// Same ranking idea as user.service.js scorePhoneLoginCandidate: exact digits first, then the
+// last-10-digit match; verified and recently updated accounts win ties.
+const scoreCandidate = (candidateDigits, phoneDigits) => {
+  if (!candidateDigits) return -1;
+  const local = phoneDigits.slice(-10);
+  if (candidateDigits === phoneDigits) return 400;
+  if (candidateDigits === local) return 350;
+  return candidateDigits.slice(-10) === local ? 300 : -1;
+};
+
+export const findUserByPhone = async (phone) => {
+  const phoneDigits = digitsOnly(phone);
+  const local = lastTenDigits(phoneDigits);
+  if (local.length < 10) return null;
+  const candidates = await prisma.user.findMany({
+    where: { OR: [{ phoneNumber: { contains: local } }, { phone: { contains: local } }] },
+    select: { id: true, fullName: true, email: true, role: true, roles: true, status: true, phoneNumber: true, phone: true, isVerified: true, updatedAt: true },
+    take: 20,
+  });
+  const ranked = candidates
+    .map((candidate) => ({
+      candidate,
+      score: scoreCandidate(digitsOnly(candidate.phoneNumber || candidate.phone), phoneDigits),
+    }))
+    .filter((entry) => entry.score >= 0)
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        Number(Boolean(b.candidate.isVerified)) - Number(Boolean(a.candidate.isVerified)) ||
+        new Date(b.candidate.updatedAt).getTime() - new Date(a.candidate.updatedAt).getTime()
+    );
+  return toAgentUser(ranked[0]?.candidate || null);
+};
+
+export const getUser = async (userId) =>
+  toAgentUser(
+    await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, fullName: true, email: true, role: true, roles: true, status: true, phoneNumber: true, phone: true },
+    })
+  );
+
+export const isEmailTaken = async (email) =>
+  Boolean(await prisma.user.findUnique({ where: { email: String(email).toLowerCase().trim() }, select: { id: true } }));
+
+/**
+ * Creates the account the same way phone sign-up does (user.service.js createOrUpdatePhoneOnlyUser):
+ * random password, CLIENT → ACTIVE, FREELANCER → PENDING_APPROVAL, onboardingComplete false.
+ * The number is already proven by WhatsApp itself, so the account is marked verified (the website
+ * marks it verified after the WhatsApp OTP for the same reason).
+ */
+export const createWhatsappUser = async ({ phone, fullName, email, role }) => {
+  const { hashPassword } = await import("../users/password.utils.js");
+  const normalizedPhone = digitsOnly(phone).replace(/^0+/, "");
+  const normalizedRole = normalizeRole(role) === "FREELANCER" ? "FREELANCER" : "CLIENT";
+  const syntheticEmail = `phone-${normalizedPhone}@${PHONE_ONLY_EMAIL_DOMAIN}`;
+  const cleanEmail = email ? String(email).toLowerCase().trim() : "";
+  const useRealEmail = cleanEmail && !(await isEmailTaken(cleanEmail));
+
+  const existing = await prisma.user.findUnique({ where: { email: syntheticEmail } });
+  if (existing) {
+    const updated = await prisma.user.update({
+      where: { id: existing.id },
+      data: {
+        fullName: fullName || existing.fullName,
+        phoneNumber: normalizedPhone,
+        phone: normalizedPhone,
+        isVerified: true,
+        ...(useRealEmail ? { email: cleanEmail } : {}),
+        roles: Array.from(new Set([...(existing.roles || []).map(normalizeRole), normalizedRole])),
+      },
+    });
+    return { user: toAgentUser(updated), usedEmail: useRealEmail ? cleanEmail : null };
+  }
+
+  const created = await prisma.user.create({
+    data: {
+      email: useRealEmail ? cleanEmail : syntheticEmail,
+      fullName: String(fullName || "WhatsApp User").slice(0, 120),
+      passwordHash: await hashPassword(crypto.randomBytes(24).toString("hex")),
+      phoneNumber: normalizedPhone,
+      phone: normalizedPhone,
+      role: normalizedRole,
+      roles: [normalizedRole],
+      status: normalizedRole === "FREELANCER" ? "PENDING_APPROVAL" : "ACTIVE",
+      onboardingComplete: false,
+      isVerified: true,
+    },
+  });
+  return { user: toAgentUser(created), usedEmail: useRealEmail ? cleanEmail : null };
+};
+
+export const listServices = async () => {
+  try {
+    const { getAllServices } = await import("../../services/ai.service.js");
+    const services = await getAllServices();
+    const mapped = (services || [])
+      .map((service) => ({ id: String(service.id || service.key || "").trim(), name: String(service.name || "").trim() }))
+      .filter((service) => service.id && service.name);
+    return mapped.length ? mapped : FALLBACK_SERVICES.slice();
+  } catch {
+    return FALLBACK_SERVICES.slice();
+  }
+};
+
+const withTimeout = (promise, ms, label) =>
+  Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)),
+  ]);
+
+export const buildFallbackProposalMarkdown = (draft = {}, clientName = "") => {
+  const features = (draft.features || []).map((feature) => `- ${feature}`).join("\n") || "- To be finalised with the freelancer";
+  return [
+    `# ${draft.title || "Project Proposal"}`,
+    "",
+    `**Client Name:** ${clientName || "Client"}`,
+    draft.businessName ? `**Business Name:** ${draft.businessName}` : null,
+    `**Service Type:** ${draft.serviceName || draft.serviceKey || "Not specified"}`,
+    "",
+    "## Project Overview",
+    draft.description || "",
+    "",
+    "## Features / Deliverables Included",
+    features,
+    "",
+    "## Budget",
+    draft.budget ? `INR ${Number(draft.budget).toLocaleString("en-IN")}` : "To be discussed",
+    "",
+    "## Timeline",
+    draft.timeline || "To be discussed",
+  ]
+    .filter((line) => line !== null)
+    .join("\n");
+};
+
+/** Reuses the website's AI proposal writer; falls back to a structured template on error/timeout. */
+export const generateProposalMarkdown = async ({ draft, clientName, chatHistory = [] }) => {
+  const proposalContext = buildProposalContext(draft, clientName);
+  try {
+    const { generateProposalMarkdown: generate } = await import("../../services/ai.service.js");
+    const markdown = await withTimeout(
+      generate(proposalContext, chatHistory, draft.serviceName || ""),
+      Number(process.env.WHATSAPP_AI_AGENT_PROPOSAL_TIMEOUT_MS) || 25000,
+      "Proposal generation"
+    );
+    const text = typeof markdown === "string" ? markdown : markdown?.markdown || markdown?.content || "";
+    if (text.trim()) return { markdown: text.trim(), aiGenerated: true };
+  } catch (error) {
+    console.warn("[WhatsApp Agent] Using template proposal:", error?.message || error);
+  }
+  return { markdown: buildFallbackProposalMarkdown(draft, clientName), aiGenerated: false };
+};
+
+export const buildProposalContext = (draft = {}, clientName = "") => ({
+  source: "whatsapp_agent",
+  serviceId: draft.serviceKey || undefined,
+  serviceName: draft.serviceName || undefined,
+  selectedServiceIds: draft.serviceKey ? [draft.serviceKey] : [],
+  clientName: clientName || undefined,
+  businessName: draft.businessName || undefined,
+  budget: draft.budget ? String(draft.budget) : undefined,
+  timeline: draft.timeline || undefined,
+  questionnaireAnswers: {
+    "Service Type": draft.serviceName || draft.serviceKey || "",
+    "Project Description": draft.description || "",
+    "Key Features": (draft.features || []).join(", "),
+    Budget: draft.budget ? `INR ${draft.budget}` : "",
+    Timeline: draft.timeline || "",
+  },
+});
+
+const summarize = (draft) => {
+  const text = String(draft.description || "").trim();
+  return text.length >= 4 ? text : `${draft.title || "Project"} — ${draft.serviceName || "new project"}`;
+};
+
+/** Same payload shape the website's DraftedProposals / ClientProposalDataContext sends to POST /projects. */
+export const buildProjectPayload = ({ draft, markdown, clientName }) => {
+  const payload = {
+    title: String(draft.title || `${draft.serviceName || "New"} project`).slice(0, 160),
+    description: summarize(draft),
+    proposalContent: markdown,
+    timeline: draft.timeline || "1 month",
+    serviceKey: draft.serviceKey || undefined,
+    serviceType: draft.serviceName || undefined,
+    status: "OPEN",
+    proposalContext: buildProposalContext(draft, clientName),
+  };
+  if (Number(draft.budget) > 0) payload.budget = Math.round(Number(draft.budget));
+  if (draft.businessName) payload.businessName = draft.businessName;
+  if (clientName) payload.clientName = clientName;
+  if (Array.isArray(draft.features) && draft.features.length) payload.featuresDeliverables = draft.features.slice(0, 20);
+  return payload;
+};
+
+export const createProjectFromDraft = async ({ user, draft, markdown }) => {
+  const [{ createProject }, { createProjectSchema }] = await Promise.all([
+    import("../../controllers/project.controller.js"),
+    import("../projects/project.schema.js"),
+  ]);
+  const body = buildProjectPayload({ draft, markdown, clientName: user.fullName });
+  const { body: response } = await invokeController(createProject, {
+    user: { id: user.id, role: user.role, email: user.email },
+    body,
+    schema: createProjectSchema,
+  });
+  const project = response?.data?.project;
+  if (!project?.id) throw new Error("Project was not created");
+  return project;
+};
+
+export const updateProjectFromDraft = async ({ user, projectId, draft, markdown }) => {
+  const { updateProject } = await import("../../controllers/project.controller.js");
+  const payload = buildProjectPayload({ draft, markdown, clientName: user.fullName });
+  delete payload.status;
+  const { body: response } = await invokeController(updateProject, {
+    user: { id: user.id, role: user.role, email: user.email },
+    params: { id: projectId },
+    body: payload,
+  });
+  return response?.data?.project || response?.data || { id: projectId };
+};
+
+const pickNumber = (...values) => {
+  for (const value of values) {
+    const number = Number(value);
+    if (Number.isFinite(number) && number > 0) return number;
+  }
+  return null;
+};
+
+const pickList = (...values) => {
+  for (const value of values) {
+    if (Array.isArray(value) && value.length) {
+      return value.map((item) => (typeof item === "string" ? item : item?.name || item?.label || "")).filter(Boolean);
+    }
+    if (typeof value === "string" && value.trim()) return value.split(/[,|]/).map((item) => item.trim()).filter(Boolean);
+  }
+  return [];
+};
+
+/** Compact, WhatsApp-sized view of a matching result. */
+export const toFreelancerCard = (result = {}) => {
+  const details = result.profileDetails || result.freelancerProfile?.profileDetails || {};
+  return {
+    id: String(result.freelancerId || result.id || ""),
+    name: String(result.name || result.fullName || "Freelancer").trim(),
+    title: String(result.title || result.jobTitle || details.jobTitle || details.headline || "").trim(),
+    score: pickNumber(result.matchPercent, result.matchScore, result.score),
+    skills: pickList(result.matchedSkills, result.skills, details.skills).slice(0, 6),
+    rating: pickNumber(result.rating, result.averageRating, details.rating),
+    experience: String(result.experience || result.yearsOfExperience || details.experience || details.yearsOfExperience || "").trim(),
+    rate: pickNumber(result.hourlyRate, details.hourlyRate, result.startingPrice, details.startingPrice),
+    profileRole: result.profileRole || null,
+    bio: String(result.bio || "").replace(/\s+/g, " ").trim().slice(0, 240),
+    reason: Array.isArray(result.matchReasons) ? String(result.matchReasons[0] || "") : "",
+  };
+};
+
+export const matchFreelancers = async ({ projectId, limit = 10 }) => {
+  const { matchFreelancersForProposal } = await import("../../services/proposal-matching.service.js");
+  const result = await matchFreelancersForProposal(projectId, { limit });
+  return (result?.results || []).map(toFreelancerCard).filter((card) => card.id).slice(0, limit);
+};
+
+export const findFreelancerMarketplaceId = async (freelancerId) => {
+  const row = await prisma.marketplace
+    .findFirst({ where: { freelancerId }, orderBy: [{ isFeatured: "desc" }, { updatedAt: "desc" }], select: { id: true } })
+    .catch(() => null);
+  return row?.id || null;
+};
+
+export const getProject = (projectId) =>
+  prisma.project.findUnique({
+    where: { id: projectId },
+    select: {
+      id: true, title: true, description: true, budget: true, timeline: true, status: true, ownerId: true,
+      serviceType: true, serviceKey: true, proposalContent: true,
+      owner: { select: { id: true, fullName: true, phoneNumber: true, phone: true } },
+    },
+  });
+
+/** Client → freelancer invite through the existing createProposal controller (same as the website). */
+export const sendProposalToFreelancer = async ({ user, projectId, freelancerId }) => {
+  const [{ createProposal }, { createProposalSchema }] = await Promise.all([
+    import("../../controllers/proposal.controller.js"),
+    import("../proposals/proposal.schema.js"),
+  ]);
+  const project = await getProject(projectId);
+  if (!project) {
+    const error = new Error("Project not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  const body = {
+    projectId,
+    freelancerId,
+    amount: Math.max(0, Math.round(Number(project.budget) || 0)),
+    coverLetter: String(project.description || project.title || "Project invitation").slice(0, 5000),
+  };
+  const { body: response } = await invokeController(createProposal, {
+    user: { id: user.id, role: user.role, email: user.email },
+    body,
+    schema: createProposalSchema,
+  });
+  return { proposal: response?.data || null, project };
+};
+
+/** Freelancer accept/decline through the existing updateProposalStatus controller. */
+export const updateProposalStatusAs = async ({ user, proposalId, status, rejectionReasonKey, rejectionReason }) => {
+  const { updateProposalStatus } = await import("../../controllers/proposal.controller.js");
+  const { body: response } = await invokeController(updateProposalStatus, {
+    user: { id: user.id, role: user.role, email: user.email },
+    params: { id: proposalId },
+    body: { status, rejectionReasonKey, rejectionReason },
+  });
+  return response?.data || null;
+};
+
+export const getProposalDetails = (proposalId) =>
+  prisma.proposal.findUnique({
+    where: { id: proposalId },
+    select: {
+      id: true, status: true, amount: true, coverLetter: true, freelancerId: true, projectId: true, createdAt: true,
+      freelancer: { select: { id: true, fullName: true, phoneNumber: true, phone: true } },
+      project: {
+        select: {
+          id: true, title: true, description: true, budget: true, timeline: true, serviceType: true, status: true, ownerId: true,
+          owner: { select: { id: true, fullName: true, phoneNumber: true, phone: true } },
+        },
+      },
+    },
+  });
+
+export const listClientProjects = (userId) =>
+  prisma.project.findMany({
+    where: { ownerId: userId },
+    orderBy: { createdAt: "desc" },
+    take: 10,
+    select: { id: true, title: true, status: true, budget: true, createdAt: true, _count: { select: { proposals: true } } },
+  });
+
+export const listProjectProposals = ({ userId, projectId }) =>
+  prisma.proposal.findMany({
+    where: { projectId, project: { ownerId: userId } },
+    orderBy: { updatedAt: "desc" },
+    take: 15,
+    select: { id: true, status: true, amount: true, freelancer: { select: { id: true, fullName: true } } },
+  });
+
+export const listFreelancerProposals = (userId) =>
+  prisma.proposal.findMany({
+    where: { freelancerId: userId, status: { in: ["PENDING", "QUOTED", "ACCEPTED"] } },
+    orderBy: { updatedAt: "desc" },
+    take: 10,
+    select: { id: true, status: true, amount: true, project: { select: { id: true, title: true, owner: { select: { fullName: true } } } } },
+  });
+
+/** Same pause rule as the existing bot: an admin reply in the last 10 minutes silences automation. */
+export const hasRecentAdminReply = async (phone, now = Date.now()) => {
+  const last = await prisma.whatsAppMessage
+    .findFirst({
+      where: { OR: [{ fromPhone: phone }, { toPhone: phone }], direction: "OUTBOUND", status: "ADMIN_SENT" },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    })
+    .catch(() => null);
+  return Boolean(last && now - new Date(last.createdAt).getTime() < ADMIN_PAUSE_MS);
+};
+
+export const notifyAdminsOfHandoff = async ({ phone, name, note }) => {
+  const { sendNotificationToUser } = await import("../../lib/notification-util.js");
+  const admins = await prisma.user
+    .findMany({ where: { role: "ADMIN", status: "ACTIVE" }, select: { id: true }, take: 5 })
+    .catch(() => []);
+  await Promise.all(
+    admins.map((admin) =>
+      sendNotificationToUser(
+        admin.id,
+        {
+          audience: "admin",
+          type: "system",
+          title: "WhatsApp user needs help",
+          message: `${name || "A user"} (+${phone}) asked for a person on WhatsApp.${note ? ` Note: ${note}` : ""}`,
+          data: { phone },
+        },
+        false
+      ).catch(() => null)
+    )
+  );
+  return admins.length;
+};
+
+export const notifyUserInApp = async (userId, notification) => {
+  const { sendNotificationToUser } = await import("../../lib/notification-util.js");
+  return sendNotificationToUser(userId, notification).catch(() => false);
+};
+
+// ---- website session (magic link exchange) ------------------------------------------------
+
+/** Same claims/secret/expiry as user.service.js issueAccessToken. */
+export const issueAccessToken = (user, activeRole) =>
+  jwt.sign(
+    { sub: user.id, role: normalizeRole(activeRole) || normalizeRole(user.role), email: user.email },
+    env.JWT_SECRET,
+    { expiresIn: env.JWT_EXPIRES_IN }
+  );
+
+export const getSessionUser = async (userId) => {
+  const { getUserById } = await import("../users/user.service.js");
+  return getUserById(userId); // sanitized, same shape the login endpoints return
+};
+
+export const getJwtSecret = () => env.JWT_SECRET;

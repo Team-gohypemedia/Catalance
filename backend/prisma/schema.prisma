@@ -1311,3 +1311,22 @@ model PayoutRequest {
 }
 
 
+
+// WhatsApp AI agent conversation state (modules/whatsapp-agent). Additive; no relations to
+// existing models so it can be added and removed without touching other tables.
+model WhatsAppAgentSession {
+  id            String   @id @default(cuid())
+  phone         String   @unique // Sender phone digits as Meta sends them (e.g. "919876543210")
+  userId        String?
+  mode          String   @default("unknown") // unknown | onboarding | client | freelancer
+  step          String?
+  stateJson     Json     @default("{}")
+  draft         Json?
+  lastProjectId String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId])
+  @@index([updatedAt])
+  @@map("whatsapp_agent_sessions")
+}

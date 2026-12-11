@@ -2,6 +2,7 @@ import { Router } from "express";
 import { env } from "../config/env.js";
 import { prisma } from "../lib/prisma.js";
 import { processIncomingWhatsappBotMessage } from "../services/whatsapp-bot.service.js";
+import { shouldRouteToWhatsappAgent } from "../modules/whatsapp-agent/config.js";
 
 
 const recentlyProcessedWamids = new Set();
@@ -114,6 +115,18 @@ whatsappWebhookRouter.post("/", async (req, res) => {
               msg.button?.payload ||
               msg.interactive?.button_reply?.title ||
               null;
+
+            // New WhatsApp AI agent (modules/whatsapp-agent). Off unless WHATSAPP_AI_AGENT_ENABLED=true;
+            // WHATSAPP_AI_AGENT_ALLOWLIST limits it to listed numbers. Everyone else keeps the old bot.
+            if (shouldRouteToWhatsappAgent(fromPhone)) {
+              try {
+                const { processWhatsappAgentMessage } = await import("../modules/whatsapp-agent/index.js");
+                await processWhatsappAgentMessage({ fromPhone, userText: body, buttonId, senderName });
+              } catch (agentErr) {
+                console.error("[WhatsApp Webhook] AI agent processing error:", agentErr);
+              }
+              continue;
+            }
 
             processIncomingWhatsappBotMessage({
               fromPhone,

@@ -1,0 +1,1136 @@
+// Catalance WhatsApp AI agent: state machine + LLM tool loop.
+//
+// Everything external is injected (platform, store, sender, llm) so the flow is unit-testable and the
+// simulator can run it in dry-run mode. Button ids are namespaced "wa_" so they never collide with
+// the old bot's "btn_"/"step2_"/"final_" ids.
+
+import { buildButtons, buildCtaUrl, buildList, buildText, clamp, formatInr } from "./whatsapp-payloads.js";
+import { buildMagicLinkUrl, signMagicLinkToken } from "./magic-link.js";
+import { CLIENT_TOOLS, FREELANCER_TOOLS, parseToolCall } from "./tools.js";
+import { MAX_MATCHES, digitsOnly } from "./config.js";
+
+const HISTORY_LIMIT = 12;
+const MAX_TOOL_ROUNDS = 4;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const GREETING_RE = /^(hi+|hello+|hey+|hii+|helo|start|menu|main menu|namaste|good (morning|afternoon|evening))[\s!.]*$/i;
+const HUMAN_RE = /^(agent|human|talk to (a )?(human|person|team)|support|contact team|call me)[\s!.]*$/i;
+
+export const DECLINE_REASONS = Object.freeze([
+  { key: "budget_not_fit", title: "Budget too low", description: "Budget does not fit the project scope" },
+  { key: "timeline_unrealistic", title: "Timeline too short", description: "Timeline is not realistic" },
+  { key: "scope_unclear", title: "Scope unclear", description: "Project requirements are unclear" },
+  { key: "skill_mismatch", title: "Not my expertise", description: "Project is outside my current expertise" },
+  { key: "workload_capacity", title: "No capacity now", description: "I do not have capacity right now" },
+]);
+
+const BUDGET_PRESETS = { b1: 25000, b2: 75000, b3: 150000 };
+const TIMELINE_PRESETS = { t1: "2 weeks", t2: "1 month", t3: "2-3 months" };
+const PREFERRED_SERVICE_ORDER = [
+  "website_uiux", "app_development", "software_development", "ai_automation", "whatsapp_chatbot",
+  "branding", "creative_design", "seo", "paid_advertising_performance", "social_media_marketing_organic",
+];
+
+/** "50k" → 50000, "1.5 lakh" → 150000, "₹75,000" → 75000, "2 cr" → 20000000. */
+export const parseBudgetInr = (text) => {
+  const value = String(text || "").toLowerCase().replace(/,/g, "");
+  const match = value.match(/(\d+(?:\.\d+)?)\s*(k|thousand|l|lac|lakh|lakhs|lacs|cr|crore|crores)?\b/);
+  if (!match) return null;
+  const number = Number(match[1]);
+  const unit = match[2] || "";
+  const multiplier = /^k|thousand/.test(unit) ? 1000 : /^l/.test(unit) ? 100000 : /^cr/.test(unit) ? 10000000 : 1;
+  const amount = Math.round(number * multiplier);
+  return amount >= 500 ? amount : null;
+};
+
+export const parseButtonId = (id) => {
+  const raw = String(id || "").trim();
+  if (!raw.startsWith("wa_")) return null;
+  const [action, ...args] = raw.slice(3).split(":");
+  return { action, args };
+};
+
+const firstName = (name) => String(name || "").trim().split(/\s+/)[0] || "there";
+
+const stripMarkdown = (markdown) =>
+  String(markdown || "")
+    .replace(/^#+\s*/gm, "")
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+const titleFromDescription = (description, serviceName) => {
+  const sentence = String(description || "").split(/[.\n!?]/)[0].trim();
+  const base = sentence.length >= 8 ? sentence : `${serviceName || "New"} project`;
+  return clamp(base.charAt(0).toUpperCase() + base.slice(1), 80);
+};
+
+const errorMessage = (error) => {
+  const status = Number(error?.statusCode || error?.status || 0);
+  if (status && status < 500 && error?.message) return error.message;
+  return "Something went wrong on our side. Please try again in a moment.";
+};
+
+export const isDraftComplete = (draft = {}) =>
+  Boolean(draft.serviceKey && String(draft.description || "").trim().length >= 10 && Number(draft.budget) > 0 && draft.timeline);
+
+export const missingDraftFields = (draft = {}) => {
+  const missing = [];
+  if (!draft.serviceKey) missing.push("service");
+  if (String(draft.description || "").trim().length < 10) missing.push("description");
+  if (!(Number(draft.budget) > 0)) missing.push("budget");
+  if (!draft.timeline) missing.push("timeline");
+  return missing;
+};
+
+export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, jwtSecret, now = () => Date.now(), logger = console }) => {
+  // ---------------------------------------------------------------- helpers bound to a turn
+  const makeTurn = async ({ phone, text, buttonId, senderName }) => {
+    const session = await store.load(phone);
+    session.state = session.state || {};
+    const turn = {
+      phone,
+      text: String(text || "").trim(),
+      buttonId: buttonId ? String(buttonId) : null,
+      senderName: senderName || null,
+      session,
+      user: null,
+      deferred: [],
+      sentCount: 0,
+    };
+    turn.reply = async (message) => {
+      turn.sentCount += 1;
+      return sender.send(phone, message);
+    };
+    turn.defer = (message) => turn.deferred.push(message);
+    turn.flush = async () => {
+      const queued = turn.deferred.splice(0);
+      for (const message of queued) await turn.reply(message);
+    };
+    return turn;
+  };
+
+  const remember = (session, role, content) => {
+    const history = Array.isArray(session.state.history) ? session.state.history : [];
+    history.push({ role, content: clamp(content, 1200) });
+    session.state.history = history.slice(-HISTORY_LIMIT);
+  };
+
+  const services = async () => {
+    const list = await platform.listServices();
+    return list;
+  };
+
+  const findService = (list, value) => {
+    const needle = String(value || "").trim().toLowerCase();
+    if (!needle) return null;
+    return (
+      list.find((service) => service.id.toLowerCase() === needle) ||
+      list.find((service) => service.name.toLowerCase() === needle) ||
+      list.find((service) => service.name.toLowerCase().includes(needle) || needle.includes(service.id.replace(/_/g, " "))) ||
+      null
+    );
+  };
+
+  // ---------------------------------------------------------------- website links
+  const PAGE_PATHS = {
+    proposals: () => "/client/proposal",
+    dashboard: (turn) => (turn.session.mode === "freelancer" ? "/freelancer" : "/client"),
+    marketplace: () => "/marketplace",
+    project: (_turn, project) =>
+      project && !["OPEN", "DRAFT"].includes(String(project.status || "").toUpperCase()) ? `/client/project/${project.id}` : "/client/proposal",
+    fproposals: () => "/freelancer/proposals/received",
+    fproject: (_turn, project) => (project ? `/freelancer/project/${project.id}` : "/freelancer/proposals/accepted"),
+    onboarding: () => "/freelancer/onboarding",
+    profile: (turn) => (turn.session.mode === "freelancer" ? "/freelancer/profile" : "/client/profile"),
+  };
+
+  const sendWebsiteLink = async (turn, page, { projectId = null, body = null, displayText = "Open Catalance", defer = false } = {}) => {
+    if (!turn.user) return;
+    let project = null;
+    if (projectId) project = await platform.getProject(projectId).catch(() => null);
+    const pathFor = PAGE_PATHS[page] || PAGE_PATHS.dashboard;
+    const redirectTo = pathFor(turn, project);
+    const { token, jti } = signMagicLinkToken({ userId: turn.user.id, phone: turn.phone, redirectTo, jwtSecret });
+    const issued = Array.isArray(turn.session.state.magic) ? turn.session.state.magic : [];
+    issued.push({ jti, exp: now() + 15 * 60 * 1000, used: false });
+    turn.session.state.magic = issued.filter((entry) => entry.exp > now()).slice(-10);
+    const message = buildCtaUrl({
+      body: body || "Tap below to continue on Catalance. You will be signed in automatically (link valid for 15 minutes).",
+      displayText,
+      url: buildMagicLinkUrl({ frontendUrl, token }),
+    });
+    if (defer) turn.defer(message);
+    else await turn.reply(message);
+  };
+
+  // ---------------------------------------------------------------- menus
+  const sendClientMenu = (turn, intro = null) =>
+    turn.reply(
+      buildButtons({
+        body: intro || `Hi ${firstName(turn.user?.fullName)}! I'm the Catalance assistant. Tell me what you want to build, or pick an option:`,
+        buttons: [
+          { id: "wa_new", title: "New project" },
+          { id: "wa_projects", title: "My projects" },
+          { id: "wa_human", title: "Talk to team" },
+        ],
+        footer: "Catalance · Hire vetted freelancers",
+      })
+    );
+
+  const sendFreelancerMenu = (turn, intro = null) =>
+    turn.reply(
+      buildButtons({
+        body: intro || `Hi ${firstName(turn.user?.fullName)}! I'll send you new project invites here. What would you like to do?`,
+        buttons: [
+          { id: "wa_fprops", title: "My proposals" },
+          { id: "wa_site:fdash", title: "Open dashboard" },
+          { id: "wa_human", title: "Talk to team" },
+        ],
+        footer: "Catalance · Freelancer",
+      })
+    );
+
+  const sendMenu = (turn, intro) => (turn.session.mode === "freelancer" ? sendFreelancerMenu(turn, intro) : sendClientMenu(turn, intro));
+
+  // ---------------------------------------------------------------- onboarding (unknown numbers)
+  const startOnboarding = async (turn) => {
+    turn.session.mode = "onboarding";
+    turn.session.step = "onb_role";
+    turn.session.state.onboarding = { suggestedName: turn.senderName || null };
+    await turn.reply(
+      buildButtons({
+        body:
+          "Welcome to *Catalance*! We connect businesses with vetted freelancers for websites, apps, AI, design and marketing.\n\nAre you here to hire, or to work as a freelancer?",
+        buttons: [
+          { id: "wa_role:client", title: "Hire talent" },
+          { id: "wa_role:freelancer", title: "I'm a freelancer" },
+        ],
+      })
+    );
+  };
+
+  const askName = async (turn) => {
+    turn.session.step = "onb_name";
+    const suggested = turn.session.state.onboarding?.suggestedName;
+    if (suggested) {
+      await turn.reply(
+        buildButtons({
+          body: `Great. What's your full name? Tap below if it's *${clamp(suggested, 60)}*, or type your name.`,
+          buttons: [{ id: "wa_name_ok", title: `Use ${suggested}` }],
+        })
+      );
+    } else {
+      await turn.reply(buildText("Great. What's your full name?"));
+    }
+  };
+
+  const askEmail = async (turn) => {
+    turn.session.step = "onb_email";
+    await turn.reply(
+      buildButtons({
+        body: "Thanks! What's your email? We send proposal updates and invoices there.",
+        buttons: [{ id: "wa_skip_email", title: "Skip for now" }],
+      })
+    );
+  };
+
+  const finishOnboarding = async (turn) => {
+    const data = turn.session.state.onboarding || {};
+    const { user, usedEmail } = await platform.createWhatsappUser({
+      phone: turn.phone,
+      fullName: data.name,
+      email: data.email,
+      role: data.role,
+    });
+    turn.user = user;
+    turn.session.userId = user.id;
+    turn.session.mode = user.role === "FREELANCER" ? "freelancer" : "client";
+    turn.session.step = null;
+    delete turn.session.state.onboarding;
+    const emailNote = data.email && !usedEmail ? "\n\n(That email already has a Catalance account, so I linked this one to your phone number. You can sign in with your phone on the website.)" : "";
+    if (turn.session.mode === "freelancer") {
+      await turn.reply(buildText(`Your Catalance freelancer account is created, ${firstName(user.fullName)}.${emailNote}`));
+      await sendWebsiteLink(turn, "onboarding", {
+        body: "Next, complete your profile (skills, portfolio, rates) so clients can find you. Once approved, project invites will arrive right here on WhatsApp.",
+        displayText: "Complete profile",
+      });
+    } else {
+      await sendClientMenu(
+        turn,
+        `You're all set, ${firstName(user.fullName)}! Your Catalance account is ready.${emailNote}\n\nTell me what you want to build (for example: "an e-commerce website for my bakery") and I'll write the proposal and find freelancers for you.`
+      );
+    }
+  };
+
+  const handleOnboarding = async (turn, parsed) => {
+    const onboarding = (turn.session.state.onboarding = turn.session.state.onboarding || {});
+    if (parsed?.action === "role") {
+      onboarding.role = parsed.args[0] === "freelancer" ? "FREELANCER" : "CLIENT";
+      return askName(turn);
+    }
+    if (parsed?.action === "name_ok" && onboarding.suggestedName) {
+      onboarding.name = clamp(onboarding.suggestedName, 120);
+      return askEmail(turn);
+    }
+    if (parsed?.action === "skip_email") {
+      onboarding.email = null;
+      return finishOnboarding(turn);
+    }
+    const step = turn.session.step;
+    if (step === "onb_role") {
+      const lower = turn.text.toLowerCase();
+      if (/freelanc|work|job|developer|designer/.test(lower)) onboarding.role = "FREELANCER";
+      else if (/hire|client|project|build|need/.test(lower)) onboarding.role = "CLIENT";
+      if (onboarding.role) return askName(turn);
+      return startOnboarding(turn);
+    }
+    if (step === "onb_name") {
+      const name = turn.text.replace(/[^\p{L}\p{M}\s.'-]/gu, "").trim();
+      if (name.length < 2) return turn.reply(buildText("Please type your full name."));
+      onboarding.name = clamp(name, 120);
+      return askEmail(turn);
+    }
+    if (step === "onb_email") {
+      const email = turn.text.toLowerCase().trim();
+      if (!EMAIL_RE.test(email)) {
+        return turn.reply(
+          buildButtons({ body: "That doesn't look like an email. Please type it again, or skip.", buttons: [{ id: "wa_skip_email", title: "Skip for now" }] })
+        );
+      }
+      onboarding.email = email;
+      return finishOnboarding(turn);
+    }
+    return startOnboarding(turn);
+  };
+
+  // ---------------------------------------------------------------- client: drafting
+  const draftSummary = (draft) =>
+    [
+      `*${draft.title || "Your project"}*`,
+      `Service: ${draft.serviceName || "—"}`,
+      `Budget: ${formatInr(draft.budget)}`,
+      `Timeline: ${draft.timeline || "—"}`,
+      draft.features?.length ? `Features: ${draft.features.slice(0, 6).join(", ")}` : null,
+      "",
+      clamp(draft.description || "", 500),
+    ]
+      .filter((line) => line !== null)
+      .join("\n");
+
+  const sendDraftReview = async (turn, { defer = false } = {}) => {
+    const draft = turn.session.draft || {};
+    const editing = Boolean(turn.session.state.editingProjectId);
+    const message = buildButtons({
+      body: `Here's what I have:\n\n${draftSummary(draft)}\n\nShall I ${editing ? "update" : "create"} the proposal?`,
+      buttons: [
+        { id: "wa_gen", title: editing ? "Update proposal" : "Create proposal" },
+        { id: "wa_new", title: "Start over" },
+        { id: "wa_menu", title: "Menu" },
+      ],
+    });
+    if (defer) turn.defer(message);
+    else await turn.reply(message);
+  };
+
+  const askService = async (turn) => {
+    turn.session.step = "wiz_service";
+    const list = await services();
+    const ordered = [
+      ...PREFERRED_SERVICE_ORDER.map((id) => list.find((service) => service.id === id)).filter(Boolean),
+      ...list.filter((service) => !PREFERRED_SERVICE_ORDER.includes(service.id)),
+    ].slice(0, 10);
+    await turn.reply(
+      buildList({
+        body: "Which service do you need? Pick one, or just type it.",
+        buttonText: "Choose service",
+        sectionTitle: "Services",
+        rows: ordered.map((service) => ({ id: `wa_svc:${service.id}`, title: service.name.replace(/\s*\(.*\)$/, ""), description: service.name })),
+      })
+    );
+  };
+
+  const askNextDraftField = async (turn) => {
+    const draft = turn.session.draft || {};
+    if (!draft.serviceKey) return askService(turn);
+    if (String(draft.description || "").trim().length < 10) {
+      turn.session.step = "wiz_description";
+      return turn.reply(buildText(`Got it: *${draft.serviceName}*. Describe what you need: goals, key features or pages, and anything you'd like to see.`));
+    }
+    if (!(Number(draft.budget) > 0)) {
+      turn.session.step = "wiz_budget";
+      return turn.reply(
+        buildButtons({
+          body: "What's your budget? Pick a range or type an amount (for example 60000 or 1.5 lakh).",
+          buttons: [
+            { id: "wa_bud:b1", title: "Under ₹25k" },
+            { id: "wa_bud:b2", title: "₹25k – ₹1L" },
+            { id: "wa_bud:b3", title: "Above ₹1L" },
+          ],
+        })
+      );
+    }
+    if (!draft.timeline) {
+      turn.session.step = "wiz_timeline";
+      return turn.reply(
+        buildButtons({
+          body: "When do you need it delivered?",
+          buttons: [
+            { id: "wa_tl:t1", title: "2 weeks" },
+            { id: "wa_tl:t2", title: "1 month" },
+            { id: "wa_tl:t3", title: "2-3 months" },
+          ],
+        })
+      );
+    }
+    turn.session.step = "draft_review";
+    return sendDraftReview(turn);
+  };
+
+  const startNewProject = async (turn, seedText = "", { guided = !llm } = {}) => {
+    turn.session.draft = {};
+    turn.session.state.editingProjectId = null;
+    turn.session.state.lastMatches = [];
+    if (seedText && seedText.length >= 10) {
+      turn.session.draft.description = clamp(seedText, 4000);
+      turn.session.draft.title = titleFromDescription(seedText, "");
+      const services = await platform.listServices().catch(() => []);
+      const lower = seedText.toLowerCase();
+      const guess = services.find((service) => lower.includes(service.name.toLowerCase().split(/[\s(]/)[0]))
+        || (/\b(app|android|ios|mobile)\b/.test(lower) ? services.find((s) => s.id === "app_development") : null)
+        || (/\b(website|web site|store|shop|landing)\b/.test(lower) ? services.find((s) => s.id === "website_uiux") : null);
+      if (guess) {
+        turn.session.draft.serviceKey = guess.id;
+        turn.session.draft.serviceName = guess.name;
+      }
+    }
+    if (!guided) {
+      turn.session.step = "gather";
+      if (seedText) return null; // the LLM takes it from here with the seed text
+      return turn.reply(buildText("Great! Tell me about your project: what do you want to build, and for what kind of business?"));
+    }
+    return askNextDraftField(turn);
+  };
+
+  const applyDraftUpdate = async (turn, args) => {
+    const draft = (turn.session.draft = turn.session.draft || {});
+    const notes = [];
+    if (args.service_id) {
+      const service = findService(await services(), args.service_id);
+      if (service) {
+        draft.serviceKey = service.id;
+        draft.serviceName = service.name;
+      } else notes.push(`Unknown service "${args.service_id}" — use an id from the catalog.`);
+    }
+    if (args.title) draft.title = clamp(args.title, 120);
+    if (args.description) draft.description = clamp(args.description, 4000);
+    if (args.features) draft.features = args.features.slice(0, 20);
+    if (args.budget_inr) draft.budget = args.budget_inr;
+    if (args.timeline) draft.timeline = args.timeline;
+    if (args.business_name) draft.businessName = args.business_name;
+    if (!draft.title && draft.description) draft.title = titleFromDescription(draft.description, draft.serviceName);
+    return { ok: true, draft, missing: missingDraftFields(draft), notes };
+  };
+
+  const generateAndSave = async (turn) => {
+    const draft = turn.session.draft || {};
+    const missing = missingDraftFields(draft);
+    if (missing.length) {
+      return { ok: false, error: `Missing: ${missing.join(", ")}` };
+    }
+    if (!draft.title) draft.title = titleFromDescription(draft.description, draft.serviceName);
+    await turn.reply(buildText("Writing your proposal now. This can take up to a minute..."));
+    const { markdown } = await platform.generateProposalMarkdown({
+      draft,
+      clientName: turn.user.fullName,
+      chatHistory: (turn.session.state.history || []).map((entry) => ({ role: entry.role, content: entry.content })),
+    });
+    const editingId = turn.session.state.editingProjectId;
+    const project = editingId
+      ? await platform.updateProjectFromDraft({ user: turn.user, projectId: editingId, draft, markdown })
+      : await platform.createProjectFromDraft({ user: turn.user, draft, markdown });
+    const projectId = project?.id || editingId;
+    turn.session.lastProjectId = projectId;
+    turn.session.state.editingProjectId = null;
+    turn.session.state.lastMatches = [];
+    turn.session.step = "proposal_ready";
+    const overview = clamp(stripMarkdown(markdown).split("\n").filter((line) => line.trim()).slice(1, 8).join("\n"), 420);
+    turn.defer(
+      buildButtons({
+        header: editingId ? "Proposal updated" : "Proposal ready",
+        body: `${draftSummary({ ...draft, description: "" }).trim()}\n\n${overview}\n\nIt's saved in your Catalance account. Next, I can find matching freelancers for you.`,
+        buttons: [
+          { id: `wa_find:${projectId}`, title: "Find freelancers" },
+          { id: `wa_edit:${projectId}`, title: "Edit" },
+          { id: `wa_site:project:${projectId}`, title: "Open website" },
+        ],
+      })
+    );
+    return { ok: true, project_id: projectId, title: draft.title, ui_sent: true };
+  };
+
+  // ---------------------------------------------------------------- client: freelancers
+  const assertOwnProject = async (turn, projectId) => {
+    const project = projectId ? await platform.getProject(projectId) : null;
+    if (!project || project.ownerId !== turn.user.id) return null;
+    return project;
+  };
+
+  const findFreelancers = async (turn, projectId, { defer = false } = {}) => {
+    const project = await assertOwnProject(turn, projectId || turn.session.lastProjectId);
+    if (!project) return { ok: false, error: "No project found. Create a proposal first." };
+    const cards = (await platform.matchFreelancers({ projectId: project.id, limit: MAX_MATCHES })).slice(0, MAX_MATCHES);
+    turn.session.lastProjectId = project.id;
+    turn.session.state.lastMatches = cards;
+    const emit = defer ? turn.defer : turn.reply;
+    if (!cards.length) {
+      await emit(
+        buildButtons({
+          body: `I couldn't find a strong match for *${clamp(project.title, 80)}* right now. Our team can hand-pick freelancers for you, or you can browse the marketplace.`,
+          buttons: [
+            { id: "wa_human", title: "Ask the team" },
+            { id: "wa_site:marketplace", title: "Browse website" },
+            { id: "wa_menu", title: "Menu" },
+          ],
+        })
+      );
+      return { ok: true, count: 0, ui_sent: true };
+    }
+    await emit(
+      buildList({
+        header: "Top matches",
+        body: `I found ${cards.length} freelancer${cards.length === 1 ? "" : "s"} for *${clamp(project.title, 80)}*. Tap one to see the profile and send your proposal.`,
+        buttonText: "View freelancers",
+        sectionTitle: "Best matches",
+        footer: "Ranked by Catalance matching",
+        rows: cards.map((card) => ({
+          id: `wa_fl:${card.id}`,
+          title: card.name,
+          description: [card.score ? `${Math.round(card.score)}% match` : null, card.title || card.skills.slice(0, 3).join(", ")].filter(Boolean).join(" · "),
+        })),
+      })
+    );
+    return { ok: true, count: cards.length, freelancers: cards.map((card) => ({ id: card.id, name: card.name })), ui_sent: true };
+  };
+
+  const matchFromState = (turn, freelancerId) =>
+    (turn.session.state.lastMatches || []).find((card) => card.id === String(freelancerId)) || null;
+
+  const showFreelancer = async (turn, freelancerId, { defer = false } = {}) => {
+    const card = matchFromState(turn, freelancerId);
+    if (!card) return { ok: false, error: "That freelancer is not in the current match list. Use find_freelancers first." };
+    const lines = [
+      `*${card.name}*${card.profileRole === "agency" ? " (Agency)" : ""}`,
+      card.title || null,
+      [card.rating ? `Rating ${card.rating.toFixed ? card.rating.toFixed(1) : card.rating}/5` : null, card.experience ? `${card.experience} experience` : null]
+        .filter(Boolean)
+        .join(" · ") || null,
+      card.score ? `Match: ${Math.round(card.score)}%` : null,
+      card.skills.length ? `Skills: ${card.skills.join(", ")}` : null,
+      card.rate ? `Rate: ${formatInr(card.rate)}` : null,
+      card.reason ? `Why: ${card.reason}` : null,
+      card.bio ? `\n${card.bio}` : null,
+    ].filter(Boolean);
+    const message = buildButtons({
+      body: lines.join("\n"),
+      buttons: [
+        { id: `wa_send:${card.id}`, title: "Send proposal" },
+        { id: `wa_prof:${card.id}`, title: "View profile" },
+        { id: "wa_back", title: "Back to list" },
+      ],
+    });
+    if (defer) turn.defer(message);
+    else await turn.reply(message);
+    return { ok: true, ui_sent: true };
+  };
+
+  const notifyFreelancerOfInvite = async (turn, proposalId) => {
+    const details = await platform.getProposalDetails(proposalId).catch(() => null);
+    const phone = digitsOnly(details?.freelancer?.phoneNumber || details?.freelancer?.phone);
+    if (!details || !phone) return false;
+    const project = details.project || {};
+    const result = await sender.send(
+      phone,
+      buildButtons({
+        header: "New project invite",
+        body: [
+          `Hi ${firstName(details.freelancer.fullName)}, ${project.owner?.fullName || "a client"} invited you to a project on Catalance.`,
+          "",
+          `*${clamp(project.title, 120)}*`,
+          project.serviceType ? `Service: ${project.serviceType}` : null,
+          `Your payout: ${formatInr(details.amount)}`,
+          project.timeline ? `Timeline: ${project.timeline}` : null,
+          "",
+          clamp(project.description, 400),
+        ]
+          .filter((line) => line !== null)
+          .join("\n"),
+        buttons: [
+          { id: `wa_acc:${details.id}`, title: "Accept" },
+          { id: `wa_dec:${details.id}`, title: "Decline" },
+          { id: `wa_view:${details.id}`, title: "View details" },
+        ],
+      })
+    );
+    // Outside the 24h window Meta rejects free-form messages; the existing in-app notification
+    // (notification-util) has already sent the approved template message in that case.
+    if (!result?.ok) logger.info?.(`[WhatsApp Agent] Interactive invite not delivered to freelancer (${result?.error}); template notification covers it.`);
+    return Boolean(result?.ok);
+  };
+
+  const sendProposal = async (turn, freelancerId, { defer = false } = {}) => {
+    const card = matchFromState(turn, freelancerId);
+    if (!card) return { ok: false, error: "That freelancer is not in the current match list." };
+    const projectId = turn.session.lastProjectId;
+    if (!(await assertOwnProject(turn, projectId))) return { ok: false, error: "No project selected." };
+    const emit = defer ? turn.defer : turn.reply;
+    try {
+      const { proposal } = await platform.sendProposalToFreelancer({ user: turn.user, projectId, freelancerId: card.id });
+      await emit(
+        buildButtons({
+          body: `Done! Your proposal was sent to *${card.name}*. I'll message you here as soon as they respond.`,
+          buttons: [
+            { id: "wa_back", title: "Invite another" },
+            { id: `wa_proj:${projectId}`, title: "Project status" },
+            { id: "wa_menu", title: "Menu" },
+          ],
+        })
+      );
+      if (proposal?.id) await notifyFreelancerOfInvite(turn, proposal.id);
+      return { ok: true, sent_to: card.name, ui_sent: true };
+    } catch (error) {
+      await emit(buildButtons({ body: errorMessage(error), buttons: [{ id: "wa_back", title: "Back to list" }, { id: "wa_menu", title: "Menu" }] }));
+      return { ok: false, error: errorMessage(error), ui_sent: true };
+    }
+  };
+
+  // ---------------------------------------------------------------- client: projects
+  const listProjects = async (turn, { defer = false } = {}) => {
+    const projects = await platform.listClientProjects(turn.user.id);
+    const emit = defer ? turn.defer : turn.reply;
+    if (!projects.length) {
+      await emit(buildButtons({ body: "You don't have any projects yet. Want to start one?", buttons: [{ id: "wa_new", title: "New project" }, { id: "wa_menu", title: "Menu" }] }));
+      return { ok: true, count: 0, ui_sent: true };
+    }
+    await emit(
+      buildList({
+        body: "Your projects. Tap one to see its status and proposals.",
+        buttonText: "View projects",
+        sectionTitle: "Projects",
+        rows: projects.map((project) => ({
+          id: `wa_proj:${project.id}`,
+          title: project.title,
+          description: [String(project.status || "").replace(/_/g, " ").toLowerCase(), `${project._count?.proposals || 0} proposals`, formatInr(project.budget)].join(" · "),
+        })),
+      })
+    );
+    return { ok: true, count: projects.length, projects: projects.map((p) => ({ id: p.id, title: p.title, status: p.status })), ui_sent: true };
+  };
+
+  const showProject = async (turn, projectId) => {
+    const project = await assertOwnProject(turn, projectId);
+    if (!project) return turn.reply(buildText("I couldn't find that project in your account."));
+    turn.session.lastProjectId = project.id;
+    const proposals = await platform.listProjectProposals({ userId: turn.user.id, projectId: project.id });
+    const statusLines = proposals.slice(0, 8).map((proposal) => `- ${proposal.freelancer?.fullName || "Freelancer"}: ${String(proposal.status).toLowerCase()}`);
+    return turn.reply(
+      buildButtons({
+        body: [
+          `*${clamp(project.title, 120)}*`,
+          `Status: ${String(project.status || "").replace(/_/g, " ").toLowerCase()}`,
+          `Budget: ${formatInr(project.budget)}`,
+          project.timeline ? `Timeline: ${project.timeline}` : null,
+          "",
+          statusLines.length ? `Proposals:\n${statusLines.join("\n")}` : "No proposals sent yet.",
+        ]
+          .filter((line) => line !== null)
+          .join("\n"),
+        buttons: [
+          { id: `wa_find:${project.id}`, title: "Find freelancers" },
+          { id: `wa_edit:${project.id}`, title: "Edit" },
+          { id: `wa_site:project:${project.id}`, title: "Open website" },
+        ],
+      })
+    );
+  };
+
+  const startEdit = async (turn, projectId) => {
+    const project = await assertOwnProject(turn, projectId);
+    if (!project) return turn.reply(buildText("I couldn't find that project in your account."));
+    const draft = turn.session.draft && turn.session.lastProjectId === project.id ? turn.session.draft : {};
+    turn.session.draft = {
+      serviceKey: draft.serviceKey || project.serviceKey || null,
+      serviceName: draft.serviceName || project.serviceType || null,
+      title: draft.title || project.title,
+      description: draft.description || project.description,
+      features: draft.features || [],
+      budget: draft.budget || project.budget || null,
+      timeline: draft.timeline || project.timeline || null,
+      businessName: draft.businessName || null,
+    };
+    if (!turn.session.draft.serviceKey && turn.session.draft.serviceName) {
+      const service = findService(await services(), turn.session.draft.serviceName);
+      if (service) turn.session.draft.serviceKey = service.id;
+    }
+    turn.session.state.editingProjectId = project.id;
+    turn.session.lastProjectId = project.id;
+    turn.session.step = "edit";
+    return turn.reply(
+      buildButtons({
+        body: `What would you like to change in *${clamp(project.title, 80)}*? For example: "budget 80000", "timeline 6 weeks" or "also add online payments".`,
+        buttons: [{ id: "wa_menu", title: "Cancel" }],
+      })
+    );
+  };
+
+  // ---------------------------------------------------------------- freelancer actions
+  const showProposalDetails = async (turn, proposalId) => {
+    const details = await platform.getProposalDetails(proposalId);
+    if (!details || details.freelancerId !== turn.user.id) return turn.reply(buildText("I couldn't find that proposal for your account."));
+    const status = String(details.status || "").toUpperCase();
+    const project = details.project || {};
+    const body = [
+      `*${clamp(project.title, 120)}*`,
+      `Client: ${project.owner?.fullName || "Client"}`,
+      project.serviceType ? `Service: ${project.serviceType}` : null,
+      `Your payout: ${formatInr(details.amount)}`,
+      project.timeline ? `Timeline: ${project.timeline}` : null,
+      `Status: ${status.toLowerCase()}`,
+      "",
+      clamp(project.description, 700),
+    ]
+      .filter((line) => line !== null)
+      .join("\n");
+    const buttons =
+      status === "PENDING"
+        ? [
+            { id: `wa_acc:${details.id}`, title: "Accept" },
+            { id: `wa_dec:${details.id}`, title: "Decline" },
+            { id: "wa_site:fproposals", title: "Open website" },
+          ]
+        : [
+            { id: "wa_fprops", title: "My proposals" },
+            { id: status === "ACCEPTED" ? `wa_site:fproject:${project.id}` : "wa_site:fproposals", title: "Open website" },
+          ];
+    return turn.reply(buildButtons({ body, buttons }));
+  };
+
+  const notifyClientOfResponse = async (details, status, freelancerName) => {
+    const phone = digitsOnly(details?.project?.owner?.phoneNumber || details?.project?.owner?.phone);
+    if (!phone) return;
+    const title = clamp(details.project.title, 100);
+    const projectId = details.project.id;
+    const message =
+      status === "REJECTED"
+        ? buildButtons({
+            body: `${freelancerName} declined your proposal for *${title}*. Want me to suggest other freelancers?`,
+            buttons: [
+              { id: `wa_find:${projectId}`, title: "Find freelancers" },
+              { id: "wa_projects", title: "My projects" },
+            ],
+          })
+        : buildButtons({
+            body:
+              status === "QUOTED"
+                ? `Good news! ${freelancerName} accepted your proposal for *${title}* and sent a quote. Review it and hire on the website.`
+                : `${freelancerName} accepted your proposal for *${title}*. Open the website to complete the next step.`,
+            buttons: [
+              { id: `wa_site:project:${projectId}`, title: "Review & hire" },
+              { id: `wa_proj:${projectId}`, title: "Project status" },
+            ],
+          });
+    // The controller already sent the in-app notification (and its WhatsApp template) to the client.
+    const result = await sender.send(phone, message);
+    if (!result?.ok) logger.info?.(`[WhatsApp Agent] Client update not delivered interactively (${result?.error}).`);
+  };
+
+  const respondToProposal = async (turn, proposalId, status, reasonKey = null) => {
+    const details = await platform.getProposalDetails(proposalId);
+    if (!details || details.freelancerId !== turn.user.id) return turn.reply(buildText("I couldn't find that proposal for your account."));
+    try {
+      const updated = await platform.updateProposalStatusAs({
+        user: turn.user,
+        proposalId,
+        status,
+        rejectionReasonKey: reasonKey || undefined,
+      });
+      const finalStatus = String(updated?.status || status).toUpperCase();
+      if (finalStatus === "REJECTED") {
+        await turn.reply(buildButtons({ body: "Declined. Thanks for letting the client know.", buttons: [{ id: "wa_fprops", title: "My proposals" }, { id: "wa_menu", title: "Menu" }] }));
+      } else if (finalStatus === "QUOTED") {
+        await turn.reply(
+          buildButtons({
+            body: `Accepted! Your quote of ${formatInr(details.amount)} for *${clamp(details.project?.title, 100)}* was sent to the client. I'll tell you here when they hire you.`,
+            buttons: [{ id: "wa_fprops", title: "My proposals" }, { id: "wa_site:fproposals", title: "Open website" }],
+          })
+        );
+      } else {
+        await turn.reply(
+          buildButtons({
+            body: `You're on *${clamp(details.project?.title, 100)}*! The client has been notified.`,
+            buttons: [{ id: `wa_site:fproject:${details.project?.id}`, title: "Open project" }, { id: "wa_fprops", title: "My proposals" }],
+          })
+        );
+      }
+      await notifyClientOfResponse(details, finalStatus, turn.user.fullName || "The freelancer");
+    } catch (error) {
+      await turn.reply(buildButtons({ body: errorMessage(error), buttons: [{ id: "wa_fprops", title: "My proposals" }, { id: "wa_menu", title: "Menu" }] }));
+    }
+  };
+
+  const askDeclineReason = (turn, proposalId) =>
+    turn.reply(
+      buildList({
+        body: "Sorry this one isn't a fit. Why are you declining? (It helps the client and our matching.)",
+        buttonText: "Choose reason",
+        sectionTitle: "Reasons",
+        rows: DECLINE_REASONS.map((reason) => ({ id: `wa_decr:${proposalId}:${reason.key}`, title: reason.title, description: reason.description })),
+      })
+    );
+
+  const listFreelancerProposals = async (turn, { defer = false } = {}) => {
+    const proposals = await platform.listFreelancerProposals(turn.user.id);
+    const emit = defer ? turn.defer : turn.reply;
+    if (!proposals.length) {
+      await emit(buildButtons({ body: "No open invites right now. I'll message you here as soon as a client invites you.", buttons: [{ id: "wa_site:fdash", title: "Open dashboard" }] }));
+      return { ok: true, count: 0, ui_sent: true };
+    }
+    await emit(
+      buildList({
+        body: "Your proposals. Tap one for details.",
+        buttonText: "View proposals",
+        sectionTitle: "Proposals",
+        rows: proposals.map((proposal) => ({
+          id: `wa_view:${proposal.id}`,
+          title: proposal.project?.title || "Project",
+          description: [String(proposal.status).toLowerCase(), formatInr(proposal.amount), proposal.project?.owner?.fullName].filter(Boolean).join(" · "),
+        })),
+      })
+    );
+    return { ok: true, count: proposals.length, ui_sent: true };
+  };
+
+  // ---------------------------------------------------------------- handoff
+  const handoff = async (turn, note = "", { defer = false } = {}) => {
+    turn.session.state.handoffAt = now();
+    await platform.notifyAdminsOfHandoff({ phone: turn.phone, name: turn.user?.fullName || turn.senderName, note }).catch(() => 0);
+    const message = buildText("I've asked the Catalance team to join this chat. A team member will reply here shortly (Mon–Sat, 10am–7pm). You can keep typing your question meanwhile.");
+    if (defer) turn.defer(message);
+    else await turn.reply(message);
+    return { ok: true, ui_sent: true };
+  };
+
+  // ---------------------------------------------------------------- buttons
+  const SITE_PAGES = { proposals: "proposals", project: "project", marketplace: "marketplace", dashboard: "dashboard", cdash: "dashboard", fdash: "dashboard", fproposals: "fproposals", fproject: "fproject", onboarding: "onboarding", profile: "profile" };
+
+  const handleButton = async (turn, parsed) => {
+    const [arg0, arg1] = parsed.args;
+    switch (parsed.action) {
+      case "menu":
+        turn.session.step = null;
+        return sendMenu(turn);
+      case "human":
+        return handoff(turn);
+      case "site":
+        return sendWebsiteLink(turn, SITE_PAGES[arg0] || "dashboard", { projectId: arg1 || null });
+      // client
+      case "new":
+        return startNewProject(turn);
+      case "projects":
+        return listProjects(turn);
+      case "proj":
+        return showProject(turn, arg0);
+      case "svc": {
+        const service = findService(await services(), arg0);
+        if (service) {
+          turn.session.draft = { ...(turn.session.draft || {}), serviceKey: service.id, serviceName: service.name };
+        }
+        if (llm && turn.session.step === "gather") {
+          return turn.reply(buildText(`*${service?.name || "Got it"}*. Now describe what you need: goals, key features or pages.`));
+        }
+        return askNextDraftField(turn);
+      }
+      case "bud":
+        turn.session.draft = { ...(turn.session.draft || {}), budget: BUDGET_PRESETS[arg0] || null };
+        return askNextDraftField(turn);
+      case "tl":
+        turn.session.draft = { ...(turn.session.draft || {}), timeline: TIMELINE_PRESETS[arg0] || null };
+        return askNextDraftField(turn);
+      case "gen": {
+        const result = await generateAndSave(turn);
+        if (!result.ok) return askNextDraftField(turn);
+        return null;
+      }
+      case "edit":
+        return startEdit(turn, arg0);
+      case "find":
+        return findFreelancers(turn, arg0).then((result) => (!result.ok ? turn.reply(buildText(result.error)) : null));
+      case "back": {
+        const cards = turn.session.state.lastMatches || [];
+        if (!cards.length) return findFreelancers(turn, turn.session.lastProjectId).then((result) => (!result.ok ? sendMenu(turn) : null));
+        return findFreelancers(turn, turn.session.lastProjectId);
+      }
+      case "fl":
+        return showFreelancer(turn, arg0).then((result) =>
+          !result.ok ? findFreelancers(turn, turn.session.lastProjectId).then((r) => (!r.ok ? sendMenu(turn) : null)) : null
+        );
+      case "prof": {
+        const marketplaceId = await platform.findFreelancerMarketplaceId(arg0).catch(() => null);
+        if (marketplaceId) {
+          return turn.reply(
+            buildCtaUrl({ body: "Here's the full profile with portfolio and reviews.", displayText: "View profile", url: `${frontendUrl}/marketplace/service/${marketplaceId}` })
+          );
+        }
+        return sendWebsiteLink(turn, "proposals", { body: "See this freelancer's full profile alongside your proposal on Catalance.", displayText: "View profile" });
+      }
+      case "send":
+        return sendProposal(turn, arg0);
+      // freelancer
+      case "fprops":
+        return listFreelancerProposals(turn);
+      case "view":
+        return showProposalDetails(turn, arg0);
+      case "acc":
+        return respondToProposal(turn, arg0, "ACCEPTED");
+      case "dec":
+        return askDeclineReason(turn, arg0);
+      case "decr":
+        return respondToProposal(turn, arg0, "REJECTED", DECLINE_REASONS.some((r) => r.key === arg1) ? arg1 : "workload_capacity");
+      default:
+        return sendMenu(turn);
+    }
+  };
+
+  // ---------------------------------------------------------------- LLM
+  const buildSystemPrompt = async (turn) => {
+    const isFreelancer = turn.session.mode === "freelancer";
+    const lines = [
+      "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) connects businesses with vetted freelancers and agencies for websites, apps, software, AI automation, design, branding and marketing.",
+      `You are chatting with ${turn.user?.fullName || "a user"}, a ${isFreelancer ? "freelancer" : "client"} on Catalance.`,
+      "Style: WhatsApp messages, short and friendly (max 3 short sentences or a few bullet lines), plain language, *bold* allowed, no markdown headers, no emojis. Ask one question at a time.",
+      "Never invent freelancers, prices, ratings, project ids or statuses — only use what tools return. Never promise discounts or delivery dates.",
+      "When a tool returns ui_sent: true the user already sees buttons/lists — then reply with one short sentence at most, or nothing.",
+    ];
+    if (isFreelancer) {
+      lines.push("Help the freelancer see and respond to project invites (accepting/declining happens with the buttons on each invite), and open their dashboard on the website.");
+    } else {
+      const catalog = (await services()).map((service) => `${service.id}: ${service.name}`).join("\n");
+      lines.push(
+        "Your job: understand what the client wants to build, collect 4 things — service, description (what to build + key features), budget in INR, timeline — by calling update_project_draft as you learn them. Infer the service yourself when obvious. When all 4 are known call review_draft (the client then taps 'Create proposal'). If the client explicitly says to go ahead, call generate_proposal.",
+        "After a proposal exists you can find_freelancers, show_freelancer and send_proposal_to_freelancer (only when the client clearly asks to send to that person).",
+        `Service catalog (id: name):\n${catalog}`,
+        `Current draft: ${JSON.stringify(turn.session.draft || {})}`,
+        `Missing draft fields: ${missingDraftFields(turn.session.draft || {}).join(", ") || "none"}`,
+        `Latest project id: ${turn.session.lastProjectId || "none"}${turn.session.state.editingProjectId ? " (client is editing this project; generate_proposal will update it)" : ""}`,
+        `Current freelancer match list: ${JSON.stringify((turn.session.state.lastMatches || []).map((card) => ({ id: card.id, name: card.name, score: card.score })))}`
+      );
+    }
+    return lines.join("\n\n");
+  };
+
+  const executeTool = async (turn, name, args) => {
+    switch (name) {
+      case "update_project_draft":
+        return applyDraftUpdate(turn, args);
+      case "review_draft": {
+        const missing = missingDraftFields(turn.session.draft || {});
+        if (missing.length) return { ok: false, error: `Still missing: ${missing.join(", ")}. Ask the client.` };
+        turn.session.step = "draft_review";
+        await sendDraftReview(turn, { defer: true });
+        return { ok: true, ui_sent: true };
+      }
+      case "generate_proposal":
+        return generateAndSave(turn);
+      case "find_freelancers":
+        return findFreelancers(turn, args.project_id, { defer: true });
+      case "show_freelancer":
+        return showFreelancer(turn, args.freelancer_id, { defer: true });
+      case "send_proposal_to_freelancer":
+        return sendProposal(turn, args.freelancer_id, { defer: true });
+      case "list_my_projects":
+        return listProjects(turn, { defer: true });
+      case "list_received_proposals":
+        return listFreelancerProposals(turn, { defer: true });
+      case "open_website": {
+        const page = turn.session.mode === "freelancer" && args.page === "proposals" ? "fproposals" : args.page;
+        await sendWebsiteLink(turn, page, { projectId: args.page === "project" ? turn.session.lastProjectId : null, defer: true });
+        return { ok: true, ui_sent: true };
+      }
+      case "talk_to_human":
+        return handoff(turn, args.note, { defer: true });
+      case "show_menu":
+        return { ok: true, ui_sent: true, menu: true };
+      default:
+        return { ok: false, error: "Unknown tool" };
+    }
+  };
+
+  const runLlm = async (turn) => {
+    const tools = turn.session.mode === "freelancer" ? FREELANCER_TOOLS : CLIENT_TOOLS;
+    const messages = [
+      { role: "system", content: await buildSystemPrompt(turn) },
+      ...(turn.session.state.history || []).map((entry) => ({ role: entry.role, content: entry.content })),
+      { role: "user", content: turn.text },
+    ];
+    let finalText = "";
+    let wantsMenu = false;
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+      const message = await llm.complete({ messages, tools });
+      const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+      if (!calls.length) {
+        finalText = String(message.content || "").trim();
+        break;
+      }
+      messages.push({ role: "assistant", content: message.content || "", tool_calls: calls });
+      for (const call of calls) {
+        const parsed = parseToolCall(call, tools);
+        let result;
+        if (!parsed.ok) result = { ok: false, error: parsed.error };
+        else {
+          try {
+            result = await executeTool(turn, parsed.name, parsed.args);
+            if (result?.menu) wantsMenu = true;
+          } catch (error) {
+            logger.error?.(`[WhatsApp Agent] Tool ${parsed.name} failed:`, error?.message || error);
+            result = { ok: false, error: errorMessage(error) };
+          }
+        }
+        messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result).slice(0, 4000) });
+      }
+    }
+    remember(turn.session, "user", turn.text);
+    if (finalText) {
+      await turn.reply(buildText(finalText));
+      remember(turn.session, "assistant", finalText);
+    }
+    await turn.flush();
+    if (wantsMenu) await sendMenu(turn);
+    if (!turn.sentCount) await sendMenu(turn);
+  };
+
+  // ---------------------------------------------------------------- fallback (no LLM)
+  const handleTextWithoutLlm = async (turn) => {
+    const step = turn.session.step;
+    const draft = (turn.session.draft = turn.session.draft || {});
+    if (turn.session.mode === "freelancer") return sendFreelancerMenu(turn);
+    if (step === "wiz_service") {
+      const service = findService(await services(), turn.text);
+      if (service) {
+        draft.serviceKey = service.id;
+        draft.serviceName = service.name;
+      }
+      return askNextDraftField(turn);
+    }
+    if (step === "wiz_description") {
+      draft.description = clamp(turn.text, 4000);
+      const features = turn.text.split(/\n|;|,(?=\s*[a-z])/i).map((part) => part.replace(/^[-*•\d.)\s]+/, "").trim()).filter((part) => part.length > 3);
+      if (features.length > 1) draft.features = features.slice(0, 12);
+      draft.title = titleFromDescription(turn.text, draft.serviceName);
+      return askNextDraftField(turn);
+    }
+    if (step === "wiz_budget") {
+      const amount = parseBudgetInr(turn.text);
+      if (amount) draft.budget = amount;
+      return askNextDraftField(turn);
+    }
+    if (step === "wiz_timeline") {
+      draft.timeline = clamp(turn.text, 60);
+      return askNextDraftField(turn);
+    }
+    if (step === "edit") {
+      const amount = /budget|₹|rs|inr|lakh|\dk\b/i.test(turn.text) ? parseBudgetInr(turn.text) : null;
+      const timeline = turn.text.match(/(\d+\s*(?:-\s*\d+\s*)?(?:day|week|month)s?)/i);
+      if (amount) draft.budget = amount;
+      if (timeline) draft.timeline = timeline[1];
+      if (!amount && !timeline) draft.description = clamp(`${draft.description || ""}\n\nUpdate: ${turn.text}`.trim(), 4000);
+      turn.session.step = "draft_review";
+      return sendDraftReview(turn);
+    }
+    if (turn.text.length >= 25) {
+      // Sounds like a project description: start a draft with it.
+      await startNewProject(turn, turn.text, { guided: true });
+      return null;
+    }
+    return sendClientMenu(turn);
+  };
+
+  // ---------------------------------------------------------------- entry point
+  const identify = async (turn) => {
+    if (turn.session.userId) {
+      turn.user = await platform.getUser(turn.session.userId).catch(() => null);
+    }
+    if (!turn.user) {
+      turn.user = await platform.findUserByPhone(turn.phone);
+      if (turn.user) turn.session.userId = turn.user.id;
+    }
+    if (turn.user && !["client", "freelancer"].includes(turn.session.mode)) {
+      const roles = new Set([turn.user.role, ...(turn.user.roles || [])]);
+      turn.session.mode = turn.user.role === "FREELANCER" || (!roles.has("CLIENT") && roles.has("FREELANCER")) ? "freelancer" : "client";
+      turn.session.step = null;
+    }
+  };
+
+  /**
+   * Handles one inbound WhatsApp message. Returns { status } where status is one of
+   * "handled" | "paused" | "error".
+   */
+  const handleMessage = async ({ phone, text, buttonId, senderName }) => {
+    const cleanPhone = digitsOnly(phone);
+    if (!cleanPhone) return { status: "error", error: "invalid_phone" };
+    if (await platform.hasRecentAdminReply(cleanPhone).catch(() => false)) {
+      logger.info?.(`[WhatsApp Agent] Paused for ${cleanPhone}: recent admin reply.`);
+      return { status: "paused" };
+    }
+    const turn = await makeTurn({ phone: cleanPhone, text, buttonId, senderName });
+    try {
+      await identify(turn);
+      const parsed = parseButtonId(turn.buttonId);
+
+      if (!turn.user) {
+        if (turn.session.mode !== "onboarding") await startOnboarding(turn);
+        else await handleOnboarding(turn, parsed);
+      } else if (parsed) {
+        await handleButton(turn, parsed);
+      } else if (turn.buttonId && /^btn_menu$|^(btn|step2|final)_/.test(turn.buttonId)) {
+        // A tap on an old-bot button from before the switch.
+        await sendMenu(turn);
+      } else if (!turn.text) {
+        await sendMenu(turn);
+      } else if (GREETING_RE.test(turn.text)) {
+        turn.session.step = null;
+        await sendMenu(turn);
+      } else if (HUMAN_RE.test(turn.text)) {
+        await handoff(turn);
+      } else if (llm) {
+        if (turn.session.mode === "client" && !turn.session.step && turn.text.length >= 25 && !(turn.session.draft && Object.keys(turn.session.draft).length)) {
+          // A free-form project description: open a fresh draft and let the LLM gather the rest.
+          turn.session.draft = {};
+          turn.session.state.editingProjectId = null;
+          turn.session.state.lastMatches = [];
+          turn.session.step = "gather";
+        }
+        try {
+          await runLlm(turn);
+        } catch (error) {
+          logger.warn?.("[WhatsApp Agent] LLM unavailable, using guided flow:", error?.message || error);
+          await turn.flush();
+          if (!turn.sentCount) await handleTextWithoutLlm(turn);
+        }
+      } else {
+        await handleTextWithoutLlm(turn);
+      }
+      await turn.flush();
+      await store.save(turn.session);
+      return { status: "handled", sent: turn.sentCount };
+    } catch (error) {
+      logger.error?.("[WhatsApp Agent] Failed to handle message:", error);
+      await turn.flush().catch(() => null);
+      await turn
+        .reply(buildButtons({ body: `Sorry, ${errorMessage(error)} Type *menu* to start again.`, buttons: [{ id: "wa_menu", title: "Menu" }, { id: "wa_human", title: "Talk to team" }] }))
+        .catch(() => null);
+      await store.save(turn.session).catch(() => null);
+      return { status: "error", error: error?.message || String(error) };
+    }
+  };
+
+  return { handleMessage };
+};
