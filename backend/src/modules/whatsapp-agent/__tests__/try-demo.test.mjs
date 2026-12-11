@@ -281,3 +281,20 @@ test("native router: tenant, stateless message round-trip, validation and rate l
     server.close();
   }
 });
+
+test("AI text above a card is trimmed to an intro and converted to WhatsApp formatting", async () => {
+  const long = `Here are your **matches**. Tap one to see more.\n\n1. **Aarav Mehta** - ⭐ 4.9\n2. **Vikram Singh** - ⭐ 4.6\n${"More words. ".repeat(40)}`;
+  const llm = scriptedLlm([
+    { content: "", tool_calls: [toolCall("c1", "create_project_proposal", { service: "website", summary: "Online store for a clothing brand", budget_inr: 150000, timeline_weeks: 6 })] },
+    { content: "", tool_calls: [toolCall("c2", "find_freelancers", {})] },
+    { content: long },
+  ]);
+  const engine = createDemoEngine({ llm, now: FIXED_NOW, logger: quiet });
+  const r = await engine.runTurn({ text: "online store for my clothing brand, 1.5 lakh, 6 weeks, show freelancers" });
+  const list = r.replies.find((x) => x.type === "list");
+  assert.ok(list, "freelancer list shown");
+  const intro = list.text.split("\n")[0];
+  assert.equal(intro, "Here are your *matches*. Tap one to see more.");
+  assert.doesNotMatch(r.replies.map((x) => x.text).join("\n"), /\*\*/);
+  assertWhatsappLimits(r.replies);
+});

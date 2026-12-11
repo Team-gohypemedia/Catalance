@@ -425,6 +425,8 @@ export const SYSTEM_PROMPT = [
   "- Convert amounts: 1 lakh = 100000, 50k = 50000. Convert months to weeks (1 month ≈ 4 weeks).",
   "- Only use freelancer_id values returned by find_freelancers in this chat. Never invent freelancers, ids, ratings or prices.",
   "- For questions about how Catalance works, payments, fees, vetting or pricing, call search_knowledge and answer only from it. Don't invent fees, guarantees, timelines or numbers; say the Catalance team confirms specifics.",
+  "- NEVER quote price ranges, rates or rupee amounts of your own (e.g. 'apps cost ₹50,000 to several lakhs'). The only amounts you may mention are the client's own budget and amounts returned by tools. For 'how much will it cost', explain what drives cost and offer to create a proposal with their budget so freelancers can quote.",
+  "- After create_project_proposal, stop and let the client tap *Find freelancers*; call find_freelancers only when the client asks for freelancers/matches.",
   "- The tools show rich cards (proposal, freelancer list, profile, confirmation). When a tool shows a card, reply with ONE short sentence — the card has the details. Don't repeat the card content.",
   "- Style: friendly, concise WhatsApp messages (max ~80 words), plain language, WhatsApp formatting (*bold*, _italic_) and at most one emoji. Reply in the client's language (English or Hinglish).",
   "- Stay on topic (hiring for digital projects on Catalance). Politely decline anything else.",
@@ -494,6 +496,28 @@ const runTool = (ctx, name, args) => {
 };
 
 // ------------------------------------------------------------------ engine
+
+/** Markdown from the model -> WhatsApp formatting (**b** -> *b*, no headings). */
+export const toWhatsappFormatting = (text) =>
+  String(text || "")
+    .replace(/\*\*(.+?)\*\*/g, "*$1*")
+    .replace(/__(.+?)__/g, "_$1_")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+/** Above a card the model's text is an intro only: keep the first sentence or two (≤ 220 chars). */
+export const introOnly = (text, max = 220) => {
+  const s = String(text || "").split(/\n\s*\n/)[0].replace(/\s+/g, " ").trim();
+  if (s.length <= max) return s;
+  const sentences = s.match(/[^.!?]+[.!?]+/g) || [s];
+  let out = "";
+  for (const sentence of sentences) {
+    if ((out + sentence).length > max) break;
+    out += sentence;
+  }
+  return (out || s.slice(0, max - 1).trim() + "…").trim();
+};
 
 const cardSummary = (events) => {
   if (!events.lastKind) return "";
@@ -576,7 +600,8 @@ export const createDemoEngine = ({ llm, now = () => new Date(), logger = console
         }
         if (aiText !== null && (aiText || ctx.events.lastKind)) {
           usedAi = true;
-          body = aiText;
+          body = toWhatsappFormatting(aiText);
+          if (ctx.events.lastKind) body = introOnly(body);
           if (!ctx.events.lastKind) {
             // Plain AI answer: offer next steps unless the assistant just asked the client something.
             const active = findProposal(ctx.state, ctx.state.activeProposalId);
