@@ -912,6 +912,24 @@ export const exchangeWhatsappAgentLink = (token) => {
   });
 };
 
+// Public catalance.in/try demo (sample freelancers, no account needed).
+export const fetchTryDemoTenant = () => request("/whatsapp-agent/demo/tenant");
+
+export const sendTryDemoMessage = ({ sessionId, text, interactive }) => {
+  return request("/whatsapp-agent/demo/message", {
+    method: "POST",
+    timeout: 35000,
+    body: JSON.stringify({ sessionId, text, interactive })
+  });
+};
+
+export const resetTryDemo = (sessionId) => {
+  return request("/whatsapp-agent/demo/reset", {
+    method: "POST",
+    body: JSON.stringify({ sessionId })
+  });
+};
+
 export const submitContactInquiry = ({ name, email, phone, subject, message }) => {
   return request("/contact/inquiry", {
     method: "POST",

@@ -86,6 +86,7 @@ const ManagerCampusTalent = lazy(
 const EmailAuthPage = lazy(() => import("@/components/Forms/EmailAuth"));
 const PhoneAuthPage = lazy(() => import("@/components/Forms/PhoneAuth"));
 const WhatsappContinue = lazy(() => import("@/pages/WhatsappContinue.jsx"));
+const TryWhatsappDemo = lazy(() => import("@/pages/TryWhatsappDemo.jsx"));
 const PhoneRoleOnboarding = lazy(
   () => import("@/components/features/auth/PhoneRoleOnboarding"),
 );
@@ -347,6 +348,7 @@ const App = () => {
             <Route path="/signup" element={<NoIndexRoute><PublicRoute><LegacyLoginRedirect /></PublicRoute></NoIndexRoute>} />
             <Route path="/signin/phone" element={<NoIndexRoute><PublicRoute><PhoneAuthPage /></PublicRoute></NoIndexRoute>} />
             <Route path="/wa/continue" element={<NoIndexRoute><WhatsappContinue /></NoIndexRoute>} />
+            <Route path="/try" element={<NoIndexRoute><TryWhatsappDemo /></NoIndexRoute>} />
             <Route path="/signin/email" element={<NoIndexRoute><PublicRoute><EmailAuthPage /></PublicRoute></NoIndexRoute>} />
             <Route
               path={ACCOUNT_ONBOARDING_PATH}

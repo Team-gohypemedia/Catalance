@@ -1,14 +1,19 @@
 // HTTP routes of the WhatsApp agent, mounted at /api/whatsapp-agent.
 //   GET  /status          – is the agent enabled, which store/model is in use (no secrets)
 //   POST /link/exchange   – { token } → { data: { user, accessToken, redirectTo } }
+//   /demo/*            – public try-page demo (see demo-proxy.js)
 //   POST /simulate        – dry-run a message (header x-agent-sim-key: WHATSAPP_AGENT_SIM_KEY)
 
 import crypto from "crypto";
 import { Router } from "express";
 import { verifyMagicLinkToken } from "./magic-link.js";
+import { createDemoRouter } from "./demo-proxy.js";
 import { isAgentEnabled, parseAllowlist, resolveAgentModel, resolveLlmApiKey, resolveSimulatorKey } from "./config.js";
 
 export const whatsappAgentRouter = Router();
+
+// Public catalance.in/try demo (sample data only, forwards to the catalance-demo tenant).
+whatsappAgentRouter.use("/demo", createDemoRouter());
 
 const safeEqual = (a, b) => {
   const left = Buffer.from(String(a || ""));
