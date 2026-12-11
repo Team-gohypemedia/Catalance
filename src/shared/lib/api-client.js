@@ -915,11 +915,11 @@ export const exchangeWhatsappAgentLink = (token) => {
 // Public catalance.in/try demo (sample freelancers, no account needed).
 export const fetchTryDemoTenant = () => request("/whatsapp-agent/demo/tenant");
 
-export const sendTryDemoMessage = ({ sessionId, text, interactive }) => {
+export const sendTryDemoMessage = ({ sessionId, text, interactive, state }) => {
   return request("/whatsapp-agent/demo/message", {
     method: "POST",
-    timeout: 35000,
-    body: JSON.stringify({ sessionId, text, interactive })
+    timeout: 45000,
+    body: JSON.stringify({ sessionId, text, interactive, state })
   });
 };
 

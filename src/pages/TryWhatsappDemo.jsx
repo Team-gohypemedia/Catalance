@@ -12,8 +12,12 @@ import Sparkles from "lucide-react/dist/esm/icons/sparkles";
 
 // catalance.in/try — WhatsApp-style simulator for the Catalance AI hiring assistant demo.
 // Talks to /api/whatsapp-agent/demo/* (sample freelancers only, nothing is saved to Catalance).
+// The backend is stateless: every response carries the conversation `state`, which this page sends
+// back with the next message and keeps (with the messages) in sessionStorage so a refresh keeps the chat.
 
 const SESSION_KEY = "catalance_try_demo_session";
+const CHAT_KEY = "catalance_try_demo_chat";
+const MAX_SAVED_MESSAGES = 80;
 const DEFAULT_PROMPTS = [
   "I need a website for my restaurant",
   "Build an AI chatbot for my clinic",
@@ -37,6 +41,37 @@ const loadSessionId = () => {
     return created;
   } catch {
     return newSessionId();
+  }
+};
+
+const loadSavedChat = (sessionId) => {
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(CHAT_KEY) || "null");
+    if (saved && saved.sessionId === sessionId && Array.isArray(saved.messages)) {
+      return { messages: saved.messages, state: saved.state ?? null };
+    }
+  } catch {
+    /* corrupt or unavailable storage */
+  }
+  return { messages: [], state: null };
+};
+
+const saveChat = (sessionId, messages, state) => {
+  try {
+    window.sessionStorage.setItem(
+      CHAT_KEY,
+      JSON.stringify({ sessionId, messages: messages.slice(-MAX_SAVED_MESSAGES), state })
+    );
+  } catch {
+    /* quota exceeded or private mode: the chat still works, it just won't survive a refresh */
+  }
+};
+
+const clearSavedChat = () => {
+  try {
+    window.sessionStorage.removeItem(CHAT_KEY);
+  } catch {
+    /* ignore */
   }
 };
 
@@ -167,13 +202,19 @@ function BotMessage({ message, onPick, onOpenList, disabled }) {
 function TryWhatsappDemo() {
   const [sessionId, setSessionId] = useState(loadSessionId);
   const [tenant, setTenant] = useState(null);
-  const [messages, setMessages] = useState([]);
+  const [initialChat] = useState(() => loadSavedChat(sessionId));
+  const [messages, setMessages] = useState(initialChat.messages);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [openList, setOpenList] = useState(null);
   const scrollRef = useRef(null);
   const startedRef = useRef(false);
+  const stateRef = useRef(initialChat.state);
+
+  useEffect(() => {
+    if (messages.length) saveChat(sessionId, messages, stateRef.current);
+  }, [messages, sessionId]);
 
   useEffect(() => {
     document.title = "Try the Catalance AI hiring assistant";
@@ -197,7 +238,8 @@ function TryWhatsappDemo() {
       }
       setSending(true);
       try {
-        const data = await sendTryDemoMessage({ sessionId, text, interactive });
+        const data = await sendTryDemoMessage({ sessionId, text, interactive, state: stateRef.current });
+        if (data && "state" in data) stateRef.current = data.state;
         const replies = (data?.replies || []).map((reply, i) => ({
           ...reply,
           id: reply.id || `b${Date.now()}${i}`,
@@ -231,6 +273,8 @@ function TryWhatsappDemo() {
     } catch {
       /* private mode */
     }
+    clearSavedChat();
+    stateRef.current = null;
     setSessionId(next);
     setMessages([]);
     setError("");
