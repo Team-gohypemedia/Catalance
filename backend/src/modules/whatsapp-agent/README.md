@@ -13,7 +13,8 @@ A conversational agent for Catalance on WhatsApp. Clients can describe a project
 | Client | Find freelancers → list → profile card → Send proposal | `proposal-matching.matchFreelancersForProposal` → `proposal.controller.createProposal` (client-price conversion, duplicate checks, notifications) |
 | Client | My projects, edit, project status | `project.controller.updateProject`, Prisma reads |
 | Freelancer | Invite with Accept / Decline (with a reason) / View details | `proposal.controller.updateProposalStatus`. On quote-priced projects, Accept becomes `QUOTED` |
-| Both | Open website → `FRONTEND_URL/wa/continue?token=…` | `POST /api/whatsapp-agent/link/exchange` |
+| Freelancer who hires | **Hire talent**, *hire*, or "create a proposal" / "I need a website…" (then a confirm button) switches the chat to client mode and runs the client flow above. *freelancer* switches back. Tapping an invite or client button switches to that side | `platform.addUserRole` adds `CLIENT` to `user.roles` (primary role unchanged, same as the website's phone sign-up). Their own profile is left out of matches |
+| Both | Open website (or type *dashboard*) → `FRONTEND_URL/wa/continue?token=…` | `POST /api/whatsapp-agent/link/exchange`. The link signs in with the chat's current role if the account holds it |
 | Both | Talk to team, or an admin replies from the dashboard | Admins get an in-app notification. The agent goes quiet for 10 minutes after an admin reply (same rule as the old bot) |
 
 The agent calls the existing controllers in-process with a synthetic request (`invoke-controller.js`). WhatsApp and the website therefore follow exactly the same business rules. None of those files were modified.
@@ -59,7 +60,9 @@ New table `whatsapp_agent_sessions` (Prisma model `WhatsAppAgentSession`, migrat
 npx prisma migrate deploy   # run against the target DB when ready
 ```
 
-Until the table exists, sessions live in memory. That works on a single long-running server. On Vercel the memory does not survive across instances, and magic links lose their single-use guarantee, so apply the migration before you go live.
+Until the table exists, sessions live in memory. That works on a single long-running server. On Vercel the memory does not survive across instances, and magic links lose their single-use guarantee, so apply the migration before you go live. Without it a questionnaire can restart from the beginning partway through.
+
+The agent also uses `QUOTED` from `20261113120000_add_proposal_quoted_status`. If that migration is missing, the invite list falls back to `PENDING` and `ACCEPTED`. Accepting a quote-priced invite still fails, on the website too, until it is applied.
 
 ## Rollout
 

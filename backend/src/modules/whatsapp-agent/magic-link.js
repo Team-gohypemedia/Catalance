@@ -25,7 +25,7 @@ export const sanitizeRedirectPath = (value, fallback = "/") => {
   return path.slice(0, 300);
 };
 
-export const signMagicLinkToken = ({ userId, phone, redirectTo, jwtSecret, ttlSeconds = MAGIC_LINK_TTL_SECONDS }) => {
+export const signMagicLinkToken = ({ userId, phone, redirectTo, jwtSecret, role = null, ttlSeconds = MAGIC_LINK_TTL_SECONDS }) => {
   if (!userId) throw new Error("userId is required");
   const jti = crypto.randomUUID();
   const token = jwt.sign(
@@ -34,6 +34,8 @@ export const signMagicLinkToken = ({ userId, phone, redirectTo, jwtSecret, ttlSe
       purpose: MAGIC_PURPOSE,
       ph: String(phone || "").replace(/\D/g, ""),
       redirectTo: sanitizeRedirectPath(redirectTo),
+      // Preferred website role. The exchange only uses it if the account has that role.
+      ...(role ? { role: String(role).toUpperCase() } : {}),
     },
     deriveKey(jwtSecret),
     { expiresIn: ttlSeconds, jwtid: jti, algorithm: "HS256" }

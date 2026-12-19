@@ -41,6 +41,25 @@ const HUMAN_RE = /^(agent|human|talk to (a )?(human|person|team)|support|contact
 const AFFIRM_RE =
   /^(yes|yeah|yep|yup|ok|okay|sure|go ahead|go on|create( it| the proposal)?|confirm(ed)?|done|proceed|haan|han|ha|theek hai|thik hai|perfect|looks good|sounds good|all good)\b/i;
 const WIZARD_STEPS = new Set(["wiz_service", "wiz_description", "wiz_budget", "wiz_timeline", "edit"]);
+// "create new proposal", "post a project", "start a new project", "new proposal"
+const CREATE_PROJECT_RE =
+  /\b(create|make|start|post|write|draft|submit|add)\s+(a\s+|an\s+|my\s+|the\s+|one\s+)?(new\s+)?(proposal|project|brief|requirement|job)s?\b|\bnew\s+(proposal|project)s?\b/i;
+const SEND_PROPOSAL_RE = /\bsend\s+(a\s+|an\s+|my\s+|the\s+)?(new\s+)?proposals?\b/i;
+const HIRE_RE = /\b(hire|hiring)\b/i;
+const NEED_RE = /\b(i|we)\s+(need|want|require|am looking for|are looking for)\b/i;
+// One-word mode switches for people who are both a client and a freelancer.
+const TO_CLIENT_RE = /^(hire|hire talent|hire someone|hire a freelancer|client|client mode|hiring mode|switch to client|switch to hiring)[\s!.]*$/i;
+const TO_FREELANCER_RE = /^(freelancer|freelancer mode|freelance mode|switch to freelancer|switch to freelancing|my invites|invites)[\s!.]*$/i;
+const DASHBOARD_RE = /^(dashboard|open dashboard|my dashboard|open website|login|log in)[\s!.]*$/i;
+const FREELANCER_PROPOSALS_RE = /^(show |see |view |check |list )?(my )?(proposals?|invites?|invitations?|project invites?|project invitations?)[\s!.?]*$/i;
+// Button actions that only make sense in one mode; tapping one switches to that mode.
+const FREELANCER_ACTIONS = new Set(["fprops", "view", "acc", "dec", "decr"]);
+const CLIENT_ACTIONS = new Set(["new", "projects", "proj", "svc", "qa", "qskip", "qedit", "qre", "bud", "tl", "gen", "edit", "find", "back", "fl", "prof", "send"]);
+
+/** True while the client is answering questions; short replies there are answers, not commands. */
+const inForm = (turn) => turn.session.mode === "client" && (turn.session.step === "q_flow" || WIZARD_STEPS.has(turn.session.step));
+
+const hasRole = (user, role) => [user?.role, ...(user?.roles || [])].some((entry) => String(entry || "").toUpperCase() === role);
 
 export const DECLINE_REASONS = Object.freeze([
   { key: "budget_not_fit", title: "Budget too low", description: "Budget does not fit the project scope" },
@@ -209,7 +228,9 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     if (projectId) project = await platform.getProject(projectId).catch(() => null);
     const pathFor = PAGE_PATHS[page] || PAGE_PATHS.dashboard;
     const redirectTo = pathFor(turn, project);
-    const { token, jti } = signMagicLinkToken({ userId: turn.user.id, phone: turn.phone, redirectTo, jwtSecret });
+    // Sign in with the role the chat is in, so a freelancer who is hiring lands on the client pages.
+    const role = turn.session.mode === "freelancer" ? "FREELANCER" : "CLIENT";
+    const { token, jti } = signMagicLinkToken({ userId: turn.user.id, phone: turn.phone, redirectTo, jwtSecret, role });
     const issued = Array.isArray(turn.session.state.magic) ? turn.session.state.magic : [];
     issued.push({ jti, exp: now() + 15 * 60 * 1000, used: false });
     turn.session.state.magic = issued.filter((entry) => entry.exp > now()).slice(-10);
@@ -232,20 +253,24 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
           { id: "wa_projects", title: "My projects" },
           { id: "wa_human", title: "Talk to team" },
         ],
-        footer: "Catalance · Hire vetted freelancers",
+        footer: hasRole(turn.user, "FREELANCER") ? "Type freelancer to see your invites" : "Catalance · Hire vetted freelancers",
       })
     );
 
+  // Freelancers can hire too (same account, like the website's role switch): "Hire talent" starts
+  // the client flow.
   const sendFreelancerMenu = (turn, intro = null) =>
     turn.reply(
       buildButtons({
-        body: intro || `Hi ${firstName(turn.user?.fullName)}! I'll send you new project invites here. What would you like to do?`,
+        body:
+          intro ||
+          `Hi ${firstName(turn.user?.fullName)}! I'll send you new project invites here. Want to hire someone for your own project? Tap *Hire talent*.`,
         buttons: [
           { id: "wa_fprops", title: "My proposals" },
-          { id: "wa_site:fdash", title: "Open dashboard" },
+          { id: "wa_hire", title: "Hire talent" },
           { id: "wa_human", title: "Talk to team" },
         ],
-        footer: "Catalance · Freelancer",
+        footer: "Catalance · Freelancer · Type dashboard for website",
       })
     );
 
@@ -741,6 +766,69 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     return askService(turn, turn.session.draft.seed ? "Got it. Which service fits best? Pick one, or type it." : undefined);
   };
 
+  // ---------------------------------------------------------------- client ↔ freelancer
+  // One account can hire and freelance (the website keeps extra roles in user.roles). The chat is in
+  // one mode at a time; a freelancer who wants to hire switches to client mode.
+
+  const switchToClient = async (turn, { keepStep = false } = {}) => {
+    if (!hasRole(turn.user, "CLIENT") && typeof platform.addUserRole === "function") {
+      const updated = await platform.addUserRole(turn.user.id, "CLIENT").catch((error) => {
+        logger.warn?.("[WhatsApp Agent] Could not add the client role:", error?.message || error);
+        return null;
+      });
+      if (updated) turn.user = updated;
+    }
+    turn.session.mode = "client";
+    if (!keepStep) turn.session.step = null;
+  };
+
+  const startHiring = async (turn, seedText = "") => {
+    const wasFreelancer = turn.session.mode === "freelancer";
+    await switchToClient(turn);
+    if (wasFreelancer) {
+      await turn.reply(
+        buildText("Hiring mode is on. I'll ask about your project, create the proposal and help you send it to freelancers. Type *freelancer* anytime to go back to your invites.")
+      );
+    }
+    return startNewProject(turn, seedText);
+  };
+
+  const switchToFreelancer = async (turn) => {
+    turn.session.mode = "freelancer";
+    turn.session.step = null;
+    return sendFreelancerMenu(turn, "Freelancer mode is on. Here are your options. Type *hire* anytime to post a project.");
+  };
+
+  /** Freelancer text handled without the model. Returns true when handled. */
+  const handleFreelancerText = async (turn) => {
+    const text = turn.text;
+    if (TO_CLIENT_RE.test(text)) {
+      await startHiring(turn);
+      return true;
+    }
+    if (FREELANCER_PROPOSALS_RE.test(text)) {
+      await listFreelancerProposals(turn);
+      return true;
+    }
+    const service = guessServiceFromText(text, await services().catch(() => []));
+    const wantsToHire = CREATE_PROJECT_RE.test(text) || SEND_PROPOSAL_RE.test(text) || HIRE_RE.test(text) || Boolean(service && NEED_RE.test(text));
+    if (!wantsToHire) return false;
+    // Keep a real project description ("I need a website for my cafe") for the questionnaire.
+    turn.session.state.pendingSeed = service && text.length >= 15 ? clamp(text, 4000) : null;
+    await turn.reply(
+      buildButtons({
+        body:
+          "On Catalance, clients create a proposal for their project and send it to freelancers. Want to do that for your own project? I'll ask a few questions, create the proposal and help you send it.",
+        buttons: [
+          { id: "wa_hire", title: "Yes, hire talent" },
+          { id: "wa_fprops", title: "My invites" },
+          { id: "wa_menu", title: "Menu" },
+        ],
+      })
+    );
+    return true;
+  };
+
   const generateAndSave = async (turn) => {
     const draft = turn.session.draft || {};
     if (draft.flow && !draft.flow.done) return { ok: false, error: "Some questions are still open." };
@@ -799,7 +887,10 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
   const findFreelancers = async (turn, projectId, { defer = false } = {}) => {
     const project = await assertOwnProject(turn, projectId || turn.session.lastProjectId);
     if (!project) return { ok: false, error: "No project found. Create a proposal first." };
-    const cards = (await platform.matchFreelancers({ projectId: project.id, limit: MAX_MATCHES })).slice(0, MAX_MATCHES);
+    // Someone who is also a freelancer must not be offered their own profile.
+    const cards = (await platform.matchFreelancers({ projectId: project.id, limit: MAX_MATCHES + 1 }))
+      .filter((card) => card.id !== turn.user.id)
+      .slice(0, MAX_MATCHES);
     turn.session.lastProjectId = project.id;
     turn.session.state.lastMatches = cards;
     const emit = defer ? turn.defer : turn.reply;
@@ -1147,7 +1238,19 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
 
   const handleButton = async (turn, parsed) => {
     const [arg0, arg1] = parsed.args;
+    // A button belongs to one side; follow it (an invite tapped while hiring, a client
+    // notification tapped in freelancer mode).
+    if (FREELANCER_ACTIONS.has(parsed.action) && turn.session.mode !== "freelancer" && hasRole(turn.user, "FREELANCER")) {
+      turn.session.mode = "freelancer";
+    } else if (CLIENT_ACTIONS.has(parsed.action) && turn.session.mode !== "client") {
+      await switchToClient(turn, { keepStep: true });
+    }
     switch (parsed.action) {
+      case "hire": {
+        const seed = turn.session.state.pendingSeed || "";
+        turn.session.state.pendingSeed = null;
+        return startHiring(turn, seed);
+      }
       case "menu":
         turn.session.step = null;
         return sendMenu(turn);
@@ -1238,6 +1341,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     ];
     if (isFreelancer) {
       lines.push("Help the freelancer see and respond to project invites (accepting/declining happens with the buttons on each invite), and open their dashboard on the website.");
+      lines.push("Freelancers do not send proposals; clients do. If the freelancer wants to hire someone, post a project or create a proposal for their own project, tell them to type *hire* (it switches this chat to hiring).");
     } else {
       const catalog = (await services()).map((service) => `${service.id}: ${service.name}`).join("\n");
       lines.push(
@@ -1247,6 +1351,9 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         `Latest project id: ${turn.session.lastProjectId || "none"}${turn.session.state.editingProjectId ? " (client is editing this project)" : ""}`,
         `Current freelancer match list: ${JSON.stringify((turn.session.state.lastMatches || []).map((card) => ({ id: card.id, name: card.name, score: card.score })))}`
       );
+      if (hasRole(turn.user, "FREELANCER")) {
+        lines.push("This person is also a freelancer. For invites they received as a freelancer, tell them to type *freelancer*.");
+      }
     }
     return lines.join("\n\n");
   };
@@ -1415,6 +1522,11 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
       return false;
     }
     const service = guessServiceFromText(turn.text, await services().catch(() => []));
+    if (CREATE_PROJECT_RE.test(turn.text) || /^hire\b/i.test(turn.text)) {
+      // "create new proposal": start the questions. Keep the text only if it says what to build.
+      await startNewProject(turn, service ? turn.text : "", { serviceId: service?.id || null });
+      return true;
+    }
     if (service && looksLikeProjectRequest(turn.text)) {
       await startNewProject(turn, turn.text, { serviceId: service.id });
       return true;
@@ -1483,6 +1595,12 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         }
       } else if (HUMAN_RE.test(turn.text)) {
         await handoff(turn);
+      } else if (!inForm(turn) && DASHBOARD_RE.test(turn.text)) {
+        await sendWebsiteLink(turn, "dashboard");
+      } else if (turn.session.mode === "client" && !inForm(turn) && TO_FREELANCER_RE.test(turn.text) && hasRole(turn.user, "FREELANCER")) {
+        await switchToFreelancer(turn);
+      } else if (turn.session.mode === "freelancer" && (await handleFreelancerText(turn))) {
+        // "hire", "create a proposal", "my invites": handled without the model.
       } else if (turn.session.mode === "client" && (await handleClientText(turn))) {
         // Questionnaire answers, wizard steps and clear project requests: handled without the model.
       } else if (llm) {

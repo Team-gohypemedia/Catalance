@@ -136,6 +136,23 @@ export const createWhatsappUser = async ({ phone, fullName, email, role }) => {
   return { user: toAgentUser(created), usedEmail: useRealEmail ? cleanEmail : null };
 };
 
+/**
+ * Adds a role to an existing account (a freelancer who starts hiring). Same rule as the website's
+ * phone sign-up for an existing user: the primary role stays, the new one joins `roles`.
+ */
+export const addUserRole = async (userId, role) => {
+  const normalizedRole = normalizeRole(role);
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true, roles: true } });
+  if (!user) return null;
+  const roles = Array.isArray(user.roles) ? user.roles.map(normalizeRole) : [];
+  if (normalizeRole(user.role) === normalizedRole || roles.includes(normalizedRole)) return getUser(userId);
+  const updated = await prisma.user.update({
+    where: { id: userId },
+    data: { roles: Array.from(new Set([...roles, normalizeRole(user.role), normalizedRole].filter(Boolean))) },
+  });
+  return toAgentUser(updated);
+};
+
 export const listServices = async () => {
   try {
     const { getAllServices } = await import("../../services/ai.service.js");
@@ -487,13 +504,22 @@ export const listProjectProposals = ({ userId, projectId }) =>
     select: { id: true, status: true, amount: true, freelancer: { select: { id: true, fullName: true } } },
   });
 
-export const listFreelancerProposals = (userId) =>
-  prisma.proposal.findMany({
-    where: { freelancerId: userId, status: { in: ["PENDING", "QUOTED", "ACCEPTED"] } },
-    orderBy: { updatedAt: "desc" },
-    take: 10,
-    select: { id: true, status: true, amount: true, project: { select: { id: true, title: true, owner: { select: { fullName: true } } } } },
-  });
+export const listFreelancerProposals = async (userId) => {
+  const query = (statuses) =>
+    prisma.proposal.findMany({
+      where: { freelancerId: userId, status: { in: statuses } },
+      orderBy: { updatedAt: "desc" },
+      take: 10,
+      select: { id: true, status: true, amount: true, project: { select: { id: true, title: true, owner: { select: { fullName: true } } } } },
+    });
+  try {
+    return await query(["PENDING", "QUOTED", "ACCEPTED"]);
+  } catch (error) {
+    // A database without the add_proposal_quoted_status migration rejects the QUOTED value.
+    if (!/QUOTED|ProposalStatus/i.test(String(error?.message || ""))) throw error;
+    return query(["PENDING", "ACCEPTED"]);
+  }
+};
 
 /** Same pause rule as the existing bot: an admin reply in the last 10 minutes silences automation. */
 export const hasRecentAdminReply = async (phone, now = Date.now()) => {

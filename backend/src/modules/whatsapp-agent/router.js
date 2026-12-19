@@ -74,8 +74,13 @@ whatsappAgentRouter.post("/link/exchange", async (req, res, next) => {
     if (!user || String(user.status || "").toUpperCase() === "SUSPENDED") {
       return res.status(403).json({ message: "This account cannot sign in right now.", code: "ACCOUNT_UNAVAILABLE" });
     }
-    const accessToken = platform.issueAccessToken(user, user.role);
-    return res.json({ data: { user, accessToken, redirectTo: payload.redirectTo || "/" } });
+    // Same rule as the website login (resolveActiveUserRole): the requested role only if the
+    // account holds it, otherwise the primary role.
+    const roles = [user.role, ...(Array.isArray(user.roles) ? user.roles : [])].map((entry) => String(entry || "").toUpperCase());
+    const requested = String(payload.role || "").toUpperCase();
+    const activeRole = requested && roles.includes(requested) ? requested : user.role;
+    const accessToken = platform.issueAccessToken(user, activeRole);
+    return res.json({ data: { user: { ...user, role: activeRole }, accessToken, redirectTo: payload.redirectTo || "/" } });
   } catch (error) {
     return next(error);
   }

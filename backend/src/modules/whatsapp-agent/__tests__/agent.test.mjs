@@ -483,3 +483,101 @@ test("website button issues a magic link for the right page", async () => {
   assert.equal(payload.sub, "c_1");
   assert.equal(payload.redirectTo, "/client/proposal");
 });
+
+// ------------------------------------------------------------------ freelancer who hires
+const withRoleSwitch = (overrides = {}) => {
+  const platform = withQuestionnaire({
+    addUserRole: async (userId, role) => {
+      platform.calls.push(["addUserRole", { userId, role }]);
+      const user = platform.users.get(userId);
+      user.roles = [...new Set([...(user.roles || []), role])];
+      return user;
+    },
+    ...overrides,
+  });
+  return platform;
+};
+
+test("a freelancer can hire from the same number: switch, questions, proposal, matches without themselves, switch back", async () => {
+  const platform = withRoleSwitch();
+  const llmCalls = [];
+  const llm = { complete: async (args) => { llmCalls.push(args); return { content: "ok" }; } };
+  const { say, store } = setup({ platform, llm });
+
+  let { out } = await say(FREELANCER_PHONE, "hi");
+  assert.deepEqual(buttonIds(out[0]), ["wa_fprops", "wa_hire", "wa_human"]);
+
+  // What was typed on the real phone. Answered without the model.
+  ({ out } = await say(FREELANCER_PHONE, "Create new proposal"));
+  assert.match(out[0].text, /clients create a proposal/);
+  assert.deepEqual(buttonIds(out[0]), ["wa_hire", "wa_fprops", "wa_menu"]);
+
+  ({ out } = await say(FREELANCER_PHONE, "", "wa_hire"));
+  assert.deepEqual(platform.calls.find((c) => c[0] === "addUserRole")[1], { userId: "fl_1", role: "CLIENT" });
+  assert.match(out[0].text, /Hiring mode is on/);
+  assert.ok(rowIds(out[1]).includes("wa_svc:website_uiux"));
+  assert.equal((await store.load(FREELANCER_PHONE)).mode, "client");
+
+  // Website links now open the client pages.
+  ({ out } = await say(FREELANCER_PHONE, "", "wa_site:proposals"));
+  const link = verifyMagicLinkToken(new URL(out[0].message.interactive.action.parameters.url).searchParams.get("token"), { jwtSecret: SECRET });
+  assert.equal(link.role, "CLIENT");
+
+  ({ out } = await say(FREELANCER_PHONE, "", "wa_svc:website_uiux"));
+  assert.match(out[0].text, /What type of website do you need\?/);
+  await say(FREELANCER_PHONE, "E-commerce store", "wa_qa:0:0");
+  // A command word typed as an answer stays an answer.
+  ({ out } = await say(FREELANCER_PHONE, "freelancer"));
+  assert.match(out[0].text, /Which features do you need\?/);
+  await say(FREELANCER_PHONE, "1, 2");
+  await say(FREELANCER_PHONE, "₹25k – ₹1L", "wa_qa:4:1");
+  ({ out } = await say(FREELANCER_PHONE, "6 weeks"));
+  assert.deepEqual(buttonIds(out[1]), ["wa_gen", "wa_qedit", "wa_new"]);
+  ({ out } = await say(FREELANCER_PHONE, "", "wa_gen"));
+  assert.ok(platform.calls.some((c) => c[0] === "createProjectFromDraft"));
+
+  ({ out } = await say(FREELANCER_PHONE, "", "wa_find:proj_1"));
+  assert.deepEqual(rowIds(out[0]), ["wa_fl:fl_2"], "their own freelancer profile is not offered");
+  await say(FREELANCER_PHONE, "", "wa_fl:fl_2");
+  ({ out } = await say(FREELANCER_PHONE, "", "wa_send:fl_2"));
+  assert.match(out[0].text, /sent to \*Studio Nine\*/);
+
+  ({ out } = await say(FREELANCER_PHONE, "freelancer"));
+  assert.match(out[0].text, /Freelancer mode is on/);
+  assert.equal((await store.load(FREELANCER_PHONE)).mode, "freelancer");
+  assert.equal(llmCalls.length, 0, "none of this needed the model");
+});
+
+test("a freelancer describing a project keeps the description; invites still work by text", async () => {
+  const platform = withRoleSwitch();
+  const llmCalls = [];
+  const llm = { complete: async (args) => { llmCalls.push(args); return { content: "ok" }; } };
+  const { say, store } = setup({ platform, llm });
+
+  let { out } = await say(FREELANCER_PHONE, "my proposals");
+  assert.match(out[0].text, /No open invites/);
+
+  ({ out } = await say(FREELANCER_PHONE, "I need a website for my restaurant"));
+  assert.deepEqual(buttonIds(out[0]), ["wa_hire", "wa_fprops", "wa_menu"]);
+  ({ out } = await say(FREELANCER_PHONE, "", "wa_hire"));
+  assert.match(out[1].text, /What type of website do you need\?/, "the service comes from what they typed");
+  assert.equal((await store.load(FREELANCER_PHONE)).draft.seed, "I need a website for my restaurant");
+
+  // Tapping an invite while hiring goes back to freelancer mode.
+  await say(FREELANCER_PHONE, "", "wa_fprops");
+  assert.equal((await store.load(FREELANCER_PHONE)).mode, "freelancer");
+  // The only model call is the answer prefill from the description, never the chat (tool) loop.
+  assert.equal(llmCalls.filter((call) => call.tools).length, 0);
+});
+
+test("a client typing 'create new proposal' gets the service list without the model", async () => {
+  const platform = withQuestionnaire();
+  addClient(platform);
+  const llmCalls = [];
+  const llm = { complete: async (args) => { llmCalls.push(args); return { content: "ok" }; } };
+  const { say, store } = setup({ platform, llm });
+  const { out } = await say(CLIENT_PHONE, "Create new proposal");
+  assert.ok(rowIds(out[0]).includes("wa_svc:website_uiux"));
+  assert.equal((await store.load(CLIENT_PHONE)).draft.seed, undefined, "the command is not used as the project description");
+  assert.equal(llmCalls.length, 0);
+});
