@@ -233,8 +233,14 @@ const groupFreelancersForDisplay = (freelancers = []) => {
   const normalized = Array.isArray(freelancers) ? freelancers : [];
   const multiServiceMatches = [];
   const standardMatches = [];
+  const nameSearchResults = [];
 
   normalized.forEach((freelancer) => {
+    if (freelancer?.isSearchResult === true) {
+      nameSearchResults.push(freelancer);
+      return;
+    }
+
     if (isMultiServiceMatch(freelancer)) {
       multiServiceMatches.push(freelancer);
       return;
@@ -258,6 +264,14 @@ const groupFreelancersForDisplay = (freelancers = []) => {
           title: "Other Matches",
           description: "Service-aligned matches ranked by standard proposal matcher.",
           freelancers: standardMatches,
+        }
+      : null,
+    nameSearchResults.length > 0
+      ? {
+          key: "name-search",
+          title: "Other freelancers on Catalance",
+          description: "Found by name. Cata AI has not ranked them for this proposal.",
+          freelancers: nameSearchResults,
         }
       : null,
   ].filter(Boolean);
@@ -369,9 +383,17 @@ const FreelancerSelectionCard = memo(({
   };
   const matchScore = resolveFreelancerMatchPercent(freelancer, null);
   const isBestMatch = bestMatchFreelancerIds.has(freelancer.id);
+  // Found by name search, not ranked for this proposal: show their services, no fit scores.
+  const isSearchResult = freelancer?.isSearchResult === true;
+  const isAtCapacity = freelancer?.openToWork === false;
   const matchedServiceLabel = getMatchedServiceLabel(freelancer);
-  const matchedSkillBadges = getMatchedSkillBadges(freelancer);
-  const budgetFitLabel = getBudgetFitLabel(freelancer);
+  const matchedSkillBadges = isSearchResult
+    ? (Array.isArray(freelancer?.skills) ? freelancer.skills : [])
+        .map((entry) => String(entry || "").trim())
+        .filter(Boolean)
+        .slice(0, 3)
+    : getMatchedSkillBadges(freelancer);
+  const budgetFitLabel = isSearchResult ? "N/A" : getBudgetFitLabel(freelancer);
   const matchSourceLabel = getMatchSourceLabel(freelancer);
   const showAgencyBadge = isAgencyMatch(freelancer);
   const isVerified = freelancer?.isVerified === true;
@@ -531,13 +553,29 @@ const FreelancerSelectionCard = memo(({
                   Agency
                 </Badge>
               )}
+              {isSearchResult && (
+                <Badge
+                  variant="outline"
+                  className="h-4 border-border/80 bg-transparent px-1 text-[9px] whitespace-nowrap"
+                >
+                  Found by name
+                </Badge>
+              )}
+              {isAtCapacity && (
+                <Badge
+                  variant="outline"
+                  className="h-4 border-primary/25 bg-primary/10 px-1 text-[9px] whitespace-nowrap text-primary"
+                >
+                  At capacity
+                </Badge>
+              )}
             </div>
           </div>
         </div>
 
         <div className="mt-1">
           <p className="mb-0.5 text-[9px] sm:text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/90">
-            Project Skills Match
+            {isSearchResult ? "Services" : "Project Skills Match"}
           </p>
           <div className="flex min-h-4 sm:min-h-5 flex-wrap items-center gap-1">
             {matchedSkillBadges.length > 0 ? (
@@ -552,7 +590,7 @@ const FreelancerSelectionCard = memo(({
               ))
             ) : (
               <span className="text-[10px] sm:text-[11px] text-muted-foreground">
-                No direct skill match
+                {isSearchResult ? "No services listed" : "No direct skill match"}
               </span>
             )}
           </div>
@@ -655,6 +693,9 @@ const FreelancerSelectionDialog = ({
   savedProposal,
   isLoadingFreelancers,
   isFreelancerAiLoading = false,
+  isSearchingFreelancers = false,
+  // Only pages that also search every freelancer by name (see ClientProposalDialogs).
+  canSearchAllFreelancers = false,
   freelancerFetchStatus = "idle",
   freelancerFetchError = "",
   isSendingProposal = false,
@@ -749,11 +790,26 @@ const FreelancerSelectionDialog = ({
             <Input
               value={freelancerSearch}
               onChange={(event) => onFreelancerSearchChange(event.target.value)}
-              placeholder="Search name, skills, niche..."
+              placeholder={
+                canSearchAllFreelancers
+                  ? "Search any freelancer by name, or filter by skill..."
+                  : "Search name, skills, niche..."
+              }
               className="h-9 pl-9 pr-4 text-xs sm:text-sm"
             />
           </div>
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+            {isSearchingFreelancers && (
+              <Badge
+                variant="outline"
+                title="Searching all freelancers"
+                aria-label="Searching all freelancers"
+                className="flex h-8 sm:h-9 w-8 items-center justify-center rounded-lg border-border/70 p-0 text-xs font-medium text-muted-foreground sm:w-auto sm:px-2.5"
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin sm:mr-1.5 sm:h-3 sm:w-3" />
+                <span className="hidden whitespace-nowrap sm:inline">Searching</span>
+              </Badge>
+            )}
             {isFreelancerAiLoading && filteredFreelancers.length > 0 && (
               <Badge
                 variant="outline"
@@ -778,8 +834,11 @@ const FreelancerSelectionDialog = ({
         <div className="min-h-0 w-full flex-1 overflow-y-auto overscroll-contain px-0.5 sm:pr-2 pb-2 sm:pb-4 [scrollbar-width:thin] [scrollbar-color:var(--border)_transparent] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border">
           <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {(() => {
-              const hasSearchQuery = String(freelancerSearch || "").trim().length > 0;
-              if (isLoadingFreelancers) {
+              const searchText = String(freelancerSearch || "").trim();
+              const hasSearchQuery = searchText.length > 0;
+              const hasResults = filteredFreelancers.length > 0;
+              // Name results can show while the matched list is still loading or failed.
+              if (isLoadingFreelancers && !(hasSearchQuery && hasResults)) {
                 return (
                   <div className="col-span-full space-y-4 py-4">
                     <div className="inline-flex items-center gap-2 text-sm font-medium text-muted-foreground">
@@ -811,7 +870,7 @@ const FreelancerSelectionDialog = ({
                 );
               }
 
-              if (freelancerFetchStatus === "error") {
+              if (freelancerFetchStatus === "error" && !hasSearchQuery) {
                 return (
                   <Card className="col-span-full border-dashed">
                     <CardContent className="p-8 text-center text-muted-foreground">
@@ -822,21 +881,34 @@ const FreelancerSelectionDialog = ({
                 );
               }
 
-              if (filteredFreelancers.length === 0) {
+              if (!hasResults) {
+                if (hasSearchQuery) {
+                  let message = `No freelancer on Catalance matches "${searchText}".`;
+                  if (!canSearchAllFreelancers) {
+                    message = "No freelancers matched your search query.";
+                  } else if (isSearchingFreelancers) {
+                    message = "Searching all freelancers on Catalance...";
+                  } else if (searchText.length < 2) {
+                    message = "Type at least 2 letters to search all freelancers on Catalance.";
+                  } else if (freelancerSelectionData.invitedCount > 0) {
+                    message += " Freelancers who already have this proposal are not listed.";
+                  }
+                  return (
+                    <Card className="col-span-full border-dashed">
+                      <CardContent className="p-8 text-center text-muted-foreground">
+                        {message}
+                      </CardContent>
+                    </Card>
+                  );
+                }
                 if (freelancerSelectionData.totalRanked === 0) {
                   return (
                     <Card className="col-span-full border-dashed">
                       <CardContent className="p-8 text-center text-muted-foreground">
                         We could not find freelancers who match this proposal yet.
-                      </CardContent>
-                    </Card>
-                  );
-                }
-                if (hasSearchQuery) {
-                  return (
-                    <Card className="col-span-full border-dashed">
-                      <CardContent className="p-8 text-center text-muted-foreground">
-                        No freelancers matched your search query.
+                        {canSearchAllFreelancers
+                          ? " Search by name above to invite any freelancer on Catalance."
+                          : ""}
                       </CardContent>
                     </Card>
                   );

@@ -1,5 +1,6 @@
 import { asyncHandler } from "../utils/async-handler.js";
 import { createUser, listUsers, deleteUserService, getUserById } from "../modules/users/user.service.js";
+import { searchFreelancersByName } from "../services/freelancer-search.service.js";
 
 export const getUsers = asyncHandler(async (req, res) => {
   const filters = req.query;
@@ -28,4 +29,13 @@ export const getUserByIdHandler = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const user = await getUserById(id);
   res.json({ data: user });
+});
+
+export const searchFreelancersHandler = asyncHandler(async (req, res) => {
+  const freelancers = await searchFreelancersByName({
+    query: req.query.q,
+    limit: req.query.limit,
+    excludeUserId: req.user?.id
+  });
+  res.json({ data: freelancers });
 });

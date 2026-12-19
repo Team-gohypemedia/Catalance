@@ -75,6 +75,9 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
+// Same minimum as GET /users/freelancers/search.
+const MIN_FREELANCER_NAME_SEARCH_LENGTH = 2;
+
 export const ClientProposalDataProvider = ({ children }) => {
   const { isAuthenticated, authFetch, user } = useAuth();
   const { unreadCount, notifications, markAsRead } = useNotifications();
@@ -147,6 +150,9 @@ export const ClientProposalDataProvider = ({ children }) => {
   const [viewingFreelancer, setViewingFreelancer] = useState(null);
   const [freelancerDetailsProposal, setFreelancerDetailsProposal] = useState(null);
   const [freelancerSearch, setFreelancerSearch] = useState("");
+  // Name search across every freelancer on Catalance; `query` is the search they belong to.
+  const [freelancerNameSearch, setFreelancerNameSearch] = useState({ query: "", results: [] });
+  const [isSearchingFreelancers, setIsSearchingFreelancers] = useState(false);
   const [suggestedFreelancers, setSuggestedFreelancers] = useState([]);
   const [isFreelancersLoading, setIsFreelancersLoading] = useState(false);
   const [isFreelancerAiLoading, setIsFreelancerAiLoading] = useState(false);
@@ -2396,6 +2402,7 @@ export const ClientProposalDataProvider = ({ children }) => {
     return {
       totalRanked: normalized.length,
       invitedCount: alreadyInvitedIds.size,
+      invitedIds: alreadyInvitedIds,
       available,
     };
   }, [
@@ -2457,13 +2464,53 @@ export const ClientProposalDataProvider = ({ children }) => {
     showFreelancerSelect,
   ]);
 
+  // Typing a name also searches every freelancer on Catalance, so the client can
+  // invite someone the matcher did not rank for this proposal.
+  useEffect(() => {
+    const query = String(freelancerSearch || "").trim();
+    if (!showFreelancerSelect || !user?.id || query.length < MIN_FREELANCER_NAME_SEARCH_LENGTH) {
+      setFreelancerNameSearch((current) =>
+        current.query || current.results.length > 0 ? { query: "", results: [] } : current,
+      );
+      setIsSearchingFreelancers(false);
+      return undefined;
+    }
+
+    let isCurrent = true;
+    setIsSearchingFreelancers(true);
+    const timer = setTimeout(async () => {
+      let results = [];
+      try {
+        const response = await authFetch(
+          `/users/freelancers/search?q=${encodeURIComponent(query)}`,
+          { suppressToast: true },
+        );
+        const payload = await response.json().catch(() => null);
+        if (response.ok && Array.isArray(payload?.data)) {
+          results = payload.data;
+        }
+      } catch {
+        results = [];
+      }
+      if (!isCurrent) return;
+      setFreelancerNameSearch({ query, results });
+      setIsSearchingFreelancers(false);
+    }, 350);
+
+    return () => {
+      isCurrent = false;
+      clearTimeout(timer);
+    };
+  }, [authFetch, freelancerSearch, showFreelancerSelect, user?.id]);
+
   const filteredFreelancers = useMemo(() => {
     if (!showFreelancerSelect) return [];
 
-    const query = String(freelancerSearch || "").trim().toLowerCase();
+    const rawQuery = String(freelancerSearch || "").trim();
+    const query = rawQuery.toLowerCase();
     if (!query) return freelancerSelectionData.available;
 
-    return freelancerSelectionData.available.filter((freelancer) => {
+    const matchedResults = freelancerSelectionData.available.filter((freelancer) => {
       const searchable = [
         freelancer.fullName,
         freelancer.name,
@@ -2479,10 +2526,38 @@ export const ClientProposalDataProvider = ({ children }) => {
 
       return searchable.includes(query);
     });
+
+    // Results of an older search must not show under a newer query.
+    if (freelancerNameSearch.query !== rawQuery) return matchedResults;
+
+    const shownIds = new Set(matchedResults.map((freelancer) => String(freelancer.id)));
+    const matchedById = new Map(
+      freelancerSelectionData.available.map((freelancer) => [String(freelancer.id), freelancer]),
+    );
+    const invitedIds = freelancerSelectionData.invitedIds || new Set();
+    const extraMatched = [];
+    const otherFreelancers = [];
+
+    freelancerNameSearch.results.forEach((result) => {
+      const id = String(result?.id || "");
+      if (!id || shownIds.has(id) || invitedIds.has(id) || id === String(user?.id || "")) return;
+      shownIds.add(id);
+      // A matched freelancer found by name keeps their match details.
+      if (matchedById.has(id)) {
+        extraMatched.push(matchedById.get(id));
+        return;
+      }
+      otherFreelancers.push(normalizeFreelancerCardData({ ...result, isSearchResult: true }));
+    });
+
+    return [...matchedResults, ...extraMatched, ...otherFreelancers];
   }, [
+    freelancerNameSearch,
     freelancerSearch,
     freelancerSelectionData.available,
+    freelancerSelectionData.invitedIds,
     showFreelancerSelect,
+    user?.id,
   ]);
 
   const bestMatchFreelancerIds = useMemo(() => {
@@ -2754,6 +2829,7 @@ export const ClientProposalDataProvider = ({ children }) => {
       freelancerSearch,
       isFreelancersLoading,
       isFreelancerAiLoading,
+      isSearchingFreelancers,
       freelancerFetchStatus,
       freelancerFetchError,
       proposalForFreelancerSelection,
@@ -2772,6 +2848,7 @@ export const ClientProposalDataProvider = ({ children }) => {
       freelancerSelectionData,
       isFreelancersLoading,
       isFreelancerAiLoading,
+      isSearchingFreelancers,
       projectRequiredSkills,
       proposalForFreelancerSelection,
       sendingFreelancerId,

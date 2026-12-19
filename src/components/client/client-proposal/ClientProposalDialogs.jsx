@@ -50,6 +50,7 @@ const ClientProposalDialogs = ({
     freelancerSearch,
     isFreelancersLoading,
     isFreelancerAiLoading,
+    isSearchingFreelancers,
     freelancerFetchStatus,
     freelancerFetchError,
     proposalForFreelancerSelection,
@@ -161,6 +162,8 @@ const ClientProposalDialogs = ({
         savedProposal={proposalForFreelancerSelection}
         isLoadingFreelancers={isFreelancersLoading}
         isFreelancerAiLoading={isFreelancerAiLoading}
+        isSearchingFreelancers={isSearchingFreelancers}
+        canSearchAllFreelancers
         freelancerFetchStatus={freelancerFetchStatus}
         freelancerFetchError={freelancerFetchError}
         isSendingProposal={
