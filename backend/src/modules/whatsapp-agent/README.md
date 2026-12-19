@@ -36,6 +36,8 @@ The questions are read live from the database, so editing them in Admin → Serv
 - The budget comes from the `*budget*` question (website parser: "₹25k – ₹1L" → 25000) and the timeline from the `*timeline*` / `launch_*` question. Only if a service has no such question does the agent ask its own budget/timeline buttons.
 - The review lists every answer, with **Change an answer**, **Create proposal** and **Start over**. Typing "menu" leaves the questions; "hi" resumes them.
 - A service with no questions in the admin uses the built-in steps (description → budget → timeline).
+- The service list shows every active service with its admin description. A WhatsApp list holds 10 rows, so with more than 10 services it shows the 9 most-asked plus **More services** (typing "more" works too).
+- A voice note, sticker or file without a caption is never saved as an answer; the agent asks for a typed answer and repeats the question.
 
 Questionnaire answers, wizard steps and messages that clearly name a service are handled in code, not by the LLM, so the flow behaves the same with any model. The LLM handles everything else (general questions, project status, finding and sending to freelancers), and starts a project through its `start_project` tool. It can only send proposals to freelancer ids from the latest match list stored in the session, and its tool arguments are validated with zod. Without an LLM key, or when the LLM fails, everything above still works with buttons.
 

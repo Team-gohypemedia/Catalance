@@ -158,7 +158,11 @@ export const listServices = async () => {
     const { getAllServices } = await import("../../services/ai.service.js");
     const services = await getAllServices();
     const mapped = (services || [])
-      .map((service) => ({ id: String(service.id || service.key || "").trim(), name: String(service.name || "").trim() }))
+      .map((service) => ({
+        id: String(service.id || service.key || "").trim(),
+        name: String(service.name || "").trim(),
+        description: String(service.description || "").replace(/\s+/g, " ").trim(),
+      }))
       .filter((service) => service.id && service.name);
     return mapped.length ? mapped : FALLBACK_SERVICES.slice();
   } catch {

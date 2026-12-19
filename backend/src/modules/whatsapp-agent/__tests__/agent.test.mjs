@@ -581,3 +581,48 @@ test("a client typing 'create new proposal' gets the service list without the mo
   assert.equal((await store.load(CLIENT_PHONE)).draft.seed, undefined, "the command is not used as the project description");
   assert.equal(llmCalls.length, 0);
 });
+
+test("all services are reachable: 9 per list plus a More services row", async () => {
+  const twelve = [
+    ["social_media_marketing_organic", "Social Media Marketing"], ["ai_automation", "AI Automation"], ["branding", "Branding Kit"],
+    ["paid_advertising_performance", "Paid Advertising"], ["voice_agent", "Voice Agent"], ["writing_content", "Writing & Content"],
+    ["crm_erp_integrated_solutions", "CRM & ERP Integrated Solutions"], ["website_uiux", "Website Development"], ["app_dev", "Mobile App Development"],
+    ["seo", "SEO / GMB"], ["creative_design", "Creative & Design"], ["video_services", "Video Services"],
+  ].map(([id, name]) => ({ id, name }));
+  const platform = makePlatform({ listServices: async () => twelve });
+  addClient(platform);
+  const { say } = setup({ platform });
+  const titles = (entry) => (entry.message.interactive?.action?.sections || []).flatMap((s) => s.rows.map((r) => r.title));
+
+  let { out } = await say(CLIENT_PHONE, "", "wa_new");
+  const first = rowIds(out[0]);
+  assert.equal(first.length, 10);
+  assert.equal(first.at(-1), "wa_svcp:1");
+  assert.deepEqual(first.slice(0, 2), ["wa_svc:website_uiux", "wa_svc:app_dev"], "website and app come first");
+  assert.match(out[0].text, /We offer 12 services/);
+
+  ({ out } = await say(CLIENT_PHONE, "", "wa_svcp:1"));
+  const second = rowIds(out[0]);
+  assert.equal(second.at(-1), "wa_svcp:0");
+  const shown = new Set([...first, ...second].filter((id) => id.startsWith("wa_svc:")));
+  assert.equal(shown.size, 12, "every service appears on one of the two lists");
+  assert.ok(titles(out[0]).includes("CRM & ERP Integrated"), "long names are cut at a word");
+  assert.ok([...titles(out[0])].every((title) => title.length <= 24));
+
+  // Typing "more" at the service step opens the second list too.
+  await say(CLIENT_PHONE, "", "wa_new");
+  ({ out } = await say(CLIENT_PHONE, "more"));
+  assert.deepEqual(rowIds(out[0]), second);
+});
+
+test("a voice note during the questions is not saved as an answer", async () => {
+  const platform = withQuestionnaire();
+  addClient(platform);
+  const { say, store } = setup({ platform });
+  await say(CLIENT_PHONE, "", "wa_svc:website_uiux");
+  const { out } = await say(CLIENT_PHONE, "[AUDIO message]");
+  assert.match(out[0].text, /can't listen to voice notes[\s\S]*What type of website do you need\?/);
+  const session = await store.load(CLIENT_PHONE);
+  assert.equal(session.step, "q_flow");
+  assert.deepEqual(Object.values(session.draft.flow.answers).filter((entry) => !entry.auto), []);
+});

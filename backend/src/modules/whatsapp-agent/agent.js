@@ -50,11 +50,13 @@ const NEED_RE = /\b(i|we)\s+(need|want|require|am looking for|are looking for)\b
 // One-word mode switches for people who are both a client and a freelancer.
 const TO_CLIENT_RE = /^(hire|hire talent|hire someone|hire a freelancer|client|client mode|hiring mode|switch to client|switch to hiring)[\s!.]*$/i;
 const TO_FREELANCER_RE = /^(freelancer|freelancer mode|freelance mode|switch to freelancer|switch to freelancing|my invites|invites)[\s!.]*$/i;
+// What the webhook passes for media without a caption: "[AUDIO message]", "[Image]", "[STICKER message]".
+const MEDIA_PLACEHOLDER_RE = /^\[(image|interactive reply|[a-z_]+ message)\]$/i;
 const DASHBOARD_RE = /^(dashboard|open dashboard|my dashboard|open website|login|log in)[\s!.]*$/i;
 const FREELANCER_PROPOSALS_RE = /^(show |see |view |check |list )?(my )?(proposals?|invites?|invitations?|project invites?|project invitations?)[\s!.?]*$/i;
 // Button actions that only make sense in one mode; tapping one switches to that mode.
 const FREELANCER_ACTIONS = new Set(["fprops", "view", "acc", "dec", "decr"]);
-const CLIENT_ACTIONS = new Set(["new", "projects", "proj", "svc", "qa", "qskip", "qedit", "qre", "bud", "tl", "gen", "edit", "find", "back", "fl", "prof", "send"]);
+const CLIENT_ACTIONS = new Set(["new", "projects", "proj", "svc", "svcp", "qa", "qskip", "qedit", "qre", "bud", "tl", "gen", "edit", "find", "back", "fl", "prof", "send"]);
 
 /** True while the client is answering questions; short replies there are answers, not commands. */
 const inForm = (turn) => turn.session.mode === "client" && (turn.session.step === "q_flow" || WIZARD_STEPS.has(turn.session.step));
@@ -71,10 +73,23 @@ export const DECLINE_REASONS = Object.freeze([
 
 const BUDGET_PRESETS = { b1: 25000, b2: 75000, b3: 150000 };
 const TIMELINE_PRESETS = { t1: "2 weeks", t2: "1 month", t3: "2-3 months" };
+// Most-asked first. Services not listed here follow in catalog order, so new ones still show.
 const PREFERRED_SERVICE_ORDER = [
-  "website_uiux", "app_development", "software_development", "ai_automation", "whatsapp_chatbot",
-  "branding", "creative_design", "seo", "paid_advertising_performance", "social_media_marketing_organic",
+  "website_uiux", "app_dev", "app_development", "ai_automation", "seo", "paid_advertising_performance",
+  "social_media_marketing_organic", "branding", "creative_design", "video_services", "software_development", "whatsapp_chatbot",
 ];
+// A WhatsApp list holds 10 rows. With more services than that, pages of 9 plus a "More services" row.
+const SERVICE_PAGE_SIZE = 9;
+const MORE_SERVICES_RE = /^(more|more services|other|others|other services|show all|all services|next)[\s!.]*$/i;
+
+/** "CRM & ERP Integrated Solutions" → "CRM & ERP Integrated" (list titles are 24 characters at most). */
+const shortServiceTitle = (name) => {
+  const base = String(name || "").replace(/\s*\(.*\)\s*$/, "").trim();
+  if (base.length <= 24) return base;
+  const cut = base.slice(0, 24);
+  const atWord = cut.slice(0, cut.lastIndexOf(" ")).replace(/[\s&,/-]+$/, "");
+  return atWord.length >= 10 ? atWord : cut;
+};
 
 /** "50k" → 50000, "1.5 lakh" → 150000, "₹75,000" → 75000, "2 cr" → 20000000. */
 export const parseBudgetInr = (text) => {
@@ -442,19 +457,41 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     else await turn.reply(message);
   };
 
-  const askService = async (turn, body = "Which service do you need? Pick one, or just type it.") => {
+  const askService = async (turn, body = null, { page = 0 } = {}) => {
     turn.session.step = "wiz_service";
     const list = await services();
     const ordered = [
       ...PREFERRED_SERVICE_ORDER.map((id) => list.find((service) => service.id === id)).filter(Boolean),
       ...list.filter((service) => !PREFERRED_SERVICE_ORDER.includes(service.id)),
-    ].slice(0, 10);
+    ];
+    const pages = [];
+    if (ordered.length <= 10) pages.push(ordered);
+    else for (let i = 0; i < ordered.length; i += SERVICE_PAGE_SIZE) pages.push(ordered.slice(i, i + SERVICE_PAGE_SIZE));
+    const index = Math.min(Math.max(0, Number.parseInt(page, 10) || 0), pages.length - 1);
+    const rows = pages[index].map((service) => {
+      const title = shortServiceTitle(service.name);
+      // The admin's one-line description; the full name when the title had to be shortened.
+      const description = service.description || (title !== service.name ? service.name : "");
+      return { id: `wa_svc:${service.id}`, title, ...(description ? { description } : {}) };
+    });
+    if (pages.length > 1) {
+      const next = (index + 1) % pages.length;
+      rows.push(
+        next === 0
+          ? { id: "wa_svcp:0", title: "Back to top services", description: "Website, app, AI automation, SEO and more" }
+          : { id: `wa_svcp:${next}`, title: "More services", description: pages[next].map((service) => shortServiceTitle(service.name)).join(", ") }
+      );
+    }
+    const intro =
+      index > 0
+        ? "More services. Pick one, or just tell me what you need."
+        : `We offer ${ordered.length} services. Pick one, or just tell me what you need (for example "I need a logo for my bakery").`;
     await turn.reply(
       buildList({
-        body,
-        buttonText: "Choose service",
+        body: body || intro,
+        buttonText: index > 0 ? "More services" : "Choose service",
         sectionTitle: "Services",
-        rows: ordered.map((service) => ({ id: `wa_svc:${service.id}`, title: service.name.replace(/\s*\(.*\)$/, ""), description: service.name })),
+        rows,
       })
     );
   };
@@ -696,12 +733,12 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     return askFlowQuestion(turn, flowDef, { note: "Sure. Send your new answer:" });
   };
 
-  const resumeServiceQuestions = async (turn) => {
+  const resumeServiceQuestions = async (turn, { intro = null } = {}) => {
     const draft = turn.session.draft || {};
     const flowDef = draft.flow ? await loadServiceFlow(draft.flow.serviceKey) : null;
     if (!flowDef?.questions?.[draft.flow.index]) return sendMenu(turn);
     return askFlowQuestion(turn, flowDef, {
-      intro: `Welcome back! Let's continue your *${clamp(draft.serviceName || flowDef.name, 60)}* project. (Type *menu* to stop.)`,
+      intro: intro || `Welcome back! Let's continue your *${clamp(draft.serviceName || flowDef.name, 60)}* project. (Type *menu* to stop.)`,
     });
   };
 
@@ -1270,6 +1307,8 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         if (!service) return askService(turn);
         return startServiceQuestions(turn, service);
       }
+      case "svcp":
+        return askService(turn, null, { page: arg0 });
       case "qa":
         return answerFlowQuestion(turn, { questionIndex: arg0, optionIndex: arg1 ?? null });
       case "qskip":
@@ -1446,6 +1485,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     const step = turn.session.step;
     const draft = (turn.session.draft = turn.session.draft || {});
     if (step === "wiz_service") {
+      if (MORE_SERVICES_RE.test(turn.text)) return askService(turn, null, { page: 1 });
       const list = await services();
       const service = findService(list, turn.text) || guessServiceFromText(turn.text, list);
       if (service) return startServiceQuestions(turn, service);
@@ -1583,6 +1623,12 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         await sendMenu(turn);
       } else if (!turn.text) {
         await sendMenu(turn);
+      } else if (MEDIA_PLACEHOLDER_RE.test(turn.text)) {
+        // A voice note, sticker or file without a caption: the webhook passes a placeholder such as
+        // "[AUDIO message]". Never store that as an answer.
+        const note = "I can't listen to voice notes or open files here yet. Please type your answer.";
+        if (turn.session.mode === "client" && turn.session.step === "q_flow") await resumeServiceQuestions(turn, { intro: note });
+        else await turn.reply(buildButtons({ body: `${note} Or pick an option:`, buttons: [{ id: "wa_menu", title: "Menu" }, { id: "wa_human", title: "Talk to team" }] }));
       } else if (MENU_RE.test(turn.text)) {
         turn.session.step = null;
         await sendMenu(turn);
