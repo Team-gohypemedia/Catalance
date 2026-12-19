@@ -221,25 +221,242 @@ test("admin reply pauses the agent", async () => {
   assert.equal(out.length, 0);
 });
 
-test("LLM tool loop: draft via tools, review card, invented freelancer ids rejected", async () => {
-  const platform = makePlatform();
-  platform.users.set("c_1", { id: "c_1", fullName: "Ravi", email: "r@x.in", role: "CLIENT", roles: ["CLIENT"], phone: CLIENT_PHONE });
+// The questionnaire an admin set for Web Development (Admin → Service Questions), with a branch:
+// e-commerce sites are asked about products, everyone else about pages.
+const WEBSITE_FLOW = {
+  id: "website_uiux",
+  name: "Web Development",
+  aiPrompt: "Keep proposals practical.",
+  aiGlossary: "",
+  proposalStructure: "## Overview\n## Scope",
+  proposalPrompt: "",
+  questions: [
+    {
+      slug: "website_type",
+      text: "What type of website do you need?",
+      type: "single_option",
+      options: [{ label: "E-commerce store", value: "ecommerce" }, { label: "Business website", value: "business" }, { label: "Portfolio", value: "portfolio" }],
+      required: true,
+      logic: [{ condition: "equals", value: "ecommerce", nextQuestionSlug: "product_count" }],
+      nextQuestionSlug: "page_count",
+    },
+    { slug: "product_count", text: "How many products will you sell?", type: "input", required: true, nextQuestionSlug: "features" },
+    { slug: "page_count", text: "How many pages do you need?", type: "input", required: true },
+    { slug: "features", text: "Which features do you need?", type: "multi_option", options: ["Online payments", "Order tracking", "Blog", "Live chat"], required: false },
+    { slug: "budget", text: "What is your budget?", type: "single_option", options: ["Under ₹25k", "₹25k – ₹1L", "Above ₹1L"], required: true },
+    { slug: "timeline", text: "What is your timeline?", type: "input", required: true },
+  ],
+};
+
+const withQuestionnaire = (overrides = {}) =>
+  makePlatform({ getServiceFlow: async (key) => (key === "website_uiux" ? WEBSITE_FLOW : null), ...overrides });
+
+const addClient = (platform) =>
+  platform.users.set("c_1", { id: "c_1", fullName: "Ravi Kumar", email: "r@x.in", role: "CLIENT", roles: ["CLIENT"], phone: CLIENT_PHONE });
+
+test("admin questionnaire: asked one by one with branching, review, change an answer, then proposal with the answers", async () => {
+  const generated = [];
+  const platform = withQuestionnaire({
+    generateProposalMarkdown: async (args) => {
+      generated.push(args);
+      return { markdown: "# Online cake store for Ravi's bakery\n\n## Overview\nShop.", aiGenerated: true };
+    },
+  });
+  addClient(platform);
+  const { say, store } = setup({ platform });
+
+  let { out } = await say(CLIENT_PHONE, "", "wa_new");
+  assert.ok(rowIds(out[0]).includes("wa_svc:website_uiux"));
+
+  ({ out } = await say(CLIENT_PHONE, "", "wa_svc:website_uiux"));
+  assert.match(out[0].text, /Web Development[\s\S]*What type of website do you need\?/);
+  assert.deepEqual(buttonIds(out[0]), ["wa_qa:0:0", "wa_qa:0:1", "wa_qa:0:2"]);
+
+  // "E-commerce store" (value "ecommerce") follows the admin's branch to the products question.
+  ({ out } = await say(CLIENT_PHONE, "E-commerce store", "wa_qa:0:0"));
+  assert.match(out[0].text, /How many products will you sell\?/);
+
+  ({ out } = await say(CLIENT_PHONE, "about 40 cakes"));
+  assert.match(out[0].text, /Which features do you need\?[\s\S]*1\. Online payments[\s\S]*4\. Live chat/);
+  assert.deepEqual(buttonIds(out[0]), ["wa_qskip:3"], "optional question offers Skip");
+
+  ({ out } = await say(CLIENT_PHONE, "1, 2"));
+  assert.deepEqual(buttonIds(out[0]), ["wa_qa:4:0", "wa_qa:4:1", "wa_qa:4:2"]);
+
+  ({ out } = await say(CLIENT_PHONE, "₹25k – ₹1L", "wa_qa:4:1"));
+  assert.match(out[0].text, /What is your timeline\?/);
+
+  ({ out } = await say(CLIENT_PHONE, "6 weeks"));
+  assert.match(out[0].text, /How many products will you sell\?\n\s+about 40 cakes/);
+  assert.match(out[0].text, /Online payments, Order tracking/);
+  assert.match(out[0].text, /Budget: ₹25,000/);
+  assert.doesNotMatch(out[0].text, /How many pages/, "the other branch is never asked");
+  assert.deepEqual(buttonIds(out[1]), ["wa_gen", "wa_qedit", "wa_new"]);
+
+  ({ out } = await say(CLIENT_PHONE, "", "wa_qedit"));
+  assert.deepEqual(rowIds(out[0]), ["wa_qre:0", "wa_qre:1", "wa_qre:3", "wa_qre:4", "wa_qre:5"]);
+  ({ out } = await say(CLIENT_PHONE, "", "wa_qre:5"));
+  assert.match(out[0].text, /new answer[\s\S]*What is your timeline\?/);
+  ({ out } = await say(CLIENT_PHONE, "2 months"));
+  assert.match(out[0].text, /What is your timeline\?\n\s+2 months/);
+
+  ({ out } = await say(CLIENT_PHONE, "yes"));
+  assert.match(out[0].text, /Writing your proposal/);
+  const [{ draft, service, chatHistory }] = generated;
+  assert.equal(service.proposalStructure, "## Overview\n## Scope", "the admin's proposal template is used");
+  assert.equal(draft.budget, 25000);
+  assert.equal(draft.timeline, "2 months");
+  assert.equal(draft.flow.answers.features.a, "Online payments, Order tracking");
+  assert.ok(chatHistory.some((entry) => entry.role === "assistant" && entry.content === "What type of website do you need?"));
+  const created = platform.calls.find((c) => c[0] === "createProjectFromDraft")[1];
+  assert.equal(created.draft.title, "Online cake store for Ravi's bakery", "project title comes from the proposal");
+  assert.match(created.draft.description, /How many products will you sell\?: about 40 cakes/);
+  assert.deepEqual(buttonIds(out[1]), ["wa_find:proj_1", "wa_edit:proj_1", "wa_site:project:proj_1"]);
+
+  // And the rest of the journey: match → send.
+  ({ out } = await say(CLIENT_PHONE, "", "wa_find:proj_1"));
+  assert.deepEqual(rowIds(out[0]), ["wa_fl:fl_1", "wa_fl:fl_2"]);
+  await say(CLIENT_PHONE, "", "wa_fl:fl_1");
+  ({ out } = await say(CLIENT_PHONE, "", "wa_send:fl_1"));
+  assert.match(out[0].text, /sent to \*Asha Rao\*/);
+  assert.equal((await store.load(CLIENT_PHONE)).step, "proposal_ready");
+});
+
+test("questionnaire: required answers cannot be skipped, optional ones can, stale buttons are ignored", async () => {
+  const platform = withQuestionnaire();
+  addClient(platform);
+  const { say } = setup({ platform });
+  await say(CLIENT_PHONE, "", "wa_svc:website_uiux");
+
+  let { out } = await say(CLIENT_PHONE, "skip");
+  assert.match(out[0].text, /What type of website/, "'skip' on a required option question is not accepted as a skip");
+
+  ({ out } = await say(CLIENT_PHONE, "2"));
+  assert.match(out[0].text, /How many pages do you need\?/, "typed number picks Business website → default next question");
+
+  ({ out } = await say(CLIENT_PHONE, "", "wa_qa:0:0"));
+  assert.match(out[0].text, /earlier question[\s\S]*How many pages/);
+
+  ({ out } = await say(CLIENT_PHONE, "", "wa_qskip:2"));
+  assert.match(out[0].text, /needed for your proposal[\s\S]*How many pages/);
+
+  ({ out } = await say(CLIENT_PHONE, "5 pages"));
+  ({ out } = await say(CLIENT_PHONE, "skip"));
+  assert.deepEqual(buttonIds(out[0]), ["wa_qa:4:0", "wa_qa:4:1", "wa_qa:4:2"], "optional features question skipped by typing skip");
+
+  ({ out } = await say(CLIENT_PHONE, "what is the difference?"));
+  assert.match(out[0].text, /type \*agent\*[\s\S]*What is your budget\?/, "a side question is not taken as the answer");
+
+  ({ out } = await say(CLIENT_PHONE, "hello"));
+  assert.match(out[0].text, /Welcome back[\s\S]*What is your budget\?/, "a greeting resumes the questionnaire");
+
+  ({ out } = await say(CLIENT_PHONE, "menu"));
+  assert.deepEqual(buttonIds(out[0]), ["wa_new", "wa_projects", "wa_human"]);
+});
+
+test("a plain project message starts that service's questionnaire without the LLM", async () => {
+  const platform = withQuestionnaire();
+  addClient(platform);
+  const { say, store } = setup({ platform });
+  const { out } = await say(CLIENT_PHONE, "I need an online store for my bakery");
+  assert.match(out[0].text, /Web Development[\s\S]*What type of website do you need\?/);
+  const session = await store.load(CLIENT_PHONE);
+  assert.equal(session.step, "q_flow");
+  assert.equal(session.draft.seed, "I need an online store for my bakery");
+});
+
+test("LLM prefill: details in the first message skip their questions; budgets are never guessed", async () => {
+  const platform = withQuestionnaire();
+  addClient(platform);
+  const calls = [];
+  const llm = {
+    complete: async ({ messages }) => {
+      calls.push(messages);
+      return { content: JSON.stringify({ answers: { website_type: "E-commerce store", budget: "Above ₹1L", features: ["Online payments", "Teleport"] } }) };
+    },
+  };
+  const { say, store } = setup({ llm, platform });
+  const { out } = await say(CLIENT_PHONE, "I need an online store for my bakery with online payments");
+  assert.equal(calls.length, 1, "only the prefill call; routing did not need the model");
+  assert.match(out[0].text, /noted 2 details[\s\S]*How many products will you sell\?/);
+  const { draft } = await store.load(CLIENT_PHONE);
+  assert.equal(draft.flow.answers.website_type.a, "E-commerce store");
+  assert.equal(draft.flow.answers.features.a, "Online payments", "unknown options are dropped");
+  assert.equal(draft.flow.answers.budget, undefined, "the message named no amount, so the budget is still asked");
+});
+
+test("LLM answers a side question, then asks the same question again", async () => {
+  const platform = withQuestionnaire();
+  addClient(platform);
+  const llm = { complete: async () => ({ content: "**An e-commerce store** lets customers buy and pay online." }) };
+  const { say } = setup({ llm, platform });
+  await say(CLIENT_PHONE, "", "wa_svc:website_uiux");
+  const { out } = await say(CLIENT_PHONE, "what is an e-commerce store?");
+  assert.equal(out[0].text, "*An e-commerce store* lets customers buy and pay online.");
+  assert.match(out[1].text, /Back to the question[\s\S]*What type of website/);
+});
+
+test("the name question is filled from the account and budget/timeline come from their own questions", async () => {
+  const SEO_FLOW = {
+    id: "seo",
+    name: "SEO",
+    questions: [
+      { slug: "name", text: "Q1. What's your name?", type: "input", required: true },
+      { slug: "brand_name", text: "Q2. What's your company or brand name?", type: "input", required: true },
+      { slug: "content_volume", text: "Q3. How much content do you need?", type: "input", required: true },
+      { slug: "estimated_budget", text: "Q4. What is your estimated monthly budget?", type: "input", required: true },
+      { slug: "timeline", text: "Q5. When would you like to start?", type: "single_option", options: ["Immediately", "Within 2 weeks", "Next month"], required: true },
+    ],
+  };
+  const platform = makePlatform({
+    listServices: async () => [{ id: "seo", name: "SEO (Search Engine Optimisation)" }],
+    getServiceFlow: async (key) => (key === "seo" ? SEO_FLOW : null),
+  });
+  addClient(platform);
+  const { say, store } = setup({ platform });
+
+  let { out } = await say(CLIENT_PHONE, "", "wa_svc:seo");
+  assert.match(out[0].text, /\*1\/4\* What's your company or brand name\?$/, "name is not asked; admin 'Q2.' prefix removed");
+  await say(CLIENT_PHONE, "Ravi's Bakery");
+  await say(CLIENT_PHONE, "12 articles");
+  await say(CLIENT_PHONE, "30k per month");
+  ({ out } = await say(CLIENT_PHONE, "", "wa_qa:4:1"));
+  assert.match(out[0].text, /What's your name\?\n\s+Ravi Kumar/);
+  const { draft } = await store.load(CLIENT_PHONE);
+  assert.equal(draft.budget, 30000, "budget from estimated_budget, not from 'How much content'");
+  assert.equal(draft.timeline, "Within 2 weeks");
+  assert.equal(draft.businessName, "Ravi's Bakery");
+  assert.deepEqual(buttonIds(out[1]), ["wa_gen", "wa_qedit", "wa_new"], "nothing else to ask: straight to the review");
+});
+
+test("a service without admin questions keeps the built-in steps", async () => {
+  const platform = withQuestionnaire();
+  addClient(platform);
+  const { say } = setup({ platform });
+  const { out } = await say(CLIENT_PHONE, "", "wa_svc:app_development");
+  assert.match(out[0].text, /Describe what you need/);
+});
+
+test("LLM tool loop: start_project hands over to the questionnaire; invented freelancer ids rejected", async () => {
+  const platform = withQuestionnaire();
+  addClient(platform);
   const scripted = [
-    { tool_calls: [{ id: "t1", function: { name: "update_project_draft", arguments: JSON.stringify({ service_id: "website_uiux", description: "Bakery store with online orders", budget_inr: 80000, timeline: "6 weeks" }) } }] },
-    { tool_calls: [{ id: "t2", function: { name: "review_draft", arguments: "{}" } }] },
-    { content: "Here's your draft." },
+    { tool_calls: [{ id: "t1", function: { name: "start_project", arguments: JSON.stringify({ service_id: "website_uiux", summary: "Website so my clinic gets more patients" }) } }] },
+    { content: "{}" }, // prefill finds nothing
     { tool_calls: [{ id: "t3", function: { name: "send_proposal_to_freelancer", arguments: JSON.stringify({ freelancer_id: "made_up" }) } }] },
     { content: "I can only send to freelancers from your match list." },
   ];
   const seen = [];
   const llm = { complete: async ({ messages }) => { seen.push(messages); return scripted.shift(); } };
-  const { say } = setup({ llm, platform });
+  const { say, store } = setup({ llm, platform });
 
-  let { out } = await say(CLIENT_PHONE, "I need a website for my bakery where people can order cakes, budget 80k, 6 weeks");
-  assert.equal(out[0].text, "Here's your draft.");
-  assert.equal(buttonIds(out[1])[0], "wa_gen");
+  let { out } = await say(CLIENT_PHONE, "can you help my clinic get more patients?");
   assert.match(seen[0][0].content, /website_uiux: Web Development/);
+  assert.match(seen[0][0].content, /start_project/);
+  assert.match(out[0].text, /What type of website do you need\?/, "the first thing the client sees is the admin's first question");
+  assert.equal((await store.load(CLIENT_PHONE)).draft.seed, "Website so my clinic gets more patients");
 
+  await say(CLIENT_PHONE, "menu");
   ({ out } = await say(CLIENT_PHONE, "send it to Bob"));
   const toolResult = JSON.parse(seen.at(-1).find((m) => m.role === "tool").content);
   assert.equal(toolResult.ok, false);

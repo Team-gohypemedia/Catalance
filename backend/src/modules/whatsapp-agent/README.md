@@ -9,7 +9,7 @@ A conversational agent for Catalance on WhatsApp. Clients can describe a project
 | Who | What happens on WhatsApp | What it uses in the backend |
 | --- | --- | --- |
 | Unknown number | Choose Hire or Freelancer → name → email (can skip) → account created | Same rules as phone sign-up: random password; clients are `ACTIVE`, freelancers are `PENDING_APPROVAL` |
-| Client | Chats about the project; the agent gathers the service, description, budget and timeline → "Create proposal" | `ai.service.generateProposalMarkdown` → `project.controller.createProject` (status `OPEN`, same payload as the website) |
+| Client | Picks a service (or just types "I need a website for my cafe"). The agent then asks **that service's questions from Admin → Service Questions**, one at a time, with the same branching as the website → review → "Create proposal" | `platform.getServiceFlow` (Service + ServiceQuestion) → `ai.service.generateProposalMarkdown` with the service's AI instructions, proposal template and the answers → `project.controller.createProject` (status `OPEN`, same payload as the website) |
 | Client | Find freelancers → list → profile card → Send proposal | `proposal-matching.matchFreelancersForProposal` → `proposal.controller.createProposal` (client-price conversion, duplicate checks, notifications) |
 | Client | My projects, edit, project status | `project.controller.updateProject`, Prisma reads |
 | Freelancer | Invite with Accept / Decline (with a reason) / View details | `proposal.controller.updateProposalStatus`. On quote-priced projects, Accept becomes `QUOTED` |
@@ -18,7 +18,25 @@ A conversational agent for Catalance on WhatsApp. Clients can describe a project
 
 The agent calls the existing controllers in-process with a synthetic request (`invoke-controller.js`). WhatsApp and the website therefore follow exactly the same business rules. None of those files were modified.
 
-Without an LLM key, or when the LLM fails, the agent falls back to a guided button flow (service list → description → budget → timeline → confirm). The LLM can only send proposals to freelancer ids from the latest match list stored in the session, and its tool arguments are validated with zod.
+### Service questionnaire
+
+The questions are read live from the database, so editing them in Admin → Service Questions changes WhatsApp too (no deploy needed). `question-flow.js` turns each one into a WhatsApp message:
+
+| Question | On WhatsApp |
+| --- | --- |
+| Text input | A plain question; optional ones get a **Skip** button |
+| Single select, up to 3 short options | Reply buttons |
+| Single select, up to 10 options | A list ("Choose") |
+| Multi select, or more than 10 options | Numbered options; the client replies "1, 3" or types an answer |
+
+- Branching (`logic`: equals / not_equals / contains → `nextQuestionSlug`, and the default `nextQuestionSlug`) follows the website's `resolveNextQuestionIndex`.
+- "What's your name?" is filled from the WhatsApp account instead of being asked. Admin numbering in the text ("Q1.", "Q6A.") is removed; the agent shows its own counter.
+- With an LLM, details the client already gave in their first message are filled in (never budgets or dates the message did not state), and side questions ("what is SEO?") get a short answer before the question is repeated.
+- The budget comes from the `*budget*` question (website parser: "₹25k – ₹1L" → 25000) and the timeline from the `*timeline*` / `launch_*` question. Only if a service has no such question does the agent ask its own budget/timeline buttons.
+- The review lists every answer, with **Change an answer**, **Create proposal** and **Start over**. Typing "menu" leaves the questions; "hi" resumes them.
+- A service with no questions in the admin uses the built-in steps (description → budget → timeline).
+
+Questionnaire answers, wizard steps and messages that clearly name a service are handled in code, not by the LLM, so the flow behaves the same with any model. The LLM handles everything else (general questions, project status, finding and sending to freelancers), and starts a project through its `start_project` tool. It can only send proposals to freelancer ids from the latest match list stored in the session, and its tool arguments are validated with zod. Without an LLM key, or when the LLM fails, everything above still works with buttons.
 
 ## Environment
 
@@ -27,7 +45,7 @@ Without an LLM key, or when the LLM fails, the agent falls back to a guided butt
 | `WHATSAPP_AI_AGENT_ENABLED` | yes, to turn it on | `true` sends inbound messages to the agent. Anything else keeps the old bot |
 | `WHATSAPP_AI_AGENT_ALLOWLIST` | recommended at first | Numbers separated by commas, compared on the last 10 digits. Empty means everyone |
 | `WHATSAPP_AI_AGENT_MODEL` | no | OpenRouter model id. Default: `OPENROUTER_MODEL`, with the old bot's guard (`*5.1*` → `openai/gpt-4o-mini`) |
-| `WHATSAPP_AI_AGENT_PROPOSAL_TIMEOUT_MS` | no | Default 25000. After this, a template proposal is used |
+| `WHATSAPP_AI_AGENT_PROPOSAL_TIMEOUT_MS` | no | Default 35000 (the function limit is 60 s). After this, a template proposal with the client's answers is used |
 | `WHATSAPP_AGENT_SIM_KEY` | no | Turns on `POST /api/whatsapp-agent/simulate` |
 | `OPENROUTER_API_KEY` / `OPENAI_API_KEY` | for AI | Without one, the guided flow is used |
 | `FRONTEND_URL` | yes | Base URL for magic links (the first value if it is a comma-separated list) |

@@ -103,12 +103,15 @@ test("redirect sanitizing blocks open redirects", () => {
 
 test("tool calls are validated", () => {
   const call = (name, args) => ({ id: "1", function: { name, arguments: JSON.stringify(args) } });
-  assert.equal(parseToolCall(call("update_project_draft", { budget_inr: "50000", timeline: "4 weeks" }), CLIENT_TOOLS).args.budget_inr, 50000);
-  assert.equal(parseToolCall(call("update_project_draft", { evil: 1 }), CLIENT_TOOLS).ok, false);
+  assert.equal(parseToolCall(call("start_project", { service_id: "seo", summary: "Rank my cafe on Google" }), CLIENT_TOOLS).args.service_id, "seo");
+  assert.equal(parseToolCall(call("start_project", { evil: 1 }), CLIENT_TOOLS).ok, false);
   assert.equal(parseToolCall(call("send_proposal_to_freelancer", {}), CLIENT_TOOLS).ok, false);
   assert.equal(parseToolCall(call("find_freelancers", {}), FREELANCER_TOOLS).ok, false, "client tool not allowed for freelancers");
   assert.equal(parseToolCall({ id: "1", function: { name: "show_menu", arguments: "{bad" } }, CLIENT_TOOLS).ok, false);
-  assert.equal(parseToolCall(call("update_project_draft", { title: null, timeline: "2 months" }), CLIENT_TOOLS).ok, true);
+  assert.equal(parseToolCall(call("start_project", { service_id: null, summary: "A logo for my bakery" }), CLIENT_TOOLS).ok, true);
+  for (const removed of ["update_project_draft", "review_draft", "generate_proposal"]) {
+    assert.equal(parseToolCall(call(removed, {}), CLIENT_TOOLS).ok, false, `${removed} is no longer an LLM tool`);
+  }
 });
 
 test("invokeController resolves json, rejects errors and schema failures", async () => {

@@ -8,12 +8,39 @@ import { buildButtons, buildCtaUrl, buildList, buildText, clamp, formatInr } fro
 import { buildMagicLinkUrl, signMagicLinkToken } from "./magic-link.js";
 import { CLIENT_TOOLS, FREELANCER_TOOLS, parseToolCall } from "./tools.js";
 import { MAX_MATCHES, digitsOnly } from "./config.js";
+import {
+  BUDGET_HINT_RE,
+  BUSINESS_NAME_HINT_RE,
+  TIMELINE_HINT_RE,
+  composeDescription,
+  findBudgetEntry,
+  findEntry,
+  findTimelineEntry,
+  firstOpenIndex,
+  flowAnswerValues,
+  flowEntries,
+  guessServiceFromText,
+  hasBranching,
+  isPersonNameQuestion,
+  isSideQuestion,
+  isSkipText,
+  looksLikeProjectRequest,
+  matchOptionIndexes,
+  nextOpenIndex,
+  normalizeQuestions,
+  parseAnswer,
+  renderQuestion,
+} from "./question-flow.js";
 
 const HISTORY_LIMIT = 12;
 const MAX_TOOL_ROUNDS = 4;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const GREETING_RE = /^(hi+|hello+|hey+|hii+|helo|start|menu|main menu|namaste|good (morning|afternoon|evening))[\s!.]*$/i;
+const MENU_RE = /^(menu|main menu|cancel|stop|exit)[\s!.]*$/i;
 const HUMAN_RE = /^(agent|human|talk to (a )?(human|person|team)|support|contact team|call me)[\s!.]*$/i;
+const AFFIRM_RE =
+  /^(yes|yeah|yep|yup|ok|okay|sure|go ahead|go on|create( it| the proposal)?|confirm(ed)?|done|proceed|haan|han|ha|theek hai|thik hai|perfect|looks good|sounds good|all good)\b/i;
+const WIZARD_STEPS = new Set(["wiz_service", "wiz_description", "wiz_budget", "wiz_timeline", "edit"]);
 
 export const DECLINE_REASONS = Object.freeze([
   { key: "budget_not_fit", title: "Budget too low", description: "Budget does not fit the project scope" },
@@ -57,6 +84,38 @@ const stripMarkdown = (markdown) =>
     .replace(/\*\*(.*?)\*\*/g, "$1")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+
+/** Model text → WhatsApp formatting (**b** → *b*, no markdown headers). */
+const toWhatsappText = (text) =>
+  String(text || "")
+    .replace(/\*\*(.+?)\*\*/g, "*$1*")
+    .replace(/__(.+?)__/g, "_$1_")
+    .replace(/^#+\s*/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+const extractJson = (text) => {
+  const source = String(text || "");
+  const start = source.indexOf("{");
+  const end = source.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(source.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+};
+
+const GENERIC_TITLE_RE = /^(project\s+)?proposal$|^untitled|^new project$/i;
+
+/** The proposal's own title (first "# " heading or a "Project Title:" line), if it is specific. */
+const titleFromMarkdown = (markdown) => {
+  const source = String(markdown || "");
+  const field = source.match(/^\s*[-*]?\s*\*{0,2}project\s+(?:title|name)\*{0,2}\s*:\s*\*{0,2}\s*(.+)$/im);
+  const heading = source.match(/^#\s+(.+)$/m);
+  const title = String(field?.[1] || heading?.[1] || "").replace(/[*_`#]/g, "").trim();
+  return title.length >= 6 && !GENERIC_TITLE_RE.test(title) ? clamp(title, 120) : null;
+};
 
 const titleFromDescription = (description, serviceName) => {
   const sentence = String(description || "").split(/[.\n!?]/)[0].trim();
@@ -320,6 +379,32 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
   const sendDraftReview = async (turn, { defer = false } = {}) => {
     const draft = turn.session.draft || {};
     const editing = Boolean(turn.session.state.editingProjectId);
+    const entries = draft.flow?.done ? flowEntries(draft.flow) : [];
+    if (entries.length) {
+      // Answers to the admin questionnaire: full list as text, then the action buttons.
+      const emit = defer ? turn.defer : turn.reply;
+      const lines = [
+        `*${draft.serviceName || "Your project"}*`,
+        draft.seed ? clamp(draft.seed, 300) : null,
+        "",
+        ...entries.map((entry) => `• ${clamp(entry.question, 100)}\n   ${entry.answer === null ? "_Skipped_" : clamp(entry.answer, 220)}`),
+        "",
+        `Budget: ${formatInr(draft.budget)}`,
+        `Timeline: ${draft.timeline || "—"}`,
+      ].filter((line) => line !== null);
+      await emit(buildText(`Here's what I have:\n\n${lines.join("\n")}`));
+      await emit(
+        buildButtons({
+          body: `Shall I ${editing ? "update" : "create"} the proposal? I'll write it and save it to your Catalance account.`,
+          buttons: [
+            { id: "wa_gen", title: editing ? "Update proposal" : "Create proposal" },
+            { id: "wa_qedit", title: "Change an answer" },
+            { id: "wa_new", title: "Start over" },
+          ],
+        })
+      );
+      return;
+    }
     const message = buildButtons({
       body: `Here's what I have:\n\n${draftSummary(draft)}\n\nShall I ${editing ? "update" : "create"} the proposal?`,
       buttons: [
@@ -332,7 +417,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     else await turn.reply(message);
   };
 
-  const askService = async (turn) => {
+  const askService = async (turn, body = "Which service do you need? Pick one, or just type it.") => {
     turn.session.step = "wiz_service";
     const list = await services();
     const ordered = [
@@ -341,7 +426,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     ].slice(0, 10);
     await turn.reply(
       buildList({
-        body: "Which service do you need? Pick one, or just type it.",
+        body,
         buttonText: "Choose service",
         sectionTitle: "Services",
         rows: ordered.map((service) => ({ id: `wa_svc:${service.id}`, title: service.name.replace(/\s*\(.*\)$/, ""), description: service.name })),
@@ -349,9 +434,262 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     );
   };
 
+  // ---------------------------------------------------------------- client: service questionnaire
+  // The questions the Catalance team set per service (Admin → Service Questions) are asked one by
+  // one, with the same branching as the website. Answers are handled deterministically (no LLM), so
+  // the flow works the same with any model, or none.
+
+  const loadServiceFlow = async (serviceKey) => {
+    if (!serviceKey || typeof platform.getServiceFlow !== "function") return null;
+    try {
+      const flow = await platform.getServiceFlow(serviceKey);
+      return flow ? { ...flow, questions: normalizeQuestions(flow.questions) } : null;
+    } catch (error) {
+      logger.warn?.("[WhatsApp Agent] Could not load service questions:", error?.message || error);
+      return null;
+    }
+  };
+
+  const parseBudget = async (text) => {
+    if (typeof platform.parseBudget === "function") {
+      const amount = Number(await platform.parseBudget(text).catch(() => null));
+      if (amount > 0) return amount;
+    }
+    return parseBudgetInr(text);
+  };
+
+  const askFlowQuestion = (turn, flowDef, { intro = "", note = "" } = {}) => {
+    const flow = turn.session.draft.flow;
+    const branching = hasBranching(flowDef.questions);
+    // Count only questions the client was asked (not ones filled in automatically).
+    const answered = Object.entries(flow.answers || {});
+    const answeredSlugs = answered.filter(([, entry]) => !entry?.auto).map(([slug]) => slug);
+    const question = flowDef.questions[flow.index];
+    const editPosition = flow.editing ? answeredSlugs.indexOf(question.slug) : -1;
+    turn.session.step = "q_flow";
+    return turn.reply(
+      renderQuestion(question, {
+        index: flow.index,
+        number: editPosition >= 0 ? editPosition + 1 : answeredSlugs.length + 1,
+        total: branching ? null : flowDef.questions.length - (answered.length - answeredSlugs.length),
+        intro: [intro, note].filter(Boolean).join("\n\n"),
+      })
+    );
+  };
+
+  /** Fills answers the client already gave in their first message, like the website's extractor. */
+  const prefillAnswers = async (turn, flowDef) => {
+    const draft = turn.session.draft;
+    const seed = String(draft.seed || "");
+    if (!llm || seed.length < 15) return 0;
+    let content = "";
+    try {
+      const message = await llm.complete({
+        messages: [
+          {
+            role: "system",
+            content:
+              'You read a client\'s first message and fill in a questionnaire. Answer a question only when the message states the answer clearly; leave out everything else. Never guess budgets, dates or numbers. For single_option and multi_option questions use only the exact option texts given. Reply with JSON only: {"answers": {"<slug>": "<answer>"}} (a multi_option answer may be an array of option texts).',
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              service: flowDef.name,
+              message: seed,
+              questions: flowDef.questions.map((q) => ({ slug: q.slug, question: q.text, type: q.type, options: q.options.map((o) => o.label) })),
+            }),
+          },
+        ],
+        temperature: 0,
+        maxTokens: 400,
+      });
+      content = String(message?.content || "");
+    } catch (error) {
+      logger.warn?.("[WhatsApp Agent] Answer prefill skipped:", error?.message || error);
+      return 0;
+    }
+    const answers = extractJson(content)?.answers;
+    if (!answers || typeof answers !== "object") return 0;
+    const seedHasBudget = Boolean(await parseBudget(seed));
+    const seedHasTimeline = /\d|asap|urgent|week|month|day|year/i.test(seed);
+    let count = 0;
+    for (const question of flowDef.questions) {
+      let value = answers[question.slug];
+      if (value === undefined || value === null) continue;
+      value = (Array.isArray(value) ? value.map(String).join(", ") : String(value)).trim();
+      if (!value || /^(unknown|not specified|not mentioned|n\/a|none|null)$/i.test(value)) continue;
+      const signal = `${question.slug.replace(/_/g, " ")} ${question.text}`;
+      if (BUDGET_HINT_RE.test(signal) && !seedHasBudget) continue;
+      if (TIMELINE_HINT_RE.test(signal) && !seedHasTimeline) continue;
+      if (question.type !== "input") {
+        const indexes = matchOptionIndexes(question, value);
+        if (!indexes.length) continue;
+        value = (question.type === "single_option" ? indexes.slice(0, 1) : indexes).map((i) => question.options[i].label).join(", ");
+      }
+      draft.flow.answers[question.slug] = { q: clamp(question.text, 300), a: clamp(value, 1500), auto: true };
+      count += 1;
+    }
+    return count;
+  };
+
+  const startServiceQuestions = async (turn, service) => {
+    const draft = (turn.session.draft = turn.session.draft || {});
+    draft.serviceKey = service.id;
+    draft.serviceName = service.name;
+    delete draft.flow;
+    const flowDef = await loadServiceFlow(service.id);
+    if (!flowDef?.questions?.length) return askNextDraftField(turn); // no admin questions: built-in steps
+    draft.flow = { serviceKey: service.id, index: 0, answers: {} };
+    const fullName = String(turn.user?.fullName || "").trim();
+    if (fullName && !/^whatsapp user$/i.test(fullName)) {
+      for (const question of flowDef.questions.filter(isPersonNameQuestion)) {
+        draft.flow.answers[question.slug] = { q: clamp(question.text, 300), a: clamp(fullName, 120), auto: true };
+      }
+    }
+    const prefilled = await prefillAnswers(turn, flowDef);
+    draft.flow.index = firstOpenIndex(flowDef.questions, flowAnswerValues(draft.flow));
+    const intro = [
+      `Great, let's plan your *${clamp(service.name, 60)}* project. I'll ask a few quick questions so the proposal and freelancer matches are accurate.`,
+      prefilled ? `I've already noted ${prefilled} detail${prefilled === 1 ? "" : "s"} from your message.` : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    if (draft.flow.index >= flowDef.questions.length) {
+      await turn.reply(buildText(intro));
+      return finishServiceQuestions(turn, flowDef);
+    }
+    return askFlowQuestion(turn, flowDef, { intro });
+  };
+
+  const answerSideQuestion = async (turn, flowDef, question) => {
+    try {
+      const message = await llm.complete({
+        messages: [
+          {
+            role: "system",
+            content: [
+              "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) connects businesses with vetted freelancers and agencies.",
+              `The client is answering the questionnaire for a ${flowDef.name} project. Current question: "${question.text}"${
+                question.options.length ? ` (options: ${question.options.map((o) => o.label).join(", ")})` : ""
+              }.`,
+              "Answer the client's question in at most 2 short sentences, plain language, *bold* allowed, no headers. Never invent prices, dates or guarantees. Do not ask a new question.",
+            ].join("\n"),
+          },
+          { role: "user", content: turn.text },
+        ],
+        temperature: 0.3,
+        maxTokens: 220,
+      });
+      const reply = toWhatsappText(message?.content);
+      if (reply) await turn.reply(buildText(clamp(reply, 800)));
+    } catch (error) {
+      logger.warn?.("[WhatsApp Agent] Side question not answered:", error?.message || error);
+    }
+    return askFlowQuestion(turn, flowDef, { note: "Back to the question:" });
+  };
+
+  const answerFlowQuestion = async (turn, { text = "", optionIndex = null, skip = false, questionIndex = null } = {}) => {
+    const draft = (turn.session.draft = turn.session.draft || {});
+    const flow = draft.flow;
+    if (!flow) return askNextDraftField(turn);
+    const flowDef = await loadServiceFlow(flow.serviceKey);
+    if (!flowDef?.questions?.length) {
+      delete draft.flow;
+      return askNextDraftField(turn);
+    }
+    const questions = flowDef.questions;
+    if (flow.index >= questions.length) return finishServiceQuestions(turn, flowDef);
+    if (questionIndex !== null && Number(questionIndex) !== flow.index) {
+      return askFlowQuestion(turn, flowDef, { note: "That button was for an earlier question. Here's the current one:" });
+    }
+    const question = questions[flow.index];
+    let value = null;
+    if (skip || isSkipText(text)) {
+      if (question.required) return askFlowQuestion(turn, flowDef, { note: "This one is needed for your proposal." });
+    } else {
+      if (optionIndex === null && isSideQuestion(text)) {
+        // "What's the difference between X and Y?" is a question, not an answer (even if it names an option).
+        if (llm) return answerSideQuestion(turn, flowDef, question);
+        return askFlowQuestion(turn, flowDef, { note: "Please answer the question below. To ask our team something, type *agent*." });
+      }
+      const parsed = parseAnswer(question, { text, optionIndex });
+      if (!parsed.ok) return askFlowQuestion(turn, flowDef, { note: "Please pick an option or type your answer." });
+      value = parsed.value;
+    }
+    flow.answers[question.slug] = { q: clamp(question.text, 300), a: value };
+    if (flow.editing) return finishServiceQuestions(turn, flowDef);
+    flow.index = nextOpenIndex(questions, flow.index, flowAnswerValues(flow));
+    if (flow.index >= questions.length) return finishServiceQuestions(turn, flowDef);
+    return askFlowQuestion(turn, flowDef);
+  };
+
+  /** All questions answered: derive budget/timeline/description for the project, then review. */
+  const finishServiceQuestions = async (turn, flowDef) => {
+    const draft = turn.session.draft;
+    const flow = draft.flow;
+    flow.index = flowDef.questions.length;
+    flow.done = true;
+    flow.editing = false;
+    const entries = flowEntries(flow);
+    const budgetEntry = findBudgetEntry(entries);
+    const budget = budgetEntry ? await parseBudget(budgetEntry.answer) : null;
+    if (budget) draft.budget = budget;
+    const timelineEntry = findTimelineEntry(entries);
+    if (timelineEntry) draft.timeline = clamp(timelineEntry.answer, 60);
+    const businessEntry = findEntry(entries, BUSINESS_NAME_HINT_RE);
+    if (businessEntry) draft.businessName = clamp(businessEntry.answer, 120);
+    draft.description = composeDescription(draft.seed, entries);
+    if (!draft.title) {
+      const firstLong = entries.find((entry) => entry.answer && entry.answer.length >= 12);
+      draft.title = titleFromDescription(draft.seed || firstLong?.answer || "", draft.serviceName);
+    }
+    turn.session.step = null;
+    return askNextDraftField(turn); // asks budget/timeline only if no question covered them, then the review
+  };
+
+  const showAnswerEditList = async (turn) => {
+    const draft = turn.session.draft || {};
+    const flowDef = draft.flow ? await loadServiceFlow(draft.flow.serviceKey) : null;
+    if (!flowDef?.questions?.length) return askNextDraftField(turn);
+    const rows = flowEntries(draft.flow)
+      .map((entry) => ({ entry, index: flowDef.questions.findIndex((question) => question.slug === entry.slug) }))
+      .filter(({ index }) => index !== -1)
+      .slice(0, 10)
+      .map(({ entry, index }) => ({ id: `wa_qre:${index}`, title: entry.question, description: entry.answer === null ? "Skipped" : entry.answer }));
+    if (!rows.length) return askNextDraftField(turn);
+    return turn.reply(buildList({ body: "Which answer would you like to change?", buttonText: "Choose question", sectionTitle: "Your answers", rows }));
+  };
+
+  const startAnswerEdit = async (turn, index) => {
+    const draft = turn.session.draft || {};
+    const flowDef = draft.flow ? await loadServiceFlow(draft.flow.serviceKey) : null;
+    const position = Number(index);
+    if (!flowDef?.questions?.[position]) return askNextDraftField(turn);
+    draft.flow.index = position;
+    draft.flow.editing = true;
+    draft.flow.done = false;
+    return askFlowQuestion(turn, flowDef, { note: "Sure. Send your new answer:" });
+  };
+
+  const resumeServiceQuestions = async (turn) => {
+    const draft = turn.session.draft || {};
+    const flowDef = draft.flow ? await loadServiceFlow(draft.flow.serviceKey) : null;
+    if (!flowDef?.questions?.[draft.flow.index]) return sendMenu(turn);
+    return askFlowQuestion(turn, flowDef, {
+      intro: `Welcome back! Let's continue your *${clamp(draft.serviceName || flowDef.name, 60)}* project. (Type *menu* to stop.)`,
+    });
+  };
+
   const askNextDraftField = async (turn) => {
     const draft = turn.session.draft || {};
     if (!draft.serviceKey) return askService(turn);
+    if (draft.flow && !draft.flow.done) {
+      const flowDef = await loadServiceFlow(draft.flow.serviceKey);
+      if (flowDef?.questions?.length) {
+        return draft.flow.index < flowDef.questions.length ? askFlowQuestion(turn, flowDef) : finishServiceQuestions(turn, flowDef);
+      }
+      delete draft.flow;
+    }
     if (String(draft.description || "").trim().length < 10) {
       turn.session.step = "wiz_description";
       return turn.reply(buildText(`Got it: *${draft.serviceName}*. Describe what you need: goals, key features or pages, and anything you'd like to see.`));
@@ -386,64 +724,47 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     return sendDraftReview(turn);
   };
 
-  const startNewProject = async (turn, seedText = "", { guided = !llm } = {}) => {
+  /** New project: the service comes from serviceId, the client's words, or the service list. */
+  const startNewProject = async (turn, seedText = "", { serviceId = null } = {}) => {
     turn.session.draft = {};
     turn.session.state.editingProjectId = null;
     turn.session.state.lastMatches = [];
-    if (seedText && seedText.length >= 10) {
-      turn.session.draft.description = clamp(seedText, 4000);
-      turn.session.draft.title = titleFromDescription(seedText, "");
-      const services = await platform.listServices().catch(() => []);
-      const lower = seedText.toLowerCase();
-      const guess = services.find((service) => lower.includes(service.name.toLowerCase().split(/[\s(]/)[0]))
-        || (/\b(app|android|ios|mobile)\b/.test(lower) ? services.find((s) => s.id === "app_development") : null)
-        || (/\b(website|web site|store|shop|landing)\b/.test(lower) ? services.find((s) => s.id === "website_uiux") : null);
-      if (guess) {
-        turn.session.draft.serviceKey = guess.id;
-        turn.session.draft.serviceName = guess.name;
-      }
+    const seed = clamp(seedText, 4000);
+    if (seed.length >= 10) {
+      turn.session.draft.seed = seed;
+      turn.session.draft.description = seed;
+      turn.session.draft.title = titleFromDescription(seed, "");
     }
-    if (!guided) {
-      turn.session.step = "gather";
-      if (seedText) return null; // the LLM takes it from here with the seed text
-      return turn.reply(buildText("Great! Tell me about your project: what do you want to build, and for what kind of business?"));
-    }
-    return askNextDraftField(turn);
-  };
-
-  const applyDraftUpdate = async (turn, args) => {
-    const draft = (turn.session.draft = turn.session.draft || {});
-    const notes = [];
-    if (args.service_id) {
-      const service = findService(await services(), args.service_id);
-      if (service) {
-        draft.serviceKey = service.id;
-        draft.serviceName = service.name;
-      } else notes.push(`Unknown service "${args.service_id}" — use an id from the catalog.`);
-    }
-    if (args.title) draft.title = clamp(args.title, 120);
-    if (args.description) draft.description = clamp(args.description, 4000);
-    if (args.features) draft.features = args.features.slice(0, 20);
-    if (args.budget_inr) draft.budget = args.budget_inr;
-    if (args.timeline) draft.timeline = args.timeline;
-    if (args.business_name) draft.businessName = args.business_name;
-    if (!draft.title && draft.description) draft.title = titleFromDescription(draft.description, draft.serviceName);
-    return { ok: true, draft, missing: missingDraftFields(draft), notes };
+    const list = await services().catch(() => []);
+    const service = (serviceId && findService(list, serviceId)) || (turn.session.draft.seed ? guessServiceFromText(seed, list) : null);
+    if (service) return startServiceQuestions(turn, service);
+    return askService(turn, turn.session.draft.seed ? "Got it. Which service fits best? Pick one, or type it." : undefined);
   };
 
   const generateAndSave = async (turn) => {
     const draft = turn.session.draft || {};
+    if (draft.flow && !draft.flow.done) return { ok: false, error: "Some questions are still open." };
     const missing = missingDraftFields(draft);
     if (missing.length) {
       return { ok: false, error: `Missing: ${missing.join(", ")}` };
     }
     if (!draft.title) draft.title = titleFromDescription(draft.description, draft.serviceName);
     await turn.reply(buildText("Writing your proposal now. This can take up to a minute..."));
-    const { markdown } = await platform.generateProposalMarkdown({
-      draft,
-      clientName: turn.user.fullName,
-      chatHistory: (turn.session.state.history || []).map((entry) => ({ role: entry.role, content: entry.content })),
-    });
+    const service = await loadServiceFlow(draft.serviceKey);
+    const entries = flowEntries(draft.flow);
+    // The proposal writer reads the conversation; give it the questionnaire as one.
+    const chatHistory = entries.length
+      ? [
+          ...(draft.seed ? [{ role: "user", content: draft.seed }] : []),
+          ...entries.flatMap((entry) => [
+            { role: "assistant", content: entry.question },
+            { role: "user", content: entry.answer ?? "Skipped" },
+          ]),
+        ]
+      : (turn.session.state.history || []).map((entry) => ({ role: entry.role, content: entry.content }));
+    const { markdown } = await platform.generateProposalMarkdown({ draft, clientName: turn.user.fullName, chatHistory, service });
+    const heading = titleFromMarkdown(markdown);
+    if (heading) draft.title = heading;
     const editingId = turn.session.state.editingProjectId;
     const project = editingId
       ? await platform.updateProjectFromDraft({ user: turn.user, projectId: editingId, draft, markdown })
@@ -666,6 +987,8 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
       budget: draft.budget || project.budget || null,
       timeline: draft.timeline || project.timeline || null,
       businessName: draft.businessName || null,
+      ...(draft.seed ? { seed: draft.seed } : {}),
+      ...(draft.flow?.done ? { flow: draft.flow } : {}),
     };
     if (!turn.session.draft.serviceKey && turn.session.draft.serviceName) {
       const service = findService(await services(), turn.session.draft.serviceName);
@@ -841,14 +1164,17 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         return showProject(turn, arg0);
       case "svc": {
         const service = findService(await services(), arg0);
-        if (service) {
-          turn.session.draft = { ...(turn.session.draft || {}), serviceKey: service.id, serviceName: service.name };
-        }
-        if (llm && turn.session.step === "gather") {
-          return turn.reply(buildText(`*${service?.name || "Got it"}*. Now describe what you need: goals, key features or pages.`));
-        }
-        return askNextDraftField(turn);
+        if (!service) return askService(turn);
+        return startServiceQuestions(turn, service);
       }
+      case "qa":
+        return answerFlowQuestion(turn, { questionIndex: arg0, optionIndex: arg1 ?? null });
+      case "qskip":
+        return answerFlowQuestion(turn, { questionIndex: arg0, skip: true });
+      case "qedit":
+        return showAnswerEditList(turn);
+      case "qre":
+        return startAnswerEdit(turn, arg0);
       case "bud":
         turn.session.draft = { ...(turn.session.draft || {}), budget: BUDGET_PRESETS[arg0] || null };
         return askNextDraftField(turn);
@@ -915,12 +1241,10 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     } else {
       const catalog = (await services()).map((service) => `${service.id}: ${service.name}`).join("\n");
       lines.push(
-        "Your job: understand what the client wants to build, collect 4 things — service, description (what to build + key features), budget in INR, timeline — by calling update_project_draft as you learn them. Infer the service yourself when obvious. When all 4 are known call review_draft (the client then taps 'Create proposal'). If the client explicitly says to go ahead, call generate_proposal.",
-        "After a proposal exists you can find_freelancers, show_freelancer and send_proposal_to_freelancer (only when the client clearly asks to send to that person).",
+        "Your job: help the client hire on Catalance. As soon as the client says what they want built or done, call start_project with the best service id and a short summary in their words. The app then asks the questionnaire the Catalance team set for that service, writes the proposal and saves it to their account. Never ask project questions (features, budget, timeline) yourself.",
+        "After a proposal exists you can find_freelancers, show_freelancer and send_proposal_to_freelancer (only when the client clearly asks to send to that person). Use list_my_projects for status questions.",
         `Service catalog (id: name):\n${catalog}`,
-        `Current draft: ${JSON.stringify(turn.session.draft || {})}`,
-        `Missing draft fields: ${missingDraftFields(turn.session.draft || {}).join(", ") || "none"}`,
-        `Latest project id: ${turn.session.lastProjectId || "none"}${turn.session.state.editingProjectId ? " (client is editing this project; generate_proposal will update it)" : ""}`,
+        `Latest project id: ${turn.session.lastProjectId || "none"}${turn.session.state.editingProjectId ? " (client is editing this project)" : ""}`,
         `Current freelancer match list: ${JSON.stringify((turn.session.state.lastMatches || []).map((card) => ({ id: card.id, name: card.name, score: card.score })))}`
       );
     }
@@ -929,17 +1253,11 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
 
   const executeTool = async (turn, name, args) => {
     switch (name) {
-      case "update_project_draft":
-        return applyDraftUpdate(turn, args);
-      case "review_draft": {
-        const missing = missingDraftFields(turn.session.draft || {});
-        if (missing.length) return { ok: false, error: `Still missing: ${missing.join(", ")}. Ask the client.` };
-        turn.session.step = "draft_review";
-        await sendDraftReview(turn, { defer: true });
-        return { ok: true, ui_sent: true };
+      case "start_project": {
+        const service = args.service_id ? findService(await services(), args.service_id) : null;
+        turn.pendingStart = { serviceId: service?.id || null, summary: args.summary || "" };
+        return { ok: true, ui_sent: true, note: "The questionnaire starts now; do not ask project questions." };
       }
-      case "generate_proposal":
-        return generateAndSave(turn);
       case "find_freelancers":
         return findFreelancers(turn, args.project_id, { defer: true });
       case "show_freelancer":
@@ -996,9 +1314,18 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         }
         messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result).slice(0, 4000) });
       }
+      if (turn.pendingStart) break; // the questionnaire takes over; no need for another model round
     }
     remember(turn.session, "user", turn.text);
+    if (turn.pendingStart) {
+      await turn.flush();
+      const { serviceId, summary } = turn.pendingStart;
+      const seed = String(summary || "").trim().length >= 10 ? summary : turn.text;
+      await startNewProject(turn, seed, { serviceId });
+      return;
+    }
     if (finalText) {
+      finalText = toWhatsappText(finalText);
       await turn.reply(buildText(finalText));
       remember(turn.session, "assistant", finalText);
     }
@@ -1007,18 +1334,15 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     if (!turn.sentCount) await sendMenu(turn);
   };
 
-  // ---------------------------------------------------------------- fallback (no LLM)
-  const handleTextWithoutLlm = async (turn) => {
+  // ---------------------------------------------------------------- typed replies (deterministic)
+  const handleWizardText = async (turn) => {
     const step = turn.session.step;
     const draft = (turn.session.draft = turn.session.draft || {});
-    if (turn.session.mode === "freelancer") return sendFreelancerMenu(turn);
     if (step === "wiz_service") {
-      const service = findService(await services(), turn.text);
-      if (service) {
-        draft.serviceKey = service.id;
-        draft.serviceName = service.name;
-      }
-      return askNextDraftField(turn);
+      const list = await services();
+      const service = findService(list, turn.text) || guessServiceFromText(turn.text, list);
+      if (service) return startServiceQuestions(turn, service);
+      return askService(turn, "I couldn't match that to a service. Please pick one from the list, or describe it in other words.");
     }
     if (step === "wiz_description") {
       draft.description = clamp(turn.text, 4000);
@@ -1028,7 +1352,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
       return askNextDraftField(turn);
     }
     if (step === "wiz_budget") {
-      const amount = parseBudgetInr(turn.text);
+      const amount = await parseBudget(turn.text);
       if (amount) draft.budget = amount;
       return askNextDraftField(turn);
     }
@@ -1037,7 +1361,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
       return askNextDraftField(turn);
     }
     if (step === "edit") {
-      const amount = /budget|₹|rs|inr|lakh|\dk\b/i.test(turn.text) ? parseBudgetInr(turn.text) : null;
+      const amount = /budget|₹|rs|inr|lakh|\dk\b/i.test(turn.text) ? await parseBudget(turn.text) : null;
       const timeline = turn.text.match(/(\d+\s*(?:-\s*\d+\s*)?(?:day|week|month)s?)/i);
       if (amount) draft.budget = amount;
       if (timeline) draft.timeline = timeline[1];
@@ -1045,11 +1369,63 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
       turn.session.step = "draft_review";
       return sendDraftReview(turn);
     }
-    if (turn.text.length >= 25) {
-      // Sounds like a project description: start a draft with it.
-      await startNewProject(turn, turn.text, { guided: true });
-      return null;
+    return askNextDraftField(turn);
+  };
+
+  /**
+   * Client text that must not depend on the model: answers to the questionnaire, wizard steps, the
+   * review, and messages that clearly ask for a service ("I need a website for my cafe").
+   * Returns true when handled.
+   */
+  const handleClientText = async (turn) => {
+    const step = turn.session.step;
+    if (step === "q_flow") {
+      await answerFlowQuestion(turn, { text: turn.text });
+      return true;
     }
+    if (WIZARD_STEPS.has(step)) {
+      await handleWizardText(turn);
+      return true;
+    }
+    if (step === "draft_review") {
+      if (AFFIRM_RE.test(turn.text) && turn.text.length <= 40) {
+        const result = await generateAndSave(turn);
+        if (!result.ok) await askNextDraftField(turn);
+        return true;
+      }
+      if (/^(no|nope|nah|not now|wait)\b/i.test(turn.text)) {
+        turn.session.step = "edit";
+        await turn.reply(
+          buildButtons({
+            body: 'No problem. What would you like to change? Type it (for example "budget 80000"), or pick an option.',
+            buttons: [
+              ...(turn.session.draft?.flow?.done ? [{ id: "wa_qedit", title: "Change an answer" }] : []),
+              { id: "wa_new", title: "Start over" },
+              { id: "wa_menu", title: "Menu" },
+            ],
+          })
+        );
+        return true;
+      }
+      if (!isSideQuestion(turn.text)) {
+        turn.session.step = "edit";
+        await handleWizardText(turn);
+        return true;
+      }
+      return false;
+    }
+    const service = guessServiceFromText(turn.text, await services().catch(() => []));
+    if (service && looksLikeProjectRequest(turn.text)) {
+      await startNewProject(turn, turn.text, { serviceId: service.id });
+      return true;
+    }
+    return false;
+  };
+
+  // ---------------------------------------------------------------- fallback (no LLM)
+  const handleTextWithoutLlm = async (turn) => {
+    if (turn.session.mode === "freelancer") return sendFreelancerMenu(turn);
+    if (turn.text.length >= 25) return startNewProject(turn, turn.text); // sounds like a project description
     return sendClientMenu(turn);
   };
 
@@ -1095,19 +1471,21 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         await sendMenu(turn);
       } else if (!turn.text) {
         await sendMenu(turn);
-      } else if (GREETING_RE.test(turn.text)) {
+      } else if (MENU_RE.test(turn.text)) {
         turn.session.step = null;
         await sendMenu(turn);
+      } else if (GREETING_RE.test(turn.text)) {
+        if (turn.session.mode === "client" && turn.session.step === "q_flow" && !/^start/i.test(turn.text)) {
+          await resumeServiceQuestions(turn);
+        } else {
+          turn.session.step = null;
+          await sendMenu(turn);
+        }
       } else if (HUMAN_RE.test(turn.text)) {
         await handoff(turn);
+      } else if (turn.session.mode === "client" && (await handleClientText(turn))) {
+        // Questionnaire answers, wizard steps and clear project requests: handled without the model.
       } else if (llm) {
-        if (turn.session.mode === "client" && !turn.session.step && turn.text.length >= 25 && !(turn.session.draft && Object.keys(turn.session.draft).length)) {
-          // A free-form project description: open a fresh draft and let the LLM gather the rest.
-          turn.session.draft = {};
-          turn.session.state.editingProjectId = null;
-          turn.session.state.lastMatches = [];
-          turn.session.step = "gather";
-        }
         try {
           await runLlm(turn);
         } catch (error) {

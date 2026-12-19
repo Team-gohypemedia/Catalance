@@ -149,14 +149,68 @@ export const listServices = async () => {
   }
 };
 
+/**
+ * The service's admin-managed questionnaire and proposal settings (Admin → Service Questions /
+ * Services), read from the same tables the website's guest chat uses. Null when the service has no
+ * row (for example the file-based fallback catalog).
+ */
+export const getServiceFlow = async (serviceKey) => {
+  const key = String(serviceKey || "").trim();
+  if (!key) return null;
+  const service = await prisma.service.findFirst({
+    where: { OR: [{ slug: key }, { id: key }] },
+    include: { questions: { orderBy: { order: "asc" } } },
+  });
+  if (!service) return null;
+  return {
+    id: service.slug,
+    name: service.name,
+    minBudget: service.minBudget || 0,
+    aiPrompt: service.aiPrompt || "",
+    aiGlossary: service.aiGlossary || "",
+    proposalStructure: service.proposalStructure || "",
+    proposalPrompt: service.proposalPrompt || "",
+    questions: (service.questions || []).map((question) => ({
+      slug: question.slug,
+      text: question.text,
+      type: question.type,
+      options: question.options,
+      required: question.required,
+      logic: question.logic,
+      nextQuestionSlug: question.nextQuestionSlug,
+      subtitle: question.subtitle,
+    })),
+  };
+};
+
+/** Budget in INR from an answer, with the website's parser ("₹25k – ₹1L" → 25000, "1.5 lakh" → 150000). */
+export const parseBudget = async (text) => {
+  try {
+    const { parseFlexibleBudgetFromText } = await import("../../services/ai.service.js");
+    const parsed = parseFlexibleBudgetFromText(String(text || ""));
+    const currency = String(parsed?.currency || "INR").toUpperCase();
+    return parsed?.amount && currency === "INR" ? Math.round(Number(parsed.amount)) : null;
+  } catch {
+    return null;
+  }
+};
+
 const withTimeout = (promise, ms, label) =>
   Promise.race([
     promise,
     new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)),
   ]);
 
+const questionAnswerEntries = (draft = {}) =>
+  Object.entries(draft.flow?.answers || {}).map(([slug, entry]) => ({
+    slug,
+    question: String(entry?.q || slug),
+    answer: entry?.a === null || entry?.a === undefined ? null : String(entry.a),
+  }));
+
 export const buildFallbackProposalMarkdown = (draft = {}, clientName = "") => {
-  const features = (draft.features || []).map((feature) => `- ${feature}`).join("\n") || "- To be finalised with the freelancer";
+  const features = (draft.features || []).map((feature) => `- ${feature}`).join("\n");
+  const answered = questionAnswerEntries(draft).filter((entry) => entry.answer);
   return [
     `# ${draft.title || "Project Proposal"}`,
     "",
@@ -165,10 +219,13 @@ export const buildFallbackProposalMarkdown = (draft = {}, clientName = "") => {
     `**Service Type:** ${draft.serviceName || draft.serviceKey || "Not specified"}`,
     "",
     "## Project Overview",
-    draft.description || "",
+    draft.seed || draft.description || "",
+    answered.length ? "" : null,
+    answered.length ? "## Requirements" : null,
+    answered.length ? answered.map((entry) => `- **${entry.question}** ${entry.answer}`).join("\n") : null,
     "",
     "## Features / Deliverables Included",
-    features,
+    features || "- To be finalised with the freelancer",
     "",
     "## Budget",
     draft.budget ? `INR ${Number(draft.budget).toLocaleString("en-IN")}` : "To be discussed",
@@ -180,14 +237,27 @@ export const buildFallbackProposalMarkdown = (draft = {}, clientName = "") => {
     .join("\n");
 };
 
-/** Reuses the website's AI proposal writer; falls back to a structured template on error/timeout. */
-export const generateProposalMarkdown = async ({ draft, clientName, chatHistory = [] }) => {
+/** Same instruction text the website's guest chat passes to the proposal writer (aiPrompt + glossary). */
+const buildServiceInstructions = (service) =>
+  [String(service?.aiPrompt || "").trim(), service?.aiGlossary ? `AI Glossary / Meaning Map:\n${String(service.aiGlossary).trim()}` : ""]
+    .filter(Boolean)
+    .join("\n\n");
+
+/**
+ * Reuses the website's AI proposal writer with the same inputs as the guest chat (questionnaire
+ * answers, service instructions, admin proposal template). Falls back to a structured template on
+ * error/timeout so the client always gets a proposal.
+ */
+export const generateProposalMarkdown = async ({ draft, clientName, chatHistory = [], service = null }) => {
   const proposalContext = buildProposalContext(draft, clientName);
   try {
     const { generateProposalMarkdown: generate } = await import("../../services/ai.service.js");
     const markdown = await withTimeout(
-      generate(proposalContext, chatHistory, draft.serviceName || ""),
-      Number(process.env.WHATSAPP_AI_AGENT_PROPOSAL_TIMEOUT_MS) || 25000,
+      generate(proposalContext, chatHistory, service?.name || draft.serviceName || "", buildServiceInstructions(service), {
+        proposalStructure: service?.proposalStructure || "",
+        proposalPrompt: service?.proposalPrompt || "",
+      }),
+      Number(process.env.WHATSAPP_AI_AGENT_PROPOSAL_TIMEOUT_MS) || 35000,
       "Proposal generation"
     );
     const text = typeof markdown === "string" ? markdown : markdown?.markdown || markdown?.content || "";
@@ -198,23 +268,45 @@ export const generateProposalMarkdown = async ({ draft, clientName, chatHistory 
   return { markdown: buildFallbackProposalMarkdown(draft, clientName), aiGenerated: false };
 };
 
-export const buildProposalContext = (draft = {}, clientName = "") => ({
-  source: "whatsapp_agent",
-  serviceId: draft.serviceKey || undefined,
-  serviceName: draft.serviceName || undefined,
-  selectedServiceIds: draft.serviceKey ? [draft.serviceKey] : [],
-  clientName: clientName || undefined,
-  businessName: draft.businessName || undefined,
-  budget: draft.budget ? String(draft.budget) : undefined,
-  timeline: draft.timeline || undefined,
-  questionnaireAnswers: {
-    "Service Type": draft.serviceName || draft.serviceKey || "",
-    "Project Description": draft.description || "",
-    "Key Features": (draft.features || []).join(", "),
-    Budget: draft.budget ? `INR ${draft.budget}` : "",
-    Timeline: draft.timeline || "",
-  },
-});
+/** proposalContext in the shape the website's guest chat builds (guest.controller.js), plus WhatsApp extras. */
+export const buildProposalContext = (draft = {}, clientName = "") => {
+  const entries = questionAnswerEntries(draft);
+  const byQuestionText = {};
+  const bySlug = {};
+  for (const entry of entries) {
+    if (!entry.answer) continue;
+    byQuestionText[entry.question] = entry.answer;
+    bySlug[entry.slug] = entry.answer;
+  }
+  const questionnaireAnswers = entries.length
+    ? byQuestionText
+    : {
+        "Service Type": draft.serviceName || draft.serviceKey || "",
+        "Project Description": draft.description || "",
+        "Key Features": (draft.features || []).join(", "),
+        Budget: draft.budget ? `INR ${draft.budget}` : "",
+        Timeline: draft.timeline || "",
+      };
+  return {
+    source: "whatsapp_agent",
+    serviceId: draft.serviceKey || undefined,
+    serviceName: draft.serviceName || undefined,
+    selectedServiceIds: draft.serviceKey ? [draft.serviceKey] : [],
+    clientName: clientName || undefined,
+    businessName: draft.businessName || undefined,
+    budget: draft.budget ? String(draft.budget) : undefined,
+    timeline: draft.timeline || undefined,
+    projectSummary: draft.seed || undefined,
+    questionnaireAnswers,
+    ...(entries.length
+      ? {
+          questionnaireAnswersBySlug: bySlug,
+          serviceQuestionAnswers: entries.map((entry) => ({ slug: entry.slug, question: entry.question, answer: entry.answer })),
+          capturedFields: Object.entries(byQuestionText).map(([question, answer]) => ({ question, answer })),
+        }
+      : {}),
+  };
+};
 
 const summarize = (draft) => {
   const text = String(draft.description || "").trim();
