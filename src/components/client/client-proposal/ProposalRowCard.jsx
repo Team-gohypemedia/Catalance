@@ -8,6 +8,7 @@ import ChevronUp from "lucide-react/dist/esm/icons/chevron-up";
 import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2";
 import Eye from "lucide-react/dist/esm/icons/eye";
 import Send from "lucide-react/dist/esm/icons/send";
+import UserSearch from "lucide-react/dist/esm/icons/user-search";
 import XCircle from "lucide-react/dist/esm/icons/x-circle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -96,6 +97,7 @@ const ProposalRowCard = ({
   onOpen,
   onPay,
   onSend,
+  onFindFreelancers,
   onAcceptApplication,
   onRejectApplication,
   onViewFreelancers,
@@ -123,10 +125,18 @@ const ProposalRowCard = ({
     !isMarketplaceApplication &&
     (isDraft || proposal.status === "pending" || proposal.status === "sent");
   const canAcceptApplication = Boolean(onAcceptApplication) && isMarketplaceApplication;
+  // "Find Freelancers": browse the matched freelancers and choose who gets the proposal.
+  // "Get Quotes" (primary) sends it to the top matches automatically.
+  const canFindFreelancers =
+    Boolean(onFindFreelancers) &&
+    !proposal.requiresPayment &&
+    !isMarketplaceApplication &&
+    (isDraft || proposal.status === "pending" || proposal.status === "sent");
   const showPrimaryAction =
     canViewQuotes ||
     canSendToFreelancers ||
     canAcceptApplication ||
+    canFindFreelancers ||
     Boolean(proposal.requiresPayment && onPay);
   const businessName = resolveProposalBusinessName(proposal);
   const displayBusinessName = businessName ? toDisplayTitleCase(businessName) : "";
@@ -189,6 +199,57 @@ const ProposalRowCard = ({
       year: "numeric",
     });
   }, [proposal.submittedDate, proposal.updatedAt, proposal.createdAt]);
+
+  const handlePrimaryAction = () => {
+    if (canViewQuotes) {
+      onViewFreelancers?.(proposal);
+      return;
+    }
+
+    if (canSendToFreelancers) {
+      if (canIncreaseBudget) {
+        onIncreaseBudget?.(proposal);
+        return;
+      }
+
+      onSend?.(proposal);
+      return;
+    }
+
+    if (proposal.requiresPayment && onPay) {
+      onPay(proposal);
+    }
+  };
+
+  const viewDetailsButton = (
+    <button
+      type="button"
+      onClick={() => onOpen?.(proposal)}
+      className="flex-1 flex h-11 items-center justify-center gap-2 rounded-xl bg-[#F8F9FA] dark:bg-white/[0.06] hover:bg-muted/80 dark:hover:bg-white/[0.1] text-xs font-bold text-foreground transition-colors cursor-pointer border border-transparent"
+    >
+      <Eye className="size-4 text-muted-foreground" />
+      <span>View Details</span>
+    </button>
+  );
+
+  const renderPrimaryButton = (widthClassName) => (
+    <button
+      type="button"
+      disabled={isSending || isPaying || isAccepting}
+      onClick={handlePrimaryAction}
+      className={cn(
+        widthClassName,
+        "flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--primary)] hover:bg-primary/80 text-xs font-bold text-white dark:text-[#141414] transition-colors cursor-pointer",
+      )}
+    >
+      {isSending || isPaying || isAccepting ? (
+        <Loader size="sm" className="mr-2" />
+      ) : (
+        <Send className="size-3.5" />
+      )}
+      <span>{primaryActionLabel}</span>
+    </button>
+  );
 
   return (
     <Card className="h-full w-full min-h-[28rem] overflow-hidden border border-border bg-card p-6 shadow-[0_4px_24px_rgba(0,0,0,0.04)] transition-transform duration-200 hover:-translate-y-1 flex flex-col">
@@ -406,7 +467,7 @@ const ProposalRowCard = ({
           {/* Action Buttons */}
           <div className="mt-5 flex items-center gap-3 w-full">
             {showPrimaryAction ? (
-              <div className={cn("w-full flex flex-col gap-2.5", !canAcceptApplication && "grid grid-cols-2 gap-3")}>
+              <div className={cn("w-full flex flex-col gap-2.5", !canAcceptApplication && !canFindFreelancers && "grid grid-cols-2 gap-3")}>
                 {canAcceptApplication ? (
                   <>
                     <div className="grid grid-cols-2 gap-3 w-full">
@@ -448,49 +509,27 @@ const ProposalRowCard = ({
                       <span>Accept Application</span>
                     </button>
                   </>
+                ) : canFindFreelancers ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 w-full">
+                      {viewDetailsButton}
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => onFindFreelancers?.(proposal)}
+                        title="See the matched freelancers and choose who gets your proposal"
+                        className="flex-1 flex h-11 items-center justify-center gap-2 rounded-xl border border-primary/40 bg-primary/5 hover:bg-primary/10 text-xs font-bold text-foreground transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <UserSearch className="size-4 text-primary" />
+                        <span>Find Freelancers</span>
+                      </button>
+                    </div>
+                    {primaryActionLabel ? renderPrimaryButton("w-full") : null}
+                  </>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => onOpen?.(proposal)}
-                      className="flex-1 flex h-11 items-center justify-center gap-2 rounded-xl bg-[#F8F9FA] dark:bg-white/[0.06] hover:bg-muted/80 dark:hover:bg-white/[0.1] text-xs font-bold text-foreground transition-colors cursor-pointer border border-transparent"
-                    >
-                      <Eye className="size-4 text-muted-foreground" />
-                      <span>View Details</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isSending || isPaying || isAccepting}
-                      onClick={() => {
-                        if (canViewQuotes) {
-                          onViewFreelancers?.(proposal);
-                          return;
-                        }
-
-                        if (canSendToFreelancers) {
-                          if (canIncreaseBudget) {
-                            onIncreaseBudget?.(proposal);
-                            return;
-                          }
-
-                          onSend?.(proposal);
-                          return;
-                        }
-
-                        if (proposal.requiresPayment && onPay) {
-                          onPay(proposal);
-                        }
-                      }}
-                      className="flex-1 flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--primary)] hover:bg-primary/80 text-xs font-bold text-white dark:text-[#141414] transition-colors cursor-pointer"
-                    >
-                      {isSending || isPaying || isAccepting ? (
-                        <Loader size="sm" className="mr-2" />
-                      ) : (
-                        <Send className="size-3.5" />
-                      )}
-                      <span>{primaryActionLabel}</span>
-                    </button>
+                    {viewDetailsButton}
+                    {renderPrimaryButton("flex-1")}
                   </>
                 )}
               </div>

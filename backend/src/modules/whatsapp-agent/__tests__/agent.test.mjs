@@ -426,7 +426,26 @@ test("the name question is filled from the account and budget/timeline come from
   assert.equal(draft.budget, 30000, "budget from estimated_budget, not from 'How much content'");
   assert.equal(draft.timeline, "Within 2 weeks");
   assert.equal(draft.businessName, "Ravi's Bakery");
+  assert.equal(draft.title, "Ravi's Bakery – SEO", "named after the business, never the client's own name");
   assert.deepEqual(buttonIds(out[1]), ["wa_gen", "wa_qedit", "wa_new"], "nothing else to ask: straight to the review");
+});
+
+test("without a business name the title is never the client's own (auto-filled) name", async () => {
+  const FLOW = {
+    id: "seo",
+    name: "SEO",
+    questions: [
+      { slug: "name", text: "Q1. What's your name?", type: "input", required: true },
+      { slug: "about", text: "Q2. Tell us about your project", type: "input", required: true },
+    ],
+  };
+  const platform = makePlatform({ listServices: async () => [{ id: "seo", name: "SEO" }], getServiceFlow: async () => FLOW });
+  platform.users.set("c_1", { id: "c_1", fullName: "Ravindra Nath Jha", email: "r@x.in", role: "CLIENT", roles: ["CLIENT"], phone: CLIENT_PHONE });
+  const { say, store } = setup({ platform });
+  await say(CLIENT_PHONE, "", "wa_svc:seo");
+  await say(CLIENT_PHONE, "Rank my clinic on Google in Pune");
+  const { draft } = await store.load(CLIENT_PHONE);
+  assert.equal(draft.title, "Rank my clinic on Google in Pune");
 });
 
 test("a service without admin questions keeps the built-in steps", async () => {

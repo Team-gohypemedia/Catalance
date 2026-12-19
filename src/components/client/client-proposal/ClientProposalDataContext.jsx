@@ -748,6 +748,17 @@ export const ClientProposalDataProvider = ({ children }) => {
     [authFetch, fetchProposals, sendingProposalId, user?.id],
   );
 
+  // "Find Freelancers": open the picker with this proposal's matched freelancers; the client
+  // chooses who gets it (sendProposalToFreelancer). "Get Quotes" above sends to the top matches.
+  const openFreelancerPicker = useCallback(
+    (proposal) => {
+      if (!proposal || !user?.id || sendingProposalId) return;
+      setSelectedProposalForSend(proposal);
+      setShowFreelancerSelect(true);
+    },
+    [sendingProposalId, user?.id],
+  );
+
   const updateProposalProjectReference = useCallback(
     (proposal, projectId, projectStatus = "DRAFT") => {
       const now = new Date().toISOString();
@@ -2004,28 +2015,44 @@ export const ClientProposalDataProvider = ({ children }) => {
           project.id,
           String(project.status || "OPEN").toUpperCase(),
         );
-        const normalizedProjectStatus = String(project.status || "OPEN").toUpperCase();
         const syncedAt = new Date().toISOString();
 
-        const proposalRes = await authFetch("/proposals", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            projectId: project.id,
-            freelancerId: freelancer.id,
-            amount: normalizedBudget,
-            coverLetter: proposal.summary || proposal.content || "",
-          }),
-        });
+        // Same service as "Get Quotes" (quote pricing, max 5 open invites, no duplicates);
+        // only the recipient is the freelancer the client chose.
+        const sendRes = await authFetch(
+          `/projects/${encodeURIComponent(project.id)}/send-to-freelancers`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ freelancerIds: [freelancer.id] }),
+            suppressToast: true,
+          },
+        );
 
-        const proposalPayload = await proposalRes.json().catch(() => null);
-        if (!proposalRes.ok) {
-          throw new Error(proposalPayload?.message || "Failed to send proposal.");
+        const sendPayload = await sendRes.json().catch(() => null);
+        if (!sendRes.ok) {
+          throw new Error(sendPayload?.message || "Failed to send proposal.");
         }
 
-        const optimisticProposal = proposalPayload?.data?.id
+        const sendResult = sendPayload?.data || {};
+        const sentProposal = (Array.isArray(sendResult.sentProposals) ? sendResult.sentProposals : []).find(
+          (entry) => String(entry?.freelancerId) === String(freelancer.id),
+        );
+        if (!sentProposal?.id) {
+          throw new Error(
+            sendResult.alreadyHired
+              ? "You already hired a freelancer for this project."
+              : sendResult.limitReached
+                ? "This proposal is already with 5 freelancers, the most at one time. Wait for their quotes before inviting more."
+                : "This freelancer already has your proposal, or can't take new work right now.",
+          );
+        }
+        const normalizedProjectStatus = String(sendResult.status || project.status || "OPEN").toUpperCase();
+
+        const optimisticProposal = sentProposal?.id
           ? mapApiProposal({
-              ...(proposalPayload?.data || {}),
+              id: sentProposal.id,
+              status: "PENDING",
               projectId: project.id,
               freelancerId: freelancer.id,
               amount: normalizedBudget,
@@ -2039,9 +2066,6 @@ export const ClientProposalDataProvider = ({ children }) => {
                 resolveProposalServiceLabel(proposal),
               proposalContext: projectProposalContext || proposal.proposalContext || null,
               project: {
-                ...(proposalPayload?.data?.project && typeof proposalPayload.data.project === "object"
-                  ? proposalPayload.data.project
-                  : {}),
                 id: project.id,
                 title: resolveProposalTitle(proposal),
                 description: proposal.summary || proposal.content || "",
@@ -2055,9 +2079,6 @@ export const ClientProposalDataProvider = ({ children }) => {
                   resolveProposalServiceLabel(proposal),
               },
               freelancer: {
-                ...(proposalPayload?.data?.freelancer && typeof proposalPayload.data.freelancer === "object"
-                  ? proposalPayload.data.freelancer
-                  : {}),
                 id: freelancer.id,
                 fullName: freelancer.fullName || freelancer.name || "Freelancer",
                 avatar: freelancer.avatar || "",
@@ -2096,11 +2117,7 @@ export const ClientProposalDataProvider = ({ children }) => {
           current?.id === proposal.id && optimisticProposal ? optimisticProposal : current,
         );
 
-        toast.success(
-          proposalRes.status === 200
-            ? `Proposal resent to ${freelancer.fullName || "freelancer"}!`
-            : `Proposal sent to ${freelancer.fullName || "freelancer"}!`,
-        );
+        toast.success(`Proposal sent to ${freelancer.fullName || freelancer.name || "freelancer"}!`);
 
         void fetchProposals({ suppressToast: true });
         return true;
@@ -2768,6 +2785,7 @@ export const ClientProposalDataProvider = ({ children }) => {
       setFreelancerSearch,
       ...budgetDialogActions,
       openFreelancerSelection,
+      openFreelancerPicker,
       handleDelete,
       handleOpenFreelancerDetails,
       handleUnsendProposalFromFreelancer,
@@ -2815,6 +2833,7 @@ export const ClientProposalDataProvider = ({ children }) => {
       handleUnsendProposalFromFreelancer,
       handleViewFreelancerProfile,
       openFreelancerSelection,
+      openFreelancerPicker,
       sendProposalToFreelancer,
       setActiveTab,
       setFreelancerSearch,

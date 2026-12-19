@@ -701,9 +701,21 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     const businessEntry = findEntry(entries, BUSINESS_NAME_HINT_RE);
     if (businessEntry) draft.businessName = clamp(businessEntry.answer, 120);
     draft.description = composeDescription(draft.seed, entries);
-    if (!draft.title) {
-      const firstLong = entries.find((entry) => entry.answer && entry.answer.length >= 12);
-      draft.title = titleFromDescription(draft.seed || firstLong?.answer || "", draft.serviceName);
+    const serviceLabel = String(draft.serviceName || flowDef.name || "").replace(/\s*\(.*\)\s*$/, "").trim();
+    if (draft.businessName) {
+      // Named after the business, like projects created on the website, plus the service.
+      draft.title = clamp(serviceLabel ? `${draft.businessName} – ${serviceLabel}` : draft.businessName, 80);
+    } else if (!draft.title) {
+      // Never the client's own name (filled in from WhatsApp) or another automatic answer.
+      const autoSlugs = new Set(Object.entries(flow.answers || {}).filter(([, entry]) => entry?.auto).map(([slug]) => slug));
+      const firstLong = entries.find(
+        (entry) =>
+          entry.answer &&
+          entry.answer.length >= 12 &&
+          !autoSlugs.has(entry.slug) &&
+          !isPersonNameQuestion({ type: "input", slug: entry.slug, text: entry.question })
+      );
+      draft.title = titleFromDescription(draft.seed || firstLong?.answer || "", serviceLabel);
     }
     turn.session.step = null;
     return askNextDraftField(turn); // asks budget/timeline only if no question covered them, then the review

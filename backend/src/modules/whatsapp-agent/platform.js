@@ -440,30 +440,32 @@ export const getProject = (projectId) =>
     },
   });
 
-/** Client → freelancer invite through the existing createProposal controller (same as the website). */
+/**
+ * Client → freelancer invite with the same service as the website's "Find Freelancers" (and Get
+ * Quotes): quote pricing, at most 5 open invites, no duplicates, under a per-project lock.
+ */
 export const sendProposalToFreelancer = async ({ user, projectId, freelancerId }) => {
-  const [{ createProposal }, { createProposalSchema }] = await Promise.all([
-    import("../../controllers/proposal.controller.js"),
-    import("../proposals/proposal.schema.js"),
-  ]);
+  const { sendProjectToSelectedFreelancers } = await import("../../services/proposal-auto-send.service.js");
   const project = await getProject(projectId);
   if (!project) {
     const error = new Error("Project not found");
     error.statusCode = 404;
     throw error;
   }
-  const body = {
-    projectId,
-    freelancerId,
-    amount: Math.max(0, Math.round(Number(project.budget) || 0)),
-    coverLetter: String(project.description || project.title || "Project invitation").slice(0, 5000),
-  };
-  const { body: response } = await invokeController(createProposal, {
-    user: { id: user.id, role: user.role, email: user.email },
-    body,
-    schema: createProposalSchema,
-  });
-  return { proposal: response?.data || null, project };
+  const result = await sendProjectToSelectedFreelancers({ projectId, ownerId: user.id, freelancerIds: [freelancerId] });
+  const sent = (result.sentProposals || []).find((entry) => String(entry.freelancerId) === String(freelancerId));
+  if (!sent) {
+    const error = new Error(
+      result.alreadyHired
+        ? "You already hired a freelancer for this project."
+        : result.limitReached
+          ? "This proposal is already with 5 freelancers, the most at one time. Wait for their replies, or ask our team for help."
+          : "This freelancer already has your proposal, or can't take new work right now."
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+  return { proposal: { id: sent.id, freelancerId: sent.freelancerId, status: "PENDING" }, project };
 };
 
 /** Freelancer accept/decline through the existing updateProposalStatus controller. */

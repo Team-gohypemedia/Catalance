@@ -68,6 +68,7 @@ const ProposalTabsSection = ({ proposalState, actions }) => {
     handleOpenFreelancerDetails,
     handleOpenProposal,
     openFreelancerSelection,
+    openFreelancerPicker,
     handleAcceptApplication,
     handleRejectApplication,
   } = actions;
@@ -174,6 +175,7 @@ const ProposalTabsSection = ({ proposalState, actions }) => {
           onDelete={handleDelete}
           onIncreaseBudget={openBudgetDialogForProposal}
           onSend={openFreelancerSelection}
+          onFindFreelancers={openFreelancerPicker}
           onViewFreelancers={handleOpenFreelancerDetails}
           sendingProposalId={sendingProposalId}
         />
@@ -190,6 +192,7 @@ const ProposalTabsSection = ({ proposalState, actions }) => {
           onIncreaseBudget={openBudgetDialogForProposal}
           onPay={handleApproveAndPay}
           onSend={openFreelancerSelection}
+          onFindFreelancers={openFreelancerPicker}
           onViewFreelancers={handleOpenFreelancerDetails}
           processingPaymentProposalId={processingPaymentProposalId}
           sendingProposalId={sendingProposalId}

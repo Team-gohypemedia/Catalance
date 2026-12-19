@@ -92,6 +92,7 @@ const ProposalCardsCarousel = ({
   onOpen,
   onPay,
   onSend,
+  onFindFreelancers,
   onAcceptApplication,
   onRejectApplication,
   onViewFreelancers,
@@ -153,6 +154,7 @@ const ProposalCardsCarousel = ({
             onOpen={onOpen}
             onPay={onPay}
             onSend={onSend}
+            onFindFreelancers={onFindFreelancers}
             onAcceptApplication={onAcceptApplication}
             onRejectApplication={onRejectApplication}
             onViewFreelancers={onViewFreelancers}
@@ -276,6 +278,7 @@ const ProposalCardsCarousel = ({
                 onOpen={onOpen}
                 onPay={onPay}
                 onSend={onSend}
+                onFindFreelancers={onFindFreelancers}
                 onAcceptApplication={onAcceptApplication}
                 onRejectApplication={onRejectApplication}
                 onViewFreelancers={onViewFreelancers}

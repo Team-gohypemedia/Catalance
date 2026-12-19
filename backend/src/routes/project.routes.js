@@ -15,12 +15,21 @@ import {
   requestFreelancerChange,
   submitProjectFreelancerReview,
   autoSendProjectProposal,
+  sendProjectToFreelancers,
 } from "../controllers/project.controller.js";
 import { requireAuth } from "../middlewares/require-auth.js";
 import { validateResource } from "../middlewares/validate-resource.js";
 import { createProjectSchema } from "../modules/projects/project.schema.js";
+import { z } from "zod";
 
 export const projectRouter = Router();
+
+const sendToFreelancersSchema = z.object({
+  params: z.object({ id: z.string().min(1) }),
+  body: z.object({
+    freelancerIds: z.array(z.string().trim().min(1).max(64)).min(1).max(5),
+  }),
+});
 
 projectRouter.get("/", requireAuth, listProjects);
 projectRouter.post("/", requireAuth, validateResource(createProjectSchema), createProject);
@@ -28,6 +37,12 @@ projectRouter.get("/:id", requireAuth, getProject);
 projectRouter.patch("/:id", requireAuth, updateProject);
 projectRouter.delete("/:id", requireAuth, deleteProject);
 projectRouter.post("/:id/auto-send", requireAuth, autoSendProjectProposal);
+projectRouter.post(
+  "/:id/send-to-freelancers",
+  requireAuth,
+  validateResource(sendToFreelancersSchema),
+  sendProjectToFreelancers,
+);
 projectRouter.post("/:id/complete", requireAuth, completeProject);
 projectRouter.post("/:id/payments/order", requireAuth, createProjectPaymentOrder);
 projectRouter.post("/:id/payments/verify", requireAuth, verifyProjectPayment);

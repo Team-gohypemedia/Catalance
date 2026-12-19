@@ -962,3 +962,27 @@ test("service-aligned candidates rank ahead of mismatched fallback candidates", 
     assert.ok(result.matchScore >= 0 && result.matchScore <= 100);
   });
 });
+
+test("a single catalog service resolves to one freelancer service key, not a phantom agency split", () => {
+  // Catalog id + display name, as saved on projects from the website and WhatsApp. More than one
+  // key here is what switches matching to agency mode (freelancers must match every key).
+  const cases = [
+    ["website_uiux", "Website Development", "web_development"],
+    ["writing_content", "Writing & Content", "writing_content"],
+    ["seo", "SEO / GMB", "seo"],
+    ["crm_erp_integrated_solutions", "CRM & ERP Integrated Solutions", "crm_erp"],
+    ["creative_design", "Creative & Design", "creative_design"],
+    ["paid_advertising_performance", "Paid Advertising", "paid_advertising"],
+    ["social_media_marketing_organic", "Social Media Marketing", "social_media_marketing"],
+    ["app_dev", "Mobile App Development", "app_development"],
+  ];
+  for (const [serviceKey, serviceType, expected] of cases) {
+    assert.deepEqual(__testables.collectAgencyServiceCandidates({ serviceKey, serviceType }), [expected], serviceType);
+  }
+
+  // A real multi-service request is still split into its services.
+  assert.deepEqual(
+    [...__testables.collectAgencyServiceCandidates({ serviceKey: "Web Development, SEO", serviceType: "Web Development, SEO" })].sort(),
+    ["seo", "web_development"],
+  );
+});

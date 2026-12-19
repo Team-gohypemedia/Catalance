@@ -13,7 +13,10 @@ import {
   buildDraftProjectDedupWhere,
   resolveClientProjectStatusUpdateError,
 } from "../modules/projects/project-lifecycle.js";
-import { autoSendProjectToTopMatches } from "../services/proposal-auto-send.service.js";
+import {
+  autoSendProjectToTopMatches,
+  sendProjectToSelectedFreelancers,
+} from "../services/proposal-auto-send.service.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
 import { env } from "../config/env.js";
 import { getRazorpayClient, hasRazorpayCredentials } from "../lib/razorpay.js";
@@ -1172,6 +1175,23 @@ export const autoSendProjectProposal = asyncHandler(async (req, res) => {
   }
 
   const result = await autoSendProjectToTopMatches({ projectId: id, ownerId: userId });
+  res.json({ data: result });
+});
+
+/** "Find Freelancers": send the proposal to the freelancers the client chose. */
+export const sendProjectToFreelancers = asyncHandler(async (req, res) => {
+  const userId = req.user?.sub;
+  const { id } = req.params;
+
+  if (!userId) {
+    throw new AppError("Authentication required", 401);
+  }
+
+  const result = await sendProjectToSelectedFreelancers({
+    projectId: id,
+    ownerId: userId,
+    freelancerIds: req.body?.freelancerIds,
+  });
   res.json({ data: result });
 });
 

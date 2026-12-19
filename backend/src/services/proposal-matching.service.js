@@ -35,22 +35,42 @@ const MATCH_SCORE_MAX_RAW =
   8 + // rating
   10; // recency
 
+// Each group is one service; the first entry is the key freelancer profiles use. The catalog ids
+// and names (Admin → Services) are listed too, so a single-service project such as
+// { serviceKey: "website_uiux", serviceType: "Website Development" } resolves to ONE service instead
+// of looking like a multi-service agency request that no freelancer can satisfy.
 const SERVICE_EQUIVALENCE_GROUPS = Object.freeze([
-  ["web_development", "website_development", "web_dev", "web_design_development"],
+  [
+    "web_development",
+    "website_development",
+    "web_dev",
+    "web_design_development",
+    "website_uiux",
+    "website_ui_ux",
+    "website_ui_ux_design",
+    "website_ui_ux_design_2d_3d",
+  ],
   [
     "app_development",
     "app_dev",
     "mobile_app_development",
     "android_app_development",
     "ios_app_development",
+    "app_development_android_ios_cross_platform",
   ],
-  ["seo", "search_engine_optimization"],
-  ["social_media_marketing", "smm"],
+  ["seo", "search_engine_optimization", "seo_gmb"],
+  ["social_media_marketing", "smm", "social_media_marketing_organic"],
+  ["paid_advertising", "paid_advertising_performance", "performance_marketing", "paid_ads"],
+  ["crm_erp", "crm_erp_integrated_solutions", "crm_erp_solutions", "crm_and_erp"],
+  ["writing_content", "content_writing", "writing_and_content"],
+  ["creative_design", "creative_and_design"],
+  ["software_development", "software_development_web_saas_custom_systems"],
+  ["lead_generation", "outbound_lead_generation"],
   ["ui_ux_design", "ux_ui_design", "product_design"],
   ["graphic_design", "branding", "brand_design", "branding_kit"],
   ["video_editing", "video_production"],
   ["cgi_video_services", "cgi_videos", "3d_animation_cgi_videos_vfx", "3d_animation", "vfx"],
-  ["3d_modeling", "modeling_3d"],
+  ["3d_modeling", "modeling_3d", "3d_modelling"],
 ]);
 
 const SERVICE_ALIAS_MAP = SERVICE_EQUIVALENCE_GROUPS.reduce((accumulator, group) => {
@@ -287,12 +307,23 @@ const humanizeServiceLabel = (value = "") =>
     .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
     .join(" ");
 
+// "Writing & Content", "SEO / GMB" and "CRM & ERP Integrated Solutions" are each ONE service. Only
+// values that are not a known service as a whole ("Web Development, SEO") are split into parts.
+const isKnownServiceValue = (value = "") => Boolean(SERVICE_ALIAS_MAP[normalizeServiceKey(value)]);
+
+const collectServiceListItems = (value) => {
+  if (Array.isArray(value)) return value.flatMap((entry) => collectServiceListItems(entry));
+  if (isPlainObject(value)) return Object.values(value).flatMap((entry) => collectServiceListItems(entry));
+  if (typeof value === "string") return isKnownServiceValue(value) ? [value] : splitListValue(value);
+  return collectTextValues(value);
+};
+
 const collectServiceSignals = (...values) => {
   const listItems = values.flatMap((value) => {
     if (typeof value === "string") {
-      return [value, ...normalizeList(value)];
+      return isKnownServiceValue(value) ? [value] : [value, ...normalizeList(value)];
     }
-    return normalizeList(value);
+    return collectServiceListItems(value);
   });
   return uniqueItems(listItems)
     .map((value) => normalizeServiceSignal(value))

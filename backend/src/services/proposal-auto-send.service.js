@@ -23,12 +23,43 @@ const summarizeInvites = (proposals = []) => {
   };
 };
 
+/** The ids that belong to freelancer accounts that can receive work, in the order given. */
+const resolveSelectableFreelancerIds = async (freelancerIds = []) => {
+  const requested = [...new Set((freelancerIds || []).map((id) => String(id || "").trim()).filter(Boolean))];
+  if (requested.length === 0) return [];
+  const rows = await prisma.user.findMany({
+    where: {
+      id: { in: requested },
+      OR: [{ role: "FREELANCER" }, { roles: { has: "FREELANCER" } }],
+      status: { not: "SUSPENDED" },
+    },
+    select: { id: true },
+  });
+  const valid = new Set(rows.map((row) => row.id));
+  return requested.filter((id) => valid.has(id));
+};
+
 /**
  * Sends a client's proposal to the top matched freelancers (max 5 open invites
  * at any time). Safe to call repeatedly: freelancers who already received the
  * proposal are skipped and the cap is enforced under a per-project lock.
  */
-export const autoSendProjectToTopMatches = async ({ projectId, ownerId }) => {
+export const autoSendProjectToTopMatches = async ({ projectId, ownerId }) =>
+  sendProjectProposal({ projectId, ownerId });
+
+/**
+ * "Find Freelancers": the client picked who gets the proposal. Same rules as Get
+ * Quotes (quote pricing, max 5 open invites, no duplicates, owner never invited),
+ * only the recipients come from the client instead of the ranking.
+ */
+export const sendProjectToSelectedFreelancers = async ({ projectId, ownerId, freelancerIds }) => {
+  if (!Array.isArray(freelancerIds) || freelancerIds.length === 0) {
+    throw new AppError("Choose at least one freelancer.", 400);
+  }
+  return sendProjectProposal({ projectId, ownerId, freelancerIds });
+};
+
+const sendProjectProposal = async ({ projectId, ownerId, freelancerIds = null }) => {
   const project = await prisma.project.findUnique({
     where: { id: projectId },
     include: {
@@ -63,7 +94,7 @@ export const autoSendProjectToTopMatches = async ({ projectId, ownerId }) => {
 
   const existingInvites = summarizeInvites(project.proposals);
   if (existingInvites.invitedCount >= AUTO_SEND_TOP_MATCH_LIMIT) {
-    return { projectId, status: projectStatus, sentFreelancerIds: [], ...existingInvites };
+    return { projectId, status: projectStatus, sentFreelancerIds: [], limitReached: true, ...existingInvites };
   }
 
   // Projects saved before quote pricing existed are upgraded as long as no
@@ -76,8 +107,14 @@ export const autoSendProjectToTopMatches = async ({ projectId, ownerId }) => {
       ? { ...project, paymentPlanVersion: QUOTE_PRICING_PLAN_VERSION }
       : project;
 
-  const matchingResult = await matchFreelancersForProposal(projectId, { limit: 20 });
-  const rankedFreelancers = Array.isArray(matchingResult?.results) ? matchingResult.results : [];
+  const isManualSelection = Array.isArray(freelancerIds);
+  let rankedFreelancers;
+  if (isManualSelection) {
+    rankedFreelancers = (await resolveSelectableFreelancerIds(freelancerIds)).map((id) => ({ id }));
+  } else {
+    const matchingResult = await matchFreelancersForProposal(projectId, { limit: 20 });
+    rankedFreelancers = Array.isArray(matchingResult?.results) ? matchingResult.results : [];
+  }
 
   const freelancerOffer = resolveProposalAmountFromClientPrice(pricingProject, project.budget || 0);
   const coverLetter =
@@ -154,11 +191,21 @@ export const autoSendProjectToTopMatches = async ({ projectId, ownerId }) => {
     });
   });
 
+  const sentFreelancerIds = createdProposals.map((proposal) => proposal.freelancerId);
   return {
     projectId,
     status: createdProposals.length > 0 && projectStatus === "DRAFT" ? "OPEN" : projectStatus,
-    sentFreelancerIds: createdProposals.map((proposal) => proposal.freelancerId),
+    sentFreelancerIds,
+    sentProposals: createdProposals.map((proposal) => ({ id: proposal.id, freelancerId: proposal.freelancerId })),
     matchedCount: rankedFreelancers.length,
+    ...(isManualSelection
+      ? {
+          requestedCount: freelancerIds.length,
+          // Already invited, not a freelancer account, or over the 5-invite limit.
+          skippedFreelancerIds: freelancerIds.map(String).filter((id) => !sentFreelancerIds.includes(id)),
+          limitReached: summary.invitedCount >= AUTO_SEND_TOP_MATCH_LIMIT,
+        }
+      : {}),
     ...summary,
   };
 };
