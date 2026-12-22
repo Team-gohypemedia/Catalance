@@ -3,6 +3,7 @@
 // In dry-run mode nothing leaves the server: messages are collected for the simulator.
 
 import { describeMessage } from "./whatsapp-payloads.js";
+import { toPlainWords } from "./plain-words.js";
 import { digitsOnly, resolveBusinessNumber, resolveGraphConfig } from "./config.js";
 
 export const createWhatsappSender = ({
@@ -37,6 +38,8 @@ export const createWhatsappSender = ({
   const send = async (to, message) => {
     const phone = digitsOnly(to);
     if (!phone || !message) return { ok: false, error: "invalid_message" };
+    // The chat says "expert", not "freelancer", in plain everyday words.
+    message = toPlainWords(message);
 
     if (dryRun) {
       outbox.push({ to: phone, message, text: describeMessage(message) });

@@ -195,7 +195,7 @@ test("a freelancer who is hiring can type 'freelancer' or 'my invites' to get ba
   await say("919111111111", "hire");
   assert.equal((await store.load("919111111111")).step, "wiz_service");
   let { out } = await say("919111111111", "freelancer");
-  assert.match(allText(out), /Freelancer mode is on/);
+  assert.match(allText(out), /Get-hired mode is on/);
   await say("919111111111", "hire");
   ({ out } = await say("919111111111", "my invites"));
   const rows = (out.at(-1).message.interactive?.action?.sections || []).flatMap((s) => s.rows.map((r) => r.title));

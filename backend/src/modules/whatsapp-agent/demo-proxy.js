@@ -12,6 +12,7 @@
 
 import { Router } from "express";
 import { createDemoEngine } from "./demo/engine.js";
+import { toPlainWords } from "./plain-words.js";
 
 const DEFAULT_BASE = "https://assuredrewards.in/api/ai-assistant/public";
 const SESSION_RE = /^[a-zA-Z0-9_-]{8,64}$/;
@@ -71,7 +72,7 @@ export const NATIVE_TENANT = Object.freeze({
   tagline: "AI hiring assistant on WhatsApp",
   vertical: "freelance",
   isDemo: true,
-  demoLabel: "Demo · sample freelancers",
+  demoLabel: "Demo · sample experts",
   brand: { primary: "#008069", primaryDark: "#005c4b", accent: "#facc15", avatarInitials: "CA" },
   starterPrompts: [
     "I need a website for my restaurant",
@@ -126,7 +127,7 @@ export const createDemoRouter = ({ fetchImpl = fetch, engine = null, mode = null
     if (!text && !interactive) return res.status(400).json({ message: "Type a message first." });
     try {
       const result = await getEngine().runTurn({ text, interactive, state: body.state });
-      return res.json({ data: { replies: result.replies, state: result.state } });
+      return res.json({ data: { replies: toPlainWords(result.replies), state: result.state } });
     } catch (error) {
       console.error("[Try demo] turn failed:", error);
       return res.status(500).json({ message: "The assistant could not reply. Please try again." });
@@ -161,7 +162,7 @@ export const createDemoRouter = ({ fetchImpl = fetch, engine = null, mode = null
       body: { tenantKey: demoTenant(), sessionId, text: text || interactive.title, interactive },
     });
     if (!ok) return res.status(status >= 400 ? status : 502).json({ message: payload?.error?.message || payload?.message || "The demo could not reply. Please try again." });
-    return res.json({ data: { replies: (payload?.replies || []).map(toDemoReply) } });
+    return res.json({ data: { replies: toPlainWords((payload?.replies || []).map(toDemoReply)) } });
   });
 
   router.post("/reset", async (req, res) => {

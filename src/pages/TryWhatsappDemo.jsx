@@ -299,18 +299,18 @@ function TryWhatsappDemo() {
         <Link to="/" className="inline-flex items-center gap-2">
           <img src={logo} alt="Catalance" className="h-8" />
         </Link>
-        <h1 className="mt-4 text-2xl font-semibold md:text-3xl">Hire freelancers right from WhatsApp</h1>
+        <h1 className="mt-4 text-2xl font-semibold md:text-3xl">Hire experts right from WhatsApp</h1>
         <p className="mt-3 text-sm text-gray-300">
-          Tell the assistant what you want to build. It writes your project proposal, shows matching freelancers and
-          sends the proposal to the one you pick — all inside the chat.
+          Just tell the assistant what work you need. It writes your project details, shows you the right experts and
+          sends your project to the one you pick — all inside the chat.
         </p>
         <ul className="mt-4 space-y-1 text-sm text-gray-300">
-          <li>1. Describe your project</li>
-          <li>2. Get an instant proposal with milestones</li>
-          <li>3. Pick a freelancer and send it</li>
+          <li>1. Tell us what you need</li>
+          <li>2. Get your project plan in seconds</li>
+          <li>3. Pick an expert and send it</li>
         </ul>
         <p className="mt-4 text-xs text-gray-400">
-          Demo: freelancer profiles here are samples and nothing is saved to your account.
+          Demo: the expert profiles here are samples and nothing is saved to your account.
         </p>
       </div>
 
@@ -333,7 +333,7 @@ function TryWhatsappDemo() {
 
         <div ref={scrollRef} className="flex flex-1 flex-col gap-2 overflow-y-auto px-3 py-3">
           <p className="mx-auto rounded-md bg-[#ffeecd] px-3 py-1 text-center text-[11.5px] text-[#54656f]">
-            Demo chat · sample freelancers · nothing is saved
+            Demo chat · sample experts · nothing is saved
           </p>
           {messages.map((message) =>
             message.from === "user" ? (

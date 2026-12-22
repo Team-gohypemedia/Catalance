@@ -39,9 +39,9 @@ const GREETING_RE = /^(hi+|hello+|hey+|hii+|helo|start|menu|main menu|namaste|go
 const MENU_RE = /^(menu|main menu|cancel|stop|exit)[\s!.]*$/i;
 // "start over" mid-questionnaire must restart, not be saved as the answer to the current question.
 // Replies that are never a person's name (whole message only, so "Han Solo" or "Hari" still pass).
-const NOT_A_NAME_RE = /^(yes|yeah|yep|yup|ok|okay|sure|no|nope|haan|done|confirm|proceed|thanks|thank you|i'?m a freelancer|hire talent|use)[\s!.]*$/i;
+const NOT_A_NAME_RE = /^(yes|yeah|yep|yup|ok|okay|sure|no|nope|haan|done|confirm|proceed|thanks|thank you|i'?m a freelancer|hire talent|hire an expert|get hired|find work|use)[\s!.]*$/i;
 export const RESTART_RE = /^(start over|start again|restart|reset|new project|create new project|start a new project)[\s!.]*$/i;
-const HUMAN_RE = /^(agent|human|talk to (a )?(human|person|team)|support|contact team|call me)[\s!.]*$/i;
+const HUMAN_RE = /^(agent|human|talk to (a )?(human|person|team)|talk to us|support|contact team|call me)[\s!.]*$/i;
 const AFFIRM_RE =
   /^(yes|yeah|yep|yup|ok|okay|sure|go ahead|go on|create( it| the proposal)?|confirm(ed)?|done|proceed|haan|han|ha|theek hai|thik hai|perfect|looks good|sounds good|all good)\b/i;
 const WIZARD_STEPS = new Set(["wiz_service", "wiz_description", "wiz_budget", "wiz_timeline", "edit"]);
@@ -52,12 +52,12 @@ const SEND_PROPOSAL_RE = /\bsend\s+(a\s+|an\s+|my\s+|the\s+)?(new\s+)?proposals?
 const HIRE_RE = /\b(hire|hiring)\b/i;
 const NEED_RE = /\b(i|we)\s+(need|want|require|am looking for|are looking for)\b/i;
 // One-word mode switches for people who are both a client and a freelancer.
-const TO_CLIENT_RE = /^(hire|hire talent|hire someone|hire a freelancer|client|client mode|hiring mode|switch to client|switch to hiring)[\s!.]*$/i;
-const TO_FREELANCER_RE = /^(freelancer|freelancer mode|freelance mode|switch to freelancer|switch to freelancing|my invites|invites)[\s!.]*$/i;
+const TO_CLIENT_RE = /^(hire|hire talent|hire someone|hire a freelancer|hire an expert|hire expert|hire experts|client|client mode|hiring mode|switch to client|switch to hiring)[\s!.]*$/i;
+const TO_FREELANCER_RE = /^(freelancer|freelancer mode|freelance mode|switch to freelancer|switch to freelancing|my invites|invites|expert|expert mode|switch to expert|get hired|find work|find projects|my work|job offers|my job offers)[\s!.]*$/i;
 // What the webhook passes for media without a caption: "[AUDIO message]", "[Image]", "[STICKER message]".
 const MEDIA_PLACEHOLDER_RE = /^\[(image|interactive reply|[a-z_]+ message)\]$/i;
-const DASHBOARD_RE = /^(dashboard|open dashboard|my dashboard|open website|login|log in)[\s!.]*$/i;
-const FREELANCER_PROPOSALS_RE = /^(show |see |view |check |list )?(my )?(proposals?|invites?|invitations?|project invites?|project invitations?)[\s!.?]*$/i;
+const DASHBOARD_RE = /^(dashboard|open dashboard|my dashboard|website|open website|my account|open my account|login|log in)[\s!.]*$/i;
+const FREELANCER_PROPOSALS_RE = /^(show |see |view |check |list )?(my )?(proposals?|invites?|invitations?|project invites?|project invitations?|job offers?|offers?)[\s!.?]*$/i;
 // Button actions that only make sense in one mode; tapping one switches to that mode.
 const FREELANCER_ACTIONS = new Set(["fprops", "view", "acc", "dec", "decr"]);
 const CLIENT_ACTIONS = new Set(["newseed", "qtext", "new", "projects", "proj", "svc", "svcp", "qa", "qskip", "qedit", "qre", "bud", "tl", "gen", "edit", "find", "back", "fl", "prof", "send"]);
@@ -71,7 +71,7 @@ export const DECLINE_REASONS = Object.freeze([
   { key: "budget_not_fit", title: "Budget too low", description: "Budget does not fit the project scope" },
   { key: "timeline_unrealistic", title: "Timeline too short", description: "Timeline is not realistic" },
   { key: "scope_unclear", title: "Scope unclear", description: "Project requirements are unclear" },
-  { key: "skill_mismatch", title: "Not my expertise", description: "Project is outside my current expertise" },
+  { key: "skill_mismatch", title: "Not my skill", description: "Project is outside my current expertise" },
   { key: "workload_capacity", title: "No capacity now", description: "I do not have capacity right now" },
 ]);
 
@@ -277,13 +277,13 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
   const sendClientMenu = (turn, intro = null) =>
     turn.reply(
       buildButtons({
-        body: intro || `Hi ${firstName(turn.user?.fullName)}! I'm the Catalance assistant. Tell me what you want to build, or pick an option:`,
+        body: intro || `Hi ${firstName(turn.user?.fullName)}! I'm the Catalance assistant. Just tell me what work you need done, or pick an option:`,
         buttons: [
-          { id: "wa_new", title: "New project" },
+          { id: "wa_new", title: "Start a project" },
           { id: "wa_projects", title: "My projects" },
-          { id: "wa_human", title: "Talk to team" },
+          { id: "wa_human", title: "Talk to us" },
         ],
-        footer: hasRole(turn.user, "FREELANCER") ? "Type freelancer to see your invites" : "Catalance · Hire vetted freelancers",
+        footer: hasRole(turn.user, "FREELANCER") ? "Type job offers to see work sent to you" : "Catalance · Hire trusted experts",
       })
     );
 
@@ -294,13 +294,13 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
       buildButtons({
         body:
           intro ||
-          `Hi ${firstName(turn.user?.fullName)}! I'll send you new project invites here. Want to hire someone for your own project? Tap *Hire talent*.`,
+          `Hi ${firstName(turn.user?.fullName)}! New job offers will come to you right here. Need someone for your own work? Tap *Hire an expert*.`,
         buttons: [
-          { id: "wa_fprops", title: "My proposals" },
-          { id: "wa_hire", title: "Hire talent" },
-          { id: "wa_human", title: "Talk to team" },
+          { id: "wa_fprops", title: "My job offers" },
+          { id: "wa_hire", title: "Hire an expert" },
+          { id: "wa_human", title: "Talk to us" },
         ],
-        footer: "Catalance · Freelancer · Type dashboard for website",
+        footer: "Catalance · Get hired · Type website to open it",
       })
     );
 
@@ -318,10 +318,10 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     await turn.reply(
       buildButtons({
         body:
-          "Welcome to *Catalance*! We connect businesses with vetted freelancers for websites, apps, AI, design and marketing.\n\nAre you here to hire, or to work as a freelancer?",
+          "Welcome to *Catalance*! We help you get work done by trusted experts: websites, apps, AI, design and marketing.\n\nWhat would you like to do?",
         buttons: [
-          { id: "wa_role:client", title: "Hire talent" },
-          { id: "wa_role:freelancer", title: "I'm a freelancer" },
+          { id: "wa_role:client", title: "Hire an expert" },
+          { id: "wa_role:freelancer", title: "Get hired" },
         ],
       })
     );
@@ -346,7 +346,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     turn.session.step = "onb_email";
     await turn.reply(
       buildButtons({
-        body: "Thanks! What's your email? We send proposal updates and invoices there.",
+        body: "Thanks! What's your email? We'll send your project updates and bills there.",
         buttons: [{ id: "wa_skip_email", title: "Skip for now" }],
       })
     );
@@ -368,10 +368,10 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     delete turn.session.state.onboarding;
     const emailNote = data.email && !usedEmail ? "\n\n(That email already has a Catalance account, so I linked this one to your phone number. You can sign in with your phone on the website.)" : "";
     if (turn.session.mode === "freelancer") {
-      await turn.reply(buildText(`Your Catalance freelancer account is created, ${firstName(user.fullName)}.${emailNote}`));
+      await turn.reply(buildText(`Your Catalance account is ready, ${firstName(user.fullName)}. Now let's get you hired!${emailNote}`));
       await sendWebsiteLink(turn, "onboarding", {
-        body: "Next, complete your profile (skills, portfolio, rates) so clients can find you. Once approved, project invites will arrive right here on WhatsApp.",
-        displayText: "Complete profile",
+        body: "Next, fill in your profile (your skills, past work and price) so clients can find you. Once it's approved, new job offers will come right here on WhatsApp.",
+        displayText: "Fill my profile",
       });
     } else if (seed) {
       await turn.reply(buildText(`You're all set, ${firstName(user.fullName)}! Your Catalance account is ready.${emailNote}\n\nLet's turn your message into a proposal.`));
@@ -379,7 +379,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     } else {
       await sendClientMenu(
         turn,
-        `You're all set, ${firstName(user.fullName)}! Your Catalance account is ready.${emailNote}\n\nTell me what you want to build (for example: "an e-commerce website for my bakery") and I'll write the proposal and find freelancers for you.`
+        `You're all set, ${firstName(user.fullName)}! Your Catalance account is ready.${emailNote}\n\nJust tell me what work you need (for example: "a website to sell cakes for my bakery") and I'll write your project details and find experts for you.`
       );
     }
   };
@@ -636,7 +636,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     const prefilled = await prefillAnswers(turn, flowDef);
     draft.flow.index = firstOpenIndex(flowDef.questions, flowAnswerValues(draft.flow));
     const intro = [
-      `Great, let's plan your *${clamp(service.name, 60)}* project. I'll ask a few quick questions so the proposal and freelancer matches are accurate.`,
+      `Great, let's plan your *${clamp(service.name, 60)}* project. I'll ask a few quick questions so I can find you the right experts.`,
       prefilled ? `I've already noted ${prefilled} detail${prefilled === 1 ? "" : "s"} from your message.` : null,
     ]
       .filter(Boolean)
@@ -657,7 +657,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
           {
             role: "system",
             content:
-              "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) connects businesses with vetted freelancers and agencies; clients post a project proposal, freelancers accept it and work is paid in milestones through the platform. Answer in at most 2 short sentences, plain language, *bold* allowed, no headers. Never invent prices, dates, fees or guarantees; for those say the team will confirm. Do not ask a question.",
+              "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) helps people hire trusted experts and agencies; clients post their project, an expert accepts it and payment is made step by step through the website. Always say expert, never freelancer. Answer in at most 2 short sentences, simple everyday words, *bold* allowed, no headers. Never invent prices, dates, fees or guarantees; for those say the team will confirm. Do not ask a question.",
           },
           { role: "user", content: turn.text },
         ],
@@ -679,11 +679,11 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
           {
             role: "system",
             content: [
-              "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) connects businesses with vetted freelancers and agencies.",
+              "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) helps people hire trusted experts and agencies. Always say expert, never freelancer.",
               `The client is answering the questionnaire for a ${flowDef.name} project. Current question: "${question.text}"${
                 question.options.length ? ` (options: ${question.options.map((o) => o.label).join(", ")})` : ""
               }.`,
-              "Answer the client's question in at most 2 short sentences, plain language, *bold* allowed, no headers. Never invent prices, dates or guarantees. Do not ask a new question.",
+              "Answer the client's question in at most 2 short sentences, simple everyday words, *bold* allowed, no headers. Never invent prices, dates or guarantees. Do not ask a new question.",
             ].join("\n"),
           },
           { role: "user", content: turn.text },
@@ -903,7 +903,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     await switchToClient(turn);
     if (wasFreelancer) {
       await turn.reply(
-        buildText("Hiring mode is on. I'll ask about your project, create the proposal and help you send it to freelancers. Type *freelancer* anytime to go back to your invites.")
+        buildText("Hiring mode is on. I'll ask about your project, write it up and help you send it to experts. Type *job offers* anytime to go back to work sent to you.")
       );
     }
     return startNewProject(turn, seedText);
@@ -912,7 +912,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
   const switchToFreelancer = async (turn) => {
     turn.session.mode = "freelancer";
     turn.session.step = null;
-    return sendFreelancerMenu(turn, "Freelancer mode is on. Here are your options. Type *hire* anytime to post a project.");
+    return sendFreelancerMenu(turn, "Get-hired mode is on. Here are your options. Type *hire* anytime to post your own project.");
   };
 
   /** Freelancer text handled without the model. Returns true when handled. */
@@ -934,10 +934,10 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     await turn.reply(
       buildButtons({
         body:
-          "On Catalance, clients create a proposal for their project and send it to freelancers. Want to do that for your own project? I'll ask a few questions, create the proposal and help you send it.",
+          "Want to hire an expert for your own work? I'll ask a few quick questions, write up your project and help you send it to the right experts.",
         buttons: [
-          { id: "wa_hire", title: "Yes, hire talent" },
-          { id: "wa_fprops", title: "My invites" },
+          { id: "wa_hire", title: "Yes, hire expert" },
+          { id: "wa_fprops", title: "My job offers" },
           { id: "wa_menu", title: "Menu" },
         ],
       })
@@ -984,9 +984,9 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     turn.defer(
       buildButtons({
         header: editingId ? "Proposal updated" : "Proposal ready",
-        body: `${draftSummary({ ...draft, description: "" }).trim()}\n\n${overview}\n\nIt's saved in your Catalance account. Next, I can find matching freelancers for you.`,
+        body: `${draftSummary({ ...draft, description: "" }).trim()}\n\n${overview}\n\nIt's saved in your Catalance account. Next, I can find the right experts for you.`,
         buttons: [
-          { id: `wa_find:${projectId}`, title: "Find freelancers" },
+          { id: `wa_find:${projectId}`, title: "Find experts" },
           { id: `wa_edit:${projectId}`, title: "Edit" },
           { id: `wa_site:project:${projectId}`, title: "Open website" },
         ],
@@ -1015,7 +1015,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     if (!cards.length) {
       await emit(
         buildButtons({
-          body: `I couldn't find a strong match for *${clamp(project.title, 80)}* right now. Our team can hand-pick freelancers for you, or you can browse the marketplace.`,
+          body: `I couldn't find a strong match for *${clamp(project.title, 80)}* right now. Our team can hand-pick experts for you, or you can look on the website.`,
           buttons: [
             { id: "wa_human", title: "Ask the team" },
             { id: "wa_site:marketplace", title: "Browse website" },
@@ -1029,7 +1029,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
       buildList({
         header: "Top matches",
         body: `I found ${cards.length} freelancer${cards.length === 1 ? "" : "s"} for *${clamp(project.title, 80)}*. Tap one to see the profile and send your proposal.`,
-        buttonText: "View freelancers",
+        buttonText: "View experts",
         sectionTitle: "Best matches",
         footer: "Ranked by Catalance matching",
         rows: cards.map((card) => ({
@@ -1138,7 +1138,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     const projects = await platform.listClientProjects(turn.user.id);
     const emit = defer ? turn.defer : turn.reply;
     if (!projects.length) {
-      await emit(buildButtons({ body: "You don't have any projects yet. Want to start one?", buttons: [{ id: "wa_new", title: "New project" }, { id: "wa_menu", title: "Menu" }] }));
+      await emit(buildButtons({ body: "You don't have any projects yet. Want to start one?", buttons: [{ id: "wa_new", title: "Start a project" }, { id: "wa_menu", title: "Menu" }] }));
       return { ok: true, count: 0, ui_sent: true };
     }
     await emit(
@@ -1175,7 +1175,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
           .filter((line) => line !== null)
           .join("\n"),
         buttons: [
-          { id: `wa_find:${project.id}`, title: "Find freelancers" },
+          { id: `wa_find:${project.id}`, title: "Find experts" },
           { id: `wa_edit:${project.id}`, title: "Edit" },
           { id: `wa_site:project:${project.id}`, title: "Open website" },
         ],
@@ -1240,7 +1240,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
             { id: "wa_site:fproposals", title: "Open website" },
           ]
         : [
-            { id: "wa_fprops", title: "My proposals" },
+            { id: "wa_fprops", title: "My job offers" },
             { id: status === "ACCEPTED" ? `wa_site:fproject:${project.id}` : "wa_site:fproposals", title: "Open website" },
           ];
     return turn.reply(buildButtons({ body, buttons }));
@@ -1254,9 +1254,9 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     const message =
       status === "REJECTED"
         ? buildButtons({
-            body: `${freelancerName} declined your proposal for *${title}*. Want me to suggest other freelancers?`,
+            body: `${freelancerName} declined your proposal for *${title}*. Want me to show you other experts?`,
             buttons: [
-              { id: `wa_find:${projectId}`, title: "Find freelancers" },
+              { id: `wa_find:${projectId}`, title: "Find experts" },
               { id: "wa_projects", title: "My projects" },
             ],
           })
@@ -1287,25 +1287,25 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
       });
       const finalStatus = String(updated?.status || status).toUpperCase();
       if (finalStatus === "REJECTED") {
-        await turn.reply(buildButtons({ body: "Declined. Thanks for letting the client know.", buttons: [{ id: "wa_fprops", title: "My proposals" }, { id: "wa_menu", title: "Menu" }] }));
+        await turn.reply(buildButtons({ body: "Declined. Thanks for letting the client know.", buttons: [{ id: "wa_fprops", title: "My job offers" }, { id: "wa_menu", title: "Menu" }] }));
       } else if (finalStatus === "QUOTED") {
         await turn.reply(
           buildButtons({
             body: `Accepted! Your quote of ${formatInr(details.amount)} for *${clamp(details.project?.title, 100)}* was sent to the client. I'll tell you here when they hire you.`,
-            buttons: [{ id: "wa_fprops", title: "My proposals" }, { id: "wa_site:fproposals", title: "Open website" }],
+            buttons: [{ id: "wa_fprops", title: "My job offers" }, { id: "wa_site:fproposals", title: "Open website" }],
           })
         );
       } else {
         await turn.reply(
           buildButtons({
             body: `You're on *${clamp(details.project?.title, 100)}*! The client has been notified.`,
-            buttons: [{ id: `wa_site:fproject:${details.project?.id}`, title: "Open project" }, { id: "wa_fprops", title: "My proposals" }],
+            buttons: [{ id: `wa_site:fproject:${details.project?.id}`, title: "Open project" }, { id: "wa_fprops", title: "My job offers" }],
           })
         );
       }
       await notifyClientOfResponse(details, finalStatus, turn.user.fullName || "The freelancer");
     } catch (error) {
-      await turn.reply(buildButtons({ body: errorMessage(error), buttons: [{ id: "wa_fprops", title: "My proposals" }, { id: "wa_menu", title: "Menu" }] }));
+      await turn.reply(buildButtons({ body: errorMessage(error), buttons: [{ id: "wa_fprops", title: "My job offers" }, { id: "wa_menu", title: "Menu" }] }));
     }
   };
 
@@ -1323,13 +1323,13 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     const proposals = await platform.listFreelancerProposals(turn.user.id);
     const emit = defer ? turn.defer : turn.reply;
     if (!proposals.length) {
-      await emit(buildButtons({ body: "No open invites right now. I'll message you here as soon as a client invites you.", buttons: [{ id: "wa_site:fdash", title: "Open dashboard" }] }));
+      await emit(buildButtons({ body: "No open invites right now. I'll message you here as soon as a client invites you.", buttons: [{ id: "wa_site:fdash", title: "Open my account" }] }));
       return { ok: true, count: 0, ui_sent: true };
     }
     await emit(
       buildList({
         body: "Your proposals. Tap one for details.",
-        buttonText: "View proposals",
+        buttonText: "View job offers",
         sectionTitle: "Proposals",
         rows: proposals.map((proposal) => ({
           id: `wa_view:${proposal.id}`,
@@ -1467,15 +1467,16 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
   const buildSystemPrompt = async (turn) => {
     const isFreelancer = turn.session.mode === "freelancer";
     const lines = [
-      "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) connects businesses with vetted freelancers and agencies for websites, apps, software, AI automation, design, branding and marketing.",
-      `You are chatting with ${turn.user?.fullName || "a user"}, a ${isFreelancer ? "freelancer" : "client"} on Catalance.`,
+      "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) helps people hire trusted experts and agencies for websites, apps, software, AI automation, design, branding and marketing.",
+      "Words: use simple, everyday English (reply in Hinglish if the user writes Hinglish), like talking to a friend who has never used a freelance website. Short sentences, no business or tech jargon. Always call the people who do the work *experts* - never say freelancer. Say *hire an expert* / *start a project* for clients and *get hired* / *find work* / *job offers* for experts.",
+      `You are chatting with ${turn.user?.fullName || "a user"}, a ${isFreelancer ? "expert (someone who gets hired for work)" : "client (someone hiring)"} on Catalance.`,
       "Style: WhatsApp messages, short and friendly (max 3 short sentences or a few bullet lines), plain language, *bold* allowed, no markdown headers, no emojis. Ask one question at a time.",
       "Never invent freelancers, prices, ratings, project ids or statuses — only use what tools return. Never promise discounts or delivery dates.",
       "When a tool returns ui_sent: true the user already sees buttons/lists — then reply with one short sentence at most, or nothing.",
     ];
     if (isFreelancer) {
-      lines.push("Help the freelancer see and respond to project invites (accepting/declining happens with the buttons on each invite), and open their dashboard on the website.");
-      lines.push("Freelancers do not send proposals; clients do. If the freelancer wants to hire someone, post a project or create a proposal for their own project, tell them to type *hire* (it switches this chat to hiring).");
+      lines.push("Help the expert see and respond to job offers (accepting/declining happens with the buttons on each invite), and open their dashboard on the website.");
+      lines.push("Experts do not send proposals; clients do. If the expert wants to hire someone, post a project or create a proposal for their own project, tell them to type *hire* (it switches this chat to hiring).");
     } else {
       const catalog = (await services()).map((service) => `${service.id}: ${service.name}`).join("\n");
       lines.push(
@@ -1486,7 +1487,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         `Current freelancer match list: ${JSON.stringify((turn.session.state.lastMatches || []).map((card) => ({ id: card.id, name: card.name, score: card.score })))}`
       );
       if (hasRole(turn.user, "FREELANCER")) {
-        lines.push("This person is also a freelancer. For invites they received as a freelancer, tell them to type *freelancer*.");
+        lines.push("This person is also an expert. For job offers they received as an expert, tell them to type *job offers*.");
       }
     }
     return lines.join("\n\n");

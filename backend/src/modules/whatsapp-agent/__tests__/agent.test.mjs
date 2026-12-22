@@ -528,7 +528,7 @@ test("a freelancer can hire from the same number: switch, questions, proposal, m
 
   // What was typed on the real phone. Answered without the model.
   ({ out } = await say(FREELANCER_PHONE, "Create new proposal"));
-  assert.match(out[0].text, /clients create a proposal/);
+  assert.match(out[0].text, /hire an expert for your own work/);
   assert.deepEqual(buttonIds(out[0]), ["wa_hire", "wa_fprops", "wa_menu"]);
 
   ({ out } = await say(FREELANCER_PHONE, "", "wa_hire"));
@@ -562,7 +562,7 @@ test("a freelancer can hire from the same number: switch, questions, proposal, m
   assert.match(out[0].text, /sent to \*Studio Nine\*/);
 
   ({ out } = await say(FREELANCER_PHONE, "freelancer"));
-  assert.match(out[0].text, /Freelancer mode is on/);
+  assert.match(out[0].text, /Get-hired mode is on/);
   assert.equal((await store.load(FREELANCER_PHONE)).mode, "freelancer");
   assert.equal(llmCalls.length, 0, "none of this needed the model");
 });
