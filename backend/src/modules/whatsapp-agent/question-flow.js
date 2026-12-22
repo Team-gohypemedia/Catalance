@@ -148,7 +148,8 @@ export const parseAnswer = (question, { text = "", optionIndex = null } = {}) =>
     return option ? { ok: true, value: option.label } : { ok: false };
   }
   const raw = String(text || "").trim();
-  if (!raw) return { ok: false };
+  // "👍", "?", "..." carry no answer: ask again instead of saving them.
+  if (!raw || !/[\p{L}\p{N}]/u.test(raw)) return { ok: false };
   if (question.type === "input") return { ok: true, value: clamp(raw, 1500) };
   const indexes = matchOptionIndexes(question, raw);
   if (!indexes.length) return { ok: true, value: clamp(raw, 300) };
@@ -367,8 +368,12 @@ export const guessServiceFromText = (text, services = []) => {
 };
 
 const PROJECT_INTENT_RE =
-  /\b(need|want|build|make|create|develop|design|looking for|hire|require|launch|start|set ?up|redesign|revamp|improve|grow|run|manage|get|chahiye|banana|banwana|karwana)\b/i;
+  /\b(need|want|build|make|create|develop|design|looking for|hire|require|launch|start|set ?up|redesign|revamp|improve|grow|run|manage|get|chahiye|chahie|bana|banao|banana|banwana|banwao|karwana|karwao)\b/i;
 const QUESTION_START_RE = /^(what|why|how|which|who|when|where|can|could|do|does|is|are|should|will|would|kya|kaise|kitna|kitne)\b/i;
+
+// Information questions. "Kya aap website bana sakte ho?" (can you make…) is a request, so no "kya".
+const INFO_QUESTION_START_RE =
+  /^(what|why|how|which|who|when|where|is|are|does|should|kaise|kitna|kitne)\b|^(can|could|would|will)\s+you\s+(please\s+)?(tell|explain|share|let me know|help me understand)\b/i;
 
 export const isSideQuestion = (text) => {
   const value = String(text || "").trim();
@@ -381,5 +386,8 @@ export const looksLikeProjectRequest = (text) => {
   if (!value) return false;
   const intent = PROJECT_INTENT_RE.test(value);
   if (isSideQuestion(value) && !intent) return false;
+  // "How long does a website take to build?" asks for information; "Can you build me a website?"
+  // is a request. Only the second starts a project.
+  if (isSideQuestion(value) && INFO_QUESTION_START_RE.test(value)) return false;
   return intent || value.split(/\s+/).length <= 4 || value.length >= 25;
 };

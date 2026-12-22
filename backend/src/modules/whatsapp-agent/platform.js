@@ -54,19 +54,38 @@ const scoreCandidate = (candidateDigits, phoneDigits) => {
   return candidateDigits.slice(-10) === local ? 300 : -1;
 };
 
+// Users type their number in any format ("+91 97000 00040", "097000-00040", "9700000040"), so
+// match on digits only: a plain `contains` on the stored text misses numbers with spaces or dashes.
+const PHONE_DIGITS_SQL_LIMIT = 20;
+
+export const findUserIdsByPhoneDigits = async (local) => {
+  const rows = await prisma.$queryRaw`
+    SELECT "id" FROM "User"
+    WHERE right(regexp_replace(coalesce("phoneNumber", ''), '[^0-9]', '', 'g'), 10) = ${local}
+       OR right(regexp_replace(coalesce("phone", ''), '[^0-9]', '', 'g'), 10) = ${local}
+    LIMIT ${PHONE_DIGITS_SQL_LIMIT}
+  `;
+  return (Array.isArray(rows) ? rows : []).map((row) => row.id).filter(Boolean);
+};
+
 export const findUserByPhone = async (phone) => {
   const phoneDigits = digitsOnly(phone);
   const local = lastTenDigits(phoneDigits);
   if (local.length < 10) return null;
+  const ids = await findUserIdsByPhoneDigits(local);
+  if (!ids.length) return null;
   const candidates = await prisma.user.findMany({
-    where: { OR: [{ phoneNumber: { contains: local } }, { phone: { contains: local } }] },
+    where: { id: { in: ids } },
     select: { id: true, fullName: true, email: true, role: true, roles: true, status: true, phoneNumber: true, phone: true, isVerified: true, updatedAt: true },
-    take: 20,
+    take: PHONE_DIGITS_SQL_LIMIT,
   });
   const ranked = candidates
     .map((candidate) => ({
       candidate,
-      score: scoreCandidate(digitsOnly(candidate.phoneNumber || candidate.phone), phoneDigits),
+      score: Math.max(
+        scoreCandidate(digitsOnly(candidate.phoneNumber), phoneDigits),
+        scoreCandidate(digitsOnly(candidate.phone), phoneDigits)
+      ),
     }))
     .filter((entry) => entry.score >= 0)
     .sort(

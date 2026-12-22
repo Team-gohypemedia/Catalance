@@ -37,6 +37,10 @@ const MAX_TOOL_ROUNDS = 4;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const GREETING_RE = /^(hi+|hello+|hey+|hii+|helo|start|menu|main menu|namaste|good (morning|afternoon|evening))[\s!.]*$/i;
 const MENU_RE = /^(menu|main menu|cancel|stop|exit)[\s!.]*$/i;
+// "start over" mid-questionnaire must restart, not be saved as the answer to the current question.
+// Replies that are never a person's name (whole message only, so "Han Solo" or "Hari" still pass).
+const NOT_A_NAME_RE = /^(yes|yeah|yep|yup|ok|okay|sure|no|nope|haan|done|confirm|proceed|thanks|thank you|i'?m a freelancer|hire talent|use)[\s!.]*$/i;
+export const RESTART_RE = /^(start over|start again|restart|reset|new project|create new project|start a new project)[\s!.]*$/i;
 const HUMAN_RE = /^(agent|human|talk to (a )?(human|person|team)|support|contact team|call me)[\s!.]*$/i;
 const AFFIRM_RE =
   /^(yes|yeah|yep|yup|ok|okay|sure|go ahead|go on|create( it| the proposal)?|confirm(ed)?|done|proceed|haan|han|ha|theek hai|thik hai|perfect|looks good|sounds good|all good)\b/i;
@@ -56,7 +60,7 @@ const DASHBOARD_RE = /^(dashboard|open dashboard|my dashboard|open website|login
 const FREELANCER_PROPOSALS_RE = /^(show |see |view |check |list )?(my )?(proposals?|invites?|invitations?|project invites?|project invitations?)[\s!.?]*$/i;
 // Button actions that only make sense in one mode; tapping one switches to that mode.
 const FREELANCER_ACTIONS = new Set(["fprops", "view", "acc", "dec", "decr"]);
-const CLIENT_ACTIONS = new Set(["new", "projects", "proj", "svc", "svcp", "qa", "qskip", "qedit", "qre", "bud", "tl", "gen", "edit", "find", "back", "fl", "prof", "send"]);
+const CLIENT_ACTIONS = new Set(["newseed", "qtext", "new", "projects", "proj", "svc", "svcp", "qa", "qskip", "qedit", "qre", "bud", "tl", "gen", "edit", "find", "back", "fl", "prof", "send"]);
 
 /** True while the client is answering questions; short replies there are answers, not commands. */
 const inForm = (turn) => turn.session.mode === "client" && (turn.session.step === "q_flow" || WIZARD_STEPS.has(turn.session.step));
@@ -142,13 +146,24 @@ const extractJson = (text) => {
 
 const GENERIC_TITLE_RE = /^(project\s+)?proposal$|^untitled|^new project$/i;
 
-/** The proposal's own title (first "# " heading or a "Project Title:" line), if it is specific. */
-const titleFromMarkdown = (markdown) => {
+const labeledValue = (source, labelPattern) => {
+  const match = source.match(new RegExp(`^\\s*[-*]?\\s*\\*{0,2}(?:${labelPattern})\\*{0,2}\\s*:\\s*\\*{0,2}\\s*(.+)$`, "im"));
+  return String(match?.[1] || "").replace(/[*_`#]/g, "").trim();
+};
+
+/**
+ * The proposal's own title, like the website (proposal-utils resolveProposalProjectName): a
+ * "Project Name/Title:" line, then the first "# " heading, then the "Business Name:" line.
+ */
+export const titleFromMarkdown = (markdown, { useBusinessName = true } = {}) => {
   const source = String(markdown || "");
-  const field = source.match(/^\s*[-*]?\s*\*{0,2}project\s+(?:title|name)\*{0,2}\s*:\s*\*{0,2}\s*(.+)$/im);
-  const heading = source.match(/^#\s+(.+)$/m);
-  const title = String(field?.[1] || heading?.[1] || "").replace(/[*_`#]/g, "").trim();
-  return title.length >= 6 && !GENERIC_TITLE_RE.test(title) ? clamp(title, 120) : null;
+  const heading = String(source.match(/^#\s+(.+)$/m)?.[1] || "").replace(/[*_`#]/g, "").trim();
+  const candidates = [labeledValue(source, "project\\s+(?:title|name)"), heading];
+  if (useBusinessName) candidates.push(labeledValue(source, "business\\s+name"));
+  for (const title of candidates) {
+    if (title.length >= 4 && !GENERIC_TITLE_RE.test(title)) return clamp(title, 120);
+  }
+  return null;
 };
 
 const titleFromDescription = (description, serviceName) => {
@@ -295,7 +310,11 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
   const startOnboarding = async (turn) => {
     turn.session.mode = "onboarding";
     turn.session.step = "onb_role";
-    turn.session.state.onboarding = { suggestedName: turn.senderName || null };
+    // Keep a first message that already describes the project ("I need a website for my cafe"), so
+    // the questionnaire can start with it right after sign-up instead of asking again.
+    const firstText = turn.buttonId ? "" : String(turn.text || "");
+    const seed = firstText.length >= 15 && !GREETING_RE.test(firstText) && !MEDIA_PLACEHOLDER_RE.test(firstText) ? clamp(firstText, 4000) : null;
+    turn.session.state.onboarding = { suggestedName: turn.senderName || null, ...(seed ? { seed } : {}) };
     await turn.reply(
       buildButtons({
         body:
@@ -335,6 +354,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
 
   const finishOnboarding = async (turn) => {
     const data = turn.session.state.onboarding || {};
+    const seed = data.seed || null;
     const { user, usedEmail } = await platform.createWhatsappUser({
       phone: turn.phone,
       fullName: data.name,
@@ -353,6 +373,9 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         body: "Next, complete your profile (skills, portfolio, rates) so clients can find you. Once approved, project invites will arrive right here on WhatsApp.",
         displayText: "Complete profile",
       });
+    } else if (seed) {
+      await turn.reply(buildText(`You're all set, ${firstName(user.fullName)}! Your Catalance account is ready.${emailNote}\n\nLet's turn your message into a proposal.`));
+      await startNewProject(turn, seed);
     } else {
       await sendClientMenu(
         turn,
@@ -385,7 +408,9 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     }
     if (step === "onb_name") {
       const name = turn.text.replace(/[^\p{L}\p{M}\s.'-]/gu, "").trim();
-      if (name.length < 2) return turn.reply(buildText("Please type your full name."));
+      const notAName =
+        GREETING_RE.test(name) || NOT_A_NAME_RE.test(name) || TO_CLIENT_RE.test(name) || TO_FREELANCER_RE.test(name) || name.split(/\s+/).length > 6;
+      if (name.length < 2 || notAName) return turn.reply(buildText("Please type your full name (for example: Priya Sharma)."));
       onboarding.name = clamp(name, 120);
       return askEmail(turn);
     }
@@ -623,6 +648,30 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     return askFlowQuestion(turn, flowDef, { intro });
   };
 
+  /** Short model answer to a side question outside the questionnaire; null when unavailable. */
+  const answerQuickQuestion = async (turn) => {
+    if (!llm) return null;
+    try {
+      const message = await llm.complete({
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) connects businesses with vetted freelancers and agencies; clients post a project proposal, freelancers accept it and work is paid in milestones through the platform. Answer in at most 2 short sentences, plain language, *bold* allowed, no headers. Never invent prices, dates, fees or guarantees; for those say the team will confirm. Do not ask a question.",
+          },
+          { role: "user", content: turn.text },
+        ],
+        temperature: 0.3,
+        maxTokens: 200,
+      });
+      const reply = toWhatsappText(message?.content);
+      return reply ? clamp(reply, 600) : null;
+    } catch (error) {
+      logger.warn?.("[WhatsApp Agent] Side question not answered:", error?.message || error);
+      return null;
+    }
+  };
+
   const answerSideQuestion = async (turn, flowDef, question) => {
     try {
       const message = await llm.complete({
@@ -650,7 +699,7 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     return askFlowQuestion(turn, flowDef, { note: "Back to the question:" });
   };
 
-  const answerFlowQuestion = async (turn, { text = "", optionIndex = null, skip = false, questionIndex = null } = {}) => {
+  const answerFlowQuestion = async (turn, { text = "", optionIndex = null, skip = false, questionIndex = null, confirmedAnswer = false } = {}) => {
     const draft = (turn.session.draft = turn.session.draft || {});
     const flow = draft.flow;
     if (!flow) return askNextDraftField(turn);
@@ -673,6 +722,24 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         // "What's the difference between X and Y?" is a question, not an answer (even if it names an option).
         if (llm) return answerSideQuestion(turn, flowDef, question);
         return askFlowQuestion(turn, flowDef, { note: "Please answer the question below. To ask our team something, type *agent*." });
+      }
+      if (optionIndex === null && !confirmedAnswer) {
+        // "I need a logo for my cafe" in the middle of a website questionnaire is a new project, not
+        // the answer to the current question: ask instead of silently saving it as an answer.
+        const other = guessServiceFromText(text, await services().catch(() => []));
+        if (other && other.id !== flow.serviceKey && text.length >= 15 && (NEED_RE.test(text) || CREATE_PROJECT_RE.test(text))) {
+          turn.session.state.pendingSeed = clamp(text, 4000);
+          turn.session.state.pendingServiceId = other.id;
+          return turn.reply(
+            buildButtons({
+              body: `That sounds like a new *${clamp(other.name, 60)}* project. Start it instead, or use your message as the answer to: _${clamp(question.text, 200)}_`,
+              buttons: [
+                { id: "wa_newseed", title: "Start new project" },
+                { id: `wa_qtext:${flow.index}`, title: "Use as answer" },
+              ],
+            })
+          );
+        }
       }
       const parsed = parseAnswer(question, { text, optionIndex });
       if (!parsed.ok) return askFlowQuestion(turn, flowDef, { note: "Please pick an option or type your answer." });
@@ -900,7 +967,9 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         ]
       : (turn.session.state.history || []).map((entry) => ({ role: entry.role, content: entry.content }));
     const { markdown } = await platform.generateProposalMarkdown({ draft, clientName: turn.user.fullName, chatHistory, service });
-    const heading = titleFromMarkdown(markdown);
+    // The questionnaire's business name already gave a title ("Ravi's Bakery – SEO"): keep it unless
+    // the proposal names the project itself.
+    const heading = titleFromMarkdown(markdown, { useBusinessName: !draft.businessName });
     if (heading) draft.title = heading;
     const editingId = turn.session.state.editingProjectId;
     const project = editingId
@@ -1310,6 +1379,20 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
       // client
       case "new":
         return startNewProject(turn);
+      case "newseed": {
+        const seed = turn.session.state.pendingSeed || "";
+        const serviceId = turn.session.state.pendingServiceId || null;
+        turn.session.state.pendingSeed = null;
+        turn.session.state.pendingServiceId = null;
+        return startNewProject(turn, seed, { serviceId });
+      }
+      case "qtext": {
+        const seed = turn.session.state.pendingSeed || "";
+        turn.session.state.pendingSeed = null;
+        turn.session.state.pendingServiceId = null;
+        if (!seed) return resumeServiceQuestions(turn);
+        return answerFlowQuestion(turn, { text: seed, questionIndex: arg0, confirmedAnswer: true });
+      }
       case "projects":
         return listProjects(turn);
       case "proj":
@@ -1484,8 +1567,14 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     }
     if (finalText) {
       finalText = toWhatsappText(finalText);
-      await turn.reply(buildText(finalText));
       remember(turn.session, "assistant", finalText);
+      // A plain answer with nothing to tap leaves people stuck ("How can I help?"): when no card
+      // follows, attach the menu buttons to the answer itself.
+      if (!turn.deferred.length && !inForm(turn) && finalText.length <= 1000) {
+        await sendMenu(turn, finalText);
+        return;
+      }
+      await turn.reply(buildText(finalText));
     }
     await turn.flush();
     if (wantsMenu) await sendMenu(turn);
@@ -1498,6 +1587,11 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     const draft = (turn.session.draft = turn.session.draft || {});
     if (step === "wiz_service") {
       if (MORE_SERVICES_RE.test(turn.text)) return askService(turn, null, { page: 1 });
+      if (isSideQuestion(turn.text)) {
+        // "How do payments work?" while choosing a service: answer it, then back to the list.
+        const answer = await answerQuickQuestion(turn);
+        return askService(turn, answer ? `${answer}\n\nNow, which service do you need?` : undefined);
+      }
       const list = await services();
       const service = findService(list, turn.text) || guessServiceFromText(turn.text, list);
       if (service) return startServiceQuestions(turn, service);
@@ -1589,6 +1683,10 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
   // ---------------------------------------------------------------- fallback (no LLM)
   const handleTextWithoutLlm = async (turn) => {
     if (turn.session.mode === "freelancer") return sendFreelancerMenu(turn);
+    // A question ("how long does a website take?") must not start a project.
+    if (isSideQuestion(turn.text) || /\?\s*$/.test(turn.text)) {
+      return sendClientMenu(turn, "I can't look that up right now, but our team can answer it. Tap *Talk to team*, or start a project:");
+    }
     if (turn.text.length >= 25) return startNewProject(turn, turn.text); // sounds like a project description
     return sendClientMenu(turn);
   };
@@ -1641,6 +1739,8 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         const note = "I can't listen to voice notes or open files here yet. Please type your answer.";
         if (turn.session.mode === "client" && turn.session.step === "q_flow") await resumeServiceQuestions(turn, { intro: note });
         else await turn.reply(buildButtons({ body: `${note} Or pick an option:`, buttons: [{ id: "wa_menu", title: "Menu" }, { id: "wa_human", title: "Talk to team" }] }));
+      } else if (RESTART_RE.test(turn.text) && turn.session.mode === "client") {
+        await startNewProject(turn, "");
       } else if (MENU_RE.test(turn.text)) {
         turn.session.step = null;
         await sendMenu(turn);
@@ -1655,8 +1755,20 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         await handoff(turn);
       } else if (!inForm(turn) && DASHBOARD_RE.test(turn.text)) {
         await sendWebsiteLink(turn, "dashboard");
-      } else if (turn.session.mode === "client" && !inForm(turn) && TO_FREELANCER_RE.test(turn.text) && hasRole(turn.user, "FREELANCER")) {
-        await switchToFreelancer(turn);
+      } else if (
+        turn.session.mode === "client" &&
+        TO_FREELANCER_RE.test(turn.text) &&
+        hasRole(turn.user, "FREELANCER") &&
+        // Mid-questionnaire a bare "freelancer" can be an answer; "freelancer mode" never is.
+        (!inForm(turn) || turn.session.step !== "q_flow" || /mode|switch/i.test(turn.text))
+      ) {
+        if (FREELANCER_PROPOSALS_RE.test(turn.text) || /invite/i.test(turn.text)) {
+          turn.session.mode = "freelancer";
+          turn.session.step = null;
+          await listFreelancerProposals(turn);
+        } else {
+          await switchToFreelancer(turn);
+        }
       } else if (turn.session.mode === "freelancer" && (await handleFreelancerText(turn))) {
         // "hire", "create a proposal", "my invites": handled without the model.
       } else if (turn.session.mode === "client" && (await handleClientText(turn))) {

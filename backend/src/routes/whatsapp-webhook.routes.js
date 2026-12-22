@@ -120,8 +120,11 @@ whatsappWebhookRouter.post("/", async (req, res) => {
             // WHATSAPP_AI_AGENT_ALLOWLIST limits it to listed numbers. Everyone else keeps the old bot.
             if (shouldRouteToWhatsappAgent(fromPhone)) {
               try {
-                const { processWhatsappAgentMessage } = await import("../modules/whatsapp-agent/index.js");
-                await processWhatsappAgentMessage({ fromPhone, userText: body, buttonId, senderName });
+                const agentModule = await import("../modules/whatsapp-agent/index.js");
+                const turn = agentModule.processWhatsappAgentMessage({ fromPhone, userText: body, buttonId, senderName });
+                // VPS: answer Meta right away and finish the turn in the background. Vercel: wait.
+                if (agentModule.shouldAwaitAgentTurn()) await turn;
+                else turn.catch((agentErr) => console.error("[WhatsApp Webhook] AI agent processing error:", agentErr));
               } catch (agentErr) {
                 console.error("[WhatsApp Webhook] AI agent processing error:", agentErr);
               }
