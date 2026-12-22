@@ -190,7 +190,7 @@ export const missingDraftFields = (draft = {}) => {
   return missing;
 };
 
-export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, jwtSecret, now = () => Date.now(), logger = console }) => {
+export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, jwtSecret, now = () => Date.now(), logger = console, aiPmBridge = null }) => {
   // ---------------------------------------------------------------- helpers bound to a turn
   const makeTurn = async ({ phone, text, buttonId, senderName }) => {
     const session = await store.load(phone);
@@ -1709,6 +1709,38 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
   };
 
   /**
+   * AI project manager hook (optional, only wired when AI_PM_ENABLED=true): a known user's reply to
+   * the AI PM's task / approval messages is saved into that project's chat instead of the normal flow.
+   * Returns true when the bridge claimed the message. Any bridge error means "not claimed".
+   */
+  const claimForAiPm = async (turn) => {
+    if (!turn.user || !aiPmBridge || typeof aiPmBridge.claimInbound !== "function") return false;
+    let result;
+    try {
+      result = await aiPmBridge.claimInbound({ phone: turn.phone, text: turn.text, buttonId: turn.buttonId, senderName: turn.senderName, userId: turn.user.id });
+    } catch (error) {
+      logger.warn?.("[WhatsApp Agent] AI PM bridge failed, handling normally:", error?.message || error);
+      return false;
+    }
+    if (!result?.claimed) return false;
+    try {
+      if (Array.isArray(result.ask) && result.ask.length) {
+        await turn.reply(buildButtons({ body: result.reply || "Which project is this update for?", buttons: result.ask }));
+      } else if (result.reply) {
+        await turn.reply(buildText(result.reply));
+      }
+    } catch (error) {
+      logger.warn?.("[WhatsApp Agent] AI PM reply failed:", error?.message || error);
+    }
+    if (result.aiProjectId && typeof aiPmBridge.onClaimed === "function") {
+      Promise.resolve()
+        .then(() => aiPmBridge.onClaimed(result.aiProjectId, result))
+        .catch((error) => logger.warn?.("[WhatsApp Agent] AI PM event failed:", error?.message || error));
+    }
+    return true;
+  };
+
+  /**
    * Handles one inbound WhatsApp message. Returns { status } where status is one of
    * "handled" | "paused" | "error".
    */
@@ -1722,6 +1754,10 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     const turn = await makeTurn({ phone: cleanPhone, text, buttonId, senderName });
     try {
       await identify(turn);
+      if (await claimForAiPm(turn)) {
+        await store.save(turn.session);
+        return { status: "handled", sent: turn.sentCount, aiPm: true };
+      }
       const parsed = parseButtonId(turn.buttonId);
 
       if (!turn.user) {

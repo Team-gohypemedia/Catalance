@@ -52,6 +52,7 @@ if (process.env.NODE_ENV !== "test") {
     console.log(`API server ready on http://localhost:${PORT}`);
   });
   startCronJobs();
+  if (process.env.AI_PM_ENABLED === "true") import("./modules/ai-pm/scheduler.js").then((m) => m.startAiPmScheduler()).catch((error) => console.error("[AI PM] scheduler not started:", error?.message || error));
 }
 
 export default app;

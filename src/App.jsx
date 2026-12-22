@@ -83,6 +83,15 @@ const ManagerProjectSetup = lazy(
 const ManagerCampusTalent = lazy(
   () => import("@/modules/project-manager/pages/CampusTalentPage"),
 );
+const ManagerAiPm = lazy(
+  () => import("@/modules/project-manager/pages/AiPmPage"),
+);
+const ManagerAiPmProject = lazy(
+  () => import("@/modules/project-manager/pages/AiPmProjectPage"),
+);
+const AdminAiPmSops = lazy(
+  () => import("@/components/features/admin/AdminAiPmSops"),
+);
 const EmailAuthPage = lazy(() => import("@/components/Forms/EmailAuth"));
 const PhoneAuthPage = lazy(() => import("@/components/Forms/PhoneAuth"));
 const WhatsappContinue = lazy(() => import("@/pages/WhatsappContinue.jsx"));
@@ -723,6 +732,28 @@ const App = () => {
                 </ProtectedRoute>
               }
             />
+            <Route
+              path="/project-manager/ai-pm"
+              element={
+                <ProtectedRoute
+                  loginPath="/project-manager/login"
+                  allowedRoles={["PROJECT_MANAGER", "ADMIN"]}
+                >
+                  <ManagerAiPm />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/project-manager/ai-pm/:projectId"
+              element={
+                <ProtectedRoute
+                  loginPath="/project-manager/login"
+                  allowedRoles={["PROJECT_MANAGER", "ADMIN"]}
+                >
+                  <ManagerAiPmProject />
+                </ProtectedRoute>
+              }
+            />
             <Route path="/service" element={<Navigate replace to="/services" />} />
             <Route
               path="/freelancer"
@@ -877,6 +908,14 @@ const App = () => {
               element={
                 <AdminRoute>
                   <AdminAiUsage />
+                </AdminRoute>
+              }
+            />
+            <Route
+              path="/admin/ai-pm-sops"
+              element={
+                <AdminRoute>
+                  <AdminAiPmSops />
                 </AdminRoute>
               }
             />

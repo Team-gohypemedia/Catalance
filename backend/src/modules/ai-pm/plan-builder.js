@@ -1,0 +1,483 @@
+// Plan builder and plan store for the AI project manager (CONTRACTS.md, part A).
+//
+// buildPlan is a pure function: SOP (from sop-library resolveForProject) + project timeline -> phases and
+// tasks with due dates. It only reads scope/time fields of the project (id, title, timeline, duration,
+// description, featuresDeliverables, proposalJson.timeline/duration). It never reads money fields.
+//
+// Date rules (all in IST, see clock.js):
+//   - due dates are working days only (Mon-Sat), at DUE_HOUR IST (end of the working day)
+//   - the project window is the working days after the start day, up to and including endDate
+//   - phases share the window by the sum of their steps' typicalDays; every phase gets at least one day
+//     when possible, phase due dates never go past endDate
+//   - tasks share their phase's window the same way; task due dates stay inside their phase window
+//   - weekly targets group each phase's tasks by IST week (Monday to Saturday)
+
+import { MAX_REVISION_ROUNDS, PHASE_STATUS, TASK_STATUS, WAITING_ON } from "./constants.js";
+import { atIst, isWorkingDay, istDateKey, istParts } from "./clock.js";
+
+export const DUE_HOUR = 18; // 6 pm IST on the due day
+export const DEFAULT_TIMELINE_DAYS = 42; // 6 weeks
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// ---------------------------------------------------------------------------------------------
+// Timeline parsing
+// ---------------------------------------------------------------------------------------------
+
+const WORD_NUMBERS = {
+  a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, couple: 2, few: 3,
+};
+
+const UNIT_DAYS = { day: 1, week: 7, month: 30, year: 365 };
+
+const unitOf = (raw) => {
+  const u = String(raw || "").toLowerCase();
+  if (/^(d|day|days)$/.test(u)) return "day";
+  if (/^(w|wk|wks|week|weeks)$/.test(u)) return "week";
+  if (/^(m|mo|mos|mon|month|months)$/.test(u)) return "month";
+  if (/^(y|yr|yrs|year|years)$/.test(u)) return "year";
+  return null;
+};
+
+/**
+ * Parses a timeline text into calendar days.
+ * "2 weeks" -> 14, "4-6 weeks" -> 42 (upper end of a range: the latest date the client agreed to),
+ * "1 month" -> 30, "1-2 months" -> 60, "45 days" -> 45, "3+ months" -> 90 (the stated minimum),
+ * "2–3 months" (en dash) -> 90, "6" (bare number) -> 6 days. Returns null when nothing usable is found.
+ * -> { days, min, max, unit, text } | null
+ */
+export const parseTimeline = (value) => {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? { days: Math.round(value), min: value, max: value, unit: "day", text: String(value) } : null;
+  }
+  let text = String(value).toLowerCase().trim();
+  if (!text) return null;
+  text = text
+    .replace(/[\u2012\u2013\u2014\u2015\u2212]/g, "-")
+    .replace(/\b(a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|couple|few)\b(\s+of)?/g, (m, word) =>
+      String(WORD_NUMBERS[word]),
+    );
+  const number = "(\\d+(?:\\.\\d+)?)";
+  const pattern = new RegExp(
+    `${number}\\s*(?:\\+|plus)?\\s*(?:(?:-|to|or)\\s*${number}\\s*\\+?\\s*)?(days?|d|weeks?|wks?|wk|w|months?|mos?|mon|m|years?|yrs?|yr|y)\\b`,
+  );
+  const match = text.match(pattern);
+  if (match) {
+    const unit = unitOf(match[3]);
+    if (!unit) return null;
+    const a = Number(match[1]);
+    const b = match[2] !== undefined ? Number(match[2]) : a;
+    const min = Math.min(a, b);
+    const max = Math.max(a, b);
+    if (!(max > 0)) return null;
+    return { days: Math.max(1, Math.round(max * UNIT_DAYS[unit])), min, max, unit, text: String(value) };
+  }
+  const bare = text.match(/^(\d+(?:\.\d+)?)$/);
+  if (bare) {
+    const n = Number(bare[1]);
+    return n > 0 ? { days: Math.round(n), min: n, max: n, unit: "day", text: String(value) } : null;
+  }
+  return null;
+};
+
+// ---------------------------------------------------------------------------------------------
+// Day helpers ("YYYY-MM-DD" IST keys)
+// ---------------------------------------------------------------------------------------------
+
+const keyToNoon = (key) => atIst(key, 12);
+const addDaysKey = (key, n) => istDateKey(new Date(keyToNoon(key).getTime() + n * DAY_MS));
+const isWorkingKey = (key) => isWorkingDay(keyToNoon(key));
+const dueAt = (key) => atIst(key, DUE_HOUR);
+
+const mondayOf = (key) => {
+  const { weekday } = istParts(keyToNoon(key));
+  return addDaysKey(key, -((weekday + 6) % 7));
+};
+
+/** Working day keys strictly after startKey, up to and including endKey. */
+const workingKeysBetween = (startKey, endKey) => {
+  const keys = [];
+  let cursor = addDaysKey(startKey, 1);
+  while (cursor <= endKey) {
+    if (isWorkingKey(cursor)) keys.push(cursor);
+    cursor = addDaysKey(cursor, 1);
+  }
+  return keys;
+};
+
+/**
+ * Splits `slots` days across items by weight. Returns each item's end index (1-based, cumulative):
+ * non-decreasing, the last equals `slots`; strictly increasing (one day at least each) when slots >= items.
+ */
+export const allocateByWeight = (weights, slots) => {
+  const n = weights.length;
+  if (!n) return [];
+  const safe = weights.map((w) => (Number.isFinite(w) && w > 0 ? w : 1));
+  const total = safe.reduce((sum, w) => sum + w, 0);
+  const ends = [];
+  let cumulative = 0;
+  let previous = 0;
+  for (let i = 0; i < n; i += 1) {
+    cumulative += safe[i];
+    let index = Math.round((cumulative / total) * slots);
+    if (slots >= n) {
+      index = Math.max(index, previous + 1);
+      index = Math.min(index, slots - (n - 1 - i));
+    } else {
+      index = Math.max(index, previous, 1);
+      index = Math.min(index, slots);
+    }
+    if (i === n - 1) index = slots;
+    ends.push(index);
+    previous = index;
+  }
+  return ends;
+};
+
+// ---------------------------------------------------------------------------------------------
+// buildPlan
+// ---------------------------------------------------------------------------------------------
+
+const firstTimeline = (project) => {
+  const proposal = project?.proposalJson && typeof project.proposalJson === "object" ? project.proposalJson : null;
+  const candidates = [
+    ["timeline", project?.timeline],
+    ["duration", project?.duration],
+    ["proposal.timeline", proposal?.timeline],
+    ["proposal.duration", proposal?.duration],
+  ];
+  for (const [source, raw] of candidates) {
+    const parsed = parseTimeline(raw);
+    if (parsed) return { ...parsed, source };
+  }
+  return { days: DEFAULT_TIMELINE_DAYS, min: 6, max: 6, unit: "week", text: null, source: "default" };
+};
+
+/**
+ * Pure. project = { id, title, timeline, duration, description, featuresDeliverables, proposalJson }
+ * sop = resolveForProject(...) result. Returns
+ * { startDate, endDate, timeline, sopSource, serviceKey, phases: [{ sopPhaseId, name, order, startDate,
+ *   dueDate, weeklyTargets: [{ weekStart, weekEnd, taskRefs }], tasks: [{ sopTaskKey, sopStep, title,
+ *   description, doneDefinition, typicalDays, order, dueDate }] }] }
+ * weekStart / weekEnd are IST "YYYY-MM-DD" (Monday / Saturday). Task `order` runs across the whole project
+ * in SOP order (phase 1 step 1 = 1, ...). sopStep is the SOP step id (e.g. "w6").
+ */
+export const buildPlan = ({ project = {}, sop, startDate, now } = {}) => {
+  const nowDate = typeof now === "function" ? now() : now instanceof Date ? now : new Date();
+  const start = startDate ? new Date(startDate) : new Date(nowDate);
+  if (Number.isNaN(start.getTime())) throw new Error("buildPlan: invalid startDate");
+  const sopPhases = (Array.isArray(sop?.phases) ? sop.phases : [])
+    .slice()
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  if (!sopPhases.length) throw new Error("buildPlan: the SOP has no phases");
+
+  const startKey = istDateKey(start);
+  const timeline = firstTimeline(project);
+
+  // End day: start + timeline days, moved back to a working day, but long enough for one working day per phase.
+  let endKey = addDaysKey(startKey, timeline.days);
+  while (!isWorkingKey(endKey) && endKey > startKey) endKey = addDaysKey(endKey, -1);
+  let days = workingKeysBetween(startKey, endKey);
+  const minDays = sopPhases.length;
+  while (days.length < minDays) {
+    endKey = addDaysKey(endKey, 1);
+    days = workingKeysBetween(startKey, endKey);
+  }
+  endKey = days[days.length - 1];
+
+  const phaseWeights = sopPhases.map((phase) =>
+    (phase.steps || []).reduce((sum, step) => sum + (Number(step.typicalDays) > 0 ? Number(step.typicalDays) : 1), 0) || 1,
+  );
+  const phaseEnds = allocateByWeight(phaseWeights, days.length);
+
+  let order = 0;
+  let previousEnd = 0;
+  const phases = sopPhases.map((phase, pIndex) => {
+    const phaseEnd = phaseEnds[pIndex];
+    const windowStart = previousEnd; // exclusive index
+    const windowLength = Math.max(1, phaseEnd - windowStart);
+    const steps = Array.isArray(phase.steps) ? phase.steps : [];
+    const taskEnds = allocateByWeight(
+      steps.map((step) => Number(step.typicalDays) || 1),
+      windowLength,
+    );
+    const tasks = steps.map((step, sIndex) => {
+      order += 1;
+      const dayIndex = Math.min(phaseEnd, windowStart + taskEnds[sIndex]); // 1-based
+      return {
+        sopTaskKey: step.sopTaskKey || null,
+        sopStep: step.sopTaskId || null,
+        title: String(step.title || "Task"),
+        description: step.description || null,
+        doneDefinition: step.doneDefinition || null,
+        typicalDays: Number(step.typicalDays) || 1,
+        order,
+        dueDate: dueAt(days[Math.max(0, dayIndex - 1)]),
+        dueKey: days[Math.max(0, dayIndex - 1)],
+      };
+    });
+
+    const weeks = new Map();
+    for (const task of tasks) {
+      const weekStart = mondayOf(task.dueKey);
+      if (!weeks.has(weekStart)) weeks.set(weekStart, { weekStart, weekEnd: addDaysKey(weekStart, 5), taskRefs: [] });
+      weeks.get(weekStart).taskRefs.push(task.sopTaskKey || `order:${task.order}`);
+    }
+
+    const phaseStartKey = days[Math.min(days.length - 1, windowStart)];
+    previousEnd = phaseEnd;
+    return {
+      sopPhaseId: phase.sopPhaseId != null ? String(phase.sopPhaseId) : null,
+      name: String(phase.name || `Phase ${pIndex + 1}`),
+      order: pIndex + 1,
+      startDate: atIst(phaseStartKey, 9),
+      dueDate: dueAt(days[phaseEnd - 1]),
+      weeklyTargets: [...weeks.values()],
+      tasks: tasks.map(({ dueKey, ...task }) => task),
+    };
+  });
+
+  return {
+    startDate: start,
+    endDate: dueAt(endKey),
+    timeline: { source: timeline.source, text: timeline.text, days: timeline.days },
+    sopSource: sop?.source || null,
+    serviceKey: sop?.serviceKey || null,
+    phases,
+  };
+};
+
+// ---------------------------------------------------------------------------------------------
+// Plan store
+// ---------------------------------------------------------------------------------------------
+
+const badRequest = (message, code = "AIPM_INVALID_EDIT") => {
+  const error = new Error(message);
+  error.statusCode = 400;
+  error.code = code;
+  return error;
+};
+const notFound = (message) => {
+  const error = new Error(message);
+  error.statusCode = 404;
+  error.code = "AIPM_NOT_FOUND";
+  return error;
+};
+
+const TASK_STATUSES = new Set(Object.values(TASK_STATUS));
+const WAITING_VALUES = new Set(Object.values(WAITING_ON));
+
+/** Accepts a Date, ISO string, or "YYYY-MM-DD" (IST day, due at DUE_HOUR). Rejects Sundays. */
+export const parseDueDate = (value) => {
+  if (value === null) return null;
+  let date;
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) date = dueAt(value.trim());
+  else date = value instanceof Date ? new Date(value.getTime()) : new Date(value);
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) throw badRequest("dueDate is not a valid date");
+  if (!isWorkingDay(date)) throw badRequest("dueDate must be a working day (Monday to Saturday)");
+  return date;
+};
+
+const cleanText = (value, field, { max, allowEmpty = false, nullable = false }) => {
+  if (value === null && nullable) return null;
+  if (typeof value !== "string") throw badRequest(`${field} must be text`);
+  const text = value.trim();
+  if (!text && !allowEmpty) {
+    if (nullable) return null;
+    throw badRequest(`${field} cannot be empty`);
+  }
+  if (text.length > max) throw badRequest(`${field} is too long (max ${max})`);
+  return text;
+};
+
+const TASK_EDIT_FIELDS = {
+  title: (v) => cleanText(v, "title", { max: 300 }),
+  description: (v) => cleanText(v, "description", { max: 5000, nullable: true }),
+  doneDefinition: (v) => cleanText(v, "doneDefinition", { max: 600, nullable: true }),
+  dueDate: (v) => parseDueDate(v),
+  status: (v) => {
+    const status = String(v || "").trim().toUpperCase();
+    if (!TASK_STATUSES.has(status)) throw badRequest(`status must be one of ${[...TASK_STATUSES].join(", ")}`);
+    return status;
+  },
+  waitingOn: (v) => {
+    const waitingOn = String(v || "").trim().toUpperCase();
+    if (!WAITING_VALUES.has(waitingOn)) throw badRequest(`waitingOn must be one of ${[...WAITING_VALUES].join(", ")}`);
+    return waitingOn;
+  },
+  order: (v) => {
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0 || n > 100000) throw badRequest("order must be a whole number 0 or more");
+    return n;
+  },
+};
+
+const PHASE_EDIT_FIELDS = {
+  name: (v) => cleanText(v, "name", { max: 160 }),
+  dueDate: (v) => parseDueDate(v),
+};
+
+const validatePatch = (patch, allowed, what) => {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw badRequest("patch must be an object");
+  const keys = Object.keys(patch);
+  if (!keys.length) throw badRequest("patch is empty");
+  const unknown = keys.filter((key) => !Object.prototype.hasOwnProperty.call(allowed, key));
+  if (unknown.length) {
+    throw badRequest(`These ${what} fields cannot be edited: ${unknown.join(", ")}. Allowed: ${Object.keys(allowed).join(", ")}`);
+  }
+  const data = {};
+  for (const key of keys) data[key] = allowed[key](patch[key]);
+  return data;
+};
+
+export const createPlanStore = ({ prisma, now = () => new Date() } = {}) => {
+  /**
+   * Creates AiPmPhase + AiPmTask rows in one transaction. Refuses when the project already has phases,
+   * unless { replace: true } (then old phases and tasks of THIS project are deleted first).
+   * Also sets AiPmProject.endDate. weeklyTargets are stored as [{ weekStart, weekEnd, taskRefs, taskIds }].
+   */
+  const savePlan = async (aiProjectId, plan, { replace = false } = {}) => {
+    if (!aiProjectId) throw badRequest("aiProjectId is required", "AIPM_INVALID_PLAN");
+    if (!plan || !Array.isArray(plan.phases) || !plan.phases.length) throw badRequest("plan has no phases", "AIPM_INVALID_PLAN");
+
+    return prisma.$transaction(async (tx) => {
+      const existing = await tx.aiPmPhase.count({ where: { aiProjectId } });
+      if (existing > 0) {
+        if (!replace) throw badRequest("A plan is already saved for this project", "AIPM_PLAN_EXISTS");
+        await tx.aiPmTask.deleteMany({ where: { aiProjectId } });
+        await tx.aiPmPhase.deleteMany({ where: { aiProjectId } });
+      }
+
+      const savedPhases = [];
+      for (const phase of plan.phases) {
+        const phaseRow = await tx.aiPmPhase.create({
+          data: {
+            aiProjectId,
+            sopPhaseId: phase.sopPhaseId ?? null,
+            name: String(phase.name || "Phase"),
+            order: Number(phase.order) || savedPhases.length + 1,
+            dueDate: phase.dueDate ? new Date(phase.dueDate) : null,
+            status: PHASE_STATUS.PENDING,
+            weeklyTargets: [],
+          },
+        });
+        const idByRef = new Map();
+        const taskRows = [];
+        for (const task of phase.tasks || []) {
+          const row = await tx.aiPmTask.create({
+            data: {
+              aiProjectId,
+              phaseId: phaseRow.id,
+              sopTaskKey: task.sopTaskKey ?? null,
+              sopStep: task.sopStep ?? null,
+              title: String(task.title || "Task"),
+              description: task.description ?? null,
+              doneDefinition: task.doneDefinition ?? null,
+              order: Number(task.order) || 0,
+              dueDate: task.dueDate ? new Date(task.dueDate) : null,
+              status: TASK_STATUS.TODO,
+              waitingOn: WAITING_ON.FREELANCER,
+            },
+          });
+          idByRef.set(task.sopTaskKey || `order:${task.order}`, row.id);
+          taskRows.push(row);
+        }
+        const weeklyTargets = (phase.weeklyTargets || []).map((week) => ({
+          weekStart: week.weekStart,
+          weekEnd: week.weekEnd,
+          taskRefs: week.taskRefs || [],
+          taskIds: (week.taskRefs || []).map((ref) => idByRef.get(ref)).filter(Boolean),
+        }));
+        const updatedPhase = await tx.aiPmPhase.update({ where: { id: phaseRow.id }, data: { weeklyTargets } });
+        savedPhases.push({ ...(updatedPhase || phaseRow), weeklyTargets, tasks: taskRows });
+      }
+
+      if (plan.endDate && tx.aiPmProject?.update) {
+        await tx.aiPmProject.update({ where: { id: aiProjectId }, data: { endDate: new Date(plan.endDate) } });
+      }
+      return { phases: savedPhases };
+    });
+  };
+
+  /**
+   * Human PM edit of one task ({ taskId, patch }) or one phase ({ phaseId, patch }).
+   * Task fields: title, description, doneDefinition, dueDate, status, waitingOn, order.
+   * Phase fields: name, dueDate. Anything else is refused (400). Scoped to aiProjectId.
+   * -> { kind: "task"|"phase", before, after, changes: [{ field, from, to }], editedById }
+   */
+  const applyEdit = async (aiProjectId, { taskId, phaseId, patch } = {}, { userId = null } = {}) => {
+    if (!aiProjectId) throw badRequest("aiProjectId is required");
+    if (!taskId && !phaseId) throw badRequest("taskId or phaseId is required");
+    const isTask = Boolean(taskId);
+    const data = validatePatch(patch, isTask ? TASK_EDIT_FIELDS : PHASE_EDIT_FIELDS, isTask ? "task" : "phase");
+
+    return prisma.$transaction(async (tx) => {
+      const model = isTask ? tx.aiPmTask : tx.aiPmPhase;
+      const id = isTask ? taskId : phaseId;
+      const before = await model.findFirst({ where: { id, aiProjectId } });
+      if (!before) throw notFound(isTask ? "Task not found in this project" : "Phase not found in this project");
+
+      if (isTask && data.status) {
+        if (data.status === TASK_STATUS.COMPLETED && !before.completedAt) data.completedAt = now();
+        if (data.status !== TASK_STATUS.COMPLETED && before.completedAt && before.status === TASK_STATUS.COMPLETED) {
+          data.completedAt = null;
+        }
+      }
+      const after = await model.update({ where: { id }, data });
+      const changes = Object.keys(data).map((field) => ({ field, from: before[field] ?? null, to: data[field] ?? null }));
+      return { kind: isTask ? "task" : "phase", before, after, changes, editedById: userId || null };
+    });
+  };
+
+  /**
+   * Adds a task to a phase of this project (change-request tasks and PM-added tasks). The task goes after
+   * every existing task (order = highest order in the project + 1). Change requests: isChangeRequest true
+   * and revisionRound 1..MAX_REVISION_ROUNDS (the 4th round is an escalation, never a task).
+   */
+  const addTask = async (aiProjectId, phaseId, fields = {}) => {
+    if (!aiProjectId) throw badRequest("aiProjectId is required");
+    if (!phaseId) throw badRequest("phaseId is required");
+    const title = cleanText(fields.title, "title", { max: 300 });
+    const isChangeRequest = Boolean(fields.isChangeRequest);
+    let revisionRound = null;
+    if (fields.revisionRound !== undefined && fields.revisionRound !== null) {
+      revisionRound = Number(fields.revisionRound);
+      if (!Number.isInteger(revisionRound) || revisionRound < 1) throw badRequest("revisionRound must be 1 or more");
+      if (revisionRound > MAX_REVISION_ROUNDS) {
+        throw badRequest(`Only ${MAX_REVISION_ROUNDS} revision rounds per phase; escalate the next one`, "AIPM_REVISION_LIMIT");
+      }
+    }
+    const data = {
+      aiProjectId,
+      phaseId,
+      title,
+      description: fields.description === undefined ? null : cleanText(fields.description, "description", { max: 5000, nullable: true }),
+      doneDefinition:
+        fields.doneDefinition === undefined ? null : cleanText(fields.doneDefinition, "doneDefinition", { max: 600, nullable: true }),
+      dueDate: fields.dueDate === undefined || fields.dueDate === null ? null : parseDueDate(fields.dueDate),
+      status: fields.status === undefined ? TASK_STATUS.TODO : TASK_EDIT_FIELDS.status(fields.status),
+      waitingOn: fields.waitingOn === undefined ? WAITING_ON.FREELANCER : TASK_EDIT_FIELDS.waitingOn(fields.waitingOn),
+      sopTaskKey: typeof fields.sopTaskKey === "string" && fields.sopTaskKey.trim() ? fields.sopTaskKey.trim() : null,
+      sopStep: typeof fields.sopStep === "string" && fields.sopStep.trim() ? fields.sopStep.trim() : null,
+      isChangeRequest,
+      revisionRound,
+      sourceMessageId: typeof fields.sourceMessageId === "string" ? fields.sourceMessageId : null,
+    };
+
+    return prisma.$transaction(async (tx) => {
+      const phase = await tx.aiPmPhase.findFirst({ where: { id: phaseId, aiProjectId } });
+      if (!phase) throw notFound("Phase not found in this project");
+      const last = await tx.aiPmTask.findFirst({
+        where: { aiProjectId },
+        orderBy: { order: "desc" },
+        select: { order: true },
+      });
+      const order = (Number(last?.order) || 0) + 1;
+      return tx.aiPmTask.create({ data: { ...data, order } });
+    });
+  };
+
+  return { savePlan, applyEdit, addTask };
+};

@@ -1,0 +1,926 @@
+// HTTP routes of the AI project manager, mounted at /api/ai-pm (see CONTRACTS.md section E).
+//
+// Staff (PROJECT_MANAGER sees only projects where they are humanPmId or project.managerId;
+// ADMIN / SUBADMIN see all):
+//   GET    /status                                 enabled flag, model, counts
+//   GET    /projects                               AI-run projects + counts
+//   GET    /projects/:projectId/record             the project record (engine.getRecord, PM audience)
+//   POST   /projects/:projectId/start              { clientMessageMode }
+//   POST   /projects/:projectId/pause|resume|takeover|handback
+//   PATCH  /projects/:projectId/modes              { clientMessageMode?, freelancerMessageMode? }
+//   PATCH  /projects/:projectId/tasks/:taskId      { title?, description?, doneDefinition?, dueDate?, status?, waitingOn?, order? }
+//   PATCH  /projects/:projectId/phases/:phaseId    { name?, dueDate? }
+//   POST   /projects/:projectId/tasks              { phaseId, title, description?, doneDefinition?, dueDate?, waitingOn? }
+//   POST   /projects/:projectId/run                { kind: "daily" | "followup" | "event" }
+//   POST   /outbox/:id/send                        { body? }
+//   POST   /outbox/:id/discard
+//   POST   /escalations/:id/resolve                { decision, instruction? }
+//   POST   /phases/:phaseId/confirm-payment
+//   GET    /escalations?status=OPEN                inbox across visible projects
+// Admin only (role ADMIN):
+//   GET /sops, GET|PUT|DELETE /sops/:serviceKey, POST /sops/seed { overwrite? }
+// Client (project owner only):
+//   GET  /client/projects/:projectId               client-safe record (or null when no AI PM)
+//   POST /client/projects/:projectId/approve       { phaseId } | { taskId }
+//     -> engine.handleEvent(aiProjectId, { type: "client_approval", phaseId?, taskId?, userId })
+//
+// Money is never returned: every response passes through stripMoney().
+
+import { Router } from "express";
+import { z } from "zod";
+import { AppError } from "../../utils/app-error.js";
+import { asyncHandler } from "../../utils/async-handler.js";
+import {
+  ESCALATION_STATUS,
+  MESSAGE_MODE,
+  OUTBOX_STATUS,
+  PAYMENT_STEP,
+  PHASE_STATUS,
+  TASK_STATUS,
+  WAITING_ON,
+  COMPLETED_TASK_STATUSES,
+  isAiPmEnabled,
+} from "./constants.js";
+
+const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const SERVICE_KEY_PATTERN = /^[a-z0-9_]{2,60}$/; // same rule as sop-library.js
+const MONEY_KEYS = new Set([
+  "budget",
+  "spent",
+  "amount",
+  "budgetsummary",
+  "price",
+  "payout",
+  "margin",
+  "commission",
+  "platformfee",
+  "freelancerpayout",
+  "totalamount",
+  "paidamount",
+]);
+
+const STAFF_ROLES = ["ADMIN", "SUBADMIN", "PROJECT_MANAGER"];
+
+/** Removes every money-looking field from a value, at any depth. */
+export const stripMoney = (value, depth = 0) => {
+  if (depth > 20 || value === null || value === undefined) return value;
+  if (value instanceof Date) return value;
+  if (Array.isArray(value)) return value.map((entry) => stripMoney(entry, depth + 1));
+  if (typeof value === "object") {
+    const out = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (MONEY_KEYS.has(key.toLowerCase())) continue;
+      out[key] = stripMoney(entry, depth + 1);
+    }
+    return out;
+  }
+  return value;
+};
+
+const ensureId = (value, label = "id") => {
+  const text = String(value ?? "").trim();
+  if (!ID_PATTERN.test(text)) throw new AppError(`Invalid ${label}`, 400);
+  return text;
+};
+
+const parseBody = (schema, body) => {
+  const result = schema.safeParse(body ?? {});
+  if (!result.success) {
+    throw new AppError("Please check the details you sent.", 400, result.error.flatten());
+  }
+  return result.data;
+};
+
+const dateInput = z
+  .union([z.string().trim().min(1), z.null()])
+  .refine((value) => value === null || !Number.isNaN(new Date(value).getTime()), "Invalid date")
+  .transform((value) => (value === null ? null : new Date(value)));
+
+const modeEnum = z.enum([MESSAGE_MODE.DRAFT, MESSAGE_MODE.AUTO]);
+const taskStatusEnum = z.enum(Object.values(TASK_STATUS));
+const waitingOnEnum = z.enum(Object.values(WAITING_ON));
+
+const startSchema = z.object({ clientMessageMode: modeEnum.optional() }).strict();
+const modesSchema = z
+  .object({ clientMessageMode: modeEnum.optional(), freelancerMessageMode: modeEnum.optional() })
+  .strict()
+  .refine((value) => value.clientMessageMode || value.freelancerMessageMode, "Nothing to change");
+const taskPatchSchema = z
+  .object({
+    title: z.string().trim().min(1).max(300).optional(),
+    description: z.string().max(5000).nullable().optional(),
+    doneDefinition: z.string().max(2000).nullable().optional(),
+    dueDate: dateInput.optional(),
+    status: taskStatusEnum.optional(),
+    waitingOn: waitingOnEnum.optional(),
+    order: z.number().int().min(0).max(10000).optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, "Nothing to change");
+const phasePatchSchema = z
+  .object({
+    name: z.string().trim().min(1).max(200).optional(),
+    dueDate: dateInput.optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, "Nothing to change");
+const addTaskSchema = z
+  .object({
+    phaseId: z.string().regex(ID_PATTERN),
+    title: z.string().trim().min(1).max(300),
+    description: z.string().max(5000).optional(),
+    doneDefinition: z.string().max(2000).optional(),
+    dueDate: dateInput.optional(),
+    waitingOn: waitingOnEnum.optional(),
+  })
+  .strict();
+const runSchema = z.object({ kind: z.enum(["daily", "followup", "event"]) }).strict();
+const sendDraftSchema = z.object({ body: z.string().trim().min(1).max(4000).optional() }).strict();
+const resolveSchema = z
+  .object({
+    decision: z.enum([ESCALATION_STATUS.APPROVED, ESCALATION_STATUS.REJECTED, ESCALATION_STATUS.RESOLVED]),
+    instruction: z.string().trim().max(2000).optional(),
+  })
+  .strict();
+const clientApproveSchema = z
+  .object({
+    phaseId: z.string().regex(ID_PATTERN).optional(),
+    taskId: z.string().regex(ID_PATTERN).optional(),
+  })
+  .strict()
+  .refine((value) => Boolean(value.phaseId) !== Boolean(value.taskId), "Send either phaseId or taskId");
+const sopStepSchema = z
+  .object({
+    id: z.union([z.string(), z.number()]).optional(),
+    title: z.string().trim().min(1).max(300),
+    doneDefinition: z.string().max(2000).optional().nullable(),
+    typicalDays: z.number().min(0).max(365).optional().nullable(),
+  })
+  .passthrough();
+const sopPhaseSchema = z
+  .object({
+    id: z.union([z.string(), z.number()]).optional(),
+    name: z.string().trim().min(1).max(200),
+    order: z.number().int().min(0).max(1000).optional(),
+    steps: z.array(sopStepSchema).max(100),
+  })
+  .passthrough();
+const sopSchema = z
+  .object({
+    name: z.string().trim().min(1).max(200),
+    phases: z.array(sopPhaseSchema).min(1).max(50),
+    keywords: z.array(z.string().trim().min(1).max(80)).max(100).optional(),
+    active: z.boolean().optional(),
+  })
+  .strict();
+const seedSchema = z.object({ overwrite: z.boolean().optional() }).strict();
+
+const userIdOf = (req) => req.user?.id || req.user?.sub || null;
+
+const notReady = (error) => {
+  const wrapped = new AppError("The AI project manager is not ready yet. Please try again later.", 503);
+  wrapped.cause = error;
+  return wrapped;
+};
+
+/**
+ * @param {object} deps
+ * @param {() => Promise<object>|object} deps.getEngine       engine facade (CONTRACTS.md section D)
+ * @param {() => Promise<object>|object} deps.getSopLibrary   SOP library (section A)
+ * @param {() => Promise<object>|object} [deps.getPlanStore]  plan store (section A), used for edits when
+ *                                                            the engine has no editTask/editPhase/addTask
+ * @param {object|(() => Promise<object>)} deps.prisma        Prisma client (or a fake), or a getter
+ * @param {import("express").RequestHandler} [deps.authenticate] sets req.user (defaults to none: tests)
+ * @param {() => string} [deps.resolveModel]
+ * @param {object} [deps.env]
+ */
+export const createAiPmRouter = ({
+  getEngine,
+  getSopLibrary,
+  getPlanStore,
+  prisma,
+  authenticate,
+  resolveModel,
+  env = process.env,
+} = {}) => {
+  const router = Router();
+
+  // Feature switch: while AI_PM_ENABLED is not "true" every action that could start the AI or send a
+  // message is refused. Pages still load (read-only), and admins can still prepare SOPs.
+  router.use((req, res, next) => {
+    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
+    if (/^\/sops(\/|$)/.test(req.path)) return next();
+    if (isAiPmEnabled(env)) return next();
+    return res.status(503).json({ message: "The AI project manager is switched off on this server (AI_PM_ENABLED)." });
+  });
+
+  const db = async () => (typeof prisma === "function" ? await prisma() : prisma);
+  const engine = async () => {
+    try {
+      const value = await getEngine();
+      if (!value) throw new Error("engine missing");
+      return value;
+    } catch (error) {
+      throw notReady(error);
+    }
+  };
+  const sopLibrary = async () => {
+    try {
+      const value = await getSopLibrary();
+      if (!value) throw new Error("sop library missing");
+      return value;
+    } catch (error) {
+      throw notReady(error);
+    }
+  };
+  const planStore = async () => {
+    if (!getPlanStore) throw notReady(new Error("plan store missing"));
+    try {
+      const value = await getPlanStore();
+      if (!value) throw new Error("plan store missing");
+      return value;
+    } catch (error) {
+      throw notReady(error);
+    }
+  };
+
+  // ---- actor + access helpers ------------------------------------------------------------------
+
+  const loadActor = async (req) => {
+    if (req.aiPmActor) return req.aiPmActor;
+    const userId = userIdOf(req);
+    if (!userId) throw new AppError("Authentication required", 401);
+    const client = await db();
+    const user = await client.user.findUnique({
+      where: { id: String(userId) },
+      select: { id: true, role: true, roles: true, status: true },
+    });
+    if (!user || String(user.status || "ACTIVE").toUpperCase() !== "ACTIVE") {
+      throw new AppError("Access denied.", 403);
+    }
+    const roles = new Set(
+      [user.role, ...(Array.isArray(user.roles) ? user.roles : [])]
+        .map((role) => String(role || "").toUpperCase())
+        .filter(Boolean)
+    );
+    const actor = {
+      id: String(user.id),
+      roles,
+      isAdmin: roles.has("ADMIN") || roles.has("SUBADMIN"),
+      isSuperAdmin: roles.has("ADMIN"),
+      isPm: roles.has("PROJECT_MANAGER"),
+    };
+    req.aiPmActor = actor;
+    return actor;
+  };
+
+  const requireStaff = asyncHandler(async (req, _res, next) => {
+    const actor = await loadActor(req);
+    if (!STAFF_ROLES.some((role) => actor.roles.has(role))) {
+      throw new AppError("Access denied. Project Manager permissions required.", 403);
+    }
+    next();
+  });
+
+  const requireAdminOnly = asyncHandler(async (req, _res, next) => {
+    const actor = await loadActor(req);
+    if (!actor.isSuperAdmin) throw new AppError("Access denied: Admin privileges required.", 403);
+    next();
+  });
+
+  /** Prisma where-clause for AI projects the actor may see. */
+  const visibleWhere = (actor) =>
+    actor.isAdmin
+      ? {}
+      : { OR: [{ humanPmId: actor.id }, { project: { managerId: actor.id } }] };
+
+  const canSeeAiProject = (actor, aiProject) =>
+    Boolean(aiProject) &&
+    (actor.isAdmin ||
+      String(aiProject.humanPmId || "") === actor.id ||
+      String(aiProject.project?.managerId || "") === actor.id);
+
+  const aiProjectAccessSelect = {
+    id: true,
+    projectId: true,
+    humanPmId: true,
+    status: true,
+    project: { select: { id: true, managerId: true, ownerId: true } },
+  };
+
+  // Not visible and missing look the same, so ids of other PMs' projects are not confirmed.
+  const loadAiProjectForStaff = async (req) => {
+    const actor = await loadActor(req);
+    const projectId = ensureId(req.params.projectId, "project id");
+    const client = await db();
+    const aiProject = await client.aiPmProject.findUnique({
+      where: { projectId },
+      select: aiProjectAccessSelect,
+    });
+    if (!canSeeAiProject(actor, aiProject)) {
+      throw new AppError("AI project manager is not running on this project.", 404);
+    }
+    return { actor, aiProject };
+  };
+
+  const loadScopedRow = async (req, model, idParam, label, extraSelect) => {
+    const actor = await loadActor(req);
+    const id = ensureId(req.params[idParam], `${label} id`);
+    const client = await db();
+    const row = await client[model].findUnique({
+      where: { id },
+      select: { id: true, aiProjectId: true, ...extraSelect, aiProject: { select: aiProjectAccessSelect } },
+    });
+    if (!row || !canSeeAiProject(actor, row.aiProject)) {
+      throw new AppError(`${label[0].toUpperCase()}${label.slice(1)} not found.`, 404);
+    }
+    return { actor, row };
+  };
+
+  const send = (res, data, status = 200) => res.status(status).json({ data: stripMoney(data ?? null) });
+
+  const callEngine = async (method, ...args) => {
+    const facade = await engine();
+    if (typeof facade[method] !== "function") throw notReady(new Error(`engine.${method} missing`));
+    return facade[method](...args);
+  };
+
+  // ---- auth ------------------------------------------------------------------------------------
+
+  if (authenticate) router.use(authenticate);
+
+  // ---- client (project owner) --------------------------------------------------------------------
+
+  const loadAiProjectForClient = async (req) => {
+    const userId = userIdOf(req);
+    if (!userId) throw new AppError("Authentication required", 401);
+    const projectId = ensureId(req.params.projectId, "project id");
+    const client = await db();
+    const project = await client.project.findUnique({
+      where: { id: projectId },
+      select: { id: true, ownerId: true },
+    });
+    if (!project || String(project.ownerId) !== String(userId)) {
+      throw new AppError("Project not found.", 404);
+    }
+    const aiProject = await client.aiPmProject.findUnique({
+      where: { projectId },
+      select: { id: true, projectId: true, status: true },
+    });
+    return { userId: String(userId), aiProject };
+  };
+
+  router.get(
+    "/client/projects/:projectId",
+    asyncHandler(async (req, res) => {
+      const { aiProject } = await loadAiProjectForClient(req);
+      if (!aiProject) return send(res, null);
+      const record = await callEngine("getRecord", aiProject.id, { audience: "CLIENT" });
+      return send(res, record);
+    })
+  );
+
+  router.post(
+    "/client/projects/:projectId/approve",
+    asyncHandler(async (req, res) => {
+      const { userId, aiProject } = await loadAiProjectForClient(req);
+      if (!aiProject) throw new AppError("AI project manager is not running on this project.", 404);
+      const body = parseBody(clientApproveSchema, req.body);
+      const client = await db();
+      if (body.phaseId) {
+        const phase = await client.aiPmPhase.findFirst({
+          where: { id: body.phaseId, aiProjectId: aiProject.id },
+          select: { id: true, status: true },
+        });
+        if (!phase) throw new AppError("Phase not found.", 404);
+        if (phase.status !== PHASE_STATUS.AWAITING_APPROVAL) {
+          throw new AppError("This phase is not waiting for your approval.", 409);
+        }
+      } else {
+        const task = await client.aiPmTask.findFirst({
+          where: { id: body.taskId, aiProjectId: aiProject.id },
+          select: { id: true, status: true },
+        });
+        if (!task) throw new AppError("Task not found.", 404);
+        if (task.status !== TASK_STATUS.VERIFIED) {
+          throw new AppError("This item is not waiting for your approval.", 409);
+        }
+      }
+      const result = await callEngine("handleEvent", aiProject.id, {
+        type: "client_approval",
+        phaseId: body.phaseId || null,
+        taskId: body.taskId || null,
+        userId,
+      });
+      return send(res, { ok: true, result: result ?? null });
+    })
+  );
+
+  // ---- admin SOP library ---------------------------------------------------------------------------
+
+  const ensureServiceKey = (value) => {
+    const key = String(value ?? "").trim().toLowerCase();
+    if (!SERVICE_KEY_PATTERN.test(key)) throw new AppError("Invalid service key", 400);
+    return key;
+  };
+
+  router.get(
+    "/sops",
+    requireAdminOnly,
+    asyncHandler(async (_req, res) => send(res, await (await sopLibrary()).list()))
+  );
+
+  router.post(
+    "/sops/seed",
+    requireAdminOnly,
+    asyncHandler(async (req, res) => {
+      const body = parseBody(seedSchema, req.body);
+      const result = await (await sopLibrary()).seedDefaults({ overwrite: Boolean(body.overwrite) });
+      return send(res, result ?? { ok: true });
+    })
+  );
+
+  router.get(
+    "/sops/:serviceKey",
+    requireAdminOnly,
+    asyncHandler(async (req, res) => {
+      const sop = await (await sopLibrary()).get(ensureServiceKey(req.params.serviceKey));
+      if (!sop) throw new AppError("SOP not found.", 404);
+      return send(res, sop);
+    })
+  );
+
+  router.put(
+    "/sops/:serviceKey",
+    requireAdminOnly,
+    asyncHandler(async (req, res) => {
+      const actor = await loadActor(req);
+      const key = ensureServiceKey(req.params.serviceKey);
+      const body = parseBody(sopSchema, req.body);
+      const saved = await (await sopLibrary()).upsert(key, body, { userId: actor.id });
+      return send(res, saved);
+    })
+  );
+
+  router.delete(
+    "/sops/:serviceKey",
+    requireAdminOnly,
+    asyncHandler(async (req, res) => {
+      const key = ensureServiceKey(req.params.serviceKey);
+      const library = await sopLibrary();
+      const existing = await library.get(key);
+      if (!existing) throw new AppError("SOP not found.", 404);
+      await library.remove(key);
+      return send(res, { ok: true, serviceKey: key });
+    })
+  );
+
+  // ---- staff ---------------------------------------------------------------------------------------
+
+  router.get(
+    "/status",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const actor = await loadActor(req);
+      const client = await db();
+      const where = visibleWhere(actor);
+      const [activeProjects, totalProjects, openEscalations, draftsWaiting] = await Promise.all([
+        client.aiPmProject.count({ where: { ...where, status: "ACTIVE" } }),
+        client.aiPmProject.count({ where }),
+        client.aiPmEscalation.count({ where: { status: ESCALATION_STATUS.OPEN, aiProject: where } }),
+        client.aiPmOutbox.count({ where: { status: OUTBOX_STATUS.DRAFT, aiProject: where } }),
+      ]);
+      let model = String(env.AI_PM_MODEL || "").trim();
+      if (!model && resolveModel) {
+        try {
+          model = resolveModel();
+        } catch {
+          model = "";
+        }
+      }
+      return send(res, {
+        enabled: isAiPmEnabled(env),
+        llm: Boolean(String(env.OPENROUTER_API_KEY || env.OPENAI_API_KEY || "").trim()),
+        model: model || null,
+        counts: { activeProjects, totalProjects, openEscalations, draftsWaiting },
+      });
+    })
+  );
+
+  router.get(
+    "/projects",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const actor = await loadActor(req);
+      const client = await db();
+      const aiProjects = await client.aiPmProject.findMany({
+        where: visibleWhere(actor),
+        orderBy: { updatedAt: "desc" },
+        take: 300,
+        select: {
+          id: true,
+          projectId: true,
+          status: true,
+          serviceKey: true,
+          freelancerId: true,
+          clientId: true,
+          humanPmId: true,
+          startDate: true,
+          endDate: true,
+          clientMessageMode: true,
+          freelancerMessageMode: true,
+          takeoverById: true,
+          lastRunAt: true,
+          lastDailyRunDate: true,
+          project: {
+            select: { id: true, title: true, status: true, owner: { select: { id: true, fullName: true } } },
+          },
+        },
+      });
+      const ids = aiProjects.map((entry) => entry.id);
+      const freelancerIds = [...new Set(aiProjects.map((entry) => entry.freelancerId).filter(Boolean))];
+
+      const [taskGroups, escalationGroups, draftGroups, freelancers] = ids.length
+        ? await Promise.all([
+            client.aiPmTask.groupBy({
+              by: ["aiProjectId", "status"],
+              where: { aiProjectId: { in: ids } },
+              _count: { _all: true },
+            }),
+            client.aiPmEscalation.groupBy({
+              by: ["aiProjectId"],
+              where: { aiProjectId: { in: ids }, status: ESCALATION_STATUS.OPEN },
+              _count: { _all: true },
+            }),
+            client.aiPmOutbox.groupBy({
+              by: ["aiProjectId"],
+              where: { aiProjectId: { in: ids }, status: OUTBOX_STATUS.DRAFT },
+              _count: { _all: true },
+            }),
+            freelancerIds.length
+              ? client.user.findMany({ where: { id: { in: freelancerIds } }, select: { id: true, fullName: true } })
+              : [],
+          ])
+        : [[], [], [], []];
+
+      const countOf = (group) => Number(group?._count?._all ?? group?._count ?? 0);
+      const byProject = new Map(ids.map((id) => [id, { pending: 0, completed: 0, openEscalations: 0, draftsWaiting: 0 }]));
+      for (const group of taskGroups) {
+        const counts = byProject.get(group.aiProjectId);
+        if (!counts || group.status === TASK_STATUS.CANCELLED) continue;
+        if (COMPLETED_TASK_STATUSES.includes(group.status)) counts.completed += countOf(group);
+        else counts.pending += countOf(group);
+      }
+      for (const group of escalationGroups) {
+        const counts = byProject.get(group.aiProjectId);
+        if (counts) counts.openEscalations += countOf(group);
+      }
+      for (const group of draftGroups) {
+        const counts = byProject.get(group.aiProjectId);
+        if (counts) counts.draftsWaiting += countOf(group);
+      }
+      const freelancerNames = new Map(freelancers.map((user) => [user.id, user.fullName]));
+
+      return send(
+        res,
+        aiProjects.map((entry) => ({
+          id: entry.id,
+          projectId: entry.projectId,
+          title: entry.project?.title || "Untitled project",
+          projectStatus: entry.project?.status || null,
+          status: entry.status,
+          serviceKey: entry.serviceKey,
+          clientName: entry.project?.owner?.fullName || null,
+          freelancerName: freelancerNames.get(entry.freelancerId) || null,
+          startDate: entry.startDate,
+          endDate: entry.endDate,
+          clientMessageMode: entry.clientMessageMode,
+          freelancerMessageMode: entry.freelancerMessageMode,
+          takenOver: Boolean(entry.takeoverById),
+          lastRunAt: entry.lastRunAt,
+          lastDailyRunDate: entry.lastDailyRunDate,
+          counts: byProject.get(entry.id),
+        }))
+      );
+    })
+  );
+
+  router.get(
+    "/escalations",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const actor = await loadActor(req);
+      const rawStatus = String(req.query.status || ESCALATION_STATUS.OPEN).toUpperCase();
+      const statusFilter =
+        rawStatus === "ALL"
+          ? {}
+          : Object.values(ESCALATION_STATUS).includes(rawStatus)
+            ? { status: rawStatus }
+            : null;
+      if (!statusFilter) throw new AppError("Invalid status", 400);
+      const client = await db();
+      const rows = await client.aiPmEscalation.findMany({
+        where: { ...statusFilter, aiProject: visibleWhere(actor) },
+        orderBy: { createdAt: "desc" },
+        take: 200,
+        select: {
+          id: true,
+          aiProjectId: true,
+          type: true,
+          title: true,
+          whatHappened: true,
+          triedSoFar: true,
+          decisionNeeded: true,
+          relatedTaskId: true,
+          relatedPhaseId: true,
+          status: true,
+          pmDecision: true,
+          pmInstruction: true,
+          resolvedAt: true,
+          createdAt: true,
+          aiProject: { select: { projectId: true, project: { select: { title: true } } } },
+        },
+      });
+      return send(
+        res,
+        rows.map(({ aiProject, ...row }) => ({
+          ...row,
+          projectId: aiProject?.projectId || null,
+          projectTitle: aiProject?.project?.title || null,
+        }))
+      );
+    })
+  );
+
+  router.get(
+    "/projects/:projectId/record",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const { aiProject } = await loadAiProjectForStaff(req);
+      const record = await callEngine("getRecord", aiProject.id, { audience: "PM" });
+      return send(res, record);
+    })
+  );
+
+  router.post(
+    "/projects/:projectId/start",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const actor = await loadActor(req);
+      const projectId = ensureId(req.params.projectId, "project id");
+      const body = parseBody(startSchema, req.body);
+      const client = await db();
+      const project = await client.project.findUnique({
+        where: { id: projectId },
+        select: { id: true, managerId: true },
+      });
+      if (!project || (!actor.isAdmin && String(project.managerId || "") !== actor.id)) {
+        throw new AppError("Project not found.", 404);
+      }
+      const existing = await client.aiPmProject.findUnique({ where: { projectId }, select: { id: true } });
+      if (existing) throw new AppError("The AI project manager is already running on this project.", 409);
+      const result = await callEngine("startProject", projectId, {
+        userId: actor.id,
+        clientMessageMode: body.clientMessageMode || MESSAGE_MODE.DRAFT,
+      });
+      return send(res, result, 201);
+    })
+  );
+
+  const control = (path, method) =>
+    router.post(
+      `/projects/:projectId/${path}`,
+      requireStaff,
+      asyncHandler(async (req, res) => {
+        const { actor, aiProject } = await loadAiProjectForStaff(req);
+        const result = await callEngine(method, aiProject.id, { userId: actor.id });
+        return send(res, result ?? { ok: true });
+      })
+    );
+  control("pause", "pause");
+  control("resume", "resume");
+  control("takeover", "takeOver");
+  control("handback", "handBack");
+
+  router.patch(
+    "/projects/:projectId/modes",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const { actor, aiProject } = await loadAiProjectForStaff(req);
+      const body = parseBody(modesSchema, req.body);
+      const result = await callEngine("setModes", aiProject.id, body, { userId: actor.id });
+      return send(res, result ?? { ok: true });
+    })
+  );
+
+  /** Edits go through the engine when it offers them (so they are run-logged), else the plan store. */
+  const applyEdit = async (aiProjectId, target, patch, userId) => {
+    const facade = await engine();
+    if (target.taskId && typeof facade.editTask === "function") {
+      return facade.editTask(aiProjectId, target.taskId, patch, { userId });
+    }
+    if (target.phaseId && typeof facade.editPhase === "function") {
+      return facade.editPhase(aiProjectId, target.phaseId, patch, { userId });
+    }
+    if (typeof facade.applyEdit === "function") return facade.applyEdit(aiProjectId, { ...target, patch }, { userId });
+    return (await planStore()).applyEdit(aiProjectId, { ...target, patch }, { userId });
+  };
+
+  router.patch(
+    "/projects/:projectId/tasks/:taskId",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const { actor, aiProject } = await loadAiProjectForStaff(req);
+      const taskId = ensureId(req.params.taskId, "task id");
+      const patch = parseBody(taskPatchSchema, req.body);
+      const client = await db();
+      const task = await client.aiPmTask.findFirst({ where: { id: taskId, aiProjectId: aiProject.id }, select: { id: true } });
+      if (!task) throw new AppError("Task not found.", 404);
+      const result = await applyEdit(aiProject.id, { taskId }, patch, actor.id);
+      return send(res, result ?? { ok: true });
+    })
+  );
+
+  router.patch(
+    "/projects/:projectId/phases/:phaseId",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const { actor, aiProject } = await loadAiProjectForStaff(req);
+      const phaseId = ensureId(req.params.phaseId, "phase id");
+      const patch = parseBody(phasePatchSchema, req.body);
+      const client = await db();
+      const phase = await client.aiPmPhase.findFirst({ where: { id: phaseId, aiProjectId: aiProject.id }, select: { id: true } });
+      if (!phase) throw new AppError("Phase not found.", 404);
+      const result = await applyEdit(aiProject.id, { phaseId }, patch, actor.id);
+      return send(res, result ?? { ok: true });
+    })
+  );
+
+  router.post(
+    "/projects/:projectId/tasks",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const { actor, aiProject } = await loadAiProjectForStaff(req);
+      const { phaseId, ...fields } = parseBody(addTaskSchema, req.body);
+      const client = await db();
+      const phase = await client.aiPmPhase.findFirst({ where: { id: phaseId, aiProjectId: aiProject.id }, select: { id: true } });
+      if (!phase) throw new AppError("Phase not found.", 404);
+      const facade = await engine();
+      const result =
+        typeof facade.addTask === "function"
+          ? await facade.addTask(aiProject.id, phaseId, fields, { userId: actor.id })
+          : await (await planStore()).addTask(aiProject.id, phaseId, fields);
+      return send(res, result, 201);
+    })
+  );
+
+  router.post(
+    "/projects/:projectId/run",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const { actor, aiProject } = await loadAiProjectForStaff(req);
+      const { kind } = parseBody(runSchema, req.body);
+      const trigger = `manual:${actor.id}`;
+      let result;
+      // force: a manual daily run may repeat today's run; outbox dedupe keys still stop double messages.
+      if (kind === "daily") result = await callEngine("runDaily", aiProject.id, { trigger, force: true, userId: actor.id });
+      else if (kind === "followup") result = await callEngine("runFollowUp", aiProject.id, { trigger, userId: actor.id });
+      else result = await callEngine("handleEvent", aiProject.id, { type: "manual_check", trigger, userId: actor.id });
+      return send(res, result ?? { ok: true });
+    })
+  );
+
+  /** Draft send/discard: engine.sendDraft/discardDraft, else the engine's messenger. */
+  const draftCall = async (engineMethod, messengerMethod, ...args) => {
+    const facade = await engine();
+    if (typeof facade[engineMethod] === "function") return facade[engineMethod](...args);
+    if (facade.messenger && typeof facade.messenger[messengerMethod] === "function") {
+      return facade.messenger[messengerMethod](...args);
+    }
+    throw notReady(new Error(`engine.${engineMethod} missing`));
+  };
+
+  router.post(
+    "/outbox/:id/send",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const { actor, row } = await loadScopedRow(req, "aiPmOutbox", "id", "message", { status: true });
+      const body = parseBody(sendDraftSchema, req.body);
+      if (![OUTBOX_STATUS.DRAFT, OUTBOX_STATUS.BLOCKED, OUTBOX_STATUS.FAILED].includes(row.status)) {
+        throw new AppError("This message is not waiting to be sent.", 409);
+      }
+      const result = await draftCall("sendDraft", "sendDraft", row.id, {
+        userId: actor.id,
+        ...(body.body ? { body: body.body } : {}),
+      });
+      return send(res, result ?? { ok: true });
+    })
+  );
+
+  router.post(
+    "/outbox/:id/discard",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const { actor, row } = await loadScopedRow(req, "aiPmOutbox", "id", "message", { status: true });
+      if (
+        ![OUTBOX_STATUS.DRAFT, OUTBOX_STATUS.QUEUED, OUTBOX_STATUS.BLOCKED, OUTBOX_STATUS.FAILED].includes(row.status)
+      ) {
+        throw new AppError("This message can no longer be discarded.", 409);
+      }
+      const result = await draftCall("discardDraft", "discard", row.id, { userId: actor.id });
+      return send(res, result ?? { ok: true });
+    })
+  );
+
+  router.post(
+    "/escalations/:id/resolve",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const { actor, row } = await loadScopedRow(req, "aiPmEscalation", "id", "escalation", { status: true });
+      const body = parseBody(resolveSchema, req.body);
+      if (row.status !== ESCALATION_STATUS.OPEN) throw new AppError("This escalation is already closed.", 409);
+      const result = await callEngine("resolveEscalation", row.id, {
+        decision: body.decision,
+        instruction: body.instruction || "",
+        userId: actor.id,
+      });
+      return send(res, result ?? { ok: true });
+    })
+  );
+
+  router.post(
+    "/phases/:phaseId/confirm-payment",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const { actor, row } = await loadScopedRow(req, "aiPmPhase", "phaseId", "phase", {
+        status: true,
+        paymentStepStatus: true,
+        clientApprovedAt: true,
+      });
+      if (row.paymentStepStatus === PAYMENT_STEP.CONFIRMED) {
+        throw new AppError("This phase is already confirmed.", 409);
+      }
+      if (row.paymentStepStatus !== PAYMENT_STEP.READY_FOR_PM && row.status !== PHASE_STATUS.APPROVED) {
+        throw new AppError("The client has not approved this phase yet.", 409);
+      }
+      const result = await callEngine("confirmPhasePayment", row.id, { userId: actor.id });
+      return send(res, result ?? { ok: true });
+    })
+  );
+
+  // Engine / library errors that carry a 4xx statusCode (plain Error) become AppErrors, so the
+  // shared error handler answers with that status and message instead of a 500.
+  router.use((error, _req, _res, next) => {
+    const status = Number(error?.statusCode ?? error?.status);
+    if (!(error instanceof AppError) && Number.isInteger(status) && status >= 400 && status < 500) {
+      return next(new AppError(error.message || "Request failed", status, error.details));
+    }
+    return next(error);
+  });
+
+  return router;
+};
+
+// ---- real wiring (lazy, so importing this file never opens a DB connection) ----------------------
+
+let realRouter = null;
+const buildRealRouter = async () => {
+  const [{ prisma }, { requireAuth }, config] = await Promise.all([
+    import("../../lib/prisma.js"),
+    import("../../middlewares/require-auth.js"),
+    import("../whatsapp-agent/config.js"),
+  ]);
+  let sopLibrary = null;
+  let planStore = null;
+  return createAiPmRouter({
+    prisma,
+    authenticate: requireAuth,
+    resolveModel: () => config.resolveAgentModel(),
+    getEngine: async () => (await import("./index.js")).getAiPm(),
+    getSopLibrary: async () => {
+      if (!sopLibrary) {
+        const { createSopLibrary } = await import("./sop-library.js");
+        sopLibrary = createSopLibrary({ prisma, logger: console });
+      }
+      return sopLibrary;
+    },
+    getPlanStore: async () => {
+      if (!planStore) {
+        const { createPlanStore } = await import("./plan-builder.js");
+        planStore = createPlanStore({ prisma, logger: console, now: () => new Date() });
+      }
+      return planStore;
+    },
+  });
+};
+
+export const aiPmRouter = Router();
+aiPmRouter.use((req, res, next) => {
+  if (!realRouter) realRouter = buildRealRouter();
+  realRouter.then((router) => router(req, res, next)).catch((error) => {
+    realRouter = null;
+    next(error);
+  });
+});
+
+export default aiPmRouter;

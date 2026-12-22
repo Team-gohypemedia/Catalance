@@ -43,6 +43,7 @@ import FreelancerProfileDialog from "@/components/features/client/dashboard/Free
 import { getSopFromTitle } from "@/shared/data/sopTemplates";
 import { PhaseAccordionItem } from "@/modules/project-manager/components/PhaseAccordionItem";
 import { SopEditorDialog } from "@/modules/project-manager/components/SopEditorDialog";
+import { AiPmStartCard } from "@/modules/project-manager/components/AiPmStartCard";
 
 const getTaskLeadRole = (phaseId) => {
   const normalizedPhase = String(phaseId || "");
@@ -851,6 +852,8 @@ const ProjectDetailsPage = () => {
         </Badge>
         <span className="text-xs font-medium text-muted-foreground">Project ID: #{project.id}</span>
       </div>
+
+      <AiPmStartCard projectId={projectId} hasFreelancer={Boolean(freelancerProfile)} />
 
       <Tabs defaultValue="overview" className="w-full space-y-6">
         <TabsContent value="overview" className="mt-0 overflow-x-clip space-y-6">

@@ -18,6 +18,40 @@ const loadDeps = async () => {
 
 export const getAgentSessionStore = async () => (await loadDeps()).store;
 
+// AI project manager bridge (modules/ai-pm). Created once, only when AI_PM_ENABLED=true; any failure
+// to load it leaves the agent exactly as it was.
+let aiPmBridgePromise = null;
+
+const loadAiPmBridge = async (prisma) => {
+  if (String(process.env.AI_PM_ENABLED || "").trim().toLowerCase() !== "true") return null;
+  if (!aiPmBridgePromise) {
+    aiPmBridgePromise = (async () => {
+      try {
+        const { createWhatsappBridge } = await import("../ai-pm/whatsapp-bridge.js");
+        const emitChat = async (conversationId, message) => {
+          const { getIo } = await import("../../lib/socket-manager.js");
+          getIo()?.to(conversationId).emit("chat:message", message);
+        };
+        const bridge = createWhatsappBridge({ prisma, emitChat });
+        return {
+          claimInbound: (input) => bridge.claimInbound(input),
+          // Engine trigger: fire-and-forget; the engine module may not exist yet.
+          onClaimed: (aiProjectId, result) =>
+            import("../ai-pm/index.js")
+              .then((m) => m.getAiPm?.()) // sync or async singleton
+              .then((engine) => engine?.handleEvent?.(aiProjectId, { type: "whatsapp_reply", messageId: result?.chatMessageId || null }))
+              .catch((error) => console.warn("[WhatsApp Agent] AI PM engine trigger failed:", error?.message || error)),
+        };
+      } catch (error) {
+        console.warn("[WhatsApp Agent] AI PM bridge unavailable:", error?.message || error);
+        aiPmBridgePromise = null;
+        return null;
+      }
+    })();
+  }
+  return aiPmBridgePromise;
+};
+
 /** Builds an agent wired to the real platform. dryRun collects messages instead of sending them. */
 export const buildWhatsappAgent = async ({ dryRun = false, useLlm = true } = {}) => {
   const { prisma, platform, store } = await loadDeps();
@@ -29,6 +63,7 @@ export const buildWhatsappAgent = async ({ dryRun = false, useLlm = true } = {})
     llm: useLlm ? createLlmClient() : null,
     frontendUrl: resolveFrontendUrl(),
     jwtSecret: platform.getJwtSecret(),
+    aiPmBridge: dryRun ? null : await loadAiPmBridge(prisma),
   });
   return { agent, sender, store };
 };

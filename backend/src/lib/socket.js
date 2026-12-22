@@ -3,6 +3,7 @@ import { env } from "../config/env.js";
 import { prisma } from "./prisma.js";
 import { sendNotificationToUser } from "./notification-util.js";
 import { setIo } from "./socket-manager.js";
+import { notifyAiPmOfChatMessage } from "./ai-pm-chat-hook.js";
 import {
   ensureProjectChatAccess,
   normalizeChatService,
@@ -269,6 +270,13 @@ export const initSocket = (server) => {
             "chat:message",
             serializeChatMessage(userMessage)
           );
+
+          notifyAiPmOfChatMessage({
+            service: serviceKey || conversation.service || "",
+            conversationId: conversation.id,
+            messageId: userMessage.id,
+            senderName: userMessage.senderName,
+          });
 
           // Send notification to the other participant
           const convService = serviceKey || conversation.service || "";

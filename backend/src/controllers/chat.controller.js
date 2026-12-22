@@ -1,4 +1,5 @@
 import { getClientChatBootstrapData, listClientConversationsData } from "../lib/client-chat-bootstrap.js";
+import { notifyAiPmOfChatMessage } from "../lib/ai-pm-chat-hook.js";
 import {
   CHAT_SERVICE_LABEL,
   ensureProjectChatAccess,
@@ -343,6 +344,12 @@ export const addConversationMessage = asyncHandler(async (req, res) => {
 
   const conversationService = serviceKey || conversation.service || "";
   const actualSenderId = actorUserId || senderId;
+  notifyAiPmOfChatMessage({
+    service: conversationService,
+    conversationId: conversation.id,
+    messageId: userMessage.id,
+    senderName: userMessage.senderName,
+  });
 
   if (conversationService.startsWith("CHAT:")) {
     let recipientIds = await resolveProjectChatRecipientIds({

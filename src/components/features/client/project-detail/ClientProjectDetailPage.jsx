@@ -101,6 +101,7 @@ import {
 import ClientProjectDetailDialogs from "./ClientProjectDetailDialogs";
 import ClientProjectDetailHeader from "./ClientProjectDetailHeader";
 import ProjectManagerWelcomeCard from "@/components/features/client/ProjectManagerWelcomeCard";
+import AiPmProgressCard from "./AiPmProgressCard";
 import ClientProjectDetailMainColumn from "./ClientProjectDetailMainColumn";
 import ClientProjectDetailSidebar from "./ClientProjectDetailSidebar";
 import ProjectDetailSkeleton from "./ProjectDetailSkeleton";
@@ -2852,6 +2853,10 @@ const ProjectDashboard = () => {
               {project?.manager?.role === "PROJECT_MANAGER" &&
               project?.manager?.status === "ACTIVE" ? (
                 <ProjectManagerWelcomeCard manager={project.manager} />
+              ) : null}
+
+              {project?.id ? (
+                <AiPmProgressCard projectId={project.id} className={projectPanelClassName} />
               ) : null}
 
               {isAiChatOpen ? (

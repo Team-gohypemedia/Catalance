@@ -1,0 +1,126 @@
+// Real wiring of the AI project manager (CONTRACTS.md section D). Everything here is the production
+// dependency graph; tests build the engine with fakes through createAiPmEngine instead.
+
+import { prisma } from "../../lib/prisma.js";
+import { sendEmail } from "../../lib/email-service.js";
+import { sendWhatsappNotification } from "../../lib/whatsapp.js";
+import { getIo, sendSocketNotification } from "../../lib/socket-manager.js";
+import { createLlmClient } from "../whatsapp-agent/llm.js";
+import { createWhatsappSender } from "../whatsapp-agent/whatsapp-sender.js";
+
+import * as sopModule from "./sop-library.js";
+import * as planModule from "./plan-builder.js";
+import { createChatReader } from "./chat-reader.js";
+import { createVerifier } from "./verifier.js";
+import { createComposer } from "./composer.js";
+import { createMessenger } from "./messenger.js";
+import { createAiPmEngine } from "./engine.js";
+import { isAiPmEnabled } from "./constants.js";
+
+export { isAiPmEnabled };
+export { createAiPmEngine };
+
+let instance = null;
+
+const buildDeps = () => {
+  const logger = console;
+  const now = () => new Date();
+  const llm = createLlmClient({ logger });
+  const waSender = createWhatsappSender({
+    prisma,
+    dryRun: String(process.env.AI_PM_WHATSAPP_DRY_RUN || "").trim().toLowerCase() === "true",
+    logger,
+  });
+
+  // In-app only (bell + socket). sendNotificationToUser would also email/WhatsApp the person, which
+  // would duplicate the messenger's own deliveries.
+  const notifyUser = async (userId, { type = "ai_pm", title = "Catalance", message = "", data = {} } = {}) => {
+    if (!userId) return null;
+    try {
+      const row = await prisma.notification.create({
+        data: { userId, type, title: String(title).slice(0, 300), message: String(message || ""), data: { ...(data || {}), inAppOnly: true } },
+      });
+      sendSocketNotification(userId, { id: row.id, type, title: row.title, message: row.message, data: row.data, read: false });
+      return row;
+    } catch (error) {
+      logger.warn?.("[AI PM] in-app notification failed:", error?.message || error);
+      return null;
+    }
+  };
+
+  const emitChat = async (conversationId, serializedMessage) => {
+    const io = getIo();
+    if (io && conversationId) io.to(conversationId).emit("chat:message", serializedMessage);
+  };
+
+  const createPlanStore = planModule.createPlanStore || sopModule.createPlanStore;
+  const buildPlan = planModule.buildPlan || sopModule.buildPlan;
+
+  return {
+    prisma,
+    llm,
+    now,
+    logger,
+    sopLibrary: sopModule.createSopLibrary({ prisma, logger }),
+    buildPlan,
+    planStore: createPlanStore({ prisma, logger, now }),
+    chatReader: createChatReader({ prisma, llm, logger }),
+    verifier: createVerifier({ fetchImpl: globalThis.fetch, llm, logger, now }),
+    composer: createComposer({ llm, logger }),
+    messenger: createMessenger({
+      prisma,
+      now,
+      logger,
+      sendWhatsapp: (phoneDigits, messageObject) => waSender.send(phoneDigits, messageObject),
+      sendWhatsappTemplate: ({ to, userName, title, message, link }) =>
+        sendWhatsappNotification({ to, userName, title, message, link }).catch((error) => ({
+          delivered: false,
+          reason: error?.message || "template_failed",
+        })),
+      sendEmail: (payload) => sendEmail(payload).then(Boolean).catch(() => false),
+      notifyUser,
+      emitChat,
+    }),
+    notifyUser,
+  };
+};
+
+/** The process-wide engine (lazy). */
+export const getAiPm = () => {
+  if (!instance) instance = createAiPmEngine(buildDeps());
+  return instance;
+};
+
+/** For tests or admin tools: replace the singleton (pass null to rebuild from real deps). */
+export const setAiPmForTesting = (engine) => {
+  instance = engine;
+};
+
+const projectIdFromService = (service) => {
+  const parts = String(service || "").split(":");
+  return parts[0] === "CHAT" && parts[1] ? parts[1] : null;
+};
+
+/**
+ * Chat hook: a new message arrived in a project conversation. Fire-and-forget; the engine debounces
+ * per project, so a burst of messages causes one read. Never throws.
+ */
+export const notifyAiPmChatMessage = (conversationId, messageId = null) => {
+  if (!isAiPmEnabled() || !conversationId) return;
+  void (async () => {
+    const conversation = await prisma.chatConversation.findUnique({ where: { id: conversationId }, select: { service: true } });
+    const projectId = projectIdFromService(conversation?.service);
+    if (!projectId) return;
+    const aiProject = await prisma.aiPmProject.findUnique({ where: { projectId }, select: { id: true, status: true } });
+    if (!aiProject || aiProject.status !== "ACTIVE") return;
+    await getAiPm().handleEvent(aiProject.id, { type: "chat_message", messageId });
+  })().catch((error) => console.warn("[AI PM] chat event failed:", error?.message || error));
+};
+
+/** WhatsApp bridge hook: the bridge saved a claimed WhatsApp reply into the project chat. Never throws. */
+export const notifyAiPmWhatsappReply = (aiProjectId, messageId = null) => {
+  if (!isAiPmEnabled() || !aiProjectId) return;
+  void Promise.resolve()
+    .then(() => getAiPm().handleEvent(aiProjectId, { type: "whatsapp_reply", messageId }))
+    .catch((error) => console.warn("[AI PM] WhatsApp event failed:", error?.message || error));
+};

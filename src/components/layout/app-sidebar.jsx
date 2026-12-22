@@ -175,6 +175,11 @@ const navConfigs = {
       icon: History,
     },
     {
+      title: "AI Project Manager",
+      url: "/project-manager/ai-pm",
+      icon: Bot,
+    },
+    {
       title: "Profile",
       url: "/project-manager/profile",
       icon: User,
@@ -240,6 +245,12 @@ const navConfigs = {
       title: "AI Usage",
       url: "/admin/ai-usage",
       icon: Bot,
+      isActive: true,
+    },
+    {
+      title: "AI PM SOPs",
+      url: "/admin/ai-pm-sops",
+      icon: ClipboardList,
       isActive: true,
     },
     {

@@ -334,6 +334,7 @@ model Project {
   stagingUrl         String? // Live sandbox staging preview URL
   aiUsages           AIUsage[]
   audits             ProjectAudit[]
+  aiPm               AiPmProject?
 
 
 
@@ -1329,4 +1330,227 @@ model WhatsAppAgentSession {
   @@index([userId])
   @@index([updatedAt])
   @@map("whatsapp_agent_sessions")
+}
+
+// ============================================================================
+// AI Project Manager (module: src/modules/ai-pm). Additive only. A human project
+// manager stays in charge: the AI never approves phases, releases payments,
+// changes scope/price/deadline or the freelancer on its own.
+// ============================================================================
+
+/// Admin-editable SOP per service (seeded from the built-in SOP templates).
+model AiPmSop {
+  id          String   @id @default(cuid())
+  serviceKey  String   @unique // e.g. "website", "seo", "social_media", "paid_ads"
+  name        String
+  /// [{ id, name, order, steps: [{ id, title, doneDefinition, typicalDays }] }]
+  phases      Json     @default("[]")
+  keywords    String[] @default([]) // used to match a project to this SOP
+  active      Boolean  @default(true)
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("ai_pm_sops")
+}
+
+/// One AI PM instance per project.
+model AiPmProject {
+  id                    String    @id @default(cuid())
+  projectId             String    @unique
+  project               Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  status                String    @default("ACTIVE") // ACTIVE | PAUSED | DELIVERED | STOPPED
+  serviceKey            String?
+  sopSource             String? // custom_sop | sop_library:<key> | template
+  proposalRef           String? // accepted proposal id
+  freelancerId          String?
+  clientId              String?
+  humanPmId             String? // project.managerId, or the fallback PM / admin
+  startDate             DateTime  @default(now())
+  endDate               DateTime?
+  /// Client messages: DRAFT (human presses send) or AUTO. Freelancer messages default AUTO.
+  clientMessageMode     String    @default("DRAFT")
+  freelancerMessageMode String    @default("AUTO")
+  /// When set, a human took over the chat: the AI sends nothing on this project.
+  takeoverById          String?
+  takeoverAt            DateTime?
+  chatCursorAt          DateTime? // last project chat message the reader processed
+  lastRunAt             DateTime?
+  lastDailyRunDate      String? // YYYY-MM-DD (IST) of the last daily run
+  settings              Json      @default("{}")
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  phases      AiPmPhase[]
+  tasks       AiPmTask[]
+  tags        AiPmMessageTag[]
+  outbox      AiPmOutbox[]
+  escalations AiPmEscalation[]
+  runLogs     AiPmRunLog[]
+
+  @@index([status])
+  @@index([humanPmId])
+  @@index([freelancerId])
+  @@index([clientId])
+  @@map("ai_pm_projects")
+}
+
+model AiPmPhase {
+  id                  String      @id @default(cuid())
+  aiProjectId         String
+  aiProject           AiPmProject @relation(fields: [aiProjectId], references: [id], onDelete: Cascade)
+  sopPhaseId          String? // phase id in the project's SOP (matches Project.verifiedTasks keys)
+  name                String
+  order               Int
+  dueDate             DateTime?
+  status              String      @default("PENDING") // PENDING | IN_PROGRESS | AWAITING_APPROVAL | APPROVED
+  revisionRounds      Int         @default(0)
+  weeklyTargets       Json        @default("[]") // [{ weekStart, weekEnd, taskIds: [] }]
+  approvalRequestedAt DateTime?
+  clientApprovedAt    DateTime?
+  /// NONE | READY_FOR_PM (client approved, human PM must confirm in Catalance) | CONFIRMED
+  paymentStepStatus   String      @default("NONE")
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  tasks AiPmTask[]
+
+  @@index([aiProjectId, order])
+  @@map("ai_pm_phases")
+}
+
+model AiPmTask {
+  id               String      @id @default(cuid())
+  aiProjectId      String
+  aiProject        AiPmProject @relation(fields: [aiProjectId], references: [id], onDelete: Cascade)
+  phaseId          String
+  phase            AiPmPhase   @relation(fields: [phaseId], references: [id], onDelete: Cascade)
+  sopTaskKey       String? // "<sopPhaseId>-<sopTaskId>", same key as Project.verifiedTasks
+  sopStep          String?
+  title            String
+  description      String?     @db.Text
+  doneDefinition   String?     @db.Text
+  order            Int         @default(0)
+  dueDate          DateTime?
+  /// TODO | IN_PROGRESS | CLAIMED_DONE | VERIFIED | APPROVED | COMPLETED | BLOCKED | CANCELLED
+  status           String      @default("TODO")
+  /// FREELANCER | CLIENT | CATALANCE | NONE
+  waitingOn        String      @default("FREELANCER")
+  lastStatusReply  String? // DONE | PARTLY_DONE | NOT_DONE
+  lastStatusNote   String?     @db.Text
+  workLink         String?
+  verification     String? // VERIFIED | NOT_VERIFIED | COULD_NOT_OPEN
+  verificationNote String?     @db.Text
+  verifiedAt       DateTime?
+  clientApprovedAt DateTime?
+  completedAt      DateTime?
+  isChangeRequest  Boolean     @default(false)
+  revisionRound    Int? // for change tasks
+  carriedOverCount Int         @default(0)
+  rejectionCount   Int         @default(0)
+  lastAssignedAt   DateTime?
+  sourceMessageId  String?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  @@index([aiProjectId, status])
+  @@index([phaseId])
+  @@map("ai_pm_tasks")
+}
+
+model AiPmMessageTag {
+  id           String      @id @default(cuid())
+  aiProjectId  String
+  aiProject    AiPmProject @relation(fields: [aiProjectId], references: [id], onDelete: Cascade)
+  channel      String      @default("CHAT") // CHAT | WHATSAPP | EMAIL
+  messageRef   String // ChatMessage.id (or other channel id)
+  senderId     String?
+  senderRole   String // CLIENT | FREELANCER | CATALANCE | AI
+  /// APPROVAL | CHANGE_REQUEST | QUESTION | BLOCKER | STATUS_REPLY | MONEY | SCOPE_CHANGE | QUALITY | OTHER
+  type         String
+  linkedTaskId String?
+  summary      String?     @db.Text
+  confidence   Float?
+  needsAnswer  Boolean     @default(false)
+  answeredAt   DateTime?
+  messageAt    DateTime
+  createdAt    DateTime    @default(now())
+
+  @@unique([aiProjectId, messageRef])
+  @@index([aiProjectId, messageAt])
+  @@map("ai_pm_message_tags")
+}
+
+/// Every message the AI prepares or sends (the messenger log; drafts wait here for a human).
+model AiPmOutbox {
+  id           String      @id @default(cuid())
+  aiProjectId  String
+  aiProject    AiPmProject @relation(fields: [aiProjectId], references: [id], onDelete: Cascade)
+  /// KICKOFF | DAILY_TASKS | REMINDER | PROGRESS | APPROVAL_REQUEST | ESCALATION | ANSWER | ASK_LINK | NOTE
+  kind         String
+  toRole       String // FREELANCER | CLIENT | PM
+  toUserId     String?
+  channels     String[]    @default([]) // CHAT | WHATSAPP | EMAIL
+  subject      String?
+  body         String      @db.Text
+  /// DRAFT | QUEUED (waiting for working hours) | SENT | PARTIAL | FAILED | DISCARDED | BLOCKED
+  status       String      @default("QUEUED")
+  scheduledFor DateTime?
+  sentAt       DateTime?
+  approvedById String?
+  deliveries   Json        @default("[]") // [{ channel, ok, id?, error? }]
+  error        String?     @db.Text
+  dedupeKey    String?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@unique([aiProjectId, dedupeKey])
+  @@index([aiProjectId, status])
+  @@index([status, scheduledFor])
+  @@map("ai_pm_outbox")
+}
+
+model AiPmEscalation {
+  id              String      @id @default(cuid())
+  aiProjectId     String
+  aiProject       AiPmProject @relation(fields: [aiProjectId], references: [id], onDelete: Cascade)
+  /// FREELANCER_SILENT | WORK_SLIPPING | CLIENT_SILENT | SCOPE_CHANGE | QUALITY | MONEY | UNCLEAR | FOURTH_REVISION | PHASE_READY | OTHER
+  type            String
+  title           String
+  whatHappened    String      @db.Text
+  triedSoFar      String?     @db.Text
+  decisionNeeded  String      @db.Text
+  sourceMessageId String?
+  relatedTaskId   String?
+  relatedPhaseId  String?
+  status          String      @default("OPEN") // OPEN | APPROVED | REJECTED | RESOLVED
+  pmDecision      String?
+  pmInstruction   String?     @db.Text
+  resolvedById    String?
+  resolvedAt      DateTime?
+  dedupeKey       String
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@unique([aiProjectId, dedupeKey])
+  @@index([status])
+  @@map("ai_pm_escalations")
+}
+
+model AiPmRunLog {
+  id          String      @id @default(cuid())
+  aiProjectId String
+  aiProject   AiPmProject @relation(fields: [aiProjectId], references: [id], onDelete: Cascade)
+  kind        String // START | DAILY | FOLLOWUP | EVENT | PHASE | MANUAL | SWEEP
+  trigger     String?
+  startedAt   DateTime    @default(now())
+  finishedAt  DateTime?
+  read        Json        @default("{}")
+  changes     Json        @default("[]")
+  messages    Json        @default("[]")
+  escalations Json        @default("[]")
+  error       String?     @db.Text
+
+  @@index([aiProjectId, startedAt])
+  @@map("ai_pm_run_logs")
 }
