@@ -633,6 +633,8 @@ export const createAgent = ({
   };
 
   const startServiceQuestions = async (turn, service) => {
+    // Sales flow on for this number: the new flow instead of the old questionnaire (see salesTakeover).
+    if (await salesTakeover(turn, turn.session.draft?.seed || service?.name || "")) return;
     const draft = (turn.session.draft = turn.session.draft || {});
     draft.serviceKey = service.id;
     draft.serviceName = service.name;
@@ -826,6 +828,8 @@ export const createAgent = ({
   };
 
   const resumeServiceQuestions = async (turn, { intro = null } = {}) => {
+    // Sales flow on for this number: the new flow instead of resuming the old questionnaire.
+    if (await salesTakeover(turn, "")) return;
     const draft = turn.session.draft || {};
     const flowDef = draft.flow ? await loadServiceFlow(draft.flow.serviceKey) : null;
     if (!flowDef?.questions?.[draft.flow.index]) return sendMenu(turn);
@@ -880,6 +884,12 @@ export const createAgent = ({
 
   /** New project: the service comes from serviceId, the client's words, or the service list. */
   const startNewProject = async (turn, seedText = "", { serviceId = null } = {}) => {
+    // Sales flow on for this number: the new flow instead of the old questionnaire (see salesTakeover).
+    if (!turn.salesTried && salesOn(turn.phone)) {
+      let seed = String(seedText || "").trim();
+      if (!seed && serviceId) seed = findService(await services().catch(() => []), serviceId)?.name || "";
+      if (await salesTakeover(turn, seed)) return;
+    }
     turn.session.draft = {};
     turn.session.state.editingProjectId = null;
     turn.session.state.lastMatches = [];
@@ -1775,11 +1785,45 @@ export const createAgent = ({
     }
   };
 
+  // Buttons of the old project questionnaire (answer, skip, edit an answer, budget, timeline, more services).
+  const OLD_FORM_ACTIONS = new Set(["qa", "qskip", "qtext", "qedit", "qre", "bud", "tl", "svcp"]);
+
+  /**
+   * With the sales flow on for this number, the new flow replaces the old project questionnaire:
+   * every way into it (Start a project, Hire an expert, a picked service, "new project", a form left
+   * half done, the AI's start_project) opens the sales flow instead. seedText = what the person already
+   * said about the project, passed on so it isn't asked again. A lead who already paid keeps that
+   * project and gets the old flow (as "Start a project" did before). Once per turn. Returns true when
+   * the sales flow answered.
+   */
+  const salesTakeover = async (turn, seedText = "") => {
+    if (turn.salesTried || !salesOn(turn.phone)) return false;
+    turn.salesTried = true;
+    const lead = await Promise.resolve()
+      .then(() => (typeof salesFlow.getLead === "function" ? salesFlow.getLead(turn.phone) : null))
+      .catch(() => null);
+    if (lead && SALES_LATE_STAGES.has(lead.stage)) return false;
+    const saved = { text: turn.text, buttonId: turn.buttonId };
+    const seed = clamp(String(seedText || "").trim(), 4000);
+    turn.text = seed;
+    turn.buttonId = seed ? null : "wa_new";
+    try {
+      return Boolean(await salesFlow.handle(turn, { start: true }));
+    } catch (error) {
+      logger.warn?.("[WhatsApp Agent] Sales flow failed, using the normal flow:", error?.message || error);
+      return turn.sentCount > 0;
+    } finally {
+      turn.text = saved.text;
+      turn.buttonId = saved.buttonId;
+    }
+  };
+
   /**
    * Sends the turn to the sales flow when it is the sales flow's: unknown numbers (instead of
-   * onboarding), ws_* buttons, a lead with an active stage, "Start a project" and project-like text.
-   * Menus, "menu", My projects, Talk to us (without a lead), expert mode, the website link and forms
-   * in progress stay with the agent. Returns true when the sales flow answered.
+   * onboarding), ws_* buttons, a lead with an active stage, "Start a project", project-like text and
+   * an old questionnaire left half done. Menus, "menu", My projects, Talk to us (without a lead),
+   * expert mode, the website link and editing a saved proposal stay with the agent. Returns true when
+   * the sales flow answered.
    */
   const routeToSales = async (turn, parsed, { referral = null, messageId = null } = {}) => {
     const run = async (extra = {}) => {
@@ -1804,11 +1848,21 @@ export const createAgent = ({
     if (parsed) {
       if (parsed.action === "new") return lead && SALES_LATE_STAGES.has(lead.stage) ? false : run({ start: true });
       if (parsed.action === "human" && active) return run();
+      // A tap on an old questionnaire button (e.g. from earlier in the chat): the new flow instead.
+      if (OLD_FORM_ACTIONS.has(parsed.action)) {
+        if (active) return run();
+        return salesTakeover(turn, parsed.action === "qtext" ? turn.session.state?.pendingSeed || "" : "");
+      }
       return false;
     }
     const text = turn.text;
     if (!text || MEDIA_PLACEHOLDER_RE.test(text)) return active ? run() : false;
-    if (inForm(turn)) return false;
+    if (inForm(turn)) {
+      // An old questionnaire left half done: the new flow takes over with what was typed. Menu, My
+      // projects and the like still go to the agent, and so does editing a saved proposal.
+      if (turn.session.step === "edit" || SALES_EXIT_RE.test(text) || MY_PROJECTS_RE.test(text) || DASHBOARD_RE.test(text) || FREELANCER_PROPOSALS_RE.test(text)) return false;
+      return salesTakeover(turn, text);
+    }
     if (SALES_EXIT_RE.test(text) || MY_PROJECTS_RE.test(text) || DASHBOARD_RE.test(text) || FREELANCER_PROPOSALS_RE.test(text)) return false;
     if (TO_FREELANCER_RE.test(text) && hasRole(turn.user, "FREELANCER")) return false;
     if (active) return run();
