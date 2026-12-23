@@ -353,8 +353,11 @@ const summarize = (draft) => {
   return text.length >= 4 ? text : `${draft.title || "Project"} — ${draft.serviceName || "new project"}`;
 };
 
-/** Same payload shape the website's DraftedProposals / ClientProposalDataContext sends to POST /projects. */
-export const buildProjectPayload = ({ draft, markdown, clientName }) => {
+/**
+ * Same payload shape the website's DraftedProposals / ClientProposalDataContext sends to POST /projects.
+ * `status` is optional ("OPEN" as before); the WhatsApp sales flow saves its proposals as "DRAFT".
+ */
+export const buildProjectPayload = ({ draft, markdown, clientName, status = "OPEN" }) => {
   const payload = {
     title: String(draft.title || `${draft.serviceName || "New"} project`).slice(0, 160),
     description: summarize(draft),
@@ -362,7 +365,7 @@ export const buildProjectPayload = ({ draft, markdown, clientName }) => {
     timeline: draft.timeline || "1 month",
     serviceKey: draft.serviceKey || undefined,
     serviceType: draft.serviceName || undefined,
-    status: "OPEN",
+    status: status || "OPEN",
     proposalContext: buildProposalContext(draft, clientName),
   };
   if (Number(draft.budget) > 0) payload.budget = Math.round(Number(draft.budget));
@@ -372,12 +375,12 @@ export const buildProjectPayload = ({ draft, markdown, clientName }) => {
   return payload;
 };
 
-export const createProjectFromDraft = async ({ user, draft, markdown }) => {
+export const createProjectFromDraft = async ({ user, draft, markdown, status = "OPEN" }) => {
   const [{ createProject }, { createProjectSchema }] = await Promise.all([
     import("../../controllers/project.controller.js"),
     import("../projects/project.schema.js"),
   ]);
-  const body = buildProjectPayload({ draft, markdown, clientName: user.fullName });
+  const body = buildProjectPayload({ draft, markdown, clientName: user.fullName, status });
   const { body: response } = await invokeController(createProject, {
     user: { id: user.id, role: user.role, email: user.email },
     body,

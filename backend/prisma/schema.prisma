@@ -1554,3 +1554,110 @@ model AiPmRunLog {
   @@index([aiProjectId, startedAt])
   @@map("ai_pm_run_logs")
 }
+
+// ============================================================================
+// WhatsApp sales flow (module: src/modules/whatsapp-agent/sales). Additive only.
+// Spec: "Catalance WhatsApp Bot: Final Spec for Conversions" (23 Dec 2026).
+// ============================================================================
+
+/// Admin-editable bot settings (price table, Talk to an expert number, links, follow-ups, company).
+model WhatsAppBotSetting {
+  key         String   @id // price_table | talk_to_expert | links | followups | refunds | company | add_ons | inspiration
+  value       Json
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("whatsapp_bot_settings")
+}
+
+/// One sales lead per WhatsApp number (the conversation itself stays in whatsapp_agent_sessions).
+model WhatsAppLead {
+  id                 String    @id @default(cuid())
+  phone              String    @unique // digits as Meta sends them
+  userId             String?
+  projectId          String? // the proposal (project) created for this lead, latest
+  /// hello | business | understand | inspiration | options | name | proposal | paid | experts | sent | accepted | hired | stopped
+  stage              String    @default("hello")
+  language           String    @default("en") // en | hi | hinglish
+  displayName        String? // the name the proposal is in
+  ctwaClid           String? // Click-to-WhatsApp ad click id (first message referral)
+  referral           Json? // { source_id, source_url, source_type, headline, body, ctwa_clid }
+  brief              Json      @default("{}") // service, scenario, business, answers, must-haves...
+  options            Json? // the two options shown { basic, recommended, rowId, ... }
+  chosenOption       String? // basic | recommended | custom
+  amount             Int? // chosen price in rupees (before GST)
+  lastInboundAt      DateTime?
+  lastOutboundAt     DateTime?
+  followUpStage      String? // stage the follow-up counter belongs to
+  followUpCount      Int       @default(0) // follow-ups sent for followUpStage (max 2)
+  nextFollowUpAt     DateTime?
+  followUpsStopped   Boolean   @default(false) // "later", "not interested", STOP
+  remindAt           DateTime? // "I'm busy" reminder time
+  remindSentAt       DateTime?
+  talkToExpertAt     DateTime?
+  highValueAlertAt   DateTime?
+  leadEventSentAt    DateTime? // Meta LeadSubmitted
+  addOnOfferedAt     DateTime?
+  requestsSentAt     DateTime? // expert requests sent (24h / 48h timers start here)
+  noAcceptNotifiedAt DateTime? // "still finding the best fit" sent
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  events WhatsAppLeadEvent[]
+
+  @@index([userId])
+  @@index([projectId])
+  @@index([nextFollowUpAt])
+  @@index([remindAt])
+  @@index([stage, requestsSentAt])
+  @@map("whatsapp_leads")
+}
+
+model WhatsAppLeadEvent {
+  id        String       @id @default(cuid())
+  leadId    String
+  lead      WhatsAppLead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  type      String // e.g. talk_to_expert, high_value_alert, followup, reminder, meta_lead, meta_purchase, invite_sent, refund_requested
+  data      Json         @default("{}")
+  createdAt DateTime     @default(now())
+
+  @@index([leadId, createdAt])
+  @@map("whatsapp_lead_events")
+}
+
+/// The first 20% (+18% GST) paid from WhatsApp BEFORE an expert is hired. It is NOT added to
+/// Project.spent until the lead hires an expert; then it is applied through the same steps as the
+/// website payment (see sales/payments.js). This keeps every existing "spent > 0" rule unchanged.
+model WhatsAppPrepayment {
+  id                String    @id @default(cuid())
+  projectId         String
+  userId            String
+  phone             String
+  installment       Int       @default(1)
+  referenceId       String    @unique // our reference_id sent to Razorpay (<= 40 chars)
+  paymentLinkId     String    @unique // plink_...
+  shortUrl          String
+  clientPrice       Int // project price in rupees (before GST)
+  baseAmount        Int // 20% in rupees
+  gstAmount         Int // 18% of baseAmount, rupees
+  totalAmount       Int // baseAmount + gstAmount, rupees
+  /// CREATED | PAID | APPLIED | EXPIRED | CANCELLED | FAILED | MISMATCH | REFUND_PENDING | REFUNDED
+  status            String    @default("CREATED")
+  razorpayPaymentId String?   @unique
+  paidAt            DateTime?
+  appliedAt         DateTime?
+  appliedProposalId String?
+  retryOfId         String? // the failed link this one replaces (one retry only)
+  refundId          String?
+  refundRequestedAt DateTime?
+  refundedAt        DateTime?
+  lastCheckedAt     DateTime?
+  notes             Json      @default("{}")
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([projectId])
+  @@index([status, createdAt])
+  @@map("whatsapp_prepayments")
+}

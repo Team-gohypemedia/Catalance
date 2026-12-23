@@ -190,7 +190,20 @@ export const missingDraftFields = (draft = {}) => {
   return missing;
 };
 
-export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, jwtSecret, now = () => Date.now(), logger = console, aiPmBridge = null }) => {
+export const createAgent = ({
+  platform,
+  store,
+  sender,
+  llm = null,
+  frontendUrl,
+  jwtSecret,
+  now = () => Date.now(),
+  logger = console,
+  aiPmBridge = null,
+  // WhatsApp sales flow (sales/): only passed when WHATSAPP_SALES_FLOW_ENABLED=true and its parts loaded.
+  salesFlow = null,
+  isSalesFlowEnabled = null,
+}) => {
   // ---------------------------------------------------------------- helpers bound to a turn
   const makeTurn = async ({ phone, text, buttonId, senderName }) => {
     const session = await store.load(phone);
@@ -1249,6 +1262,13 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
   const notifyClientOfResponse = async (details, status, freelancerName) => {
     const phone = digitsOnly(details?.project?.owner?.phoneNumber || details?.project?.owner?.phone);
     if (!phone) return;
+    // A sales-flow project: the sales acceptance handler tells the client (no second message).
+    if (salesFlow && typeof salesFlow.hasLeadForProject === "function" && details?.project?.id) {
+      const hasLead = await Promise.resolve()
+        .then(() => salesFlow.hasLeadForProject(details.project.id))
+        .catch(() => false);
+      if (hasLead) return;
+    }
     const title = clamp(details.project.title, 100);
     const projectId = details.project.id;
     const message =
@@ -1740,11 +1760,70 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
     return true;
   };
 
+  // ---------------------------------------------------------------- WhatsApp sales flow (sales/)
+  const SALES_EXIT_RE = /^(menu|main menu|cancel|exit)[\s!.]*$/i;
+  const MY_PROJECTS_RE = /^(my )?projects?[\s!.]*$/i;
+  // A lead who already paid or has experts on it keeps that project; "Start a project" then uses the old flow.
+  const SALES_LATE_STAGES = new Set(["paid", "experts", "sent", "accepted"]);
+
+  const salesOn = (phone) => {
+    if (!salesFlow || typeof salesFlow.handle !== "function") return false;
+    try {
+      return typeof isSalesFlowEnabled === "function" ? Boolean(isSalesFlowEnabled(phone)) : true;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * Sends the turn to the sales flow when it is the sales flow's: unknown numbers (instead of
+   * onboarding), ws_* buttons, a lead with an active stage, "Start a project" and project-like text.
+   * Menus, "menu", My projects, Talk to us (without a lead), expert mode, the website link and forms
+   * in progress stay with the agent. Returns true when the sales flow answered.
+   */
+  const routeToSales = async (turn, parsed, { referral = null, messageId = null } = {}) => {
+    const run = async (extra = {}) => {
+      try {
+        return Boolean(await salesFlow.handle(turn, { referral, messageId, ...extra }));
+      } catch (error) {
+        logger.warn?.("[WhatsApp Agent] Sales flow failed, using the normal flow:", error?.message || error);
+        return turn.sentCount > 0;
+      }
+    };
+    if (/^ws_/.test(turn.buttonId || "")) return run();
+    if (!turn.user) {
+      // Unknown number: the sales flow instead of onboarding (an onboarding already under way finishes).
+      if (turn.session.mode === "onboarding" || parsed) return false;
+      return run();
+    }
+    if (turn.session.mode === "freelancer") return false;
+    const lead = await Promise.resolve()
+      .then(() => (typeof salesFlow.getLead === "function" ? salesFlow.getLead(turn.phone) : null))
+      .catch(() => null);
+    const active = Boolean(lead?.stage && lead.stage !== "hired" && lead.stage !== "stopped");
+    if (parsed) {
+      if (parsed.action === "new") return lead && SALES_LATE_STAGES.has(lead.stage) ? false : run({ start: true });
+      if (parsed.action === "human" && active) return run();
+      return false;
+    }
+    const text = turn.text;
+    if (!text || MEDIA_PLACEHOLDER_RE.test(text)) return active ? run() : false;
+    if (inForm(turn)) return false;
+    if (SALES_EXIT_RE.test(text) || MY_PROJECTS_RE.test(text) || DASHBOARD_RE.test(text) || FREELANCER_PROPOSALS_RE.test(text)) return false;
+    if (TO_FREELANCER_RE.test(text) && hasRole(turn.user, "FREELANCER")) return false;
+    if (active) return run();
+    if (RESTART_RE.test(text) || CREATE_PROJECT_RE.test(text)) return run({ start: true });
+    const service = guessServiceFromText(text, await services().catch(() => []));
+    if (service && looksLikeProjectRequest(text)) return run({ start: true });
+    return false;
+  };
+
   /**
    * Handles one inbound WhatsApp message. Returns { status } where status is one of
    * "handled" | "paused" | "error".
+   * referral (Click-to-WhatsApp ad) and messageId (typing indicator) are only used by the sales flow.
    */
-  const handleMessage = async ({ phone, text, buttonId, senderName }) => {
+  const handleMessage = async ({ phone, text, buttonId, senderName, referral = null, messageId = null }) => {
     const cleanPhone = digitsOnly(phone);
     if (!cleanPhone) return { status: "error", error: "invalid_phone" };
     if (await platform.hasRecentAdminReply(cleanPhone).catch(() => false)) {
@@ -1759,6 +1838,15 @@ export const createAgent = ({ platform, store, sender, llm = null, frontendUrl, 
         return { status: "handled", sent: turn.sentCount, aiPm: true };
       }
       const parsed = parseButtonId(turn.buttonId);
+
+      if (salesOn(cleanPhone)) {
+        if (await routeToSales(turn, parsed, { referral, messageId })) {
+          await turn.flush();
+          await store.save(turn.session);
+          return { status: "handled", sent: turn.sentCount, sales: true };
+        }
+        if (typeof salesFlow.noteInbound === "function") await salesFlow.noteInbound(cleanPhone);
+      }
 
       if (!turn.user) {
         if (turn.session.mode !== "onboarding") await startOnboarding(turn);

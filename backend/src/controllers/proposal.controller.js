@@ -15,6 +15,18 @@ import {
   resolveProposalAmountFromClientPrice,
   usesQuotePricing,
 } from "../modules/projects/project-pricing.js";
+import {
+  emitProposalEvent,
+  hasProposalEventHooks,
+} from "../services/proposal-events.service.js";
+
+/** Who changed a proposal, for proposal events: the project owner is the CLIENT. */
+const resolveProposalEventActorRole = ({ isOwner, isFreelancer, user }) => {
+  if (isOwner) return "CLIENT";
+  if (isFreelancer) return "FREELANCER";
+  const role = String(user?.role || "").trim().toUpperCase();
+  return role === "ADMIN" ? "ADMIN" : role === "CLIENT" ? "CLIENT" : role === "FREELANCER" ? "FREELANCER" : "SYSTEM";
+};
 
 /**
  * Shapes a proposal for the person asking: the project owner (client) only
@@ -521,6 +533,7 @@ export const createProposal = asyncHandler(async (req, res) => {
   }
 
   let wasReopened = false;
+  let reopenedFromStatus = null;
   const proposal = await prisma.$transaction(
     async (tx) => {
       // Serialize create attempts for the same project+freelancer pair to prevent duplicates.
@@ -555,6 +568,7 @@ export const createProposal = asyncHandler(async (req, res) => {
 
         if (["REJECTED", "REPLACED"].includes(existingStatus)) {
           wasReopened = true;
+          reopenedFromStatus = existingStatus;
           return tx.proposal.update({
             where: { id: latestExisting.id },
             data: {
@@ -653,6 +667,24 @@ export const createProposal = asyncHandler(async (req, res) => {
       });
   } else {
     console.log(`[Proposal] Skipping notification - sender is recipient or unknown scenario`);
+  }
+
+  // Proposal events (no-op without listeners), after the DB change succeeded.
+  try {
+    void emitProposalEvent({
+      type: "proposal.created",
+      proposalId: proposal.id,
+      projectId,
+      freelancerId: proposal.freelancerId || actingFreelancerId,
+      ownerId: project.ownerId,
+      fromStatus: reopenedFromStatus,
+      toStatus: String(proposal.status || nextStatus).toUpperCase(),
+      actorId: userId,
+      actorRole: resolveProposalEventActorRole({ isOwner, isFreelancer: isSelf, user: req.user }),
+      at: new Date(),
+    });
+  } catch (eventError) {
+    console.error("Failed to emit proposal.created event:", eventError);
   }
 
   res.status(wasReopened ? 200 : 201).json({
@@ -1284,6 +1316,26 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
             select: { id: true },
           });
 
+          // WhatsApp sales flow: never delete a sibling that holds a WhatsApp prepayment (paid 20% or a
+          // live pay link). If the check is unavailable, the cleanup works exactly as before.
+          if (siblingProjects.length > 0) {
+            try {
+              const { findProjectIdsWithHeldPrepayment } = await import(
+                "../modules/whatsapp-agent/sales/payments.js"
+              );
+              const heldIds = await findProjectIdsWithHeldPrepayment(
+                prisma,
+                siblingProjects.map((p) => p.id)
+              );
+              if (heldIds?.size > 0) {
+                const kept = siblingProjects.filter((p) => !heldIds.has(String(p.id)));
+                siblingProjects.splice(0, siblingProjects.length, ...kept);
+              }
+            } catch (heldPrepaymentError) {
+              console.error("Held-prepayment check for sibling cleanup unavailable:", heldPrepaymentError?.message || heldPrepaymentError);
+            }
+          }
+
           if (siblingProjects.length > 0) {
             const siblingIds = siblingProjects.map((p) => p.id);
             await prisma.proposal.deleteMany({
@@ -1419,6 +1471,34 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
 
     if (effectiveStatus === "ACCEPTED" && updated?.freelancerId) {
       await syncFreelancerOpenToWorkStatus(updated.freelancerId).catch(() => null);
+    }
+
+    // Proposal events (no-op without listeners), after the DB change succeeded. Awaited before the
+    // response so a listener's work (e.g. a WhatsApp prepayment applied when the client hires) is done
+    // first; each listener is bounded by a timeout and its errors are swallowed.
+    try {
+      const eventToStatus = String(effectiveStatus || "").toUpperCase();
+      if (currentProposalStatus !== eventToStatus) {
+        await emitProposalEvent({
+          type: "proposal.status_changed",
+          proposalId: updated.id,
+          projectId: updated.projectId,
+          freelancerId: updated.freelancerId,
+          ownerId: updated.project?.ownerId || proposal.project.ownerId,
+          fromStatus: currentProposalStatus || null,
+          toStatus: eventToStatus,
+          actorId: userId,
+          actorRole: resolveProposalEventActorRole({ isOwner, isFreelancer, user: req.user }),
+          at: new Date(),
+        });
+        // A listener may have changed the project on hire (payment applied): answer with the fresh row.
+        if (eventToStatus === "ACCEPTED" && isOwner && hasProposalEventHooks()) {
+          const freshProject = await prisma.project.findUnique({ where: { id: updated.projectId } });
+          if (freshProject) updated.project = freshProject;
+        }
+      }
+    } catch (eventError) {
+      console.error("Failed to emit proposal.status_changed event:", eventError);
     }
 
     res.json({ data: presentProposalForViewer(updated, userId) });

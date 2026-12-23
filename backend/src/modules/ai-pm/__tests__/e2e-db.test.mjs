@@ -16,7 +16,17 @@ import http from "node:http";
 
 const DB_URL = process.env.AI_PM_E2E_DATABASE_URL || "";
 const isLocal = /^postgres(ql)?:\/\/[^@]*@(localhost|127\.0\.0\.1)(:\d+)?\//.test(DB_URL);
-const skip = !DB_URL ? "AI_PM_E2E_DATABASE_URL not set" : !isLocal ? "AI_PM_E2E_DATABASE_URL must be a localhost database" : false;
+// On the VPS the live database is ALSO on localhost, and this test deletes AI PM rows. So the database
+// name itself must say it is a throwaway one (contains "e2e" or "test").
+const dbName = (/\/([^/?]+)(\?|$)/.exec(DB_URL.replace(/^postgres(ql)?:\/\/[^/]*/, "")) || [])[1] || "";
+const isThrowaway = /(e2e|test)/i.test(dbName);
+const skip = !DB_URL
+  ? "AI_PM_E2E_DATABASE_URL not set"
+  : !isLocal
+    ? "AI_PM_E2E_DATABASE_URL must be a localhost database"
+    : !isThrowaway
+      ? `refusing database "${dbName}": its name must contain "e2e" or "test" (never the live database)`
+      : false;
 
 const quiet = { log() {}, info() {}, warn() {}, error() {}, debug() {} };
 

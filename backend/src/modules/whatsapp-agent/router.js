@@ -3,6 +3,8 @@
 //   POST /link/exchange   – { token } → { data: { user, accessToken, redirectTo } }
 //   /demo/*            – public try-page demo (see demo-proxy.js)
 //   POST /simulate        – dry-run a message (header x-agent-sim-key: WHATSAPP_AGENT_SIM_KEY)
+//   /sales/admin/*        – sales flow admin API (sales/admin-router.js, loaded on first request)
+//   /sales/pay/*          – sales flow 20% pay links: callback, webhook (sales/payments-router.js, lazy)
 
 import crypto from "crypto";
 import { Router } from "express";
@@ -14,6 +16,46 @@ export const whatsappAgentRouter = Router();
 
 // Public catalance.in/try demo (sample data only, forwards to the catalance-demo tenant).
 whatsappAgentRouter.use("/demo", createDemoRouter());
+
+/**
+ * Mounts a router that is imported on its first request (so nothing of the sales flow loads at boot).
+ * A failed import answers 503 and is retried on the next request.
+ */
+export const lazyRouter = (load, label = "router") => {
+  let loading = null;
+  return (req, res, next) => {
+    if (!loading) {
+      loading = Promise.resolve()
+        .then(load)
+        .then((router) => {
+          if (typeof router !== "function") throw new Error(`${label} not found`);
+          return router;
+        })
+        .catch((error) => {
+          loading = null;
+          throw error;
+        });
+    }
+    loading.then(
+      (router) => router(req, res, next),
+      (error) => {
+        console.error(`[WhatsApp Agent] ${label} unavailable:`, error?.message || error);
+        if (!res.headersSent) res.status(503).json({ message: "This service is not available right now." });
+      }
+    );
+  };
+};
+
+whatsappAgentRouter.use("/sales/admin", lazyRouter(async () => (await import("./sales/admin-router.js")).salesAdminRouter, "sales admin"));
+whatsappAgentRouter.use("/sales/pay", lazyRouter(async () => (await import("./sales/payments-router.js")).salesPaymentsRouter, "sales payments"));
+
+const salesStatus = async () => {
+  try {
+    return (await import("./sales/index.js")).salesFlowStatus();
+  } catch {
+    return { enabled: false, allowlistSize: 0, unavailable: true };
+  }
+};
 
 const safeEqual = (a, b) => {
   const left = Buffer.from(String(a || ""));
@@ -37,6 +79,7 @@ whatsappAgentRouter.get("/status", async (_req, res) => {
       model: resolveAgentModel(),
       store: storeKind,
       simulator: Boolean(resolveSimulatorKey()),
+      salesFlow: await salesStatus(),
     },
   });
 });

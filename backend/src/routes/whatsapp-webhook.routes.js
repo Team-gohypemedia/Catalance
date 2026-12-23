@@ -2,7 +2,30 @@ import { Router } from "express";
 import { env } from "../config/env.js";
 import { prisma } from "../lib/prisma.js";
 import { processIncomingWhatsappBotMessage } from "../services/whatsapp-bot.service.js";
-import { shouldRouteToWhatsappAgent } from "../modules/whatsapp-agent/config.js";
+import { isAgentEnabled, shouldRouteToWhatsappAgent } from "../modules/whatsapp-agent/config.js";
+
+// WhatsApp sales flow (modules/whatsapp-agent/sales): with WHATSAPP_SALES_FLOW_ENABLED=true (and the
+// agent on), numbers on WHATSAPP_SALES_FLOW_ALLOWLIST (or everyone when it is empty) go to the agent too.
+const salesFlowRoutesToAgent = async (phone) => {
+  if (!isAgentEnabled() || String(process.env.WHATSAPP_SALES_FLOW_ENABLED || "").trim().toLowerCase() !== "true") return false;
+  try {
+    const sales = await import("../modules/whatsapp-agent/sales/index.js");
+    return Boolean(sales.isSalesFlowEnabled(phone));
+  } catch (error) {
+    console.error("[WhatsApp Webhook] Sales flow check failed:", error?.message || error);
+    return false;
+  }
+};
+
+// Click-to-WhatsApp ad data on the first message (Meta "referral"), only the fields the sales flow uses.
+const pickReferral = (referral) => {
+  if (!referral || typeof referral !== "object") return null;
+  const out = {};
+  for (const key of ["source_url", "source_id", "source_type", "headline", "body", "ctwa_clid", "media_type", "image_url", "video_url", "thumbnail_url"]) {
+    if (referral[key] !== undefined && referral[key] !== null && referral[key] !== "") out[key] = String(referral[key]);
+  }
+  return Object.keys(out).length ? out : null;
+};
 
 
 const recentlyProcessedWamids = new Set();
@@ -118,10 +141,17 @@ whatsappWebhookRouter.post("/", async (req, res) => {
 
             // New WhatsApp AI agent (modules/whatsapp-agent). Off unless WHATSAPP_AI_AGENT_ENABLED=true;
             // WHATSAPP_AI_AGENT_ALLOWLIST limits it to listed numbers. Everyone else keeps the old bot.
-            if (shouldRouteToWhatsappAgent(fromPhone)) {
+            if (shouldRouteToWhatsappAgent(fromPhone) || (await salesFlowRoutesToAgent(fromPhone))) {
               try {
                 const agentModule = await import("../modules/whatsapp-agent/index.js");
-                const turn = agentModule.processWhatsappAgentMessage({ fromPhone, userText: body, buttonId, senderName });
+                const turn = agentModule.processWhatsappAgentMessage({
+                  fromPhone,
+                  userText: body,
+                  buttonId,
+                  senderName,
+                  referral: pickReferral(msg.referral),
+                  messageId: wamid,
+                });
                 // VPS: answer Meta right away and finish the turn in the background. Vercel: wait.
                 if (agentModule.shouldAwaitAgentTurn()) await turn;
                 else turn.catch((agentErr) => console.error("[WhatsApp Webhook] AI agent processing error:", agentErr));

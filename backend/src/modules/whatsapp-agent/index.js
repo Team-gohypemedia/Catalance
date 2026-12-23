@@ -52,18 +52,38 @@ const loadAiPmBridge = async (prisma) => {
   return aiPmBridgePromise;
 };
 
+// WhatsApp sales flow (sales/): only loaded when WHATSAPP_SALES_FLOW_ENABLED=true. Any failure to load
+// it leaves the agent exactly as it was.
+const loadSalesFlow = async ({ prisma, platform, sender, llm, frontendUrl, jwtSecret, store }) => {
+  if (String(process.env.WHATSAPP_SALES_FLOW_ENABLED || "").trim().toLowerCase() !== "true") return null;
+  try {
+    const sales = await import("./sales/index.js");
+    const salesFlow = await sales.buildSalesFlow({ prisma, platform, sender, llm, frontendUrl, jwtSecret, store });
+    return salesFlow ? { salesFlow, isSalesFlowEnabled: sales.isSalesFlowEnabled } : null;
+  } catch (error) {
+    console.warn("[WhatsApp Agent] Sales flow unavailable:", error?.message || error);
+    return null;
+  }
+};
+
 /** Builds an agent wired to the real platform. dryRun collects messages instead of sending them. */
 export const buildWhatsappAgent = async ({ dryRun = false, useLlm = true } = {}) => {
   const { prisma, platform, store } = await loadDeps();
   const sender = createWhatsappSender({ dryRun, prisma: dryRun ? null : prisma });
+  const llm = useLlm ? createLlmClient() : null;
+  const frontendUrl = resolveFrontendUrl();
+  const jwtSecret = platform.getJwtSecret();
+  // Not in dry runs (simulator): the sales flow creates payment links, Meta events and team alerts.
+  const sales = dryRun ? null : await loadSalesFlow({ prisma, platform, sender, llm, frontendUrl, jwtSecret, store });
   const agent = createAgent({
     platform,
     store,
     sender,
-    llm: useLlm ? createLlmClient() : null,
-    frontendUrl: resolveFrontendUrl(),
-    jwtSecret: platform.getJwtSecret(),
+    llm,
+    frontendUrl,
+    jwtSecret,
     aiPmBridge: dryRun ? null : await loadAiPmBridge(prisma),
+    ...(sales || {}),
   });
   return { agent, sender, store };
 };
@@ -88,11 +108,11 @@ const runInPhoneQueue = (phone, task) => {
  * Called by the WhatsApp webhook (when routed here) for one inbound message.
  * Never throws: failures are logged and reported in the return value.
  */
-export const processWhatsappAgentMessage = ({ fromPhone, userText, buttonId, senderName }) =>
+export const processWhatsappAgentMessage = ({ fromPhone, userText, buttonId, senderName, referral = null, messageId = null }) =>
   runInPhoneQueue(fromPhone, async () => {
     try {
       const { agent } = await buildWhatsappAgent();
-      return await agent.handleMessage({ phone: fromPhone, text: userText, buttonId, senderName });
+      return await agent.handleMessage({ phone: fromPhone, text: userText, buttonId, senderName, referral, messageId });
     } catch (error) {
       console.error("[WhatsApp Agent] Fatal error:", error);
       return { status: "error", error: error?.message || String(error) };

@@ -34,8 +34,12 @@ export const buildText = (body) => ({
   text: { preview_url: false, body: clamp(body, LIMITS.TEXT_BODY) || "…" },
 });
 
-/** Up to 3 reply buttons: [{ id, title }]. */
-export const buildButtons = ({ body, buttons = [], header = null, footer = null }) => {
+/**
+ * Up to 3 reply buttons: [{ id, title }]. Optional `image` (an https URL) becomes an image header
+ * (WhatsApp allows text, image, video or document headers on reply-button messages); it wins over
+ * a text `header`.
+ */
+export const buildButtons = ({ body, buttons = [], header = null, footer = null, image = null }) => {
   const seen = new Set();
   const cleanButtons = buttons
     .filter((button) => button && button.id && button.title)
@@ -57,6 +61,8 @@ export const buildButtons = ({ body, buttons = [], header = null, footer = null 
   };
   const headerPart = optionalPart(header, LIMITS.HEADER_TEXT);
   if (headerPart) interactive.header = { type: "text", ...headerPart };
+  const imageLink = typeof image === "string" ? image.trim() : String(image?.link || "").trim();
+  if (imageLink && /^https:\/\//i.test(imageLink)) interactive.header = { type: "image", image: { link: imageLink } };
   const footerPart = optionalPart(footer, LIMITS.FOOTER_TEXT);
   if (footerPart) interactive.footer = footerPart;
   return { type: "interactive", interactive };

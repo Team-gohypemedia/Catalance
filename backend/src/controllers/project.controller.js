@@ -1385,6 +1385,19 @@ export const deleteProject = asyncHandler(async (req, res) => {
     throw new AppError("Cannot delete a draft project after proposals have been sent.", 409);
   }
 
+  // WhatsApp sales flow: the first 20% of this draft may already be paid on WhatsApp (held until an
+  // expert is hired or it is refunded), so it must not be deleted. Any failure here (module or table
+  // missing) keeps the old behaviour.
+  try {
+    const { findProjectIdsWithHeldPrepayment } = await import("../modules/whatsapp-agent/sales/payments.js");
+    const held = await findProjectIdsWithHeldPrepayment(prisma, [id]);
+    if (held?.has?.(String(id))) {
+      throw new AppError("This project has a payment started on WhatsApp, so it can't be deleted here. Please contact our team.", 409);
+    }
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+  }
+
   await prisma.project.delete({
     where: { id },
   });

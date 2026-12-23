@@ -1,0 +1,1725 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
+import {
+  AlertTriangle,
+  Bot,
+  Building2,
+  CreditCard,
+  Link2,
+  Loader2,
+  MessageCircle,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Tags,
+  Timer,
+  Trash2,
+  Undo2,
+  Users,
+} from "lucide-react";
+import AdminLayout from "./AdminLayout";
+import { AdminTopBar } from "./AdminTopBar";
+import { useAuth } from "@/shared/context/AuthContext";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+
+// Backend: backend/src/modules/whatsapp-agent/sales/admin-router.js (settings, leads) and
+// payments-router.js (prepayments). Both are admin-only on the server.
+const SALES_ADMIN_API = "/whatsapp-agent/sales/admin";
+const PAY_ADMIN_API = "/whatsapp-agent/sales/pay/admin";
+
+const PRICE_SERVICES = [
+  { value: "website", label: "Website" },
+  { value: "store", label: "Online store" },
+  { value: "app", label: "App" },
+  { value: "seo", label: "SEO" },
+  { value: "social", label: "Social media" },
+  { value: "ads", label: "Ads" },
+  { value: "branding", label: "Logo / branding" },
+  { value: "automation", label: "Chatbot / automation" },
+  { value: "fix", label: "Website fix" },
+];
+const PRICE_SERVICE_LABEL = Object.fromEntries(PRICE_SERVICES.map((s) => [s.value, s.label]));
+
+// Sales-flow service keys (constants.js SERVICES + EXTRA_SERVICES) and their price-table service.
+const SALES_SERVICES = [
+  { value: "website", label: "Website", priceService: "website" },
+  { value: "store", label: "Online store", priceService: "store" },
+  { value: "app", label: "App", priceService: "app" },
+  { value: "seo", label: "SEO", priceService: "seo" },
+  { value: "social", label: "Social media", priceService: "social" },
+  { value: "ads", label: "Ads", priceService: "ads" },
+  { value: "logo", label: "Logo", priceService: "branding" },
+  { value: "fix", label: "Website fix", priceService: "fix" },
+  { value: "chatbot", label: "Chatbot", priceService: "automation" },
+];
+const SALES_SERVICE_LABEL = Object.fromEntries(SALES_SERVICES.map((s) => [s.value, s.label]));
+
+// Row ids the bot's matching rules know (pricing.js pickRow / smaller scopes).
+const BUILT_IN_ROW_IDS = new Set([
+  "web_landing", "web_business", "web_redesign", "web_premium", "web_portal", "store_basic", "store_custom",
+  "app_one", "app_both", "seo_local", "seo_full", "social_monthly", "ads_mgmt", "brand_logo", "brand_kit",
+  "auto_chatbot", "fix_small", "fix_maintenance",
+]);
+
+const LEAD_STAGES = [
+  "hello", "business", "understand", "inspiration", "options", "name", "proposal",
+  "paid", "experts", "sent", "accepted", "hired", "stopped",
+];
+
+const PREPAYMENT_STATUSES = [
+  "CREATED", "PAID", "APPLIED", "EXPIRED", "CANCELLED", "FAILED", "MISMATCH", "REFUND_PENDING", "REFUNDED",
+];
+const REFUNDABLE_STATUSES = new Set(["REFUND_PENDING", "PAID"]);
+const RECHECK_STATUSES = new Set(["CREATED", "PAID", "REFUND_PENDING", "MISMATCH", "FAILED"]);
+
+const STATUS_BADGE = {
+  CREATED: "bg-slate-100 text-slate-700 border-0 dark:bg-slate-900/40 dark:text-slate-300",
+  PAID: "bg-green-100 text-green-700 border-0 dark:bg-green-900/30 dark:text-green-400",
+  APPLIED: "bg-emerald-100 text-emerald-700 border-0 dark:bg-emerald-900/30 dark:text-emerald-400",
+  EXPIRED: "bg-zinc-100 text-zinc-600 border-0 dark:bg-zinc-900/40 dark:text-zinc-400",
+  CANCELLED: "bg-zinc-100 text-zinc-600 border-0 dark:bg-zinc-900/40 dark:text-zinc-400",
+  FAILED: "bg-red-100 text-red-700 border-0 dark:bg-red-900/30 dark:text-red-400",
+  MISMATCH: "bg-red-100 text-red-700 border-0 dark:bg-red-900/30 dark:text-red-400",
+  REFUND_PENDING: "bg-amber-100 text-amber-800 border-0 dark:bg-amber-900/30 dark:text-amber-300",
+  REFUNDED: "bg-blue-100 text-blue-700 border-0 dark:bg-blue-900/30 dark:text-blue-300",
+};
+
+const EMPTY_ROW_FORM = {
+  id: "",
+  service: "website",
+  scenario: "",
+  low: "",
+  high: "",
+  openEnded: false,
+  unit: "one_time",
+  time: "",
+  basic: "",
+  recommended: "",
+};
+
+// ------------------------------------------------------------------ helpers
+const formatInr = (value) => {
+  if (value === null || value === undefined || value === "" || !Number.isFinite(Number(value))) return "—";
+  return `₹${Number(value).toLocaleString("en-IN")}`;
+};
+
+const formatDateTime = (value) => {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
+};
+
+const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const numberOrBlank = (value) => (value === "" || value === null || value === undefined ? "" : Number(value));
+const parseList = (text) =>
+  String(text || "")
+    .split(/[\n,;]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+const listPrepayments = (json) => {
+  const data = json?.data;
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.prepayments)) return data.prepayments;
+  if (Array.isArray(data?.items)) return data.items;
+  if (Array.isArray(json?.prepayments)) return json.prepayments;
+  return [];
+};
+
+const rowToForm = (row) => ({
+  ...EMPTY_ROW_FORM,
+  ...row,
+  low: row?.low ?? "",
+  high: row?.high ?? "",
+  basic: row?.basic ?? "",
+  recommended: row?.recommended ?? "",
+  openEnded: Boolean(row?.openEnded),
+  time: row?.time ?? "",
+});
+
+const validateRowForm = (form, rows, editingIndex) => {
+  const errors = [];
+  const id = String(form.id || "").trim();
+  if (!id) errors.push("Row id is required.");
+  else if (!/^[A-Za-z0-9_-]+$/.test(id)) errors.push("Row id: letters, digits, _ and - only.");
+  else if (rows.some((row, index) => index !== editingIndex && row.id === id)) errors.push(`Row id "${id}" is already used.`);
+  if (!String(form.scenario || "").trim()) errors.push("Scenario is required.");
+  const isWholeRupees = (value) => value !== "" && Number.isInteger(Number(value)) && Number(value) >= 0;
+  if (!isWholeRupees(form.low)) errors.push("Low must be a whole number of rupees.");
+  if (!isWholeRupees(form.high)) errors.push("High must be a whole number of rupees.");
+  if (isWholeRupees(form.low) && isWholeRupees(form.high) && Number(form.low) > Number(form.high)) errors.push("High must be ≥ low.");
+  for (const [field, label] of [["basic", "Basic"], ["recommended", "Recommended"]]) {
+    if (form[field] === "") continue;
+    if (!isWholeRupees(form[field])) errors.push(`${label} must be a whole number of rupees or empty.`);
+    else if (Number(form[field]) < Number(form.low) || Number(form[field]) > Number(form.high)) errors.push(`${label} must be between low and high.`);
+  }
+  if (form.basic !== "" && form.recommended !== "" && Number(form.basic) >= Number(form.recommended)) {
+    errors.push("Recommended must be higher than Basic.");
+  }
+  return errors;
+};
+
+const formToRow = (form) => {
+  const row = {
+    id: String(form.id).trim(),
+    service: form.service,
+    scenario: String(form.scenario).trim(),
+    low: Number(form.low),
+    high: Number(form.high),
+    openEnded: Boolean(form.openEnded),
+    unit: form.unit,
+    time: String(form.time || "").trim(),
+  };
+  if (form.basic !== "") row.basic = Number(form.basic);
+  if (form.recommended !== "") row.recommended = Number(form.recommended);
+  return row;
+};
+
+// ------------------------------------------------------------------ small building blocks
+function Field({ label, htmlFor, hint, children, className = "" }) {
+  return (
+    <div className={`space-y-2 ${className}`}>
+      <Label htmlFor={htmlFor}>{label}</Label>
+      {children}
+      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+    </div>
+  );
+}
+
+function SwitchRow({ id, label, hint, checked, onCheckedChange, disabled = false }) {
+  return (
+    <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+      <div className="space-y-1">
+        <Label htmlFor={id}>{label}</Label>
+        {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+      </div>
+      <Switch id={id} checked={Boolean(checked)} onCheckedChange={onCheckedChange} disabled={disabled} />
+    </div>
+  );
+}
+
+function ErrorList({ errors }) {
+  if (!errors?.length) return null;
+  return (
+    <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+      <p className="font-medium">Please fix these and save again:</p>
+      <ul className="mt-1 list-disc space-y-0.5 pl-5">
+        {errors.map((error, index) => (
+          <li key={`${error.path || ""}-${index}`}>
+            {error.path ? <span className="font-mono text-xs">{error.path}: </span> : null}
+            {error.message || String(error)}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function WarningNote({ children }) {
+  return (
+    <div className="flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+      <div>{children}</div>
+    </div>
+  );
+}
+
+/** A list edited as text (one item per line or comma separated). */
+function ListInput({ id, value, onChange, placeholder, rows = 3 }) {
+  const list = useMemo(() => (Array.isArray(value) ? value : []), [value]);
+  const [text, setText] = useState(list.join("\n"));
+
+  useEffect(() => {
+    setText((current) => (sameJson(parseList(current), list) ? current : list.join("\n")));
+  }, [list]);
+
+  return (
+    <Textarea
+      id={id}
+      rows={rows}
+      value={text}
+      placeholder={placeholder}
+      onChange={(event) => {
+        setText(event.target.value);
+        onChange(parseList(event.target.value));
+      }}
+    />
+  );
+}
+
+function SectionCard({ title, description, icon: Icon, children, errors, saving, dirty, onSave, onReset, footerNote }) {
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+          <div className="space-y-1">
+            <CardTitle className="flex items-center gap-2 text-lg">
+              {Icon ? <Icon className="h-5 w-5 text-primary" /> : null}
+              {title}
+              {dirty ? (
+                <Badge className="border-0 bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">Unsaved</Badge>
+              ) : null}
+            </CardTitle>
+            {description ? <CardDescription>{description}</CardDescription> : null}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {onReset ? (
+              <Button variant="outline" size="sm" onClick={onReset} disabled={saving}>
+                <RotateCcw className="mr-2 h-4 w-4" />
+                Reset to default
+              </Button>
+            ) : null}
+            <Button size="sm" onClick={onSave} disabled={saving || !dirty}>
+              {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+              Save
+            </Button>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {children}
+        <ErrorList errors={errors} />
+        {footerNote ? <p className="text-xs text-muted-foreground">{footerNote}</p> : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------ page
+export default function AdminWhatsappSalesBot() {
+  const { authFetch } = useAuth();
+
+  const api = useCallback(
+    async (path, { method = "GET", body } = {}) => {
+      const res = await authFetch(path, {
+        method,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      let json = null;
+      try {
+        json = await res.json();
+      } catch {
+        json = null;
+      }
+      if (!res.ok) {
+        const error = new Error(json?.message || `Request failed (${res.status})`);
+        error.status = res.status;
+        error.errors = Array.isArray(json?.errors) ? json.errors : [];
+        throw error;
+      }
+      return json;
+    },
+    [authFetch],
+  );
+
+  // ---------------------------------------------------------------- settings state
+  const [loadingSettings, setLoadingSettings] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [saved, setSaved] = useState(null); // { [key]: value } as stored on the server
+  const [defaults, setDefaults] = useState(null);
+  const [drafts, setDrafts] = useState(null);
+  const [preview, setPreview] = useState({});
+  const [sectionErrors, setSectionErrors] = useState({});
+  const [savingKey, setSavingKey] = useState("");
+  const [confirm, setConfirm] = useState(null); // { title, description, actionLabel, onConfirm, destructive }
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const fetchSettings = useCallback(async () => {
+    setLoadingSettings(true);
+    setLoadError("");
+    try {
+      const json = await api(`${SALES_ADMIN_API}/settings`);
+      const settings = json?.data?.settings || {};
+      setSaved(settings);
+      setDrafts(clone(settings));
+      setDefaults(json?.data?.defaults || {});
+      setPreview(json?.data?.preview || {});
+      setSectionErrors({});
+    } catch (error) {
+      console.error("Failed to load WhatsApp sales bot settings:", error);
+      setLoadError(
+        error?.status === 404
+          ? "The sales bot API is not available on this server yet (it is mounted with the WhatsApp sales flow)."
+          : error?.message || "Failed to load settings",
+      );
+    } finally {
+      setLoadingSettings(false);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    void fetchSettings();
+  }, [fetchSettings]);
+
+  const updateDraft = useCallback((key, patch) => {
+    setDrafts((current) => ({ ...current, [key]: { ...(current?.[key] || {}), ...patch } }));
+  }, []);
+
+  const isDirty = (key) => Boolean(drafts && saved && !sameJson(drafts[key], saved[key]));
+
+  const applySaved = (key, value, nextPreview) => {
+    setSaved((current) => ({ ...current, [key]: value }));
+    setDrafts((current) => ({ ...current, [key]: clone(value) }));
+    if (nextPreview) setPreview(nextPreview);
+    setSectionErrors((current) => ({ ...current, [key]: [] }));
+  };
+
+  const saveSection = async (key, valueOverride) => {
+    const value = valueOverride ?? drafts?.[key];
+    try {
+      setSavingKey(key);
+      const json = await api(`${SALES_ADMIN_API}/settings/${key}`, { method: "PUT", body: { value } });
+      applySaved(key, json?.data?.value ?? value, json?.data?.preview);
+      toast.success("Saved");
+    } catch (error) {
+      console.error(`Failed to save ${key}:`, error);
+      setSectionErrors((current) => ({
+        ...current,
+        [key]: error?.errors?.length ? error.errors : [{ path: "", message: error?.message || "Save failed" }],
+      }));
+      toast.error(error?.status === 400 ? "Some values are not valid" : "Failed to save");
+    } finally {
+      setSavingKey("");
+    }
+  };
+
+  const askReset = (key, label) => {
+    setConfirm({
+      title: `Reset ${label} to the default?`,
+      description: "The saved value is deleted and the bot goes back to the built-in default right away.",
+      actionLabel: "Reset",
+      destructive: true,
+      onConfirm: async () => {
+        const json = await api(`${SALES_ADMIN_API}/settings/${key}/reset`, { method: "POST" });
+        applySaved(key, json?.data?.value ?? defaults?.[key], json?.data?.preview);
+        toast.success(`${label} reset to default`);
+      },
+    });
+  };
+
+  const runConfirm = async () => {
+    if (!confirm?.onConfirm) return;
+    try {
+      setConfirmBusy(true);
+      await confirm.onConfirm();
+      setConfirm(null);
+    } catch (error) {
+      console.error("Action failed:", error);
+      toast.error(error?.message || "Action failed");
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  // ---------------------------------------------------------------- price table editor
+  const [rowDialogOpen, setRowDialogOpen] = useState(false);
+  const [rowForm, setRowForm] = useState(EMPTY_ROW_FORM);
+  const [rowFormErrors, setRowFormErrors] = useState([]);
+  const [editingIndex, setEditingIndex] = useState(-1);
+
+  const priceRows = useMemo(() => drafts?.price_table?.rows || [], [drafts]);
+  const savedRowsById = useMemo(
+    () => Object.fromEntries((saved?.price_table?.rows || []).map((row) => [row.id, row])),
+    [saved],
+  );
+
+  const openRowDialog = (index) => {
+    setEditingIndex(index);
+    setRowForm(index >= 0 ? rowToForm(priceRows[index]) : { ...EMPTY_ROW_FORM });
+    setRowFormErrors([]);
+    setRowDialogOpen(true);
+  };
+
+  const applyRowForm = () => {
+    const errors = validateRowForm(rowForm, priceRows, editingIndex);
+    if (errors.length) {
+      setRowFormErrors(errors);
+      return;
+    }
+    const row = formToRow(rowForm);
+    const nextRows = [...priceRows];
+    if (editingIndex >= 0) nextRows[editingIndex] = row;
+    else nextRows.push(row);
+    updateDraft("price_table", { rows: nextRows });
+    setRowDialogOpen(false);
+  };
+
+  const askDeleteRow = (index) => {
+    const row = priceRows[index];
+    setConfirm({
+      title: `Delete "${row?.scenario || row?.id}"?`,
+      description: BUILT_IN_ROW_IDS.has(row?.id)
+        ? "This is a built-in row the bot's matching rules use. Leads who need it will get the default row of the service instead. The change applies when you save the price table."
+        : "The row is removed from the draft. The change applies when you save the price table.",
+      actionLabel: "Delete row",
+      destructive: true,
+      onConfirm: async () => {
+        updateDraft("price_table", { rows: priceRows.filter((_row, i) => i !== index) });
+      },
+    });
+  };
+
+  // Lowest price per price-table service (for the add-on hints).
+  const lowestByPriceService = useMemo(() => {
+    const out = {};
+    for (const row of priceRows) {
+      if (out[row.service] === undefined || row.low < out[row.service]) out[row.service] = row.low;
+    }
+    return out;
+  }, [priceRows]);
+
+  // ---------------------------------------------------------------- inspiration fallback (JSON)
+  const [fallbackText, setFallbackText] = useState("{}");
+  const [fallbackError, setFallbackError] = useState("");
+  const savedFallbackJson = JSON.stringify(saved?.inspiration?.fallback || {}, null, 2);
+  useEffect(() => {
+    setFallbackText(savedFallbackJson);
+    setFallbackError("");
+  }, [savedFallbackJson]);
+
+  const onFallbackChange = (text) => {
+    setFallbackText(text);
+    try {
+      const parsed = JSON.parse(text || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Must be a JSON object");
+      setFallbackError("");
+      updateDraft("inspiration", { fallback: parsed });
+    } catch (error) {
+      setFallbackError(error?.message || "Invalid JSON");
+    }
+  };
+
+  // ---------------------------------------------------------------- leads
+  const [leads, setLeads] = useState([]);
+  const [leadsTotal, setLeadsTotal] = useState(0);
+  const [leadsLoading, setLeadsLoading] = useState(false);
+  const [leadStage, setLeadStage] = useState("all");
+  const [leadSearch, setLeadSearch] = useState("");
+  const [leadQuery, setLeadQuery] = useState("");
+  const [leadLimit, setLeadLimit] = useState("50");
+  const [leadDetail, setLeadDetail] = useState(null); // { lead, events, prepayments }
+  const [leadDetailOpen, setLeadDetailOpen] = useState(false);
+  const [leadDetailLoading, setLeadDetailLoading] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setLeadQuery(leadSearch.trim()), 400);
+    return () => clearTimeout(timer);
+  }, [leadSearch]);
+
+  const fetchLeads = useCallback(async () => {
+    setLeadsLoading(true);
+    try {
+      const params = new URLSearchParams({ limit: leadLimit });
+      if (leadStage !== "all") params.set("stage", leadStage);
+      if (leadQuery) params.set("q", leadQuery);
+      const json = await api(`${SALES_ADMIN_API}/leads?${params.toString()}`);
+      setLeads(Array.isArray(json?.data?.leads) ? json.data.leads : []);
+      setLeadsTotal(Number(json?.data?.total) || 0);
+    } catch (error) {
+      console.error("Failed to load leads:", error);
+      setLeads([]);
+      setLeadsTotal(0);
+      if (error?.status !== 404) toast.error("Failed to load leads");
+    } finally {
+      setLeadsLoading(false);
+    }
+  }, [api, leadLimit, leadQuery, leadStage]);
+
+  useEffect(() => {
+    void fetchLeads();
+  }, [fetchLeads]);
+
+  const openLead = async (lead) => {
+    setLeadDetail({ lead, events: [], prepayments: [] });
+    setLeadDetailOpen(true);
+    setLeadDetailLoading(true);
+    try {
+      const json = await api(`${SALES_ADMIN_API}/leads/${encodeURIComponent(lead.id)}`);
+      setLeadDetail({
+        lead: json?.data?.lead || lead,
+        events: Array.isArray(json?.data?.events) ? json.data.events : [],
+        prepayments: Array.isArray(json?.data?.prepayments) ? json.data.prepayments : [],
+      });
+    } catch (error) {
+      console.error("Failed to load lead:", error);
+      toast.error("Failed to load lead details");
+    } finally {
+      setLeadDetailLoading(false);
+    }
+  };
+
+  // ---------------------------------------------------------------- prepayments
+  const [prepayments, setPrepayments] = useState([]);
+  const [prepaymentsLoading, setPrepaymentsLoading] = useState(false);
+  const [prepaymentStatus, setPrepaymentStatus] = useState("all");
+  const [prepaymentsError, setPrepaymentsError] = useState("");
+  const [recheckingId, setRecheckingId] = useState("");
+
+  const fetchPrepayments = useCallback(async () => {
+    setPrepaymentsLoading(true);
+    setPrepaymentsError("");
+    try {
+      const params = new URLSearchParams();
+      if (prepaymentStatus !== "all") params.set("status", prepaymentStatus);
+      const query = params.toString();
+      const json = await api(`${PAY_ADMIN_API}/prepayments${query ? `?${query}` : ""}`);
+      setPrepayments(listPrepayments(json));
+    } catch (error) {
+      console.error("Failed to load prepayments:", error);
+      setPrepayments([]);
+      setPrepaymentsError(error?.status === 404 ? "Prepayments API is not available on this server yet." : error?.message || "Failed to load prepayments");
+    } finally {
+      setPrepaymentsLoading(false);
+    }
+  }, [api, prepaymentStatus]);
+
+  useEffect(() => {
+    void fetchPrepayments();
+  }, [fetchPrepayments]);
+
+  const askRefund = (prepayment) => {
+    setConfirm({
+      title: `Approve refund of ${formatInr(prepayment.totalAmount)}?`,
+      description: `This refunds the 20% payment (${formatInr(prepayment.baseAmount)} + ${formatInr(prepayment.gstAmount)} GST) to the lead ${prepayment.phone ? `(${prepayment.phone}) ` : ""}through Razorpay. It cannot be undone.`,
+      actionLabel: "Approve refund",
+      destructive: true,
+      onConfirm: async () => {
+        await api(`${PAY_ADMIN_API}/prepayments/${encodeURIComponent(prepayment.id)}/refund`, { method: "POST", body: {} });
+        toast.success("Refund approved");
+        await fetchPrepayments();
+      },
+    });
+  };
+
+  const recheckPrepayment = async (prepayment) => {
+    try {
+      setRecheckingId(prepayment.id);
+      await api(`${PAY_ADMIN_API}/prepayments/${encodeURIComponent(prepayment.id)}/recheck`, { method: "POST", body: {} });
+      toast.success("Status checked with Razorpay");
+      await fetchPrepayments();
+    } catch (error) {
+      console.error("Recheck failed:", error);
+      toast.error(error?.message || "Recheck failed");
+    } finally {
+      setRecheckingId("");
+    }
+  };
+
+  // ---------------------------------------------------------------- render helpers
+  const sectionProps = (key, label) => ({
+    errors: sectionErrors[key],
+    saving: savingKey === key,
+    dirty: isDirty(key),
+    onSave: () => void saveSection(key),
+    onReset: () => askReset(key, label),
+  });
+
+  const talk = drafts?.talk_to_expert || {};
+  const links = drafts?.links || {};
+  const followups = drafts?.followups || {};
+  const refunds = drafts?.refunds || {};
+  const company = drafts?.company || {};
+  const addOns = drafts?.add_ons || { offers: {} };
+  const inspiration = drafts?.inspiration || {};
+  const flow = drafts?.flow || {};
+
+  const setOffer = (serviceKey, patch) => {
+    const offers = { ...(addOns.offers || {}) };
+    if (patch === null) offers[serviceKey] = null;
+    else offers[serviceKey] = { service: "seo", fromPrice: 0, ...(offers[serviceKey] || {}), ...patch };
+    updateDraft("add_ons", { offers });
+  };
+
+  return (
+    <AdminLayout>
+      <div className="relative flex flex-col gap-6 p-6">
+        <AdminTopBar label="WhatsApp Sales Bot" />
+
+        <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+          <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+            <div>
+              <h1 className="text-3xl font-bold tracking-tight">WhatsApp sales bot</h1>
+              <p className="mt-2 max-w-3xl text-muted-foreground">
+                Prices, Talk to an expert, links, follow-ups, refunds and switches of the WhatsApp sales flow. Every price the
+                bot shows comes from the price table below (+ 18% GST). Each section saves on its own and applies within 30 seconds.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={() => void fetchSettings()} disabled={loadingSettings}>
+                <RefreshCw className={`mr-2 h-4 w-4 ${loadingSettings ? "animate-spin" : ""}`} />
+                Reload settings
+              </Button>
+            </div>
+          </div>
+
+          {loadingSettings && !drafts ? (
+            <div className="flex items-center justify-center rounded-xl border bg-card p-10">
+              <Loader2 className="h-8 w-8 animate-spin text-primary" />
+            </div>
+          ) : null}
+
+          {loadError ? (
+            <WarningNote>
+              <p className="font-medium">Could not load the settings.</p>
+              <p>{loadError}</p>
+            </WarningNote>
+          ) : null}
+
+          {drafts ? (
+            <div className="space-y-6">
+              {/* ---------------------------------------------------- price table */}
+              <SectionCard
+                title="Price table"
+                icon={Tags}
+                description="The bot picks a row from the service and what the lead described. Basic ≈ low + 15% of the range, Recommended ≈ high − 15% (rounded), unless you set them. All prices are before 18% GST."
+                {...sectionProps("price_table", "the price table")}
+                footerNote="Built-in row ids (web_business, store_basic, app_both, ...) are used by the bot's matching rules: keep the id when you change a row's prices."
+              >
+                <div className="flex justify-end">
+                  <Button variant="outline" size="sm" onClick={() => openRowDialog(-1)}>
+                    <Plus className="mr-2 h-4 w-4" />
+                    Add row
+                  </Button>
+                </div>
+                <div className="rounded-xl border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Service</TableHead>
+                        <TableHead>Scenario</TableHead>
+                        <TableHead className="text-right">Range</TableHead>
+                        <TableHead>Unit</TableHead>
+                        <TableHead>Usual time</TableHead>
+                        <TableHead className="text-right">Bot offers (Basic / Recommended)</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {priceRows.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                            No rows. Add at least one row before saving.
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        priceRows.map((row, index) => {
+                          const unchanged = savedRowsById[row.id] && sameJson(savedRowsById[row.id], row);
+                          const offer = unchanged ? preview[row.id] : null;
+                          return (
+                            <TableRow key={`${row.id}-${index}`}>
+                              <TableCell>
+                                <div className="font-medium">{PRICE_SERVICE_LABEL[row.service] || row.service}</div>
+                                <div className="font-mono text-xs text-muted-foreground">{row.id}</div>
+                              </TableCell>
+                              <TableCell className="max-w-xs">{row.scenario}</TableCell>
+                              <TableCell className="whitespace-nowrap text-right">
+                                {formatInr(row.low)} – {formatInr(row.high)}
+                                {row.openEnded ? "+" : ""}
+                              </TableCell>
+                              <TableCell>{row.unit === "month" ? "a month" : "one time"}</TableCell>
+                              <TableCell className="text-sm text-muted-foreground">{row.time || "—"}</TableCell>
+                              <TableCell className="whitespace-nowrap text-right">
+                                {offer ? (
+                                  <span>
+                                    {formatInr(offer.basic)} / {formatInr(offer.recommended)}
+                                    {row.basic != null || row.recommended != null ? (
+                                      <Badge variant="secondary" className="ml-2">set</Badge>
+                                    ) : null}
+                                  </span>
+                                ) : (
+                                  <span className="text-xs text-muted-foreground">Save to see</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="text-right">
+                                <div className="flex justify-end gap-2">
+                                  <Button variant="outline" size="sm" onClick={() => openRowDialog(index)}>
+                                    <Pencil className="mr-1 h-4 w-4" />
+                                    Edit
+                                  </Button>
+                                  <Button variant="outline" size="sm" onClick={() => askDeleteRow(index)}>
+                                    <Trash2 className="h-4 w-4" />
+                                    <span className="sr-only">Delete</span>
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+                {isDirty("price_table") ? (
+                  <div className="flex justify-end">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => updateDraft("price_table", clone(saved.price_table))}
+                    >
+                      <Undo2 className="mr-2 h-4 w-4" />
+                      Discard changes
+                    </Button>
+                  </div>
+                ) : null}
+              </SectionCard>
+
+              {/* ---------------------------------------------------- talk to an expert */}
+              <SectionCard
+                title="Talk to an expert"
+                icon={MessageCircle}
+                description="The WhatsApp number the lead's Talk to an expert button opens, who gets the alert, and the ₹ amount from which every proposal alerts the team."
+                {...sectionProps("talk_to_expert", "Talk to an expert")}
+              >
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Field label="Expert WhatsApp number" htmlFor="tte-number" hint="Digits with country code, e.g. 918447788703.">
+                    <Input
+                      id="tte-number"
+                      value={talk.number || ""}
+                      onChange={(event) => updateDraft("talk_to_expert", { number: event.target.value })}
+                      placeholder="918447788703"
+                    />
+                  </Field>
+                  <Field
+                    label="High-value threshold (₹, before GST)"
+                    htmlFor="tte-threshold"
+                    hint="Proposals at or above this amount alert the team even without a tap, and show Talk to an expert first."
+                  >
+                    <Input
+                      id="tte-threshold"
+                      type="number"
+                      min="0"
+                      step="1000"
+                      value={numberOrBlank(talk.highValueThreshold)}
+                      onChange={(event) => updateDraft("talk_to_expert", { highValueThreshold: numberOrBlank(event.target.value) })}
+                    />
+                  </Field>
+                  <Field label="Alert WhatsApp numbers" htmlFor="tte-alert-phones" hint="One per line (or comma separated).">
+                    <ListInput
+                      id="tte-alert-phones"
+                      value={talk.alertWhatsapp}
+                      onChange={(list) => updateDraft("talk_to_expert", { alertWhatsapp: list })}
+                      placeholder="918447788703"
+                    />
+                  </Field>
+                  <Field label="Alert emails" htmlFor="tte-alert-emails" hint="One per line (or comma separated).">
+                    <ListInput
+                      id="tte-alert-emails"
+                      value={talk.alertEmails}
+                      onChange={(list) => updateDraft("talk_to_expert", { alertEmails: list })}
+                      placeholder="team@example.com"
+                    />
+                  </Field>
+                </div>
+              </SectionCard>
+
+              {/* ---------------------------------------------------- links */}
+              <SectionCard
+                title="Links"
+                icon={Link2}
+                description="Links the bot can share in the chat."
+                {...sectionProps("links", "the links")}
+              >
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Field
+                    label="Client reviews link"
+                    htmlFor="links-reviews"
+                    hint="Leave empty and the bot never shares a reviews link."
+                  >
+                    <Input
+                      id="links-reviews"
+                      value={links.reviewsUrl || ""}
+                      onChange={(event) => updateDraft("links", { reviewsUrl: event.target.value })}
+                      placeholder="https://..."
+                    />
+                  </Field>
+                  <Field
+                    label="Expert signup path"
+                    htmlFor="links-signup"
+                    hint="Sent to people who write that they are an expert looking for work. A site path (starts with /) or an https link."
+                  >
+                    <Input
+                      id="links-signup"
+                      value={links.expertSignupPath || ""}
+                      onChange={(event) => updateDraft("links", { expertSignupPath: event.target.value })}
+                    />
+                  </Field>
+                </div>
+                <WarningNote>
+                  The reviews link must point to real client reviews only (for example your Google reviews page). Never link to
+                  reviews that were written or edited by the team.
+                </WarningNote>
+              </SectionCard>
+
+              {/* ---------------------------------------------------- follow-ups + refunds */}
+              <div className="grid gap-6 xl:grid-cols-2">
+                <SectionCard
+                  title="Follow-ups"
+                  icon={Timer}
+                  description="At most 2 per stage: one after 3 to 6 hours, one after 3 to 4 days. Never between 9pm and 9am, and never after a reply, “later” or STOP."
+                  {...sectionProps("followups", "follow-ups")}
+                >
+                  <SwitchRow
+                    id="followups-enabled"
+                    label="Send follow-ups"
+                    checked={followups.enabled}
+                    onCheckedChange={(checked) => updateDraft("followups", { enabled: checked })}
+                  />
+                  <Field
+                    label="WhatsApp template name"
+                    htmlFor="followups-template"
+                    hint="An approved template (lowercase, digits, _). Leave empty to use the existing notification template."
+                  >
+                    <Input
+                      id="followups-template"
+                      value={followups.templateName || ""}
+                      onChange={(event) => updateDraft("followups", { templateName: event.target.value })}
+                      placeholder="catalance_notification_v2"
+                    />
+                  </Field>
+                </SectionCard>
+
+                <SectionCard
+                  title="Refunds"
+                  icon={Undo2}
+                  description="If no expert accepts, the lead is updated after the first time and the 20% refund starts after the second."
+                  {...sectionProps("refunds", "refunds")}
+                >
+                  <SwitchRow
+                    id="refunds-auto"
+                    label="Refund automatically when no expert accepts"
+                    hint="Off: the refund waits in the prepayments list below for your approval."
+                    checked={refunds.autoRefundNoAccept}
+                    onCheckedChange={(checked) => updateDraft("refunds", { autoRefundNoAccept: checked })}
+                  />
+                  {refunds.autoRefundNoAccept ? (
+                    <WarningNote>
+                      Automatic refunds send money back through Razorpay with no human check. Keep this off unless you are sure the
+                      expert matching works well.
+                    </WarningNote>
+                  ) : null}
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <Field label="Update the lead after (hours)" htmlFor="refunds-update">
+                      <Input
+                        id="refunds-update"
+                        type="number"
+                        min="1"
+                        value={numberOrBlank(refunds.noAcceptUpdateHours)}
+                        onChange={(event) => updateDraft("refunds", { noAcceptUpdateHours: numberOrBlank(event.target.value) })}
+                      />
+                    </Field>
+                    <Field label="Start the refund after (hours)" htmlFor="refunds-refund">
+                      <Input
+                        id="refunds-refund"
+                        type="number"
+                        min="1"
+                        value={numberOrBlank(refunds.noAcceptRefundHours)}
+                        onChange={(event) => updateDraft("refunds", { noAcceptRefundHours: numberOrBlank(event.target.value) })}
+                      />
+                    </Field>
+                  </div>
+                </SectionCard>
+              </div>
+
+              {/* ---------------------------------------------------- company */}
+              <SectionCard
+                title="Company details"
+                icon={Building2}
+                description="Shown on the payment receipt email (the GST invoice follows by email)."
+                {...sectionProps("company", "company details")}
+              >
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Field label="Legal name" htmlFor="company-name">
+                    <Input
+                      id="company-name"
+                      value={company.legalName || ""}
+                      onChange={(event) => updateDraft("company", { legalName: event.target.value })}
+                    />
+                  </Field>
+                  <Field label="GSTIN" htmlFor="company-gstin" hint="15 characters, e.g. 07ABCDE1234F1Z5.">
+                    <Input
+                      id="company-gstin"
+                      value={company.gstin || ""}
+                      onChange={(event) => updateDraft("company", { gstin: event.target.value.toUpperCase() })}
+                    />
+                  </Field>
+                  <Field label="Address" htmlFor="company-address" className="md:col-span-2">
+                    <Textarea
+                      id="company-address"
+                      rows={2}
+                      value={company.address || ""}
+                      onChange={(event) => updateDraft("company", { address: event.target.value })}
+                    />
+                  </Field>
+                  <Field label="Invoice from email" htmlFor="company-email" hint="Optional.">
+                    <Input
+                      id="company-email"
+                      type="email"
+                      value={company.invoiceFromEmail || ""}
+                      onChange={(event) => updateDraft("company", { invoiceFromEmail: event.target.value })}
+                    />
+                  </Field>
+                </div>
+              </SectionCard>
+
+              {/* ---------------------------------------------------- add-ons */}
+              <SectionCard
+                title="Add-ons"
+                icon={Sparkles}
+                description="One gentle offer, only after the 20% is paid: “Many businesses also add [service] from ₹[price]. Want me to add it?” Once, never again after a no."
+                {...sectionProps("add_ons", "add-ons")}
+              >
+                <SwitchRow
+                  id="addons-enabled"
+                  label="Offer an add-on after payment"
+                  checked={addOns.enabled}
+                  onCheckedChange={(checked) => updateDraft("add_ons", { enabled: checked })}
+                />
+                <div className="rounded-xl border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Lead bought</TableHead>
+                        <TableHead>Offer</TableHead>
+                        <TableHead>From price (₹)</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {SALES_SERVICES.map((service) => {
+                        const offer = addOns.offers?.[service.value] || null;
+                        const target = SALES_SERVICES.find((s) => s.value === offer?.service);
+                        const tableLow = target ? lowestByPriceService[target.priceService] : undefined;
+                        return (
+                          <TableRow key={service.value}>
+                            <TableCell className="font-medium">{service.label}</TableCell>
+                            <TableCell>
+                              <Select
+                                value={offer?.service || "none"}
+                                onValueChange={(value) => setOffer(service.value, value === "none" ? null : { service: value })}
+                              >
+                                <SelectTrigger className="w-48">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="none">No add-on</SelectItem>
+                                  {SALES_SERVICES.filter((s) => s.value !== service.value).map((s) => (
+                                    <SelectItem key={s.value} value={s.value}>
+                                      {s.label}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </TableCell>
+                            <TableCell>
+                              {offer ? (
+                                <div className="space-y-1">
+                                  <Input
+                                    type="number"
+                                    min="0"
+                                    className="w-36"
+                                    value={numberOrBlank(offer.fromPrice)}
+                                    onChange={(event) => setOffer(service.value, { fromPrice: numberOrBlank(event.target.value) })}
+                                  />
+                                  {tableLow !== undefined && Number(offer.fromPrice) !== tableLow ? (
+                                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                                      Price table starts at {formatInr(tableLow)}
+                                    </p>
+                                  ) : null}
+                                </div>
+                              ) : (
+                                <span className="text-sm text-muted-foreground">—</span>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+              </SectionCard>
+
+              {/* ---------------------------------------------------- inspiration */}
+              <SectionCard
+                title="Inspiration links"
+                icon={Sparkles}
+                description="The bot searches the web for 3 references that fit the lead's business, checks they open, and shares them as inspiration (never as our work)."
+                {...sectionProps("inspiration", "inspiration")}
+                onSave={() => {
+                  if (fallbackError) {
+                    toast.error("Fix the fallback links JSON first");
+                    return;
+                  }
+                  void saveSection("inspiration");
+                }}
+              >
+                <SwitchRow
+                  id="inspiration-enabled"
+                  label="Share inspiration links"
+                  checked={inspiration.enabled}
+                  onCheckedChange={(checked) => updateDraft("inspiration", { enabled: checked })}
+                />
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Field label="Search model (optional)" htmlFor="inspiration-model" hint="Empty = the default model.">
+                    <Input
+                      id="inspiration-model"
+                      value={inspiration.searchModel || ""}
+                      onChange={(event) => updateDraft("inspiration", { searchModel: event.target.value })}
+                    />
+                  </Field>
+                  <Field label="Blocked domains" htmlFor="inspiration-blocked" hint="One per line, e.g. example.com.">
+                    <ListInput
+                      id="inspiration-blocked"
+                      value={inspiration.blockedDomains}
+                      onChange={(list) => updateDraft("inspiration", { blockedDomains: list })}
+                    />
+                  </Field>
+                  <Field
+                    label="Fallback links (JSON, advanced)"
+                    htmlFor="inspiration-fallback"
+                    className="md:col-span-2"
+                    hint={'Used when the web search finds nothing: { "website:restaurant": [{ "url": "https://...", "title": "...", "line": "..." }], "logo": [...] }'}
+                  >
+                    <Textarea
+                      id="inspiration-fallback"
+                      rows={5}
+                      className="font-mono text-xs"
+                      value={fallbackText}
+                      onChange={(event) => onFallbackChange(event.target.value)}
+                    />
+                    {fallbackError ? <p className="text-xs text-red-600">{fallbackError}</p> : null}
+                  </Field>
+                </div>
+              </SectionCard>
+
+              {/* ---------------------------------------------------- flow switches */}
+              <SectionCard
+                title="Flow switches"
+                icon={SlidersHorizontal}
+                description="How the conversation and the hand-off behave."
+                {...sectionProps("flow", "flow switches")}
+              >
+                <div className="grid gap-3 md:grid-cols-2">
+                  <SwitchRow
+                    id="flow-marketplace"
+                    label="Show WhatsApp projects on the marketplace"
+                    hint="Off (default): the project is only sent to the experts the lead chooses."
+                    checked={flow.marketplacePublic}
+                    onCheckedChange={(checked) => updateDraft("flow", { marketplacePublic: checked })}
+                  />
+                  <SwitchRow
+                    id="flow-autohire"
+                    label="Hire the first expert who accepts"
+                    hint="On: the first acceptance is hired at once. Off: the lead picks."
+                    checked={flow.autoHireFirstAcceptance}
+                    onCheckedChange={(checked) => updateDraft("flow", { autoHireFirstAcceptance: checked })}
+                  />
+                  <SwitchRow
+                    id="flow-judge"
+                    label="AI check of AI-written replies"
+                    hint="Every AI-written message is checked by a second AI before it is sent (rules always run)."
+                    checked={flow.aiJudge}
+                    onCheckedChange={(checked) => updateDraft("flow", { aiJudge: checked })}
+                  />
+                </div>
+                <div className="grid gap-4 md:grid-cols-4">
+                  <Field label="Min questions" htmlFor="flow-min">
+                    <Input
+                      id="flow-min"
+                      type="number"
+                      min="0"
+                      max="10"
+                      value={numberOrBlank(flow.minQuestions)}
+                      onChange={(event) => updateDraft("flow", { minQuestions: numberOrBlank(event.target.value) })}
+                    />
+                  </Field>
+                  <Field label="Max questions" htmlFor="flow-max">
+                    <Input
+                      id="flow-max"
+                      type="number"
+                      min="1"
+                      max="10"
+                      value={numberOrBlank(flow.maxQuestions)}
+                      onChange={(event) => updateDraft("flow", { maxQuestions: numberOrBlank(event.target.value) })}
+                    />
+                  </Field>
+                  <Field label="Planner model (optional)" htmlFor="flow-planner">
+                    <Input
+                      id="flow-planner"
+                      value={flow.plannerModel || ""}
+                      onChange={(event) => updateDraft("flow", { plannerModel: event.target.value })}
+                    />
+                  </Field>
+                  <Field label="Judge model (optional)" htmlFor="flow-judge-model">
+                    <Input
+                      id="flow-judge-model"
+                      value={flow.judgeModel || ""}
+                      onChange={(event) => updateDraft("flow", { judgeModel: event.target.value })}
+                    />
+                  </Field>
+                </div>
+              </SectionCard>
+            </div>
+          ) : null}
+
+          {/* ------------------------------------------------------ recent leads */}
+          <Card>
+            <CardHeader>
+              <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                <div className="space-y-1">
+                  <CardTitle className="flex items-center gap-2 text-lg">
+                    <Users className="h-5 w-5 text-primary" />
+                    Recent leads
+                  </CardTitle>
+                  <CardDescription>
+                    {leadsLoading ? "Loading..." : `${leads.length} of ${leadsTotal} leads. Click a lead to see its events.`}
+                  </CardDescription>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => void fetchLeads()} disabled={leadsLoading}>
+                  <RefreshCw className={`mr-2 h-4 w-4 ${leadsLoading ? "animate-spin" : ""}`} />
+                  Refresh
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+                <div className="relative w-full lg:max-w-sm">
+                  <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                  <Input
+                    value={leadSearch}
+                    onChange={(event) => setLeadSearch(event.target.value)}
+                    placeholder="Search phone, name or business"
+                    className="pl-9"
+                  />
+                </div>
+                <Select value={leadStage} onValueChange={setLeadStage}>
+                  <SelectTrigger className="w-44">
+                    <SelectValue placeholder="Stage" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All stages</SelectItem>
+                    {LEAD_STAGES.map((stage) => (
+                      <SelectItem key={stage} value={stage}>
+                        {stage}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select value={leadLimit} onValueChange={setLeadLimit}>
+                  <SelectTrigger className="w-32">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {["25", "50", "100", "200"].map((n) => (
+                      <SelectItem key={n} value={n}>
+                        {n} rows
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="rounded-xl border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Stage</TableHead>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Phone</TableHead>
+                      <TableHead>Service</TableHead>
+                      <TableHead>Business</TableHead>
+                      <TableHead className="text-right">Amount</TableHead>
+                      <TableHead className="text-center">Ad click</TableHead>
+                      <TableHead>Last message</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {leadsLoading && leads.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={8} className="py-8 text-center">
+                          <Loader2 className="mx-auto h-6 w-6 animate-spin text-primary" />
+                        </TableCell>
+                      </TableRow>
+                    ) : leads.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
+                          No leads match.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      leads.map((lead) => (
+                        <TableRow key={lead.id} className="cursor-pointer" onClick={() => void openLead(lead)}>
+                          <TableCell>
+                            <Badge variant="secondary">{lead.stage}</Badge>
+                          </TableCell>
+                          <TableCell className="font-medium">{lead.displayName || "—"}</TableCell>
+                          <TableCell className="font-mono text-xs">{lead.phone}</TableCell>
+                          <TableCell>
+                            {(lead.services || []).map((s) => SALES_SERVICE_LABEL[s] || s).join(" + ") || "—"}
+                          </TableCell>
+                          <TableCell>
+                            <div>{lead.businessName || lead.businessText || lead.business || "—"}</div>
+                            {lead.businessName && (lead.businessText || lead.business) ? (
+                              <div className="text-xs text-muted-foreground">{lead.businessText || lead.business}</div>
+                            ) : null}
+                          </TableCell>
+                          <TableCell className="text-right">{formatInr(lead.amount)}</TableCell>
+                          <TableCell className="text-center">
+                            {lead.adClick ? (
+                              <Badge className="border-0 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">Yes</Badge>
+                            ) : (
+                              <span className="text-sm text-muted-foreground">No</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-sm">{formatDateTime(lead.lastMessageAt)}</TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* ------------------------------------------------------ prepayments */}
+          <Card>
+            <CardHeader>
+              <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                <div className="space-y-1">
+                  <CardTitle className="flex items-center gap-2 text-lg">
+                    <CreditCard className="h-5 w-5 text-primary" />
+                    20% prepayments
+                  </CardTitle>
+                  <CardDescription>
+                    Payments made on WhatsApp before an expert is hired. They are applied to the project when the lead hires.
+                  </CardDescription>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Select value={prepaymentStatus} onValueChange={setPrepaymentStatus}>
+                    <SelectTrigger className="w-48">
+                      <SelectValue placeholder="Status" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All statuses</SelectItem>
+                      {PREPAYMENT_STATUSES.map((status) => (
+                        <SelectItem key={status} value={status}>
+                          {status}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button variant="outline" size="sm" onClick={() => void fetchPrepayments()} disabled={prepaymentsLoading}>
+                    <RefreshCw className={`mr-2 h-4 w-4 ${prepaymentsLoading ? "animate-spin" : ""}`} />
+                    Refresh
+                  </Button>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {prepaymentsError ? <WarningNote>{prepaymentsError}</WarningNote> : null}
+              <div className="overflow-x-auto rounded-xl border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Created</TableHead>
+                      <TableHead>Phone</TableHead>
+                      <TableHead>Project</TableHead>
+                      <TableHead className="text-right">Price</TableHead>
+                      <TableHead className="text-right">20% + GST</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Paid</TableHead>
+                      <TableHead>Applied</TableHead>
+                      <TableHead>Refund</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {prepaymentsLoading && prepayments.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={10} className="py-8 text-center">
+                          <Loader2 className="mx-auto h-6 w-6 animate-spin text-primary" />
+                        </TableCell>
+                      </TableRow>
+                    ) : prepayments.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={10} className="py-8 text-center text-muted-foreground">
+                          No prepayments.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      prepayments.map((p) => (
+                        <TableRow key={p.id}>
+                          <TableCell className="whitespace-nowrap text-sm">{formatDateTime(p.createdAt)}</TableCell>
+                          <TableCell className="font-mono text-xs">{p.phone || "—"}</TableCell>
+                          <TableCell className="max-w-[10rem] truncate font-mono text-xs" title={p.projectId}>
+                            {p.projectId || "—"}
+                          </TableCell>
+                          <TableCell className="text-right">{formatInr(p.clientPrice)}</TableCell>
+                          <TableCell className="whitespace-nowrap text-right">
+                            <div className="font-medium">{formatInr(p.totalAmount)}</div>
+                            <div className="text-xs text-muted-foreground">
+                              {formatInr(p.baseAmount)} + {formatInr(p.gstAmount)} GST
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <Badge className={STATUS_BADGE[p.status] || ""} variant={STATUS_BADGE[p.status] ? "default" : "secondary"}>
+                              {p.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap text-sm">{formatDateTime(p.paidAt)}</TableCell>
+                          <TableCell className="whitespace-nowrap text-sm">{formatDateTime(p.appliedAt)}</TableCell>
+                          <TableCell className="whitespace-nowrap text-sm">
+                            {p.refundedAt ? (
+                              <span>Refunded {formatDateTime(p.refundedAt)}</span>
+                            ) : p.refundRequestedAt ? (
+                              <span>Requested {formatDateTime(p.refundRequestedAt)}</span>
+                            ) : (
+                              "—"
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex justify-end gap-2">
+                              {RECHECK_STATUSES.has(p.status) ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => void recheckPrepayment(p)}
+                                  disabled={recheckingId === p.id}
+                                >
+                                  {recheckingId === p.id ? (
+                                    <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+                                  ) : (
+                                    <RefreshCw className="mr-1 h-4 w-4" />
+                                  )}
+                                  Recheck
+                                </Button>
+                              ) : null}
+                              {REFUNDABLE_STATUSES.has(p.status) ? (
+                                <Button variant="destructive" size="sm" onClick={() => askRefund(p)}>
+                                  Approve refund
+                                </Button>
+                              ) : null}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+
+      {/* -------------------------------------------------------- price row dialog */}
+      <Dialog open={rowDialogOpen} onOpenChange={setRowDialogOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{editingIndex >= 0 ? "Edit price row" : "Add price row"}</DialogTitle>
+            <DialogDescription>
+              Prices in whole rupees, before GST. Leave Basic and Recommended empty to let the bot compute them from the range.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-2 md:grid-cols-2">
+            <Field
+              label="Row id"
+              htmlFor="row-id"
+              hint={BUILT_IN_ROW_IDS.has(rowForm.id) ? "Built-in id: the bot's matching rules use it." : "Letters, digits, _ and -."}
+            >
+              <Input
+                id="row-id"
+                value={rowForm.id}
+                onChange={(event) => setRowForm((form) => ({ ...form, id: event.target.value }))}
+                placeholder="web_business"
+              />
+            </Field>
+            <Field label="Service" htmlFor="row-service">
+              <Select value={rowForm.service} onValueChange={(value) => setRowForm((form) => ({ ...form, service: value }))}>
+                <SelectTrigger id="row-service">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {PRICE_SERVICES.map((service) => (
+                    <SelectItem key={service.value} value={service.value}>
+                      {service.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field label="Scenario" htmlFor="row-scenario" className="md:col-span-2">
+              <Input
+                id="row-scenario"
+                value={rowForm.scenario}
+                onChange={(event) => setRowForm((form) => ({ ...form, scenario: event.target.value }))}
+                placeholder="Business website, 5 to 8 pages"
+              />
+            </Field>
+            <Field label="Low (₹)" htmlFor="row-low">
+              <Input
+                id="row-low"
+                type="number"
+                min="0"
+                value={rowForm.low}
+                onChange={(event) => setRowForm((form) => ({ ...form, low: event.target.value }))}
+              />
+            </Field>
+            <Field label="High (₹)" htmlFor="row-high">
+              <Input
+                id="row-high"
+                type="number"
+                min="0"
+                value={rowForm.high}
+                onChange={(event) => setRowForm((form) => ({ ...form, high: event.target.value }))}
+              />
+            </Field>
+            <Field label="Unit" htmlFor="row-unit">
+              <Select value={rowForm.unit} onValueChange={(value) => setRowForm((form) => ({ ...form, unit: value }))}>
+                <SelectTrigger id="row-unit">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="one_time">One time</SelectItem>
+                  <SelectItem value="month">A month</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field label="Usual time" htmlFor="row-time">
+              <Input
+                id="row-time"
+                value={rowForm.time}
+                onChange={(event) => setRowForm((form) => ({ ...form, time: event.target.value }))}
+                placeholder="2 to 3 weeks"
+              />
+            </Field>
+            <Field label="Basic (₹, optional)" htmlFor="row-basic">
+              <Input
+                id="row-basic"
+                type="number"
+                min="0"
+                value={rowForm.basic}
+                onChange={(event) => setRowForm((form) => ({ ...form, basic: event.target.value }))}
+                placeholder="computed"
+              />
+            </Field>
+            <Field label="Recommended (₹, optional)" htmlFor="row-recommended">
+              <Input
+                id="row-recommended"
+                type="number"
+                min="0"
+                value={rowForm.recommended}
+                onChange={(event) => setRowForm((form) => ({ ...form, recommended: event.target.value }))}
+                placeholder="computed"
+              />
+            </Field>
+            <div className="md:col-span-2">
+              <SwitchRow
+                id="row-open-ended"
+                label="Open ended (shown as “₹1 lakh+”)"
+                checked={rowForm.openEnded}
+                onCheckedChange={(checked) => setRowForm((form) => ({ ...form, openEnded: checked }))}
+              />
+            </div>
+          </div>
+          {rowFormErrors.length ? <ErrorList errors={rowFormErrors.map((message) => ({ message }))} /> : null}
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="outline" onClick={() => setRowDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={applyRowForm}>{editingIndex >= 0 ? "Apply changes" : "Add row"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* -------------------------------------------------------- lead drawer */}
+      <Sheet open={leadDetailOpen} onOpenChange={setLeadDetailOpen}>
+        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-xl">
+          <SheetHeader>
+            <SheetTitle className="flex items-center gap-2">
+              <Bot className="h-5 w-5 text-primary" />
+              {leadDetail?.lead?.displayName || leadDetail?.lead?.phone || "Lead"}
+            </SheetTitle>
+            <SheetDescription>
+              {leadDetail?.lead?.phone} · stage {leadDetail?.lead?.stage} · {leadDetail?.lead?.language || "en"}
+            </SheetDescription>
+          </SheetHeader>
+          {leadDetail?.lead ? (
+            <div className="space-y-5 px-4 pb-6">
+              <div className="grid grid-cols-2 gap-3 rounded-lg border bg-muted/20 p-4 text-sm">
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Service</p>
+                  <p className="font-medium">
+                    {(leadDetail.lead.services || []).map((s) => SALES_SERVICE_LABEL[s] || s).join(" + ") || "—"}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Business</p>
+                  <p className="font-medium">
+                    {leadDetail.lead.businessName || leadDetail.lead.businessText || leadDetail.lead.business || "—"}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Amount</p>
+                  <p className="font-medium">
+                    {formatInr(leadDetail.lead.amount)}
+                    {leadDetail.lead.chosenOption ? ` (${leadDetail.lead.chosenOption})` : ""}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Ad click</p>
+                  <p className="font-medium">{leadDetail.lead.adClick ? "Yes" : "No"}</p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Project</p>
+                  <p className="break-all font-mono text-xs">{leadDetail.lead.projectId || "—"}</p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Last message</p>
+                  <p className="font-medium">{formatDateTime(leadDetail.lead.lastMessageAt)}</p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Created</p>
+                  <p className="font-medium">{formatDateTime(leadDetail.lead.createdAt)}</p>
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Follow-ups</p>
+                  <p className="font-medium">
+                    {leadDetail.lead.followUpsStopped
+                      ? "Stopped"
+                      : leadDetail.lead.nextFollowUpAt
+                        ? `Next ${formatDateTime(leadDetail.lead.nextFollowUpAt)}`
+                        : "None planned"}
+                  </p>
+                </div>
+              </div>
+
+              {leadDetail.prepayments?.length ? (
+                <div className="space-y-2">
+                  <h3 className="text-sm font-semibold">Prepayments</h3>
+                  {leadDetail.prepayments.map((p) => (
+                    <div key={p.id} className="flex items-center justify-between rounded-lg border p-3 text-sm">
+                      <span>
+                        {formatInr(p.totalAmount)} · {formatDateTime(p.createdAt)}
+                      </span>
+                      <Badge className={STATUS_BADGE[p.status] || ""}>{p.status}</Badge>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              <div className="space-y-2">
+                <h3 className="text-sm font-semibold">Brief</h3>
+                <pre className="max-h-64 overflow-auto rounded-lg border bg-muted/30 p-3 text-xs">
+                  {JSON.stringify(leadDetail.lead.brief || {}, null, 2)}
+                </pre>
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-sm font-semibold">Events (newest first, last 100)</h3>
+                {leadDetailLoading ? (
+                  <div className="flex justify-center py-6">
+                    <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                  </div>
+                ) : leadDetail.events?.length ? (
+                  <ul className="space-y-2">
+                    {leadDetail.events.map((event) => (
+                      <li key={event.id} className="rounded-lg border p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <Badge variant="secondary">{event.type}</Badge>
+                          <span className="text-xs text-muted-foreground">{formatDateTime(event.createdAt)}</span>
+                        </div>
+                        {event.data && Object.keys(event.data).length ? (
+                          <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs text-muted-foreground">
+                            {JSON.stringify(event.data, null, 2)}
+                          </pre>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No events yet.</p>
+                )}
+              </div>
+            </div>
+          ) : null}
+        </SheetContent>
+      </Sheet>
+
+      {/* -------------------------------------------------------- confirm dialog */}
+      <AlertDialog open={Boolean(confirm)} onOpenChange={(open) => !open && !confirmBusy && setConfirm(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirm?.title}</AlertDialogTitle>
+            <AlertDialogDescription>{confirm?.description}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={confirmBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={confirmBusy}
+              className={confirm?.destructive ? "bg-red-600 text-white hover:bg-red-700" : ""}
+              onClick={(event) => {
+                event.preventDefault();
+                void runConfirm();
+              }}
+            >
+              {confirmBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+              {confirm?.actionLabel || "Confirm"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </AdminLayout>
+  );
+}

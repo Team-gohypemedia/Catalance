@@ -1,0 +1,497 @@
+// Admin settings of the WhatsApp sales bot (table whatsapp_bot_settings, one JSON row per key).
+// Contract: CONTRACTS.md section "A". Shapes and defaults: DEFAULT_SETTINGS below.
+//
+//   validateSetting(key, value)        → { ok, value, errors }   (value merged over the default, then zod)
+//   createSettingsStore({ prisma })    → { get, getAll, set, reset }  (30 s cache, cleared on set/reset)
+//   createMemorySettingsStore(over)    → same interface, no database (tests)
+//   getSettingsStore()                 → lazy singleton with the real Prisma client
+//
+// get(key) never returns null: the stored value is deep-merged over the default and checked again;
+// a stored field that no longer validates falls back to its default (logged), so a bad row can
+// never break the bot.
+
+import { z } from "zod";
+import {
+  ALL_SERVICES,
+  DEFAULT_PRICE_ROWS,
+  DEFAULT_TALK_TO_EXPERT_NUMBER,
+  EXPERT_SIGNUP_PATH,
+  FOLLOW_UP,
+  GST_RATE,
+  HIGH_VALUE_THRESHOLD,
+  MAX_QUESTIONS,
+  MIN_QUESTIONS,
+  NO_ACCEPT_REFUND_HOURS,
+  NO_ACCEPT_UPDATE_HOURS,
+  SERVICE_KEYS,
+  SETTING_KEYS,
+} from "./constants.js";
+
+// ------------------------------------------------------------------ helpers
+const isPlainObject = (value) =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date);
+
+const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+
+/** Deep-merges plain objects; arrays and other values in `patch` replace those in `base`. */
+export const mergeSettingValue = (base, patch) => {
+  if (patch === undefined) return clone(base);
+  if (!isPlainObject(base) || !isPlainObject(patch)) return clone(patch);
+  const out = clone(base);
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    out[key] = isPlainObject(value) && isPlainObject(out[key]) ? mergeSettingValue(out[key], value) : clone(value);
+  }
+  return out;
+};
+
+const deepFreeze = (value) => {
+  if (value && typeof value === "object") {
+    Object.values(value).forEach(deepFreeze);
+    Object.freeze(value);
+  }
+  return value;
+};
+
+const PRICE_SERVICES = Object.freeze([...new Set(ALL_SERVICES.map((s) => s.priceService).filter(Boolean))]);
+const SETTING_KEY_LIST = Object.freeze(Object.values(SETTING_KEYS));
+const MAX_RUPEES = 10_000_000; // ₹1 crore: anything above is a typo
+
+// ------------------------------------------------------------------ defaults
+export const DEFAULT_SETTINGS = deepFreeze({
+  [SETTING_KEYS.PRICE_TABLE]: { gstRate: GST_RATE, rows: clone(DEFAULT_PRICE_ROWS) },
+  [SETTING_KEYS.TALK_TO_EXPERT]: {
+    number: DEFAULT_TALK_TO_EXPERT_NUMBER,
+    alertWhatsapp: [DEFAULT_TALK_TO_EXPERT_NUMBER],
+    alertEmails: [],
+    highValueThreshold: HIGH_VALUE_THRESHOLD,
+  },
+  [SETTING_KEYS.LINKS]: { reviewsUrl: "", expertSignupPath: EXPERT_SIGNUP_PATH },
+  [SETTING_KEYS.FOLLOWUPS]: {
+    enabled: true,
+    firstAfterHours: [...FOLLOW_UP.firstAfterHours],
+    secondAfterDays: [...FOLLOW_UP.secondAfterDays],
+    maxPerStage: FOLLOW_UP.maxPerStage,
+    templateName: "",
+  },
+  [SETTING_KEYS.REFUNDS]: {
+    autoRefundNoAccept: false,
+    noAcceptUpdateHours: NO_ACCEPT_UPDATE_HOURS,
+    noAcceptRefundHours: NO_ACCEPT_REFUND_HOURS,
+  },
+  [SETTING_KEYS.COMPANY]: { legalName: "", gstin: "", address: "Okhla, New Delhi", invoiceFromEmail: "" },
+  [SETTING_KEYS.ADD_ONS]: {
+    enabled: true,
+    offers: {
+      website: { service: "seo", fromPrice: 5000 },
+      store: { service: "social", fromPrice: 10000 },
+      app: { service: "seo", fromPrice: 5000 },
+      logo: { service: "social", fromPrice: 10000 },
+      social: { service: "ads", fromPrice: 2000 },
+      seo: { service: "social", fromPrice: 10000 },
+      ads: { service: "social", fromPrice: 10000 },
+      fix: { service: "seo", fromPrice: 5000 },
+    },
+  },
+  [SETTING_KEYS.INSPIRATION]: { enabled: true, searchModel: "", fallback: {}, blockedDomains: [] },
+  [SETTING_KEYS.FLOW]: {
+    marketplacePublic: false,
+    minQuestions: MIN_QUESTIONS,
+    maxQuestions: MAX_QUESTIONS,
+    autoHireFirstAcceptance: true,
+    aiJudge: true,
+    judgeModel: "",
+    plannerModel: "",
+  },
+});
+
+// ------------------------------------------------------------------ zod schemas
+const rupees = (label = "Price") =>
+  z
+    .number({ invalid_type_error: `${label} must be a number`, required_error: `${label} is required` })
+    .int(`${label} must be a whole number of rupees`)
+    .min(0, `${label} cannot be negative`)
+    .max(MAX_RUPEES, `${label} looks too high (max ₹1 crore)`);
+
+const optionalRupees = (label) => z.union([rupees(label), z.null()]).optional();
+
+const stripPhone = (value) => (typeof value === "string" ? value.replace(/[\s\-().+]/g, "") : value);
+const phone = z.preprocess(
+  stripPhone,
+  z.string({ invalid_type_error: "Phone number must be text" }).regex(/^\d{10,15}$/, "Phone number must be 10 to 15 digits (with country code, e.g. 9184...)"),
+);
+
+const email = z.string().trim().toLowerCase().email("Enter a valid email address").max(200);
+const optionalEmail = z.union([z.literal(""), email]);
+
+const httpsUrl = z
+  .string()
+  .trim()
+  .max(500, "URL is too long")
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && Boolean(url.hostname) && url.hostname.includes(".");
+    } catch {
+      return false;
+    }
+  }, "Must be a full https:// link");
+const optionalHttpsUrl = z.union([z.literal(""), httpsUrl]);
+
+const sitePathOrUrl = z
+  .string()
+  .trim()
+  .min(1, "Required")
+  .max(500, "Too long")
+  .refine((value) => (value.startsWith("/") && !value.startsWith("//") && !/\s/.test(value)) || httpsUrl.safeParse(value).success, {
+    message: "Must be a site path starting with / or a full https:// link",
+  });
+
+const shortText = (max, label = "Text") => z.string({ invalid_type_error: `${label} must be text` }).trim().max(max, `${label} is too long (max ${max})`);
+
+const rangePair = (min, max, label) =>
+  z
+    .tuple([z.number().int().min(min).max(max), z.number().int().min(min).max(max)])
+    .refine(([a, b]) => a <= b, { message: `${label}: the first number must be ≤ the second` });
+
+const priceRow = z
+  .object({
+    id: z
+      .string({ required_error: "Row id is required" })
+      .trim()
+      .min(1, "Row id is required")
+      .max(60, "Row id is too long")
+      .regex(/^[A-Za-z0-9_-]+$/, "Row id: letters, digits, _ and - only"),
+    service: z.enum(PRICE_SERVICES, { errorMap: () => ({ message: `Service must be one of: ${PRICE_SERVICES.join(", ")}` }) }),
+    scenario: shortText(160, "Scenario").pipe(z.string().min(1, "Scenario is required")),
+    low: rupees("Low"),
+    high: rupees("High"),
+    openEnded: z.boolean().optional().default(false),
+    unit: z.enum(["one_time", "month"], { errorMap: () => ({ message: "Unit must be one_time or month" }) }),
+    time: shortText(80, "Time").optional().default(""),
+    basic: optionalRupees("Basic"),
+    recommended: optionalRupees("Recommended"),
+  })
+  .superRefine((row, ctx) => {
+    if (row.low > row.high) ctx.addIssue({ code: "custom", path: ["high"], message: "High must be ≥ low" });
+    for (const field of ["basic", "recommended"]) {
+      const value = row[field];
+      if (value === null || value === undefined) continue;
+      if (value < row.low || value > row.high) {
+        ctx.addIssue({ code: "custom", path: [field], message: `${field === "basic" ? "Basic" : "Recommended"} must be between low and high` });
+      }
+    }
+    if (row.basic != null && row.recommended != null && row.basic >= row.recommended) {
+      ctx.addIssue({ code: "custom", path: ["recommended"], message: "Recommended must be higher than Basic" });
+    }
+  })
+  .transform((row) => {
+    const out = { ...row };
+    if (out.basic == null) delete out.basic;
+    if (out.recommended == null) delete out.recommended;
+    return out;
+  });
+
+const salesServiceKey = z.enum(SERVICE_KEYS, { errorMap: () => ({ message: `Service must be one of: ${SERVICE_KEYS.join(", ")}` }) });
+
+const inspirationLink = z.object({
+  url: httpsUrl,
+  title: shortText(120, "Title").optional().default(""),
+  line: shortText(160, "Line").optional().default(""),
+});
+
+const SCHEMAS = {
+  [SETTING_KEYS.PRICE_TABLE]: z
+    .object({
+      gstRate: z.number().refine((value) => value === GST_RATE, "GST is fixed at 18% (same as the website payment plan)"),
+      rows: z.array(priceRow).min(1, "Keep at least one price row").max(200, "Too many rows"),
+    })
+    .superRefine((table, ctx) => {
+      const seen = new Set();
+      table.rows.forEach((row, index) => {
+        if (seen.has(row.id)) ctx.addIssue({ code: "custom", path: ["rows", index, "id"], message: `Duplicate row id "${row.id}"` });
+        seen.add(row.id);
+      });
+    }),
+  [SETTING_KEYS.TALK_TO_EXPERT]: z.object({
+    number: phone,
+    alertWhatsapp: z.array(phone).max(10, "At most 10 alert numbers"),
+    alertEmails: z.array(email).max(10, "At most 10 alert emails"),
+    highValueThreshold: rupees("High-value threshold"),
+  }),
+  [SETTING_KEYS.LINKS]: z.object({
+    reviewsUrl: optionalHttpsUrl,
+    expertSignupPath: sitePathOrUrl,
+  }),
+  [SETTING_KEYS.FOLLOWUPS]: z.object({
+    enabled: z.boolean(),
+    firstAfterHours: rangePair(1, 72, "First follow-up hours"),
+    secondAfterDays: rangePair(1, 30, "Second follow-up days"),
+    maxPerStage: z.number().int().min(0).max(2, "The spec allows at most 2 follow-ups per stage"),
+    templateName: z
+      .string()
+      .trim()
+      .max(100, "Template name is too long")
+      .regex(/^[a-z0-9_]*$/, "Template name: lowercase letters, digits and _ only (as approved in WhatsApp)"),
+  }),
+  [SETTING_KEYS.REFUNDS]: z
+    .object({
+      autoRefundNoAccept: z.boolean(),
+      noAcceptUpdateHours: z.number().int().min(1).max(168),
+      noAcceptRefundHours: z.number().int().min(1).max(336),
+    })
+    .refine((value) => value.noAcceptUpdateHours <= value.noAcceptRefundHours, {
+      path: ["noAcceptRefundHours"],
+      message: "The refund time must be after the update time",
+    }),
+  [SETTING_KEYS.COMPANY]: z.object({
+    legalName: shortText(200, "Legal name"),
+    gstin: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .refine((value) => value === "" || /^\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/.test(value), "GSTIN must be 15 characters like 07ABCDE1234F1Z5"),
+    address: shortText(500, "Address"),
+    invoiceFromEmail: optionalEmail,
+  }),
+  [SETTING_KEYS.ADD_ONS]: z.object({
+    enabled: z.boolean(),
+    offers: z.record(
+      salesServiceKey,
+      z.union([z.object({ service: salesServiceKey, fromPrice: rupees("From price") }), z.null()]),
+    ),
+  }),
+  [SETTING_KEYS.INSPIRATION]: z.object({
+    enabled: z.boolean(),
+    searchModel: shortText(120, "Search model"),
+    fallback: z.record(
+      z.string().trim().min(1).max(80).regex(/^[a-z_]+(:[a-z_]+)?$/, 'Fallback key must be "<service>" or "<service>:<business>"'),
+      z.array(inspirationLink).max(6, "At most 6 fallback links per key"),
+    ),
+    blockedDomains: z
+      .array(
+        z.preprocess(
+          (value) => (typeof value === "string" ? value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "") : value),
+          z.string().min(3).max(120).regex(/^[a-z0-9.-]+\.[a-z]{2,}$/, "Blocked domain must look like example.com"),
+        ),
+      )
+      .max(200),
+  }),
+  [SETTING_KEYS.FLOW]: z
+    .object({
+      marketplacePublic: z.boolean(),
+      minQuestions: z.number().int().min(0).max(10),
+      maxQuestions: z.number().int().min(1).max(10),
+      autoHireFirstAcceptance: z.boolean(),
+      aiJudge: z.boolean(),
+      judgeModel: shortText(120, "Judge model"),
+      plannerModel: shortText(120, "Planner model"),
+    })
+    .refine((value) => value.minQuestions <= value.maxQuestions, { path: ["maxQuestions"], message: "Max questions must be ≥ min questions" }),
+};
+
+const formatIssues = (error) =>
+  (error?.issues || []).map((issue) => ({ path: issue.path.join("."), message: issue.message }));
+
+export const isSettingKey = (key) => SETTING_KEY_LIST.includes(key);
+
+/**
+ * Validates one setting. `value` may be partial: it is merged over the default first, so the
+ * returned `value` is always the full shape. Unknown keys are rejected.
+ */
+export const validateSetting = (key, value) => {
+  if (!isSettingKey(key)) {
+    return { ok: false, value: null, errors: [{ path: "key", message: `Unknown setting key "${key}"` }] };
+  }
+  if (value !== undefined && value !== null && !isPlainObject(value)) {
+    return { ok: false, value: null, errors: [{ path: "", message: "Value must be an object" }] };
+  }
+  const merged = mergeSettingValue(DEFAULT_SETTINGS[key], value ?? {});
+  const parsed = SCHEMAS[key].safeParse(merged);
+  if (!parsed.success) return { ok: false, value: null, errors: formatIssues(parsed.error) };
+  return { ok: true, value: parsed.data, errors: [] };
+};
+
+export class SettingsValidationError extends Error {
+  constructor(key, errors) {
+    super(`Invalid value for setting "${key}"`);
+    this.name = "SettingsValidationError";
+    this.statusCode = 400;
+    this.key = key;
+    this.errors = errors;
+  }
+}
+
+/** Stored value → effective value. Fields that fail validation fall back to their default. */
+const resolveValue = (key, stored, logger) => {
+  const fallback = clone(DEFAULT_SETTINGS[key]);
+  if (!isPlainObject(stored)) return validateSetting(key, {}).value || fallback;
+  let candidate = mergeSettingValue(fallback, stored);
+  let droppedItems = false;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const result = SCHEMAS[key].safeParse(candidate);
+    if (result.success) return result.data;
+    candidate = { ...candidate };
+    // First try: drop only the bad items of list fields (one bad price row must not reset the table).
+    if (!droppedItems) {
+      droppedItems = true;
+      const badItems = new Map(); // field → Set(index)
+      for (const issue of result.error.issues) {
+        const [field, index] = issue.path;
+        if (Array.isArray(candidate[field]) && Number.isInteger(index) && candidate[field].length > 1) {
+          if (!badItems.has(field)) badItems.set(field, new Set());
+          badItems.get(field).add(index);
+        }
+      }
+      if (badItems.size) {
+        for (const [field, indexes] of badItems) {
+          const kept = candidate[field].filter((_item, index) => !indexes.has(index));
+          if (kept.length) candidate[field] = kept;
+        }
+        logger?.warn?.(`[sales-settings] stored "${key}" has invalid items in ${[...badItems.keys()].join(", ")}; skipping them`);
+        continue;
+      }
+    }
+    const badFields = [...new Set(result.error.issues.map((issue) => issue.path[0]).filter((field) => field !== undefined))];
+    logger?.warn?.(`[sales-settings] stored "${key}" has invalid fields (${badFields.join(", ") || "root"}); using defaults for them`);
+    if (!badFields.length) break;
+    for (const field of badFields) candidate[field] = clone(fallback[field]);
+  }
+  return validateSetting(key, {}).value || fallback;
+};
+
+const assertKey = (key) => {
+  if (!isSettingKey(key)) throw new SettingsValidationError(key, [{ path: "key", message: `Unknown setting key "${key}"` }]);
+};
+
+// ------------------------------------------------------------------ stores
+/**
+ * Prisma-backed store. `prisma` is a Prisma client; alternatively pass `getPrisma` (sync or async
+ * function returning the client) so the client is only loaded on first use.
+ */
+export const createSettingsStore = ({ prisma = null, getPrisma = null, cacheMs = 30000, now = Date.now, logger = console } = {}) => {
+  const resolvePrisma = async () => {
+    const client = getPrisma ? await getPrisma() : prisma;
+    if (!client?.whatsAppBotSetting) throw new Error("Settings store needs a Prisma client with the whatsAppBotSetting model");
+    return client;
+  };
+  const cache = new Map(); // key → { value, at }
+  const stale = new Map(); // key → last good value (used when the database fails)
+
+  const fresh = (key) => {
+    const hit = cache.get(key);
+    return hit && now() - hit.at < cacheMs ? hit.value : undefined;
+  };
+  const remember = (key, value) => {
+    cache.set(key, { value, at: now() });
+    stale.set(key, value);
+    return value;
+  };
+  const onReadError = (key, error) => {
+    logger?.warn?.(`[sales-settings] could not read "${key}": ${error?.message || error}`);
+    return clone(stale.get(key) ?? resolveValue(key, null, logger));
+  };
+
+  const get = async (key) => {
+    assertKey(key);
+    const hit = fresh(key);
+    if (hit !== undefined) return clone(hit);
+    try {
+      const client = await resolvePrisma();
+      const row = await client.whatsAppBotSetting.findUnique({ where: { key } });
+      return clone(remember(key, resolveValue(key, row?.value, logger)));
+    } catch (error) {
+      return onReadError(key, error);
+    }
+  };
+
+  const getAll = async () => {
+    if (SETTING_KEY_LIST.every((key) => fresh(key) !== undefined)) {
+      return Object.fromEntries(SETTING_KEY_LIST.map((key) => [key, clone(fresh(key))]));
+    }
+    try {
+      const client = await resolvePrisma();
+      const rows = await client.whatsAppBotSetting.findMany({ where: { key: { in: [...SETTING_KEY_LIST] } } });
+      const byKey = new Map((rows || []).map((row) => [row.key, row.value]));
+      return Object.fromEntries(SETTING_KEY_LIST.map((key) => [key, clone(remember(key, resolveValue(key, byKey.get(key), logger)))]));
+    } catch (error) {
+      return Object.fromEntries(SETTING_KEY_LIST.map((key) => [key, onReadError(key, error)]));
+    }
+  };
+
+  /**
+   * Validates and stores the full value. Fields not sent keep their current value; fields sent replace
+   * the current ones (then everything is merged over the default). Throws SettingsValidationError.
+   */
+  const set = async (key, value, { userId = null } = {}) => {
+    assertKey(key);
+    if (!isPlainObject(value)) throw new SettingsValidationError(key, [{ path: "", message: "Value must be an object" }]);
+    const current = await get(key);
+    // Top-level fields sent replace the current ones (so a removed fallback key really goes away).
+    const result = validateSetting(key, { ...current, ...value });
+    if (!result.ok) throw new SettingsValidationError(key, result.errors);
+    const client = await resolvePrisma();
+    await client.whatsAppBotSetting.upsert({
+      where: { key },
+      create: { key, value: result.value, updatedById: userId || null },
+      update: { value: result.value, updatedById: userId || null },
+    });
+    cache.clear();
+    stale.set(key, result.value);
+    return clone(result.value);
+  };
+
+  /** Deletes the stored row: the key is back to its default. */
+  const reset = async (key) => {
+    assertKey(key);
+    const client = await resolvePrisma();
+    await client.whatsAppBotSetting.deleteMany({ where: { key } });
+    cache.clear();
+    const value = resolveValue(key, null, logger);
+    stale.set(key, value);
+    return clone(value);
+  };
+
+  const clearCache = () => cache.clear();
+
+  return { get, getAll, set, reset, clearCache };
+};
+
+/** In-memory store for tests. `overrides` = { [key]: partial value } stored at start. */
+export const createMemorySettingsStore = (overrides = {}, { logger = null } = {}) => {
+  const stored = new Map();
+  for (const [key, value] of Object.entries(overrides || {})) {
+    assertKey(key);
+    stored.set(key, clone(value));
+  }
+  const get = async (key) => {
+    assertKey(key);
+    return clone(resolveValue(key, stored.get(key), logger));
+  };
+  const getAll = async () => Object.fromEntries(await Promise.all(SETTING_KEY_LIST.map(async (key) => [key, await get(key)])));
+  const set = async (key, value, _options = {}) => {
+    assertKey(key);
+    if (!isPlainObject(value)) throw new SettingsValidationError(key, [{ path: "", message: "Value must be an object" }]);
+    const result = validateSetting(key, { ...(await get(key)), ...value });
+    if (!result.ok) throw new SettingsValidationError(key, result.errors);
+    stored.set(key, clone(result.value));
+    return clone(result.value);
+  };
+  const reset = async (key) => {
+    assertKey(key);
+    stored.delete(key);
+    return get(key);
+  };
+  return { get, getAll, set, reset, clearCache: () => {} };
+};
+
+let singleton = null;
+/** Store with the real Prisma client (loaded lazily on first use, so importing this file is free). */
+export const getSettingsStore = () => {
+  if (!singleton) {
+    singleton = createSettingsStore({
+      getPrisma: async () => (await import("../../../lib/prisma.js")).prisma,
+    });
+  }
+  return singleton;
+};

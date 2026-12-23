@@ -112,6 +112,32 @@ const resolveNotificationRedirectUrl = (notification = {}) => {
   return "dashboard";
 };
 
+// WhatsApp sales flow (WHATSAPP_SALES_FLOW_ENABLED=true): until the lead has hired an expert, the
+// client of a WhatsApp sales lead project gets its updates from the sales bot itself, so the generic
+// WhatsApp template is skipped for them (in-app record, email, socket and push are unchanged).
+// Any doubt (flag off, no projectId, not the owner, no lead, lookup error) → send as before.
+const shouldSkipWhatsappForSalesLead = async (recipientUserId, notification = {}) => {
+  if (process.env.WHATSAPP_SALES_FLOW_ENABLED !== "true") return false;
+  const projectId = notification?.data?.projectId;
+  if (!projectId || !recipientUserId) return false;
+  try {
+    const project = await prisma.project.findUnique({
+      where: { id: String(projectId) },
+      select: { ownerId: true }
+    });
+    if (!project || String(project.ownerId) !== String(recipientUserId)) return false;
+    const lead = await prisma.whatsAppLead.findFirst({
+      where: { projectId: String(projectId) },
+      orderBy: { updatedAt: "desc" },
+      select: { stage: true }
+    });
+    return Boolean(lead && lead.stage !== "hired");
+  } catch (error) {
+    console.warn(`[NotificationUtil] WhatsApp sales lead check failed, sending as usual:`, error?.message || error);
+    return false;
+  }
+};
+
 // Send a notification to a specific user via DB, Firebase Push, Socket.io AND WhatsApp!
 export const sendNotificationToUser = async (userId, notification, shouldEmail = true) => {
   if (!userId) {
@@ -188,7 +214,7 @@ export const sendNotificationToUser = async (userId, notification, shouldEmail =
 
   // 3. Send via WhatsApp (if user has phone number)
   const userPhone = user?.phoneNumber || user?.phone;
-  if (userPhone) {
+  if (userPhone && !(await shouldSkipWhatsappForSalesLead(userId, notificationPayload))) {
     try {
       const redirectLink = resolveNotificationRedirectUrl(notificationPayload);
       console.log(`[NotificationUtil] 📲 Sending WhatsApp notification to: ${userPhone} with link: ${redirectLink}`);

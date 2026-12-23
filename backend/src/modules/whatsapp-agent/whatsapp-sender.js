@@ -74,5 +74,35 @@ export const createWhatsappSender = ({
     }
   };
 
-  return { send, outbox, dryRun };
+  // Typing indicator for the message being answered (also marks it as read). Used when a reply
+  // will take a moment (an AI call is coming). Optional: callers check that it exists.
+  const typings = [];
+  const typing = async (messageId) => {
+    const id = String(messageId || "").trim();
+    if (!id) return { ok: false, error: "no_message_id" };
+    if (dryRun) {
+      typings.push(id);
+      return { ok: true, dryRun: true };
+    }
+    if (!config.phoneNumberId || !config.accessToken) return { ok: false, error: "missing_config" };
+    const url = `https://graph.facebook.com/${config.graphVersion}/${config.phoneNumberId}/messages`;
+    try {
+      const response = await fetchImpl(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${config.accessToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ messaging_product: "whatsapp", status: "read", message_id: id, typing_indicator: { type: "text" } }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        logger.warn?.(`[WhatsApp Agent] Typing indicator not shown (${response.status}): ${data?.error?.message || "unknown error"}`);
+        return { ok: false, error: data?.error?.message || `HTTP ${response.status}` };
+      }
+      return { ok: true };
+    } catch (error) {
+      logger.warn?.("[WhatsApp Agent] Typing indicator failed:", error?.message || error);
+      return { ok: false, error: error?.message || "network_error" };
+    }
+  };
+
+  return { send, outbox, dryRun, typing, typings };
 };

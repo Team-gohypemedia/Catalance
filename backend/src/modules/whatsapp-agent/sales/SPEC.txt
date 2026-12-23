@@ -1,0 +1,609 @@
+
+===== PAGE 1 =====
+Catalance WhatsApp Bot: Final Spec for 
+Conversions
+Dec 23, 2026  · Gourav
+This is the one document to build from; it replaces the two earlier docs. Goal: a lead from an 
+ad has a short, friendly chat, gets a clear price, pays 20% to start, then chooses the experts 
+to send the project to.
+The flow at a glance
+Six short steps take the lead from the ad to the 20% payment, then they choose experts; 
+Talk to an expert is one tap away from the options and the proposal.
+lead flow · 8 steps, Talk to an expert at any point
+The filled box is the conversion that matters: the 20% payment, reported to Meta as a 
+Purchase.
+Conversation script
+English by default. If the lead writes in Hindi or Hinglish, every reply from then on is in the 
+same language (Hinglish example in the last column). One or two lines per message, one 
+question at a time, always something to tap.
+1 / 14
+===== PAGE 2 =====
+Step Bot says (English) Buttons Hinglish version
+1. Hello “Hi! I’m from 
+Catalance. How can 
+I help you today?”
+List: Website, Online 
+store, App, SEO, 
+Social media, Ads, 
+Logo, Website fix, 
+Something else
+“Namaste! Main 
+Catalance se hoon. 
+Bataiye, kis cheez 
+mein madad karun?”
+2. Business “Great! What’s your 
+business?”
+List: Restaurant / 
+Cafe, Clothing, 
+Clinic, Real estate, 
+Coaching, Salon / 
+Gym, B2B, Shop, 
+Services, Other
+“Badhiya! Aapka 
+business kya hai?”
+2b. Understand the 
+project (2 to 5 quick 
+questions or 
+recommendations)
+Ask only what is still 
+unknown, one at a 
+time, with tap 
+answers, for 
+example: “What 
+should the website 
+do for you most?”, 
+“Who are your 
+customers?”, 
+“Which look do you 
+like: modern, classic 
+or bold?”, “Do you 
+already have a 
+website or logo?” 
+Then recommend: 
+“For a cafe, the 
+most useful parts 
+are a menu, 
+WhatsApp orders 
+and Google Maps. 
+Shall I include 
+these?”
+[Get enquiries] [Take 
+orders] [Show my 
+work]; [Local 
+people] [Tourists] 
+[Businesses]; 
+[Modern] [Classic] 
+[Bold]; [Yes] [No]; 
+[Yes, add these] 
+[Something else]
+“Website se sabse 
+zyada kya chahiye?” 
+… “Cafe ke liye 
+menu, WhatsApp 
+order aur Google 
+Maps sabse kaam ke 
+hain. Add kar doon?”
+2 / 14
+===== PAGE 3 =====
+Step Bot says (English) Buttons Hinglish version
+3. Inspiration Only after 2b, 
+based on 
+everything the lead 
+said: “Based on 
+what you need, 
+here’s some 
+inspiration for your 
+[cafe]:” + 3 links 
+that fit their 
+business (a 
+website, an 
+Instagram page or 
+another good 
+reference), one line 
+each on what is 
+nice about it + 
+“Which style do you 
+like?”
+[Style 1] [Style 2] 
+[Style 3]
+“Aapke [cafe] ke liye 
+kuch inspiration... 
+Kaunsa style achha 
+laga?”
+4. Two options “For what you 
+need, I’d 
+recommend a 
+budget of about 
+₹12,000 to 
+₹18,000. 2 options 
+for [Brew Point]: 
+Basic ₹12,000 
+(menu, WhatsApp, 
+Google Maps) or 
+Recommended 
+₹18,000 (all that + 
+table booking, 
+online orders). Plus 
+GST. Ready in about 
+3 weeks.”
+[Basic ₹12,000] 
+[Recommended 
+₹18,000] [Talk to an 
+expert]
+“[Brew Point] ke liye 
+2 options: Basic... ya 
+Recommended... 
+Lagbhag 3 hafte 
+mein ready.”
+3 / 14
+===== PAGE 4 =====
+Step Bot says (English) Buttons Hinglish version
+5. Proposal “Your proposal is 
+ready: ₹18,000 + 
+GST in total. Pay in 
+3 parts: 20% to 
+start, 40% when 
+you approve the 
+design, 40% when 
+the work is done. If 
+you don’t like the 
+design, you get the 
+20% back. Right 
+after paying, you 
+choose your expert 
+from profiles with 
+ratings and past 
+work.”
+Pay link [Start for 
+₹4,248], then [Talk 
+to an expert] [View 
+proposal]
+“Aapka proposal 
+ready hai: total 
+₹18,000 + GST. 
+Payment 3 parts 
+mein: 20% shuru 
+mein, 40% design 
+pasand aane par, 
+40% kaam ke baad. 
+Design pasand nahi 
+aaya to 20% wapas. 
+Payment ke baad aap 
+khud expert 
+chunenge.”
+6. Paid “Payment received, 
+thank you [Name]! 
+Now choose the 
+experts you’d like to 
+send your project 
+to.”
+[See experts] “Payment mil gaya, 
+shukriya [Name] ji! 
+Ab experts chuniye.”
+7. Choose experts Expert list (next 
+section)
+[Send request] per 
+expert, or [Send to 
+top 3]
+Same
+8. Expert accepts “Good news! 
+[Rohit] accepted 
+your project and 
+can start 
+[tomorrow]. Your 
+project manager 
+will message you 
+today.”
+[View project]; if 
+several accept, one 
+button per expert to 
+pick
+“[Rohit] ne aapka 
+project accept kar 
+liya, [kal] se shuru.”
+Any time
+• Price asked: give the range for the service they asked about, from the price table 
+(“Websites start at ₹5,000 and go up to ₹1 lakh+, depending on features and 
+requirements.” “Logos start at ₹2,000.”). Then carry on from the same step.
+4 / 14
+===== PAGE 5 =====
+• Budget: never ask for it. If the lead gives one, both options must fit it. If they don’t, the 
+bot first understands the whole work (service, business, style, must haves), then 
+recommends a budget from the price table: “For what you need, I’d recommend a 
+budget of about ₹12,000 to ₹18,000.” and shows the 2 options. Never ask for a timeline 
+either.
+• “Can you do it for less?”: offer a smaller scope at their number, never a plain discount.
+• “Later” or “I’ll think about it”: “Sure, message me any time.” and stop.
+• Name: use the WhatsApp name only if it looks like a real name; otherwise ask “Whose 
+name should the proposal be in?” once, before step 5.
+• First message already says what they need (“need a website for my cafe Brew Point in 
+Delhi”): skip the steps it answers.
+• Lead came from a service ad: the hello names it (“Hi! Looking for a website? What’s your 
+business?”) and skips step 1.
+• Inspiration fits the service: websites for website leads, Instagram pages for social media, 
+logos for branding, ad examples for ads. For SEO, skip inspiration and ask for their 
+website link instead.
+• One gentle add on, only after the 20% is paid: “Many businesses also add [SEO / social 
+media] from ₹[price]. Want me to add it?” Once, never again if they say no.
+• Step 2b: 2 to 5 short questions or recommendations, enough to understand the 
+business and pick the right inspiration. One at a time, tap answers where possible, skip 
+anything already answered, and recommend when the lead is unsure. Never ask for a 
+budget. What to cover by service:
+◦ Website: main goal (enquiries, orders, bookings, showcase), customers, look 
+(modern, classic, bold), existing website or logo, must haves.
+◦ Online store: what they sell, number of products, customers, look, payment and 
+delivery.
+◦ App: what the app should do, who will use it, Android, iPhone or both.
+◦ Social media: platforms, customers, look and tone, posts per month.
+◦ SEO: website link, city or area to rank in, main services.
+◦ Ads: what to promote, city or area, goal (calls, WhatsApp chats, sales).
+◦ Logo or branding: business name, feel (modern, classic, fun, premium), colours they 
+like.
+Payment, then experts
+The lead pays 20% right after the proposal, then chooses experts from the list and sends 
+the request to several at once, as the current bot already allows.
+5 / 14
+===== PAGE 6 =====
+Payment
+• Price is the option the lead picked; paid in 3 parts: 20% to start, 40% after the design is 
+approved, 40% when the work is done. All + 18% GST.
+• Each part is a Razorpay link in the chat (UPI, card, net banking); the website’s Pay & Start 
+pop up shows the same 3 parts.
+• On payment: confirm in the chat within 10 seconds, say the GST invoice will come by 
+email (ask for the email on the payment page if we don’t have it), then show the expert 
+list.
+• If the lead is not happy with the design after 3 rounds of changes, the 20% is refunded.
+• If no expert accepts within 48 hours, the 20% is refunded in full and the lead is told in 
+the chat. The bot mentions this refund only when the lead asks about it.
+• Payment failed or cancelled: “Looks like the payment didn’t go through. Want to try 
+again?” with a fresh link and [Talk to an expert]. Never more than once.
+Expert list (after the 20% is paid)
+1. Show the top 5 matches as cards (or a list with a “View profile” link): name, photo, rating 
+with number of reviews, projects done, 2 links to past work in the same niche, delivery 
+time.
+2. Only experts who can do the job at the picked amount; sort by best fit, then rating.
+3. Each card has [Send request]; one extra button [Send to top 3] for leads who don’t want 
+to choose.
+4. After sending: “Sent to [3] experts. You’ll hear back here within 24 hours, usually much 
+sooner.”
+5. The same list stays on the website proposal page for leads who prefer to browse.
+When experts reply
+• First acceptance: tell the lead at once with the expert’s name and start date (script step 
+8).
+• More acceptances: “[2] experts accepted. Pick who you want to work with.” with one 
+button per expert.
+• No acceptance in 24 hours: tell the lead (“Still finding the best fit, I’ll update you by 
+tomorrow”), send to the next matches, alert the team.
+Talk to an expert
+A lead who wants a person gets Gourav on WhatsApp in one tap, with the details already 
+typed, so no lead is lost to doubt.
+6 / 14
+===== PAGE 7 =====
+• Shown at step 4, on the proposal and on the expert list; typing “talk to someone”, “call 
+me”, “insaan se baat” or “expert se baat” does the same.
+• It opens a chat with +91 84477 88703 with this message ready to send: “Hi, my 
+Catalance proposal [ID]: [business] [service], ₹[amount]. I’d like to talk to an expert.”
+• At the same moment Gourav gets an alert on WhatsApp and email: name, number, what 
+they need, business, amount, proposal link and the ad they came from.
+• The pay link and expert requests stay active, so the lead can continue after talking.
+• Leads at ₹30,000 or more see this button first, and Gourav gets the same alert for every 
+proposal of ₹30,000 or more even if the button is not tapped, so he can reach out 
+personally.
+• Outside Mon to Sat, 9am to 9pm, add: “Our team replies after 9am.”
+• The number is set in the admin panel, so it can be changed without code.
+Price ranges by service
+The bot picks the row from the service and what the lead described, recommends a budget 
+from that range, and builds the 2 options: Basic near the low end, Recommended near the 
+top. All prices + 18% GST; starting values for Gourav to confirm in the admin table.
+Service Scenario Price range Usual time
+Website Landing page or 1 page site ₹5,000 to ₹10,000 5 to 7 days
+Website Business website, 5 to 8 pages ₹10,000 to ₹25,000 2 to 3 weeks
+Website Redesign of an existing site ₹8,000 to ₹30,000 1 to 3 weeks
+Website Premium or 3D website ₹35,000 to 
+₹75,000
+3 to 4 weeks
+Website Portal or web app (logins, 
+dashboard)
+₹60,000 to ₹1 lakh+ 4 to 8 weeks
+Online 
+store
+Shopify or WooCommerce, up to 
+50 products
+₹15,000 to ₹40,000 2 to 3 weeks
+Online 
+store
+Custom store or food ordering 
+system
+₹40,000 to ₹1 lakh+ 4 to 6 weeks
+App One platform (Android or iPhone) ₹50,000 to ₹1 lakh 4 to 8 weeks
+App Android + iPhone ₹1 lakh+ 6 to 10 weeks
+SEO Local SEO and Google Business 
+Profile
+₹5,000 to ₹10,000 
+a month
+Results in 2 to 3 
+months
+7 / 14
+===== PAGE 8 =====
+Service Scenario Price range Usual time
+SEO Full SEO (on page, off page, 
+technical)
+₹8,000 to ₹25,000 
+a month
+Results in 3 to 6 
+months
+Social 
+media
+Posts and reels, monthly ₹10,000 to ₹30,000 
+a month
+Starts in 3 days
+Ads Meta or Google ads management 
+(ad spend extra)
+₹2,000 to ₹20,000 
+a month
+Live in 2 days
+Branding Logo ₹2,000 to ₹10,000 3 to 7 days
+Branding Full brand kit (logo, colours, cards, 
+social kit)
+₹15,000 to ₹40,000 1 to 2 weeks
+Automation WhatsApp or AI chatbot ₹15,000 to ₹50,000 1 to 3 weeks
+Website fix Small fix or update ₹2,000 to ₹5,000 Same or next day
+Website fix Monthly maintenance ₹3,000 to ₹8,000 a 
+month
+Ongoing
+How the bot uses it
+• Price asked before details: give the whole service range (“Websites start at ₹5,000 and 
+go up to ₹1 lakh+”).
+• Once the work is clear: recommend the matching row’s range as the budget, then the 2 
+options.
+• Lead’s budget below the row: offer the nearest smaller scope that fits (e.g. a landing 
+page instead of a full site), never a plain discount.
+• Two services (website + SEO): one option each, shown together, with the total.
+About Catalance
+When a lead asks “What is Catalance?” or “Is this safe?”, the bot answers in 3 short 
+messages, then goes back to where the lead was.
+1. “Catalance is a platform where businesses get their website, app, marketing and design 
+work done by experts, with a project manager who handles everything.”
+2. “We started it because many small businesses lose money to freelancers and agencies 
+who don’t deliver. So everything here is transparent: you see the price up front, pay in 3 
+parts, and only move ahead when you’re happy.”
+3. “It’s safe for both sides: you pay Catalance, not a stranger, and the expert is paid for 
+each approved stage. Nobody gets cheated, not you and not the expert.”
+8 / 14
+===== PAGE 9 =====
+Then: “Shall we continue with your [website]?” with [Continue] [Talk to an expert].
+What makes Catalance different (use one at a time, where it fits)
+• A project manager on every project, so you never chase a freelancer.
+• Price agreed before you pay; no surprise charges.
+• Pay in 3 parts: 20% to start, 40% after the design, 40% at the end.
+• Don’t like the design? Your 20% comes back.
+• You choose your expert after seeing their rating and past work.
+• GST invoice for every payment, from a registered company in Okhla, New Delhi.
+• Real reviews: when a lead hesitates, share one link to real client reviews (admin panel). 
+Only real reviews, never made up.
+Tricky questions
+Short, honest answers the bot gives word for word (in the lead’s language), then it returns to 
+the step the lead was on. Anything not covered here: offer Talk to an expert, never guess.
+Lead asks Bot answers
+Is this a scam? How can I trust you? “Fair question. You pay a registered company, 
+not a stranger, only 20% to start, and if you 
+don’t like the design you get it back. You get a 
+GST invoice for every payment.”
+Why should I pay before the work? “Only 20%, so the expert can start. The next 
+40% comes only after you approve the design, 
+and the last 40% when the work is done.”
+Can I pay after the work is done? “We split it so neither side takes a risk: 20% to 
+start, the rest as you see the work.”
+Cash? EMI? “Payments are by UPI, card or net banking. The 
+3 part payment works like an easy plan, so you 
+never pay a big amount at once.”
+What if the expert stops working or 
+disappears?
+“That’s exactly why you have a project 
+manager. Making sure the work is delivered on 
+time is their job, not yours.”
+Can I get the expert’s number and deal 
+directly?
+“All work stays on Catalance so your payment 
+and the work are both protected. You can chat 
+with your expert and project manager any 
+time.”
+9 / 14
+===== PAGE 10 =====
+Lead asks Bot answers
+Freelancers on other sites are cheaper. “They can be. Here you get an agreed price, a 
+project manager, payment in parts and your 
+20% back if the design isn’t right, so your 
+money is safe.”
+Can you make it cheaper? “Sure, we can keep the must haves and drop 
+the extras. For ₹[their number] you’d get 
+[smaller scope].”
+Can I see your past work? “Every expert’s profile shows their past work 
+and ratings, and you choose who you like.”
+Who owns the website and files? “You do. After the final payment, the website, 
+files and logins are handed over to you.”
+Are domain and hosting included? “They are usually separate. Your proposal 
+shows the exact cost, with no hidden charges.”
+How many changes can I ask for? “3 rounds of changes on the design, and 7 days 
+of free bug fixes after launch.”
+What if you miss the deadline? “Your project manager tracks every date and 
+updates you here on WhatsApp.”
+Can I get it in 2 or 3 days? “For good quality a [website] needs about 
+[time]. A simpler version can be faster.”
+Will you share my idea or details? “No. Your proposal and details are private and 
+only seen by the experts you choose.”
+Where are you based? Can I visit? “Catalance is a registered company with its 
+office in Okhla, New Delhi. Most work is done 
+online, and you can talk to our team any time.”
+Are you a bot? “I’m Catalance’s assistant. If you’d like to talk to 
+a person, it’s one tap away.” + [Talk to an 
+expert]
+I already have a website, can you improve 
+it?
+“Yes. A redesign usually costs ₹8,000 to 
+₹30,000 depending on how much changes. 
+Share the link and I’ll suggest the best option.”
+I need website + SEO + social media. “We can do all of it together. I’ll make one plan 
+with a price for each part and the total.”
+I’m a freelancer, do you have work? “Welcome! You can join as an expert here: 
+[expert signup link].” (then leave the client flow)
+10 / 14
+===== PAGE 11 =====
+Lead asks Bot answers
+I’ll think about it. “Sure, take your time. Your plan is saved, just 
+message me whenever you’re ready.”
+Can I see the experts before paying? “You’ll see full profiles with ratings and past 
+work right after the 20%, and you choose.”
+How do I know the quality will be good? “You see the design before paying anything 
+more. If you don’t like it after 3 rounds of 
+changes, your 20% comes back.”
+Is GST extra? “Yes, prices are + 18% GST, and you get a GST 
+invoice by email for every payment.”
+Can we talk on a call first? “Sure! Tap below and our expert will chat or call 
+you.” + [Talk to an expert]
+Why is the logo / ads so cheap? Is it good? “Simple work starts at ₹2,000 so small 
+businesses can begin easily. You see the work 
+and approve it before paying more.”
+What if no expert accepts my project? “That rarely happens, but if no expert accepts 
+within 48 hours, your 20% is refunded in full.”
+Do you have reviews? “Sure, here’s what our clients say: [reviews link]. 
+You’ll also see each expert’s ratings before you 
+choose.”
+Send me the details on email / PDF. “Here’s your proposal: [link]. You can also 
+download it as a PDF from there. I’m here if you 
+have any questions.”
+I’m busy, talk later. “No problem! When should I remind you?” [This 
+evening] [Tomorrow] [No need]. One reminder 
+at that time, then stop.
+I need to ask my partner / family first. “Of course. Here’s the proposal link to share 
+with them: [link]. Happy to answer their 
+questions too.”
+Confirmed by Gourav (23 Dec): website files and logins are always handed over after the 
+final payment; a proposal is only visible to the experts the lead chooses; the 20% is 
+refunded in full if no expert accepts within 48 hours, mentioned only when the lead asks.
+11 / 14
+===== PAGE 12 =====
+Fixes to the current bot
+From end to end tests of +91 88828 55425 on 22 and 23 Dec 2026 (restaurant, cafe, 
+clothing store, dental clinic, freelancer and website fix scenarios, in English, Hindi and 
+Hinglish).
+# Problem today Fix
+1 Ignores “how much” / “kitna lagega”; once 
+it restarted the questions
+Price range at once, then continue the 
+same step
+2 Saves anything as an answer: “asdfgh”, 
+“not sure”, “nahi bas itna hi”, even 
+questions
+Check each typed answer; if it isn’t one, 
+reply to it and ask again with buttons
+3 8 questions incl. tech stack, budget and 
+“anything else”
+Only the steps in the script; remove tech 
+stack and budget questions
+4 Asks again for things the lead already said 
+(brand name, project)
+Read every detail from earlier messages; 
+never ask twice
+5 Wrong service: a Shopify clothing store 
+went to Social Media
+“Shopify”, “store”, “sell products” = 
+Online store
+6 Accepted ₹5,000 for a food ordering app 
+and “by tomorrow” without comment
+Price from the price table; offer a smaller 
+scope if the budget or time is too low
+7 Expert list: 10 experts at 47% to 49% 
+match with identical text, rates above the 
+budget
+Top 5, priced within the picked option, 
+with rating and past work
+8 No payment step in WhatsApp Pay link in the chat right after the 
+proposal, then the expert list
+9 Typed “I want to talk to a person” is 
+ignored; only the menu button works
+Same as Talk to an expert
+10 WhatsApp profile name (“Gouravmoksh”) 
+used as the client name
+Name rule in the script
+11 English reply to a Hindi message; jargon 
+like API, CRM, tech stack
+English by default, Hindi when the lead 
+uses it, plain words
+12 Sign in link opens the whole proposals list; 
+“Show on Marketplace” on by default
+Link opens this proposal; marketplace off 
+by default
+13 Asked “who owns Catalance?” it says 
+“visit the website”
+Fixed trust answers (Rules section)
+12 / 14
+===== PAGE 13 =====
+Keep as they are: WhatsApp number as the login with the auto sign in link (no OTP), the 
+Start a project / My projects / Talk to us menu, “menu” to exit, “Welcome back” resume, side 
+questions answered before returning to the step, the summary before the proposal, replies 
+now 12 to 15 s (target under 5 s).
+Rules
+• Friendly, short, never pushy: one or two lines per message, one question at a time; no 
+countdowns, no urgency lines, no repeated payment asks.
+• Language: English by default; switch to Hindi or Hinglish as soon as the lead writes in it, 
+and back if they switch.
+• Fast: first reply under 3 seconds, other replies under 5 seconds; show typing if slower.
+• Prices from one admin table, never invented, always + 18% GST: see Price ranges by 
+service.
+• Inspiration: the bot searches the internet for 3 links that fit the lead’s business 
+(websites, Instagram pages, other references), checks they open and look good, and 
+shares them as inspiration. They are always presented as “Inspiration” and never called 
+our work; no free mock ups.
+• Fixed answers, same words every time:
+◦ Refund: “If you don’t like the design, you get the 20% back.”
+◦ GST: “Yes, a GST invoice is sent to your email for every payment.”
+◦ Who are you: “Catalance is a registered company with its office in Okhla, New 
+Delhi.”
+◦ Login: “No signup needed. This WhatsApp number is your Catalance account.” + 
+sign in link
+◦ Hours: “Our team is available Mon to Sat, 9am to 9pm.”
+◦ No expert (only when the lead asks): “If no expert accepts within 48 hours, your 
+20% is refunded in full.”
+• Never say: that experts can be replaced, how experts are paid, or any promise not 
+written here.
+• Follow ups: at most 2 per stage: one after 3 to 6 hours, one after 3 to 4 days (approved 
+template). Stop on any reply, “later”, “not interested” or STOP. Nothing between 9pm 
+and 9am.
+• Ads tracking: save the ad click ID (ctwa_clid) from the first message; send Meta 
+LeadSubmitted when the proposal is created and Purchase with the amount when the 
+20% is paid.
+13 / 14
+===== PAGE 14 =====
+Checklist before ads go live
+Test each item from a fresh WhatsApp number; ads start when all are ticked.
+“Hi” gets the English hello in under 3 seconds; a Hindi message gets a Hindi reply
+No budget or timeline question anywhere in the chat
+“How much for a website?” at any step gets the price range, then the chat continues 
+from the same step
+“asdfgh” or “not sure” is never saved as an answer
+“Need a website for my cafe Brew Point in Delhi” skips the questions it already answers
+A Shopify clothing store is treated as an Online store
+2 to 5 quick questions or recommendations come before inspiration, and the 3 
+inspiration links (website, Instagram or similar) match what the lead said, all working, 
+never presented as our work
+Two options with prices appear; “can you do it for less?” gets a smaller scope, not a 
+discount
+Expert list shows up to 5 priced experts with rating and past work; sending to several 
+works; [Send to top 3] works
+The proposal has a working 20% pay link; paying confirms in the chat within 10 seconds, 
+then shows the expert list; the invoice arrives by email
+Talk to an expert opens +91 84477 88703 with the details typed, and Gourav gets the 
+alert
+Sign in link opens the proposal itself; Show on Marketplace is off
+“Later” stops all follow ups; never more than 2 follow ups per stage
+Test proposals deleted: Brew Point, Sharma Dhaba, Zara Ethnic, the Pune dental clinic
+A lead who never mentions a budget gets a recommended budget, based on the full 
+work, before the 2 options
+A logo or ads lead gets the right range (from ₹2,000) and inspiration that fits the 
+service
+If no expert accepts within 48 hours, the lead is told and the 20% refund starts
+A ₹30,000+ proposal alerts Gourav even without a Talk to an expert tap
+A failed payment gets one friendly retry message with a fresh link
+“I’m busy” gets a reminder time choice, and exactly one reminder at that time
+14 / 14

@@ -13,10 +13,17 @@ export const createLlmClient = ({
 } = {}) => {
   if (!apiKey) return null;
 
-  /** Returns the assistant message ({ content, tool_calls }) or throws. */
-  const complete = async ({ messages, tools = [], temperature = 0.3, maxTokens = 600 }) => {
+  /**
+   * Returns the assistant message ({ content, tool_calls }) or throws.
+   * Optional (used by the sales flow, ignored when absent so older callers are unchanged):
+   *   responseFormat – e.g. { type: "json_object" }
+   *   model          – per-call model override
+   *   plugins        – OpenRouter plugins, e.g. [{ id: "web", max_results: 5 }] for web search
+   *   timeoutMs      – per-call timeout
+   */
+  const complete = async ({ messages, tools = [], temperature = 0.3, maxTokens = 600, responseFormat = null, model: modelOverride = null, plugins = null, timeoutMs: callTimeoutMs = null }) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), Number(callTimeoutMs) > 0 ? Number(callTimeoutMs) : timeoutMs);
     try {
       const response = await fetchImpl(OPENROUTER_URL, {
         method: "POST",
@@ -26,9 +33,11 @@ export const createLlmClient = ({
           "X-Title": "Catalance WhatsApp Agent",
         },
         body: JSON.stringify({
-          model,
+          model: modelOverride || model,
           messages,
           ...(tools.length ? { tools, tool_choice: "auto" } : {}),
+          ...(responseFormat ? { response_format: responseFormat } : {}),
+          ...(Array.isArray(plugins) && plugins.length ? { plugins } : {}),
           temperature,
           max_tokens: maxTokens,
         }),

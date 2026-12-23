@@ -1520,9 +1520,26 @@ export const ClientProposalDataProvider = ({ children }) => {
       }
 
       const parent = hireCandidate?.proposal || {};
+      // A 20% already paid on WhatsApp is applied at hire time (backend whatsapp-agent/sales/payments.js),
+      // so the hired project already has spent > 0: no Pay & Start then.
+      const hiredProjectId = invitee.projectId || parent.projectId || payload?.data?.projectId;
+      let alreadyPaid = Number(payload?.data?.project?.spent || 0) > 0;
+      if (!alreadyPaid && hiredProjectId) {
+        try {
+          const projectRes = await authFetch(`/projects/${hiredProjectId}`, { suppressToast: true });
+          const projectPayload = projectRes.ok ? await projectRes.json().catch(() => null) : null;
+          alreadyPaid = Number(projectPayload?.data?.spent || 0) > 0;
+        } catch {
+          alreadyPaid = false;
+        }
+      }
       setHireCandidate(null);
       setFreelancerDetailsProposal(null);
       await fetchProposals({ suppressToast: true });
+      if (alreadyPaid) {
+        toast.success("Already paid on WhatsApp. Your project has started.");
+        return;
+      }
       setPaymentDialogProposal({
         ...parent,
         id: invitee.proposalId,

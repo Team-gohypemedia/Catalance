@@ -26,14 +26,28 @@ const SWAPS = [
   [/\bOnboarding\b/g, "Sign-up"],
 ];
 
+const swapWords = (text) => {
+  let out = text;
+  for (const [pattern, replacement] of SWAPS) out = out.replace(pattern, replacement);
+  return out;
+};
+
+// Links inside a sentence ("Join here: https://catalance.in/freelancer/onboarding") are machine
+// values too: only the words around them are rewritten.
+const LINK_IN_TEXT_RE = /(https?:\/\/\S+|www\.\S+)/i;
+const LINK_SPLIT_RE = /(https?:\/\/\S+|www\.\S+)/gi;
+
 /** Rewrites one piece of display text. */
 export const toPlainText = (text) => {
   if (typeof text !== "string" || !text) return text;
   // A bare link or path is a machine value even when it sits in a text field.
   if (/^(https?:\/\/|\/)\S*$/i.test(text.trim())) return text;
-  let out = text;
-  for (const [pattern, replacement] of SWAPS) out = out.replace(pattern, replacement);
-  return out;
+  if (!LINK_IN_TEXT_RE.test(text)) return swapWords(text);
+  // split() with a capturing group puts the links at the odd indexes.
+  return text
+    .split(LINK_SPLIT_RE)
+    .map((part, index) => (index % 2 === 1 ? part : swapWords(part)))
+    .join("");
 };
 
 // Keys whose values are never shown as words: ids, links and routing data.

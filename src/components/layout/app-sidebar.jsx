@@ -210,6 +210,12 @@ const navConfigs = {
       icon: BarChart,
       isActive: true,
     },
+    {
+      title: "WhatsApp Sales Bot",
+      url: "/admin/whatsapp-bot",
+      icon: Bot,
+      isActive: true,
+    },
 
     {
       title: "Services",

@@ -10,6 +10,7 @@ import {
   usesQuotePricing,
 } from "../modules/projects/project-pricing.js";
 import { UNPAID_PROPOSAL_PROJECT_STATUSES } from "../modules/projects/project-lifecycle.js";
+import { emitProposalEvent } from "./proposal-events.service.js";
 
 const OPEN_INVITE_STATUSES = new Set(["PENDING", "QUOTED"]);
 
@@ -52,14 +53,16 @@ export const autoSendProjectToTopMatches = async ({ projectId, ownerId }) =>
  * Quotes (quote pricing, max 5 open invites, no duplicates, owner never invited),
  * only the recipients come from the client instead of the ranking.
  */
-export const sendProjectToSelectedFreelancers = async ({ projectId, ownerId, freelancerIds }) => {
+// keepPrivate: when true a DRAFT project stays DRAFT (not switched to OPEN) after the invites go out,
+// e.g. the WhatsApp sales flow, where only the experts the lead chose may see the proposal.
+export const sendProjectToSelectedFreelancers = async ({ projectId, ownerId, freelancerIds, keepPrivate = false }) => {
   if (!Array.isArray(freelancerIds) || freelancerIds.length === 0) {
     throw new AppError("Choose at least one freelancer.", 400);
   }
-  return sendProjectProposal({ projectId, ownerId, freelancerIds });
+  return sendProjectProposal({ projectId, ownerId, freelancerIds, keepPrivate });
 };
 
-const sendProjectProposal = async ({ projectId, ownerId, freelancerIds = null }) => {
+const sendProjectProposal = async ({ projectId, ownerId, freelancerIds = null, keepPrivate = false }) => {
   const project = await prisma.project.findUnique({
     where: { id: projectId },
     include: {
@@ -145,7 +148,7 @@ const sendProjectProposal = async ({ projectId, ownerId, freelancerIds = null })
       });
 
       const projectUpdate = {};
-      if (projectStatus === "DRAFT" && selectedIds.length > 0) {
+      if (projectStatus === "DRAFT" && selectedIds.length > 0 && !keepPrivate) {
         projectUpdate.status = "OPEN";
       }
       if (pricingProject.paymentPlanVersion !== project.paymentPlanVersion) {
@@ -191,10 +194,30 @@ const sendProjectProposal = async ({ projectId, ownerId, freelancerIds = null })
     });
   });
 
+  // Proposal events (no-op without listeners): one "proposal.created" per new invite.
+  try {
+    createdProposals.forEach((proposal) => {
+      void emitProposalEvent({
+        type: "proposal.created",
+        proposalId: proposal.id,
+        projectId,
+        freelancerId: proposal.freelancerId,
+        ownerId: project.ownerId,
+        fromStatus: null,
+        toStatus: toUpper(proposal.status) || "PENDING",
+        actorId: ownerId,
+        actorRole: isManualSelection ? "CLIENT" : "SYSTEM",
+        at: new Date(),
+      });
+    });
+  } catch (eventError) {
+    console.error("Failed to emit proposal events for sent invites:", eventError);
+  }
+
   const sentFreelancerIds = createdProposals.map((proposal) => proposal.freelancerId);
   return {
     projectId,
-    status: createdProposals.length > 0 && projectStatus === "DRAFT" ? "OPEN" : projectStatus,
+    status: createdProposals.length > 0 && projectStatus === "DRAFT" && !keepPrivate ? "OPEN" : projectStatus,
     sentFreelancerIds,
     sentProposals: createdProposals.map((proposal) => ({ id: proposal.id, freelancerId: proposal.freelancerId })),
     matchedCount: rankedFreelancers.length,
