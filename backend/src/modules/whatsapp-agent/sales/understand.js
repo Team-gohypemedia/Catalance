@@ -111,7 +111,20 @@ export const matchTrustKey = (text, { questionLike = true } = {}) => {
 const SERVICE_PATTERNS = [
   ["store", /\b(?:shopify|woo ?commerce|online (?:store|shop|dukaan|dukan)|e-?commerce|ecommerce|sell (?:products|online|my products|clothes|items)|selling online|products? bech\w*|saman bech\w*|online bech\w*|store)\b|ऑनलाइन स्टोर|ऑनलाइन दुकान/i],
   ["fix", /\b(?:fix|broken|not working|band ho gayi|error|bug|repair|maintenance|website (?:slow|down|hack\w*)|theek karna|theek karwana|sahi karna|chal nahi rahi)\b|ठीक करना|खराब/i],
-  ["chatbot", /\b(?:chat ?bot|whatsapp bot|ai bot|ai agent|auto(?:mated)? replies|automation)\b|चैटबॉट/i],
+  ["chatbot", /\b(?:chat ?bot|whatsapp bot|ai bot|ai agent|auto(?:mated)? replies)\b|चैटबॉट/i],
+  ["voice_agent", /\b(?:voice agent|voice ?bot|ai call\w*|calling agent|calling bot|ivr|voice assistant|phone agent)\b|वॉइस एजेंट/i],
+  ["ai_automation", /\b(?:ai automation|automate|automation|automations|workflow|zapier|n8n)\b|ऑटोमेशन/i],
+  ["crm_erp", /\b(?:crm|erp|lead management|sales pipeline|zoho|salesforce|hubspot|odoo)\b/i],
+  ["software", /\b(?:software|saas|management system|billing system|inventory system|desktop app)\b|सॉफ़्टवेयर|सॉफ्टवेयर/i],
+  ["customer_support", /\b(?:customer support|customer service|customer care|support team|call cent(?:er|re)|help ?desk|support executives?)\b|कस्टमर सपोर्ट/i],
+  ["lead_generation", /\b(?:lead generation|lead gen|generate leads|more leads|get leads|leads chahiye|b2b leads|cold call\w*|cold email\w*|outbound)\b|लीड जनरेशन/i],
+  ["ugc", /\b(?:ugc|user[- ]generated content)\b/i],
+  ["influencer", /\b(?:influencers?|influencer marketing|creator collab\w*)\b|इन्फ्लुएंसर|इन्फ़्लुएंसर/i],
+  ["cgi_video", /\b(?:cgi|vfx|3d animation|3d video|animated video|animation)\b/i],
+  ["modeling_3d", /\b(?:3d model\w*|3d design|3d render\w*|product render\w*|blender|3d printing)\b|3D मॉडल/i],
+  ["video", /\b(?:video|videos|video editing|videography|video shoot)\b|वीडियो/i],
+  ["writing", /\b(?:content writ\w*|copywrit\w*|blogs?|blog posts?|articles?|website (?:content|text|copy)|product descriptions?|script writ\w*|captions?)\b|कंटेंट राइटिंग|ब्लॉग/i],
+  ["creative_design", /\b(?:graphic design\w*|posters?|flyers?|banners?|brochures?|creatives|menu card|packaging design|thumbnails?|infographics?)\b|पोस्टर|ब्रोशर/i],
   ["website", /\b(?:website|web site|webpage|web page|landing page|site|portal|web app|wordpress)\b|वेबसाइट|साइट/i],
   ["app", /\b(?:app|apps|android|ios|iphone app|mobile app|application|play ?store)\b|ऐप|एप/i],
   ["seo", /\b(?:seo|google ranking|rank (?:on|in) google|google (?:pe|par|me|mein) (?:upar|top|aana|aaye)|search ranking|google my business|google business profile|gmb)\b|गूगल पर ऊपर/i],
@@ -221,6 +234,20 @@ const findServices = (text) => {
   if (keys.includes("fix")) keys = keys.filter((k) => k !== "website");
   if (keys.includes("chatbot")) keys = keys.filter((k) => k !== "app" || /\b(?:mobile app|android|ios|iphone)\b/i.test(raw));
   if (keys.includes("app") && /\bweb app\b/i.test(raw) && !/\b(?:mobile app|android|ios|iphone)\b/i.test(raw)) keys = keys.filter((k) => k !== "app");
+  // The other website services: the more specific one wins over the general word it contains.
+  const has = (key) => keys.includes(key);
+  const drop = (key) => {
+    keys = keys.filter((k) => k !== key);
+  };
+  if (has("cgi_video") || has("ugc")) drop("video"); // "CGI video", "UGC videos"
+  if (has("crm_erp")) drop("software"); // "CRM software"
+  if (has("voice_agent")) drop("chatbot"); // "AI voice bot"
+  if (has("software") && !/\b(?:mobile app|android|ios|iphone)\b/i.test(raw)) drop("app"); // "software application"
+  if (has("writing") && /\bwebsite (?:content|text|copy)\b/i.test(raw)) drop("website"); // text for a site, not a site
+  const explicitAds = /\b(?:ads|advertis\w*|ppc|meta ads|google ads)\b|विज्ञापन/i.test(raw);
+  if ((has("influencer") || has("lead_generation") || has("ugc")) && !explicitAds) drop("ads"); // "influencer campaign"
+  const explicitSocial = /\b(?:social media|content calendar|facebook page|fb page|instagram page|manage (?:my )?(?:instagram|insta|social))\b|सोशल मीडिया/i.test(raw);
+  if (["ugc", "influencer", "video", "cgi_video", "creative_design", "writing"].some(has) && !explicitSocial) drop("social"); // "reels", "blog posts"
   return [...new Set(keys)];
 };
 
@@ -377,7 +404,7 @@ const mergeFields = (rules, ai, raw) => {
 };
 
 const UNDERSTAND_SYSTEM = [
-  "You read one WhatsApp message a lead sent to Catalance (businesses hire experts here for websites, online stores, apps, SEO, social media, ads, logos, website fixes and chatbots).",
+  "You read one WhatsApp message a lead sent to Catalance (businesses hire experts here for websites, online stores, website fixes, apps, software, SEO, social media, ads, logos and branding, chatbots, AI automation, voice agents, design, videos, CGI videos, 3D models, influencer and UGC marketing, writing, lead generation, customer support and CRM/ERP).",
   'Return JSON: {"intent": string, "answer": {"valid": boolean, "value": string|null, "optionIndex": number|null, "reason": string|null} | null, "fields": {...}, "question": string|null}',
   "answer (only when PENDING is given): valid=true only if the message really answers the pending question, even briefly or in its own words, in any language. Never valid: gibberish, \"not sure\"/\"don't know\"/\"you decide\"/\"nothing else\", a question back, a price question or unrelated text. value = the answer in a few plain English words. optionIndex = 0-based index of the option it picks, else null. reason when not valid: gibberish | not_sure | question | price_question | unrelated.",
   "fields: only what the message itself says, never guess. services: keys from SERVICES (max 2, main first; Shopify, store or selling products = store). business: a key from BUSINESSES; businessText: their own word for it (\"cafe\", \"dental clinic\"); businessName: the proper name of their business; city; websiteUrl; budget (rupees, only if they gave one); wantsByDays (only if they gave a deadline); name (their own name, only if they say it); topics: {topic: short answer} for any TOPICS the message answers; notes: other useful project details (short).",

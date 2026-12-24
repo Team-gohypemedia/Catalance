@@ -33,6 +33,19 @@ const SERVICE_FORMS = {
   logo: { en: ["logo", "logos", "a logo"], hi: ["लोगो", "लोगो", "लोगो"], hinglish: ["logo", "logos", "logo"] },
   fix: { en: ["website fix", "website fixes", "a website fix"], hi: ["वेबसाइट फ़िक्स", "वेबसाइट फ़िक्स", "वेबसाइट फ़िक्स"], hinglish: ["website fix", "website fixes", "website fix"] },
   chatbot: { en: ["chatbot", "chatbots", "a chatbot"], hi: ["चैटबॉट", "चैटबॉट", "चैटबॉट"], hinglish: ["chatbot", "chatbots", "chatbot"] },
+  ai_automation: { en: ["AI automation", "AI automation projects", "AI automation"], hi: ["AI ऑटोमेशन", "AI ऑटोमेशन", "AI ऑटोमेशन"], hinglish: ["AI automation", "AI automation projects", "AI automation"] },
+  creative_design: { en: ["design work", "design projects", "design work"], hi: ["डिज़ाइन का काम", "डिज़ाइन का काम", "डिज़ाइन का काम"], hinglish: ["design work", "design projects", "design work"] },
+  software: { en: ["software", "software projects", "custom software"], hi: ["सॉफ़्टवेयर", "सॉफ़्टवेयर", "सॉफ़्टवेयर"], hinglish: ["software", "software projects", "software"] },
+  lead_generation: { en: ["lead generation", "lead generation plans", "lead generation"], hi: ["लीड जनरेशन", "लीड जनरेशन प्लान", "लीड जनरेशन"], hinglish: ["lead generation", "lead generation plans", "lead generation"] },
+  video: { en: ["video", "videos", "a video"], hi: ["वीडियो", "वीडियो", "वीडियो"], hinglish: ["video", "videos", "video"] },
+  cgi_video: { en: ["CGI video", "CGI videos", "a CGI video"], hi: ["CGI वीडियो", "CGI वीडियो", "CGI वीडियो"], hinglish: ["CGI video", "CGI videos", "CGI video"] },
+  modeling_3d: { en: ["3D model", "3D models", "a 3D model"], hi: ["3D मॉडल", "3D मॉडल", "3D मॉडल"], hinglish: ["3D model", "3D models", "3D model"] },
+  influencer: { en: ["influencer marketing", "influencer campaigns", "influencer marketing"], hi: ["इन्फ़्लुएंसर मार्केटिंग", "इन्फ़्लुएंसर कैंपेन", "इन्फ़्लुएंसर मार्केटिंग"], hinglish: ["influencer marketing", "influencer campaigns", "influencer marketing"] },
+  ugc: { en: ["UGC video", "UGC videos", "UGC videos"], hi: ["UGC वीडियो", "UGC वीडियो", "UGC वीडियो"], hinglish: ["UGC video", "UGC videos", "UGC videos"] },
+  writing: { en: ["content writing", "writing projects", "content writing"], hi: ["कंटेंट राइटिंग", "कंटेंट राइटिंग", "कंटेंट राइटिंग"], hinglish: ["content writing", "writing projects", "content writing"] },
+  customer_support: { en: ["customer support", "customer support plans", "customer support"], hi: ["कस्टमर सपोर्ट", "कस्टमर सपोर्ट", "कस्टमर सपोर्ट"], hinglish: ["customer support", "customer support plans", "customer support"] },
+  crm_erp: { en: ["CRM or ERP", "CRM and ERP systems", "a CRM or ERP"], hi: ["CRM या ERP", "CRM और ERP", "CRM या ERP"], hinglish: ["CRM ya ERP", "CRM aur ERP systems", "CRM ya ERP"] },
+  voice_agent: { en: ["voice agent", "voice agents", "a voice agent"], hi: ["वॉइस एजेंट", "वॉइस एजेंट", "वॉइस एजेंट"], hinglish: ["voice agent", "voice agents", "voice agent"] },
   other: { en: ["project", "projects", "help"], hi: ["प्रोजेक्ट", "प्रोजेक्ट", "मदद"], hinglish: ["project", "projects", "help"] },
 };
 
@@ -113,6 +126,11 @@ export const ANSWERS = Object.freeze({
     "Hi! Looking for {a_service}? What's your business?",
     "नमस्ते! {a_service} चाहिए? आपका बिज़नेस क्या है?",
     "Namaste! Kya aapko {a_service} chahiye? Aapka business kya hai?"
+  ),
+  more_services_q: t(
+    "Here are more of our services. Pick one, or just type what you need.",
+    "ये हमारी और सर्विस हैं। एक चुनिए, या बस लिख दीजिए कि क्या चाहिए।",
+    "Ye hamari aur services hain. Ek chuniye, ya bas likh dijiye kya chahiye."
   ),
   welcome_back: t(
     "Welcome back! Shall we continue with your {service}?",
@@ -563,7 +581,7 @@ export const REQUIRED_ANSWER_KEYS = Object.freeze([
   "trust.no_expert", "trust.reviews", "trust.details_pdf", "trust.busy", "trust.partner",
 ]);
 /** Keys added beyond the contract. */
-export const EXTRA_ANSWER_KEYS = Object.freeze(["price_any", "ask_expert", "trust.cheaper_short"]);
+export const EXTRA_ANSWER_KEYS = Object.freeze(["price_any", "ask_expert", "trust.cheaper_short", "more_services_q"]);
 
 // ---------------------------------------------------------------- button labels (≤ 20 characters)
 
@@ -579,6 +597,7 @@ export const LABELS = Object.freeze({
   view_profile: t("View profile", "प्रोफ़ाइल देखें", "Profile dekhein"),
   yes_add: t("Yes, add these", "हाँ, जोड़ दें", "Haan, add karo"),
   something_else: t("Something else", "कुछ और", "Kuch aur"),
+  more_services: t("More services", "और सर्विस", "Aur services"),
   yes: t("Yes", "हाँ", "Haan"),
   no: t("No", "नहीं", "Nahi"),
   this_evening: t("This evening", "आज शाम", "Aaj shaam"),
@@ -738,6 +757,111 @@ export const QUESTION_BANK = Object.freeze({
     q("What work do you need? Just tell me in a few words.", []),
     q("आपको क्या काम करवाना है? बस कुछ शब्दों में बताइए।", []),
     q("Aapko kya kaam karwana hai? Bas 2-3 words mein bataiye.", [])
+  ),
+  automate_what: t(
+    q("Which work would you like to automate?", ["Replies to customers", "Follow-ups", "Data entry"]),
+    q("कौन सा काम ऑटोमेट करवाना है?", ["ग्राहकों को जवाब", "फ़ॉलो-अप", "डेटा एंट्री"]),
+    q("Kaunsa kaam automate karwana hai?", ["Customers ko reply", "Follow-ups", "Data entry"])
+  ),
+  existing_tools: t(
+    q("What do you use today to manage this work?", ["Excel or Sheets", "Other software", "Nothing yet"]),
+    q("अभी यह काम किससे संभालते हैं?", ["Excel या Sheets", "कोई और सॉफ़्टवेयर", "अभी कुछ नहीं"]),
+    q("Abhi ye kaam kisse sambhalte hain?", ["Excel ya Sheets", "Koi aur software", "Abhi kuch nahi"])
+  ),
+  creative_what: t(
+    q("What would you like designed?", ["Social media posts", "Posters or flyers", "Brochure or menu"]),
+    q("आपको क्या डिज़ाइन करवाना है?", ["सोशल मीडिया पोस्ट", "पोस्टर या फ़्लायर", "ब्रोशर या मेन्यू"]),
+    q("Aapko kya design karwana hai?", ["Social media posts", "Poster ya flyer", "Brochure ya menu"])
+  ),
+  creative_count: t(
+    q("Roughly how many designs do you need?", ["1 to 5", "5 to 15", "More than 15"]),
+    q("लगभग कितने डिज़ाइन चाहिए?", ["1 से 5", "5 से 15", "15 से ज़्यादा"]),
+    q("Lagbhag kitne designs chahiye?", ["1 se 5", "5 se 15", "15 se zyada"])
+  ),
+  software_purpose: t(
+    q("What should the software do for you most?", ["Manage customers", "Billing and stock", "Something else"]),
+    q("सॉफ़्टवेयर से सबसे ज़्यादा क्या करवाना है?", ["ग्राहक संभालना", "बिलिंग और स्टॉक", "कुछ और"]),
+    q("Software se sabse zyada kya karwana hai?", ["Customers sambhalna", "Billing aur stock", "Kuch aur"])
+  ),
+  software_users: t(
+    q("Who will use the software?", ["My team", "My customers", "Both"]),
+    q("सॉफ़्टवेयर कौन इस्तेमाल करेगा?", ["मेरी टीम", "मेरे ग्राहक", "दोनों"]),
+    q("Software kaun use karega?", ["Meri team", "Mere customers", "Dono"])
+  ),
+  lead_target: t(
+    q("Who do you want as customers?", ["Local people", "Businesses", "Both"]),
+    q("आपको किस तरह के ग्राहक चाहिए?", ["आस-पास के लोग", "बिज़नेस", "दोनों"]),
+    q("Aapko kis tarah ke customers chahiye?", ["Local log", "Businesses", "Dono"])
+  ),
+  lead_channel: t(
+    q("How should new leads reach you?", ["Phone calls", "WhatsApp", "Email or form"]),
+    q("नए ग्राहक आप तक कैसे पहुँचें?", ["फ़ोन कॉल", "WhatsApp", "ईमेल या फ़ॉर्म"]),
+    q("Naye customers aap tak kaise pahunchein?", ["Phone calls", "WhatsApp", "Email ya form"])
+  ),
+  video_type: t(
+    q("What kind of video do you need?", ["Ad video", "Product video", "Reels"]),
+    q("आपको किस तरह का वीडियो चाहिए?", ["विज्ञापन वीडियो", "प्रोडक्ट वीडियो", "रील्स"]),
+    q("Aapko kis tarah ka video chahiye?", ["Ad video", "Product video", "Reels"])
+  ),
+  video_count: t(
+    q("How many videos do you need?", ["1 video", "2 to 5", "More than 5"]),
+    q("कितने वीडियो चाहिए?", ["1 वीडियो", "2 से 5", "5 से ज़्यादा"]),
+    q("Kitne videos chahiye?", ["1 video", "2 se 5", "5 se zyada"])
+  ),
+  video_use: t(
+    q("Where will the video be used?", ["Instagram", "YouTube", "Website or ads"]),
+    q("वीडियो कहाँ इस्तेमाल होगा?", ["Instagram", "YouTube", "वेबसाइट या विज्ञापन"]),
+    q("Video kahan use hoga?", ["Instagram", "YouTube", "Website ya ads"])
+  ),
+  model_what: t(
+    q("What should be made in 3D?", ["A product", "Building or interior", "Something else"]),
+    q("3D में क्या बनवाना है?", ["कोई प्रोडक्ट", "बिल्डिंग या इंटीरियर", "कुछ और"]),
+    q("3D mein kya banwana hai?", ["Koi product", "Building ya interior", "Kuch aur"])
+  ),
+  model_use: t(
+    q("What is the 3D model for?", ["Website or ads", "Printing", "Something else"]),
+    q("3D मॉडल किस काम के लिए है?", ["वेबसाइट या विज्ञापन", "प्रिंटिंग", "कुछ और"]),
+    q("3D model kis kaam ke liye hai?", ["Website ya ads", "Printing", "Kuch aur"])
+  ),
+  writing_what: t(
+    q("What would you like written?", ["Website text", "Blogs or articles", "Social media posts"]),
+    q("आपको क्या लिखवाना है?", ["वेबसाइट का टेक्स्ट", "ब्लॉग या आर्टिकल", "सोशल मीडिया कैप्शन"]),
+    q("Aapko kya likhwana hai?", ["Website text", "Blogs ya articles", "Social media posts"])
+  ),
+  writing_count: t(
+    q("Roughly how much writing do you need?", ["A few pages", "4 to 8 a month", "More than 8 a month"]),
+    q("लगभग कितना लिखवाना है?", ["कुछ पेज", "महीने में 4 से 8", "महीने में 8 से अधिक"]),
+    q("Lagbhag kitna likhwana hai?", ["Kuch pages", "4 se 8 har mahine", "8+ har mahine"])
+  ),
+  support_channel: t(
+    q("Where should your customers get help?", ["Phone calls", "WhatsApp or chat", "Email"]),
+    q("ग्राहकों को मदद कहाँ मिलनी चाहिए?", ["फ़ोन कॉल", "WhatsApp या चैट", "ईमेल"]),
+    q("Customers ko madad kahan milni chahiye?", ["Phone calls", "WhatsApp ya chat", "Email"])
+  ),
+  support_volume: t(
+    q("Roughly how many customer messages or calls a day?", ["Up to 20", "20 to 100", "More than 100"]),
+    q("रोज़ लगभग कितने मैसेज या कॉल आते हैं?", ["20 तक", "20 से 100", "100 से ज़्यादा"]),
+    q("Roz lagbhag kitne messages ya calls aate hain?", ["20 tak", "20 se 100", "100 se zyada"])
+  ),
+  crm_purpose: t(
+    q("What should the CRM or ERP manage?", ["Leads and sales", "Stock and billing", "Staff and tasks"]),
+    q("CRM या ERP से क्या संभालना है?", ["लीड और बिक्री", "स्टॉक और बिलिंग", "स्टाफ़ और काम"]),
+    q("CRM ya ERP se kya sambhalna hai?", ["Leads aur sales", "Stock aur billing", "Staff aur tasks"])
+  ),
+  crm_users: t(
+    q("How many people in your team will use it?", ["1 to 5", "5 to 20", "More than 20"]),
+    q("आपकी टीम में कितने लोग इसे इस्तेमाल करेंगे?", ["1 से 5", "5 से 20", "20 से ज़्यादा"]),
+    q("Aapki team mein kitne log ise use karenge?", ["1 se 5", "5 se 20", "20 se zyada"])
+  ),
+  voice_purpose: t(
+    q("What should the voice agent do on calls?", ["Answer questions", "Book appointments", "Follow up leads"]),
+    q("वॉइस एजेंट कॉल पर क्या करे?", ["सवालों के जवाब", "अपॉइंटमेंट बुक करे", "लीड को फ़ॉलो-अप"]),
+    q("Voice agent call par kya kare?", ["Sawaalon ke jawab", "Appointment booking", "Leads ko follow-up"])
+  ),
+  voice_language: t(
+    q("Which language should the calls be in?", ["Hindi", "English", "Both"]),
+    q("कॉल किस भाषा में होनी चाहिए?", ["हिंदी", "अंग्रेज़ी", "दोनों"]),
+    q("Calls kis language mein honi chahiye?", ["Hindi", "English", "Dono"])
   ),
 });
 

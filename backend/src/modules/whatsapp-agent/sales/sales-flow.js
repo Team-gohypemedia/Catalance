@@ -26,8 +26,10 @@ import {
   HIGH_VALUE_THRESHOLD,
   MAX_QUESTIONS,
   MIN_QUESTIONS,
+  NO_INSPIRATION_SERVICES,
   SERVICES,
   SERVICE_KEYS,
+  SERVICE_PAGE_SIZE,
   STAGES,
   STAGE_ORDER,
   buttonId,
@@ -149,6 +151,7 @@ export const FALLBACK_TEXT = Object.freeze({
 
 export const FALLBACK_LABELS = Object.freeze({
   continue: "Continue",
+  more_services: "More services",
   talk: "Talk to an expert",
   view_proposal: "View proposal",
   see_experts: "See experts",
@@ -898,13 +901,18 @@ export const createSalesFlow = ({
   };
 
   // ---------------------------------------------------------------- step senders
-  const sendHello = async (ctx, prefix = null) => {
+  /** Step 1: the website's services, a page at a time (WhatsApp lists hold 10 rows; "More services" = next page). */
+  const sendHello = async (ctx, prefix = null, { page = 0 } = {}) => {
     setStage(ctx, STAGES.HELLO);
     const language = L(ctx);
-    const rows = SERVICES.map((s) => ({ id: buttonId(BTN.SERVICE, s.key), title: serviceTitle(s, language) }));
+    const pages = Math.max(1, Math.ceil(SERVICES.length / SERVICE_PAGE_SIZE));
+    const current = Math.min(Math.max(0, Number.parseInt(page, 10) || 0), pages - 1);
+    const rows = SERVICES.slice(current * SERVICE_PAGE_SIZE, (current + 1) * SERVICE_PAGE_SIZE).map((s) => ({ id: buttonId(BTN.SERVICE, s.key), title: serviceTitle(s, language) }));
+    if (current < pages - 1) rows.push({ id: buttonId(BTN.SERVICE_PAGE, current + 1), title: lbl("more_services", language) });
+    const body = join(prefix, current === 0 ? t("hello", language) : t("more_services_q", language) || "Here are more of our services. Pick one, or just type what you need.");
     await say(
       ctx,
-      buildList({ body: join(prefix, t("hello", language)), buttonText: lbl("choose_service", language), sectionTitle: lbl("choose_service", language), rows }),
+      buildList({ body, buttonText: lbl("choose_service", language), sectionTitle: lbl("choose_service", language), rows }),
       { kind: "question" }
     );
   };
@@ -1085,7 +1093,7 @@ export const createSalesFlow = ({
   const prefetchInspiration = (ctx) => {
     if (ctx.brief.prefetched || typeof inspiration?.prefetch !== "function") return;
     const service = primaryKey(ctx);
-    if (!service || service === "seo") return;
+    if (!service || service === "seo" || NO_INSPIRATION_SERVICES.includes(service)) return;
     setBrief(ctx, { prefetched: true });
     try {
       Promise.resolve(inspiration.prefetch(inspirationInput(ctx))).catch(() => null);
@@ -1165,6 +1173,11 @@ export const createSalesFlow = ({
     const b = ctx.brief;
     const language = L(ctx);
     const service = primaryKey(ctx);
+    if (NO_INSPIRATION_SERVICES.includes(service)) {
+      // Lead generation, support, CRM/ERP, automation, voice agents: the look is not the point.
+      setBrief(ctx, { inspiration: { links: [], chosen: null, skipped: true, source: "not_needed" } });
+      return advance(ctx, { prefix });
+    }
     if (service === "seo") {
       if (b.websiteUrl) {
         setBrief(ctx, { inspiration: { links: [], chosen: null, skipped: true } });
@@ -1917,6 +1930,10 @@ export const createSalesFlow = ({
     switch (btn.action) {
       case BTN.SERVICE:
         if (beforeOptions && SERVICE_KEYS.includes(arg0)) setServices(ctx, [arg0]);
+        return advance(ctx);
+      case BTN.SERVICE_PAGE:
+        // "More services": the next page of the list while the service is still open; later, the current step.
+        if (beforeOptions && !(ctx.brief.services || []).length) return sendHello(ctx, null, { page: arg0 });
         return advance(ctx);
       case BTN.BUSINESS:
         if (beforeOptions && BUSINESS_KEYS.includes(arg0)) {

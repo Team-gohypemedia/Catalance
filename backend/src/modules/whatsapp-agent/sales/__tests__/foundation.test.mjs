@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createMemoryLeadStore, mergeBrief } from "../lead-store.js";
 import { askJson, parseJsonObject } from "../llm-json.js";
 import {
-  BTN, BUSINESSES, COVERAGE, DEFAULT_PRICE_ROWS, FORBIDDEN_TOPICS, SERVICES, SERVICE_KEYS, TOPIC_HINTS,
+  BTN, BUSINESSES, COVERAGE, DEFAULT_PRICE_ROWS, FORBIDDEN_TOPICS, SERVICES, SERVICE_KEYS, SERVICE_PAGE_SIZE, TOPIC_HINTS,
   buttonId, parseSalesButtonId, proposalPagePath,
 } from "../constants.js";
 
@@ -82,9 +82,24 @@ test("askJson: null without llm, parses the reply, never throws", async () => {
 });
 
 test("constants: services, businesses, coverage and button ids are consistent", () => {
-  assert.equal(SERVICES.length, 9); // step 1 list
+  assert.equal(SERVICES.length, 21); // step 1 list: the 20 website services + "Something else"
   assert.equal(BUSINESSES.length, 10); // step 2 list (WhatsApp list max 10 rows)
-  for (const item of [...SERVICES, ...BUSINESSES]) assert.ok(item.title.length <= 24, item.title);
+  for (const item of [...SERVICES, ...BUSINESSES]) {
+    for (const name of [item.title, item.hi, item.hinglish]) assert.ok(name.length <= 24, name);
+  }
+  // Step 1 shows every service of the website's "choose a service" page (client onboarding), by its name there.
+  const WEBSITE_SERVICES = [
+    "Website Development", "App Development", "Software Development", "Lead Generation", "Video Services", "CGI Videos",
+    "3D Modeling", "SEO Optimization", "Social Media Management", "Influencer Marketing", "UGC Marketing",
+    "Performance Marketing", "Creative & Design", "Branding Kit", "Writing & Content", "Customer Support",
+    "CRM & ERP Solutions", "AI Automation", "Voice Agent", "WhatsApp Chat Bot",
+  ];
+  assert.deepEqual(SERVICES.filter((s) => s.key !== "other").map((s) => s.title).sort(), [...WEBSITE_SERVICES].sort());
+  assert.equal(SERVICES.at(-1).key, "other");
+  assert.ok(SERVICE_PAGE_SIZE + 1 <= 10, "a page + More services fits a WhatsApp list");
+  for (const s of SERVICES.filter((x) => x.key !== "other")) assert.ok(s.platformKey && s.platformName && s.priceService, s.key);
+  // Online store and website fixes stay known to the AI and the price table.
+  assert.ok(SERVICE_KEYS.includes("store") && SERVICE_KEYS.includes("fix"));
   for (const key of SERVICE_KEYS) assert.ok(COVERAGE[key], `coverage for ${key}`);
   for (const topics of Object.values(COVERAGE)) {
     for (const topic of topics) {

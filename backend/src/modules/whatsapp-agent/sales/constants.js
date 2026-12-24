@@ -34,20 +34,49 @@ export const STAGE_ORDER = Object.freeze(["hello", "business", "understand", "in
 // platformName: Project.serviceType. It must normalise to the same matcher service as platformKey
 // (proposal-matching SERVICE_EQUIVALENCE_GROUPS); a sales title such as "Website" reads as a second
 // service there, switches the matcher to agency mode and finds no experts.
+// title: the service name exactly as the website's "choose a service" page shows it (client
+// onboarding), used in the step 1 list and the proposal title. Sentences use the plain words in
+// answers.js SERVICE_FORMS ("websites start at…").
+// All 20 website services, in list order: WhatsApp lists hold 10 rows, so step 1 shows pages of
+// SERVICE_PAGE_SIZE services plus a "More services" row; the last page ends with "Something else".
+// Page 1 = the services the default price table covers (full flow up to the pay link) + the most asked.
+// A service without price-table rows gets questions and inspiration, then Talk to an expert and a team
+// alert ("needs a custom price") until the admin adds its rows.
+// platformName = Project.serviceType; it must normalise to the same matcher service as platformKey
+// (proposal-matching SERVICE_EQUIVALENCE_GROUPS / slug), e.g. "SEO" (not "SEO Optimization").
 export const SERVICES = Object.freeze([
-  { key: "website", title: "Website", hi: "वेबसाइट", hinglish: "Website", platformKey: "website_uiux", platformName: "Website Development", priceService: "website" },
-  { key: "store", title: "Online store", hi: "ऑनलाइन स्टोर", hinglish: "Online store", platformKey: "website_uiux", platformName: "Website Development", priceService: "store" },
-  { key: "app", title: "App", hi: "ऐप", hinglish: "App", platformKey: "app_development", platformName: "App Development", priceService: "app" },
-  { key: "seo", title: "SEO", hi: "SEO (Google पर ऊपर आना)", hinglish: "SEO", platformKey: "seo", platformName: "SEO", priceService: "seo" },
-  { key: "social", title: "Social media", hi: "सोशल मीडिया", hinglish: "Social media", platformKey: "social_media_marketing_organic", platformName: "Social Media Marketing", priceService: "social" },
-  { key: "ads", title: "Ads", hi: "विज्ञापन (Ads)", hinglish: "Ads", platformKey: "paid_advertising_performance", platformName: "Paid Advertising", priceService: "ads" },
-  { key: "logo", title: "Logo", hi: "लोगो", hinglish: "Logo", platformKey: "branding", platformName: "Branding", priceService: "branding" },
-  { key: "fix", title: "Website fix", hi: "वेबसाइट ठीक करना", hinglish: "Website fix", platformKey: "website_uiux", platformName: "Website Development", priceService: "fix" },
+  { key: "website", title: "Website Development", hi: "वेबसाइट डेवलपमेंट", hinglish: "Website Development", platformKey: "website_uiux", platformName: "Website Development", priceService: "website" },
+  { key: "app", title: "App Development", hi: "ऐप डेवलपमेंट", hinglish: "App Development", platformKey: "app_development", platformName: "App Development", priceService: "app" },
+  { key: "seo", title: "SEO Optimization", hi: "SEO ऑप्टिमाइज़ेशन", hinglish: "SEO Optimization", platformKey: "seo", platformName: "SEO", priceService: "seo" },
+  { key: "social", title: "Social Media Management", hi: "सोशल मीडिया मैनेजमेंट", hinglish: "Social Media Management", platformKey: "social_media_marketing_organic", platformName: "Social Media Marketing", priceService: "social" },
+  { key: "ads", title: "Performance Marketing", hi: "परफ़ॉर्मेंस मार्केटिंग", hinglish: "Performance Marketing", platformKey: "paid_advertising_performance", platformName: "Performance Marketing", priceService: "ads" },
+  { key: "logo", title: "Branding Kit", hi: "ब्रांडिंग किट", hinglish: "Branding Kit", platformKey: "branding", platformName: "Branding Kit", priceService: "branding" },
+  { key: "chatbot", title: "WhatsApp Chat Bot", hi: "WhatsApp चैट बॉट", hinglish: "WhatsApp Chat Bot", platformKey: "whatsapp_chatbot", platformName: "WhatsApp Chatbot", priceService: "automation" },
+  { key: "ai_automation", title: "AI Automation", hi: "AI ऑटोमेशन", hinglish: "AI Automation", platformKey: "ai_automation", platformName: "AI Automation", priceService: "ai_automation" },
+  { key: "creative_design", title: "Creative & Design", hi: "क्रिएटिव और डिज़ाइन", hinglish: "Creative & Design", platformKey: "creative_design", platformName: "Creative & Design", priceService: "creative_design" },
+  // page 2
+  { key: "software", title: "Software Development", hi: "सॉफ़्टवेयर डेवलपमेंट", hinglish: "Software Development", platformKey: "software_development", platformName: "Software Development", priceService: "software" },
+  { key: "lead_generation", title: "Lead Generation", hi: "लीड जनरेशन", hinglish: "Lead Generation", platformKey: "lead_generation", platformName: "Lead Generation", priceService: "lead_generation" },
+  { key: "video", title: "Video Services", hi: "वीडियो सर्विस", hinglish: "Video Services", platformKey: "video_services", platformName: "Video Services", priceService: "video" },
+  { key: "cgi_video", title: "CGI Videos", hi: "CGI वीडियो", hinglish: "CGI Videos", platformKey: "cgi_video_services", platformName: "CGI Videos", priceService: "cgi_video" },
+  { key: "modeling_3d", title: "3D Modeling", hi: "3D मॉडलिंग", hinglish: "3D Modeling", platformKey: "modeling_3d", platformName: "3D Modeling", priceService: "modeling_3d" },
+  { key: "influencer", title: "Influencer Marketing", hi: "इन्फ़्लुएंसर मार्केटिंग", hinglish: "Influencer Marketing", platformKey: "influencer_marketing", platformName: "Influencer Marketing", priceService: "influencer" },
+  { key: "ugc", title: "UGC Marketing", hi: "UGC मार्केटिंग", hinglish: "UGC Marketing", platformKey: "ugc_marketing", platformName: "UGC Marketing", priceService: "ugc" },
+  { key: "writing", title: "Writing & Content", hi: "राइटिंग और कंटेंट", hinglish: "Writing & Content", platformKey: "writing_content", platformName: "Writing & Content", priceService: "writing" },
+  { key: "customer_support", title: "Customer Support", hi: "कस्टमर सपोर्ट", hinglish: "Customer Support", platformKey: "customer_support", platformName: "Customer Support", priceService: "customer_support" },
+  // page 3
+  { key: "crm_erp", title: "CRM & ERP Solutions", hi: "CRM और ERP सॉल्यूशन", hinglish: "CRM & ERP Solutions", platformKey: "crm_erp_integrated_solutions", platformName: "CRM & ERP Solutions", priceService: "crm_erp" },
+  { key: "voice_agent", title: "Voice Agent", hi: "वॉइस एजेंट", hinglish: "Voice Agent", platformKey: "voice_agent", platformName: "Voice Agent", priceService: "voice_agent" },
   { key: "other", title: "Something else", hi: "कुछ और", hinglish: "Kuch aur", platformKey: null, priceService: null },
 ]);
-// Not in the step 1 list, but reachable from "Something else" / free text (price-table row exists).
+export const SERVICE_PAGE_SIZE = 9; // services per list page (+ "More services" = 10 rows, the WhatsApp maximum)
+// No inspiration links for these (the look is not the point); the flow goes straight on to the price.
+export const NO_INSPIRATION_SERVICES = Object.freeze(["lead_generation", "customer_support", "crm_erp", "ai_automation", "voice_agent"]);
+// Not in the step 1 list (the website has them under Website Development), but the AI still picks
+// them from what the lead types ("Shopify store", "my site is broken") for the right price rows.
 export const EXTRA_SERVICES = Object.freeze([
-  { key: "chatbot", title: "Chatbot", hi: "चैटबॉट", hinglish: "Chatbot", platformKey: "whatsapp_chatbot", platformName: "WhatsApp Chatbot", priceService: "automation" },
+  { key: "store", title: "Website Development (online store)", hi: "ऑनलाइन स्टोर", hinglish: "Online store", platformKey: "website_uiux", platformName: "Website Development", priceService: "store" },
+  { key: "fix", title: "Website Development (fixes)", hi: "वेबसाइट ठीक करना", hinglish: "Website fix", platformKey: "website_uiux", platformName: "Website Development", priceService: "fix" },
 ]);
 export const ALL_SERVICES = Object.freeze([...SERVICES, ...EXTRA_SERVICES]);
 export const SERVICE_KEYS = Object.freeze(ALL_SERVICES.map((s) => s.key));
@@ -60,7 +89,7 @@ export const BUSINESSES = Object.freeze([
   { key: "real_estate", title: "Real estate", hi: "रियल एस्टेट", hinglish: "Real estate" },
   { key: "coaching", title: "Coaching", hi: "कोचिंग", hinglish: "Coaching" },
   { key: "salon_gym", title: "Salon / Gym", hi: "सैलून / जिम", hinglish: "Salon / Gym" },
-  { key: "b2b", title: "B2B", hi: "B2B (दूसरे बिज़नेस के लिए)", hinglish: "B2B" },
+  { key: "b2b", title: "B2B", hi: "B2B (बिज़नेस के लिए)", hinglish: "B2B" },
   { key: "shop", title: "Shop", hi: "दुकान", hinglish: "Shop" },
   { key: "services", title: "Services", hi: "सर्विस", hinglish: "Services" },
   { key: "other", title: "Other", hi: "कुछ और", hinglish: "Other" },
@@ -80,6 +109,19 @@ export const COVERAGE = Object.freeze({
   logo: ["business_name", "feel", "colours"],
   fix: ["website_url", "problem"],
   chatbot: ["bot_purpose", "bot_channel"],
+  ai_automation: ["automate_what", "existing_tools"],
+  creative_design: ["creative_what", "creative_count", "look"],
+  software: ["software_purpose", "software_users", "existing_tools"],
+  lead_generation: ["lead_target", "area", "lead_channel"],
+  video: ["video_type", "video_count", "video_use"],
+  cgi_video: ["video_type", "video_use", "look"],
+  modeling_3d: ["model_what", "model_use"],
+  influencer: ["promote", "social_platforms", "area"],
+  ugc: ["promote", "video_count", "social_platforms"],
+  writing: ["writing_what", "writing_count", "tone"],
+  customer_support: ["support_channel", "support_volume"],
+  crm_erp: ["crm_purpose", "crm_users", "existing_tools"],
+  voice_agent: ["voice_purpose", "voice_language"],
   other: ["need"],
 });
 export const TOPIC_HINTS = Object.freeze({
@@ -109,6 +151,27 @@ export const TOPIC_HINTS = Object.freeze({
   bot_purpose: "what the chatbot should do",
   bot_channel: "where the chatbot should work (WhatsApp, website)",
   need: "what work they need, in their words",
+  automate_what: "which work they want automated (replies, follow-ups, data entry, reports, ...)",
+  existing_tools: "the tools or software they use today (Excel, Tally, Zoho, nothing yet, ...)",
+  creative_what: "what to design (posters, social media posts, brochures, menu cards, ...)",
+  creative_count: "roughly how many designs",
+  software_purpose: "what the software should do for them",
+  software_users: "who will use it (their team, their customers, both) and roughly how many people",
+  lead_target: "who they want as leads (type of customer)",
+  lead_channel: "how the leads should reach them (calls, WhatsApp, forms, email)",
+  video_type: "the kind of video (ad, product video, reel, explainer, ...)",
+  video_count: "how many videos",
+  video_use: "where the video will be used (Instagram, YouTube, website, ads)",
+  model_what: "what to model in 3D (a product, a building, a character, ...)",
+  model_use: "what the 3D model is for (a website, an ad, printing, a game, ...)",
+  writing_what: "what to write (website text, blogs, social media captions, product descriptions, ...)",
+  writing_count: "roughly how much (pages, articles a month, ...)",
+  support_channel: "where customers should get help (calls, WhatsApp, email, chat)",
+  support_volume: "roughly how many customer messages or calls a day",
+  crm_purpose: "what the CRM or ERP should manage (leads, sales, stock, billing, staff, ...)",
+  crm_users: "how many people in their team will use it",
+  voice_purpose: "what the voice agent should do on calls (answer questions, book appointments, follow up leads, ...)",
+  voice_language: "the language(s) of the calls (Hindi, English, both, another)",
 });
 export const MIN_QUESTIONS = 2;
 export const MAX_QUESTIONS = 5;
@@ -171,6 +234,7 @@ export const SETTING_KEYS = Object.freeze({
 export const BUTTON_PREFIX = "ws_";
 export const BTN = Object.freeze({
   SERVICE: "svc", // ws_svc:<serviceKey>
+  SERVICE_PAGE: "svcp", // ws_svcp:<page>  ("More services": the next page of the step 1 list, 0-based)
   BUSINESS: "biz", // ws_biz:<businessKey>
   ANSWER: "ans", // ws_ans:<topic>:<optionIndex>
   STYLE: "style", // ws_style:<1|2|3>

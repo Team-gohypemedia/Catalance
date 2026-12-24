@@ -260,7 +260,7 @@ test("proposal-doc: title, business, included list, price + GST, 20/40/40 table,
     includes: { basic: "menu, WhatsApp", recommended: "all that + online orders" },
     installments: pricing.installments,
   });
-  assert.equal(title, "Brew Point – Website");
+  assert.equal(title, "Brew Point – Website Development");
   assert.match(markdown, /\*\*Client Name:\*\* Priya Sharma/);
   assert.match(markdown, /\*\*Business Name:\*\* Brew Point/);
   assert.match(markdown, /- menu, WhatsApp, online orders/);

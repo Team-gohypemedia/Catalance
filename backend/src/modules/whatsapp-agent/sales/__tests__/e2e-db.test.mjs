@@ -486,7 +486,7 @@ test("WhatsApp sales flow end to end on a real throwaway Postgres (SPEC page 14)
     const { out, ms, llm: calls } = await say(PHONES.A, "Hi", null, { referral });
     assert.equal(out.length, 1);
     assert.match(bodyOf(out[0]), /Hi! I.m from Catalance\. How can I help you today\?/);
-    assert.ok(rowIds(out[0]).includes("ws_svc:website") && rowIds(out[0]).includes("ws_svc:store"), "service list");
+    assert.ok(rowIds(out[0]).includes("ws_svc:website") && rowIds(out[0]).includes("ws_svcp:1"), "service list (page 1 + More services)");
     assert.equal(calls.length, 0, "no LLM call for Hi");
     assert.ok(ms < 3000, `under 3 s (${ms} ms)`);
     const a = await lead(PHONES.A);
