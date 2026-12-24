@@ -10,9 +10,9 @@ import {
   defaultDoneDefinition,
   cleanStepTitle,
 } from "../sop-library.js";
-import { buildPlan, createPlanStore, parseTimeline, allocateByWeight, parseDueDate } from "../plan-builder.js";
+import { buildPlan, createPlanStore, parseTimeline, allocateByWeight, parseDueDate, progressFromProject, applyProgressToPlan } from "../plan-builder.js";
 import { isWorkingDay, istDateKey, istParts, atIst } from "../clock.js";
-import { TASK_STATUS } from "../constants.js";
+import { PHASE_STATUS, TASK_STATUS } from "../constants.js";
 
 const quiet = { info() {}, warn() {}, error() {} };
 
@@ -493,4 +493,99 @@ test("parseDueDate accepts IST day keys and rejects Sundays", () => {
   assert.equal(istDateKey(parseDueDate("2026-12-26")), "2026-12-26");
   assert.throws(() => parseDueDate("2026-12-27"), /working day/);
   assert.equal(parseDueDate(null), null);
+});
+
+// ------------------------------------------------------------------------------------------------
+// Old projects: work recorded in Catalance before the AI joined
+// ------------------------------------------------------------------------------------------------
+
+const oldProjectPlan = () => {
+  const project = { title: "Website for bakery", timeline: "4 weeks" };
+  const sop = resolveSop(project, []);
+  const base = buildPlan({ project, sop, startDate: MONDAY });
+  const [p1, p2] = base.phases.map((phase) => phase.tasks.map((task) => task.sopTaskKey));
+  const progress = progressFromProject({
+    verifiedTasks: [...p1, p2[0], "0-legacy"],
+    completedTasks: JSON.stringify([p2[1], p1[0]]),
+  });
+  const plan = applyProgressToPlan(buildPlan({ project, sop, startDate: MONDAY, progress }), progress);
+  return { project, sop, base, plan, progress, p1, p2 };
+};
+
+test("progressFromProject: verified keys are done, expert-only keys are submitted (JSON text or arrays)", () => {
+  const { progress, p1, p2 } = oldProjectPlan();
+  assert.deepEqual(progress.done, [...p1, p2[0], "0-legacy"]);
+  assert.deepEqual(progress.submitted, [p2[1]], "a verified key is never also 'submitted'");
+  assert.deepEqual(progressFromProject({}), { done: [], submitted: [] });
+  assert.deepEqual(progressFromProject({ verifiedTasks: "not json", completedTasks: null }), { done: [], submitted: [] });
+});
+
+test("old project: verified steps are done, a fully verified phase is approved, the rest is planned from today", () => {
+  const { base, plan } = oldProjectPlan();
+  const [first, second, ...rest] = plan.phases;
+
+  assert.equal(first.status, PHASE_STATUS.APPROVED);
+  assert.equal(first.dueDate, null);
+  assert.ok(first.tasks.every((task) => task.status === TASK_STATUS.COMPLETED && task.dueDate === null));
+
+  assert.equal(second.status, undefined, "the engine sets the working phase in progress");
+  assert.equal(second.tasks[0].status, TASK_STATUS.COMPLETED);
+  assert.equal(second.tasks[0].dueDate, null);
+  assert.equal(second.tasks[1].status, TASK_STATUS.CLAIMED_DONE, "marked done by the expert, not verified yet");
+  assert.ok(second.tasks[1].dueDate instanceof Date);
+
+  const open = [second, ...rest].flatMap((phase) => phase.tasks).filter((task) => task.status !== TASK_STATUS.COMPLETED);
+  assert.ok(open.length > 0);
+  for (const task of open) {
+    assert.ok(task.dueDate > MONDAY, "due after the start");
+    assert.ok(task.dueDate <= plan.endDate, "inside the plan");
+    assert.ok(isWorkingDay(task.dueDate), "never on Sunday");
+  }
+  assert.ok(plan.endDate < base.endDate, "less work left, so a shorter plan than a fresh start");
+  assert.deepEqual(
+    plan.phases.flatMap((phase) => phase.tasks.map((task) => task.order)),
+    base.phases.flatMap((phase) => phase.tasks.map((task) => task.order)),
+    "task order still runs over the whole project",
+  );
+  assert.deepEqual(planKeys(plan), planKeys(base), "same SOP keys, so Catalance approvals still line up");
+});
+
+test("no progress, or only keys that are not in the SOP, gives exactly the plain plan", () => {
+  const project = { title: "Website for bakery", timeline: "4 weeks" };
+  const sop = resolveSop(project, []);
+  const base = buildPlan({ project, sop, startDate: MONDAY });
+  assert.deepEqual(buildPlan({ project, sop, startDate: MONDAY, progress: null }), base);
+  const unknown = { done: ["0-legacy", "9-x"], submitted: [] };
+  assert.deepEqual(buildPlan({ project, sop, startDate: MONDAY, progress: unknown }), base);
+  assert.deepEqual(applyProgressToPlan(base, unknown), base);
+  assert.deepEqual(applyProgressToPlan(base, {}), base);
+});
+
+test("everything already verified: every phase approved, nothing scheduled", () => {
+  const project = { title: "Website for bakery", timeline: "4 weeks" };
+  const sop = resolveSop(project, []);
+  const all = planKeys(buildPlan({ project, sop, startDate: MONDAY }));
+  const progress = { done: all, submitted: [] };
+  const plan = applyProgressToPlan(buildPlan({ project, sop, startDate: MONDAY, progress }), progress);
+  assert.ok(plan.phases.every((phase) => phase.status === PHASE_STATUS.APPROVED && phase.dueDate === null));
+  assert.ok(plan.phases.flatMap((phase) => phase.tasks).every((task) => task.status === TASK_STATUS.COMPLETED && task.dueDate === null));
+});
+
+test("savePlan keeps work done before the AI joined (approved phase confirmed, tasks completed or claimed)", async () => {
+  const prisma = makePrisma();
+  const store = createPlanStore({ prisma, now: () => MONDAY });
+  const { plan, p1, p2 } = oldProjectPlan();
+  await store.savePlan("aip_1", plan);
+  const phases = prisma.aiPmPhase.rows;
+  assert.equal(phases[0].status, PHASE_STATUS.APPROVED);
+  assert.equal(phases[0].paymentStepStatus, "CONFIRMED");
+  assert.equal(phases[1].status, PHASE_STATUS.PENDING);
+  const byKey = new Map(prisma.aiPmTask.rows.map((row) => [row.sopTaskKey, row]));
+  for (const key of [...p1, p2[0]]) {
+    assert.equal(byKey.get(key).status, TASK_STATUS.COMPLETED);
+    assert.equal(byKey.get(key).waitingOn, "NONE");
+    assert.equal(byKey.get(key).completedAt.getTime(), MONDAY.getTime());
+  }
+  assert.equal(byKey.get(p2[1]).status, TASK_STATUS.CLAIMED_DONE);
+  assert.equal(byKey.get(p2[2]).status, TASK_STATUS.TODO);
 });

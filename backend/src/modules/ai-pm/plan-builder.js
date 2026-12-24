@@ -12,7 +12,7 @@
 //   - tasks share their phase's window the same way; task due dates stay inside their phase window
 //   - weekly targets group each phase's tasks by IST week (Monday to Saturday)
 
-import { MAX_REVISION_ROUNDS, PHASE_STATUS, TASK_STATUS, WAITING_ON } from "./constants.js";
+import { MAX_REVISION_ROUNDS, PAYMENT_STEP, PHASE_STATUS, TASK_STATUS, WAITING_ON } from "./constants.js";
 import { atIst, isWorkingDay, istDateKey, istParts } from "./clock.js";
 
 export const DUE_HOUR = 18; // 6 pm IST on the due day
@@ -155,6 +155,62 @@ const firstTimeline = (project) => {
   return { days: DEFAULT_TIMELINE_DAYS, min: 6, max: 6, unit: "week", text: null, source: "default" };
 };
 
+/** Keys from Project.verifiedTasks / completedTasks (an array, or JSON text of one). */
+const toKeyList = (value) => {
+  let list = value;
+  if (typeof list === "string") {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      list = [];
+    }
+  }
+  if (list instanceof Set) list = [...list];
+  if (!Array.isArray(list)) return [];
+  return [...new Set(list.map((item) => String(item ?? "").trim()).filter(Boolean))];
+};
+
+/**
+ * Work already recorded on the project before the AI joined (pure).
+ * done      = SOP task keys the project manager verified (Project.verifiedTasks)
+ * submitted = keys the expert marked done that are not verified yet (Project.completedTasks)
+ * -> { done: string[], submitted: string[] }
+ */
+export const progressFromProject = (project = {}) => {
+  const done = toKeyList(project?.verifiedTasks);
+  const doneSet = new Set(done);
+  const submitted = toKeyList(project?.completedTasks).filter((key) => !doneSet.has(key));
+  return { done, submitted };
+};
+
+/**
+ * Pure. Marks a built plan with the work already recorded (see progressFromProject): a verified task
+ * becomes COMPLETED (no due date needed), a submitted one CLAIMED_DONE, and a phase whose every task is
+ * verified becomes APPROVED. Keys that are not in the plan are ignored. Returns a new plan; with no
+ * matching keys the phases and tasks come back unchanged.
+ */
+export const applyProgressToPlan = (plan, progress = {}) => {
+  if (!plan || !Array.isArray(plan.phases)) return plan;
+  const done = new Set(toKeyList(progress?.done));
+  const submitted = new Set(toKeyList(progress?.submitted));
+  if (!done.size && !submitted.size) return plan;
+  return {
+    ...plan,
+    phases: plan.phases.map((phase) => {
+      const tasks = (phase.tasks || []).map((task) => {
+        const key = task?.sopTaskKey ? String(task.sopTaskKey) : "";
+        if (key && done.has(key)) return { ...task, status: TASK_STATUS.COMPLETED, dueDate: null };
+        if (key && submitted.has(key) && task.status !== TASK_STATUS.COMPLETED) return { ...task, status: TASK_STATUS.CLAIMED_DONE };
+        return task;
+      });
+      const allDone = tasks.length > 0 && tasks.every((task) => task.status === TASK_STATUS.COMPLETED);
+      return allDone
+        ? { ...phase, status: PHASE_STATUS.APPROVED, dueDate: null, weeklyTargets: [], tasks }
+        : { ...phase, tasks };
+    }),
+  };
+};
+
 /**
  * Pure. project = { id, title, timeline, duration, description, featuresDeliverables, proposalJson }
  * sop = resolveForProject(...) result. Returns
@@ -163,8 +219,13 @@ const firstTimeline = (project) => {
  *   description, doneDefinition, typicalDays, order, dueDate }] }] }
  * weekStart / weekEnd are IST "YYYY-MM-DD" (Monday / Saturday). Task `order` runs across the whole project
  * in SOP order (phase 1 step 1 = 1, ...). sopStep is the SOP step id (e.g. "w6").
+ *
+ * progress (optional, from progressFromProject): for a project that was already running before the AI
+ * joined. Verified steps are not scheduled again (status COMPLETED, no due date; a fully verified phase is
+ * APPROVED); the remaining steps share the remaining part of the timeline from the start day. Without
+ * progress the result is exactly the plain plan.
  */
-export const buildPlan = ({ project = {}, sop, startDate, now } = {}) => {
+export const buildPlan = ({ project = {}, sop, startDate, now, progress = null } = {}) => {
   const nowDate = typeof now === "function" ? now() : now instanceof Date ? now : new Date();
   const start = startDate ? new Date(startDate) : new Date(nowDate);
   if (Number.isNaN(start.getTime())) throw new Error("buildPlan: invalid startDate");
@@ -173,39 +234,57 @@ export const buildPlan = ({ project = {}, sop, startDate, now } = {}) => {
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   if (!sopPhases.length) throw new Error("buildPlan: the SOP has no phases");
 
+  const doneKeys = new Set(toKeyList(progress?.done));
+  const isDoneStep = (step) => Boolean(step?.sopTaskKey) && doneKeys.has(String(step.sopTaskKey));
+  const stepsOf = (phase) => (Array.isArray(phase.steps) ? phase.steps : []);
+  const openStepsOf = (phase) => stepsOf(phase).filter((step) => !isDoneStep(step));
+  // A phase is scheduled while it has a step left (a phase without steps always is).
+  const isScheduled = (phase) => !stepsOf(phase).length || openStepsOf(phase).length > 0;
+  const stepWeight = (step) => (Number(step.typicalDays) > 0 ? Number(step.typicalDays) : 1);
+  const phaseWeight = (steps) => steps.reduce((sum, step) => sum + stepWeight(step), 0) || 1;
+
+  const scheduledPhases = sopPhases.filter(isScheduled);
+  const anyDone = sopPhases.some((phase) => stepsOf(phase).some(isDoneStep));
+
   const startKey = istDateKey(start);
   const timeline = firstTimeline(project);
 
-  // End day: start + timeline days, moved back to a working day, but long enough for one working day per phase.
-  let endKey = addDaysKey(startKey, timeline.days);
+  // Days for the work left: the whole timeline, or its share for the steps still open.
+  let planDays = timeline.days;
+  if (anyDone) {
+    const totalWeight = sopPhases.reduce((sum, phase) => sum + phaseWeight(stepsOf(phase)), 0);
+    const openWeight = scheduledPhases.reduce((sum, phase) => sum + phaseWeight(openStepsOf(phase)), 0);
+    planDays = totalWeight > 0 ? Math.max(1, Math.ceil((timeline.days * openWeight) / totalWeight)) : timeline.days;
+  }
+
+  // End day: start + plan days, moved back to a working day, but long enough for one working day per phase.
+  let endKey = addDaysKey(startKey, planDays);
   while (!isWorkingKey(endKey) && endKey > startKey) endKey = addDaysKey(endKey, -1);
   let days = workingKeysBetween(startKey, endKey);
-  const minDays = sopPhases.length;
+  const minDays = scheduledPhases.length;
   while (days.length < minDays) {
     endKey = addDaysKey(endKey, 1);
     days = workingKeysBetween(startKey, endKey);
   }
-  endKey = days[days.length - 1];
+  if (days.length) endKey = days[days.length - 1];
 
-  const phaseWeights = sopPhases.map((phase) =>
-    (phase.steps || []).reduce((sum, step) => sum + (Number(step.typicalDays) > 0 ? Number(step.typicalDays) : 1), 0) || 1,
+  const phaseEnds = allocateByWeight(
+    scheduledPhases.map((phase) => phaseWeight(openStepsOf(phase))),
+    days.length,
   );
-  const phaseEnds = allocateByWeight(phaseWeights, days.length);
 
   let order = 0;
   let previousEnd = 0;
+  let scheduledIndex = 0;
   const phases = sopPhases.map((phase, pIndex) => {
-    const phaseEnd = phaseEnds[pIndex];
-    const windowStart = previousEnd; // exclusive index
-    const windowLength = Math.max(1, phaseEnd - windowStart);
-    const steps = Array.isArray(phase.steps) ? phase.steps : [];
-    const taskEnds = allocateByWeight(
-      steps.map((step) => Number(step.typicalDays) || 1),
-      windowLength,
-    );
-    const tasks = steps.map((step, sIndex) => {
+    const steps = stepsOf(phase);
+    const base = {
+      sopPhaseId: phase.sopPhaseId != null ? String(phase.sopPhaseId) : null,
+      name: String(phase.name || `Phase ${pIndex + 1}`),
+      order: pIndex + 1,
+    };
+    const taskBase = (step) => {
       order += 1;
-      const dayIndex = Math.min(phaseEnd, windowStart + taskEnds[sIndex]); // 1-based
       return {
         sopTaskKey: step.sopTaskKey || null,
         sopStep: step.sopTaskId || null,
@@ -214,6 +293,37 @@ export const buildPlan = ({ project = {}, sop, startDate, now } = {}) => {
         doneDefinition: step.doneDefinition || null,
         typicalDays: Number(step.typicalDays) || 1,
         order,
+      };
+    };
+
+    if (!isScheduled(phase)) {
+      // Every step was verified before the AI joined.
+      return {
+        ...base,
+        status: PHASE_STATUS.APPROVED,
+        startDate: null,
+        dueDate: null,
+        weeklyTargets: [],
+        tasks: steps.map((step) => ({ ...taskBase(step), status: TASK_STATUS.COMPLETED, dueDate: null })),
+      };
+    }
+
+    const phaseEnd = phaseEnds[scheduledIndex];
+    scheduledIndex += 1;
+    const windowStart = previousEnd; // exclusive index
+    const windowLength = Math.max(1, phaseEnd - windowStart);
+    const openSteps = openStepsOf(phase);
+    const taskEnds = allocateByWeight(
+      openSteps.map((step) => Number(step.typicalDays) || 1),
+      windowLength,
+    );
+    let openIndex = 0;
+    const tasks = steps.map((step) => {
+      if (isDoneStep(step)) return { ...taskBase(step), status: TASK_STATUS.COMPLETED, dueDate: null, dueKey: null };
+      const dayIndex = Math.min(phaseEnd, windowStart + taskEnds[openIndex]); // 1-based
+      openIndex += 1;
+      return {
+        ...taskBase(step),
         dueDate: dueAt(days[Math.max(0, dayIndex - 1)]),
         dueKey: days[Math.max(0, dayIndex - 1)],
       };
@@ -221,6 +331,7 @@ export const buildPlan = ({ project = {}, sop, startDate, now } = {}) => {
 
     const weeks = new Map();
     for (const task of tasks) {
+      if (!task.dueKey) continue;
       const weekStart = mondayOf(task.dueKey);
       if (!weeks.has(weekStart)) weeks.set(weekStart, { weekStart, weekEnd: addDaysKey(weekStart, 5), taskRefs: [] });
       weeks.get(weekStart).taskRefs.push(task.sopTaskKey || `order:${task.order}`);
@@ -229,9 +340,7 @@ export const buildPlan = ({ project = {}, sop, startDate, now } = {}) => {
     const phaseStartKey = days[Math.min(days.length - 1, windowStart)];
     previousEnd = phaseEnd;
     return {
-      sopPhaseId: phase.sopPhaseId != null ? String(phase.sopPhaseId) : null,
-      name: String(phase.name || `Phase ${pIndex + 1}`),
-      order: pIndex + 1,
+      ...base,
       startDate: atIst(phaseStartKey, 9),
       dueDate: dueAt(days[phaseEnd - 1]),
       weeklyTargets: [...weeks.values()],
@@ -359,7 +468,10 @@ export const createPlanStore = ({ prisma, now = () => new Date() } = {}) => {
             name: String(phase.name || "Phase"),
             order: Number(phase.order) || savedPhases.length + 1,
             dueDate: phase.dueDate ? new Date(phase.dueDate) : null,
-            status: PHASE_STATUS.PENDING,
+            // APPROVED only for a phase verified in Catalance before the AI joined (see applyProgressToPlan).
+            ...(phase.status === PHASE_STATUS.APPROVED
+              ? { status: PHASE_STATUS.APPROVED, paymentStepStatus: PAYMENT_STEP.CONFIRMED }
+              : { status: PHASE_STATUS.PENDING }),
             weeklyTargets: [],
           },
         });
@@ -377,8 +489,12 @@ export const createPlanStore = ({ prisma, now = () => new Date() } = {}) => {
               doneDefinition: task.doneDefinition ?? null,
               order: Number(task.order) || 0,
               dueDate: task.dueDate ? new Date(task.dueDate) : null,
-              status: TASK_STATUS.TODO,
-              waitingOn: WAITING_ON.FREELANCER,
+              // Work recorded before the AI joined: verified -> COMPLETED, marked done by the expert -> CLAIMED_DONE.
+              ...(task.status === TASK_STATUS.COMPLETED
+                ? { status: TASK_STATUS.COMPLETED, waitingOn: WAITING_ON.NONE, completedAt: now() }
+                : task.status === TASK_STATUS.CLAIMED_DONE
+                  ? { status: TASK_STATUS.CLAIMED_DONE, waitingOn: WAITING_ON.FREELANCER }
+                  : { status: TASK_STATUS.TODO, waitingOn: WAITING_ON.FREELANCER }),
             },
           });
           idByRef.set(task.sopTaskKey || `order:${task.order}`, row.id);

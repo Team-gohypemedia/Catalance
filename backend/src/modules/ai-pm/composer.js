@@ -200,6 +200,61 @@ const T = {
       "When a part is ready, I'll ask you to look at it and approve it or tell us what to change. A Catalance project manager also checks everything.",
     ];
   },
+  // The AI joins a project that was already running before it (old projects): no "let's start".
+  joinFreelancer: ({ name, project, current, count, doneBefore, tasks, language }) => {
+    const part = current && count ? current : null;
+    if (language === "hi") {
+      return [
+        `नमस्ते ${name}, मैं Catalance का AI प्रोजेक्ट मैनेजर हूँ। आज से मैं ${projectTitle(project)} में आपकी मदद करूँगा।`,
+        "मैं हर सुबह (सोमवार से शनिवार) यहाँ दिन के काम भेजूँगा और आपके भेजे काम के लिंक देखूँगा। एक Catalance प्रोजेक्ट मैनेजर भी सब कुछ देखते हैं।",
+        part ? `अभी काम का हिस्सा ${part.order} (कुल ${count}) चल रहा है: ${part.name}।` : "",
+        doneBefore ? "Catalance में मंज़ूर हो चुका काम पूरा माना गया है।" : "",
+        tasks.length ? `आगे के काम:\n${tasks.join("\n")}` : "",
+        "कोई दिक्कत हो तो यहीं जवाब दें।",
+      ];
+    }
+    if (language === "hinglish") {
+      return [
+        `Hi ${name}, main Catalance ka AI project manager hoon. Aaj se main ${projectTitle(project)} mein aapki help karunga.`,
+        "Har subah (Monday se Saturday) main yahan din ke tasks bhejunga aur aapke bheje kaam ke links check karunga. Ek Catalance project manager bhi sab kuch dekhte hain.",
+        part ? `Abhi kaam ka part ${part.order} of ${count} chal raha hai: ${part.name}.` : "",
+        doneBefore ? "Catalance mein approve ho chuka kaam done maana gaya hai." : "",
+        tasks.length ? `Aage ke tasks:\n${tasks.join("\n")}` : "",
+        "Koi problem ho to yahin reply karein.",
+      ];
+    }
+    return [
+      `Hi ${name}, I'm the Catalance AI project manager. From today I'm helping with ${theProject(project)}.`,
+      "Every morning (Monday to Saturday) I'll send you the day's tasks here and check the work links you share. A Catalance project manager also checks everything.",
+      part ? `We are now on part ${part.order} of ${count}: ${part.name}.` : "",
+      doneBefore ? "The work already approved in Catalance is marked as done." : "",
+      tasks.length ? `Next up:\n${tasks.join("\n")}` : "",
+      "If anything stops you, just reply here.",
+    ];
+  },
+  joinClient: ({ name, project, current, count, language }) => {
+    const label = clientProjectLabel(project, language);
+    const part = current && count ? current : null;
+    if (language === "hi") {
+      return [
+        `नमस्ते ${name}, मैं Catalance का AI प्रोजेक्ट मैनेजर हूँ। आज से मैं ${label} का काम समय पर रखने में मदद करूँगा और यहाँ छोटे अपडेट भेजूँगा।`,
+        part ? `अभी काम का हिस्सा ${part.order} (कुल ${count}) चल रहा है: ${part.name}।` : "",
+        "जब कोई हिस्सा तैयार होगा, मैं आपसे उसे देखने और मंज़ूर करने या बदलाव बताने को कहूँगा। एक Catalance प्रोजेक्ट मैनेजर भी सब कुछ देखते हैं।",
+      ];
+    }
+    if (language === "hinglish") {
+      return [
+        `Hi ${name}, main Catalance ka AI project manager hoon. Aaj se main ${label} ka kaam track par rakhne mein help karunga aur yahan chhote updates bhejunga.`,
+        part ? `Abhi kaam ka part ${part.order} of ${count} chal raha hai: ${part.name}.` : "",
+        "Jab koi part ready hoga, main aapko use dekhne aur approve karne ya changes batane ko kahunga. Ek Catalance project manager bhi sab kuch dekhte hain.",
+      ];
+    }
+    return [
+      `Hi ${name}, I'm the Catalance AI project manager. From today I'm helping keep ${label} on track, and I'll send you short updates here.`,
+      part ? `We are now on part ${part.order} of ${count}: ${part.name}.` : "",
+      "When a part is ready, I'll ask you to look at it and approve it or tell us what to change. A Catalance project manager also checks everything.",
+    ];
+  },
   dailyTasks: ({ name, project, tasks, language }) => {
     if (language === "hi") {
       return [
@@ -275,6 +330,7 @@ const lookHere = (item, language) => {
 
 const SUBJECTS = {
   kickoff: (p) => `${projectTitle(p)}: let's get started`,
+  join: (p) => `${projectTitle(p)}: your AI project manager`,
   dailyTasks: (p) => `${projectTitle(p)}: today's tasks`,
   reminder: (p) => `${projectTitle(p)}: reminder about today's tasks`,
   progress: (p) => `${projectTitle(p)}: today's update`,
@@ -377,10 +433,30 @@ export const createComposer = ({ llm = null, logger = console, polish = true } =
     return { subject, body, language, polished };
   };
 
-  const kickoff = async ({ project, phases = [], firstTasks = [], person, role, language } = {}) => {
+  /**
+   * joining: the project was already running before the AI started (an old project). Then the message
+   * says the AI helps from today and where the work is (currentPhase = { name, order }), not "let's start".
+   */
+  const kickoff = async ({ project, phases = [], firstTasks = [], person, role, language, joining = false, currentPhase = null, doneBefore = false } = {}) => {
     const lang = normalizeLanguage(language);
     const name = firstName(person);
     const names = phaseNames(phases);
+    if (joining) {
+      const currentName = clean(currentPhase?.name);
+      const current = currentName && Number(currentPhase?.order) > 0 ? { name: currentName, order: Number(currentPhase.order) } : null;
+      const count = names.length;
+      if (String(role).toUpperCase() === "CLIENT") {
+        return finish({ subject: SUBJECTS.join(project), parts: T.joinClient({ name, project, current, count, language: lang }), language: lang, role: "CLIENT" });
+      }
+      const next = (firstTasks || []).slice(0, 5);
+      return finish({
+        subject: SUBJECTS.join(project),
+        parts: T.joinFreelancer({ name, project, current, count, doneBefore: Boolean(doneBefore), tasks: taskLines(next, lang), language: lang }),
+        language: lang,
+        role: "FREELANCER",
+        taskTitles: next.map((t) => t?.title || ""),
+      });
+    }
     if (String(role).toUpperCase() === "CLIENT") {
       return finish({ subject: SUBJECTS.kickoff(project), parts: T.kickoffClient({ name, project, phases: names, language: lang }), language: lang, role: "CLIENT" });
     }

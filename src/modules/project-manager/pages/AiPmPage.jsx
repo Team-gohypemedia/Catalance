@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import Bot from "lucide-react/dist/esm/icons/bot";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right";
@@ -9,6 +9,7 @@ import { useAuth } from "@/shared/context/AuthContext";
 import { PmShell } from "@/modules/project-manager/components/PmShell";
 import { AiPmEscalationCard } from "@/modules/project-manager/components/AiPmEscalationCard";
 import { AiPmTestCard } from "@/modules/project-manager/components/AiPmTestCard";
+import { AiPmWaitingCard } from "@/modules/project-manager/components/AiPmWaitingCard";
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
 import { aiPmApi, formatDate, formatDateTime, PROJECT_STATUS_LABELS } from "@/modules/project-manager/services/ai-pm-api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -43,10 +44,15 @@ const AiPmPage = () => {
   );
   const counts = status.data?.counts || {};
 
-  const refreshAll = () => {
+  const [waitingKey, setWaitingKey] = useState(0);
+  const refreshPage = () => {
     status.refresh().catch(() => null);
     projects.refresh().catch(() => null);
     escalations.refresh().catch(() => null);
+  };
+  const refreshAll = () => {
+    refreshPage();
+    setWaitingKey((key) => key + 1);
   };
 
   return (
@@ -75,76 +81,80 @@ const AiPmPage = () => {
       </div>
 
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
-        <Card className="rounded-3xl border border-border/60 shadow-xs">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base">Projects run by the AI</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {projects.loading && !projectRows.length ? (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader size="sm" />
-                Loading projects...
-              </div>
-            ) : projects.error ? (
-              <p className="text-sm text-rose-600">{projects.error.message || "Could not load projects."}</p>
-            ) : projectRows.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                No project is run by the AI yet. Open a project with a hired freelancer and press
-                &quot;Start AI project manager&quot;.
-                <div className="mt-3">
-                  <Link to="/project-manager/projects?preset=active" className="font-semibold text-primary hover:underline">
-                    Go to my projects
-                  </Link>
+        <div className="space-y-6">
+          <Card className="rounded-3xl border border-border/60 shadow-xs">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Projects run by the AI</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {projects.loading && !projectRows.length ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader size="sm" />
+                  Loading projects...
                 </div>
-              </div>
-            ) : (
-              projectRows.map((project) => (
-                <Link
-                  key={project.id}
-                  to={`/project-manager/ai-pm/${project.projectId}`}
-                  className="block rounded-2xl border border-border/60 bg-card p-4 transition-all hover:border-primary/40 hover:shadow-md"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-foreground">{project.title}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {project.clientName ? `Client: ${project.clientName}` : "Client"}
-                        {project.freelancerName ? ` · Freelancer: ${project.freelancerName}` : ""}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {project.takenOver ? (
-                        <Badge variant="outline" className="bg-blue-100 text-blue-700 border-blue-300">
-                          You took over
+              ) : projects.error ? (
+                <p className="text-sm text-rose-600">{projects.error.message || "Could not load projects."}</p>
+              ) : projectRows.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                  No project is run by the AI yet. Paid projects with a hired expert are listed below under
+                  &quot;Waiting for the AI&quot;: start them there.
+                </div>
+              ) : (
+                projectRows.map((project) => (
+                  <Link
+                    key={project.id}
+                    to={`/project-manager/ai-pm/${project.projectId}`}
+                    className="block rounded-2xl border border-border/60 bg-card p-4 transition-all hover:border-primary/40 hover:shadow-md"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-foreground">{project.title}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {project.clientName ? `Client: ${project.clientName}` : "Client"}
+                          {project.freelancerName ? ` · Freelancer: ${project.freelancerName}` : ""}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {project.takenOver ? (
+                          <Badge variant="outline" className="bg-blue-100 text-blue-700 border-blue-300">
+                            You took over
+                          </Badge>
+                        ) : null}
+                        <Badge variant="outline" className={PROJECT_STATUS_STYLES[project.status] || ""}>
+                          {PROJECT_STATUS_LABELS[project.status] || project.status}
                         </Badge>
-                      ) : null}
-                      <Badge variant="outline" className={PROJECT_STATUS_STYLES[project.status] || ""}>
-                        {PROJECT_STATUS_LABELS[project.status] || project.status}
-                      </Badge>
-                      <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                        <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                      </div>
                     </div>
-                  </div>
-                  <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                    <span>
-                      <span className="font-semibold text-foreground">{project.counts?.completed ?? 0}</span> completed
-                    </span>
-                    <span>
-                      <span className="font-semibold text-foreground">{project.counts?.pending ?? 0}</span> pending
-                    </span>
-                    <span className={project.counts?.openEscalations ? "text-amber-700" : ""}>
-                      <span className="font-semibold">{project.counts?.openEscalations ?? 0}</span> need your decision
-                    </span>
-                    <span className={project.counts?.draftsWaiting ? "text-blue-700" : ""}>
-                      <span className="font-semibold">{project.counts?.draftsWaiting ?? 0}</span> drafts
-                    </span>
-                    {project.endDate ? <span>Ends {formatDate(project.endDate)}</span> : null}
-                    {project.lastRunAt ? <span>Last check {formatDateTime(project.lastRunAt)}</span> : null}
-                  </div>
-                </Link>
-              ))
-            )}
-          </CardContent>
-        </Card>
+                    <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                      <span>
+                        <span className="font-semibold text-foreground">{project.counts?.completed ?? 0}</span> completed
+                      </span>
+                      <span>
+                        <span className="font-semibold text-foreground">{project.counts?.pending ?? 0}</span> pending
+                      </span>
+                      <span className={project.counts?.openEscalations ? "text-amber-700" : ""}>
+                        <span className="font-semibold">{project.counts?.openEscalations ?? 0}</span> need your decision
+                      </span>
+                      <span className={project.counts?.draftsWaiting ? "text-blue-700" : ""}>
+                        <span className="font-semibold">{project.counts?.draftsWaiting ?? 0}</span> drafts
+                      </span>
+                      {project.endDate ? <span>Ends {formatDate(project.endDate)}</span> : null}
+                      {project.lastRunAt ? <span>Last check {formatDateTime(project.lastRunAt)}</span> : null}
+                    </div>
+                  </Link>
+                ))
+              )}
+            </CardContent>
+          </Card>
+
+          <AiPmWaitingCard
+            key={waitingKey}
+            authFetch={authFetch}
+            enabled={status.data ? Boolean(status.data.enabled) : true}
+            onStarted={refreshPage}
+          />
+        </div>
 
         <div className="space-y-6">
           <AiPmTestCard authFetch={authFetch} />

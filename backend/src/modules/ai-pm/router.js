@@ -7,6 +7,8 @@
 //   GET    /projects                               AI-run projects + counts
 //   GET    /projects/:projectId/record             the project record (engine.getRecord, PM audience)
 //   POST   /projects/:projectId/start              { clientMessageMode }
+//   GET    /startable                              paid projects in progress with an expert, AI not running yet
+//   POST   /start-all                              { clientMessageMode? } start the AI on all of them (background)
 //   POST   /projects/:projectId/pause|resume|takeover|handback
 //   PATCH  /projects/:projectId/modes              { clientMessageMode?, freelancerMessageMode? }
 //   PATCH  /projects/:projectId/tasks/:taskId      { title?, description?, doneDefinition?, dueDate?, status?, waitingOn?, order? }
@@ -41,6 +43,7 @@ import {
   WAITING_ON,
   COMPLETED_TASK_STATUSES,
   isAiPmEnabled,
+  isAiPmAutoStartEnabled,
 } from "./constants.js";
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -102,6 +105,9 @@ const taskStatusEnum = z.enum(Object.values(TASK_STATUS));
 const waitingOnEnum = z.enum(Object.values(WAITING_ON));
 
 const startSchema = z.object({ clientMessageMode: modeEnum.optional() }).strict();
+const startAllSchema = z.object({ clientMessageMode: modeEnum.optional() }).strict();
+// One press of "start on all" starts at most this many projects (the rest on the next press / tick).
+const START_ALL_LIMIT = 50;
 const modesSchema = z
   .object({ clientMessageMode: modeEnum.optional(), freelancerMessageMode: modeEnum.optional() })
   .strict()
@@ -501,6 +507,7 @@ export const createAiPmRouter = ({
       }
       return send(res, {
         enabled: isAiPmEnabled(env),
+        autoStart: isAiPmAutoStartEnabled(env),
         llm: Boolean(String(env.OPENROUTER_API_KEY || env.OPENAI_API_KEY || "").trim()),
         model: model || null,
         counts: { activeProjects, totalProjects, openEscalations, draftsWaiting },
@@ -714,6 +721,49 @@ export const createAiPmRouter = ({
         clientMessageMode: body.clientMessageMode || MESSAGE_MODE.DRAFT,
       });
       return send(res, result, 201);
+    })
+  );
+
+  // Projects the AI could run but is not running yet (admin: all; project manager: their own).
+  router.get(
+    "/startable",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const actor = await loadActor(req);
+      const rows = await callEngine("listStartable", { managerId: actor.isAdmin ? null : actor.id });
+      return send(res, { autoStart: isAiPmAutoStartEnabled(env), projects: rows || [] });
+    })
+  );
+
+  // Starts the AI on every waiting project, one after another in the background (each start sends the
+  // welcome messages, so this can take a few minutes). One run at a time per server.
+  let startAllRunning = false;
+  router.post(
+    "/start-all",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const actor = await loadActor(req);
+      const body = parseBody(startAllSchema, req.body);
+      if (startAllRunning) throw new AppError("The AI is already being started on the waiting projects. Refresh in a minute.", 409);
+      const managerId = actor.isAdmin ? null : actor.id;
+      const waiting = (await callEngine("listStartable", { managerId })) || [];
+      if (!waiting.length) return send(res, { waiting: 0, starting: 0 });
+      startAllRunning = true;
+      const facade = await engine();
+      Promise.resolve()
+        .then(() =>
+          facade.autoStart({
+            limit: START_ALL_LIMIT,
+            managerId,
+            userId: actor.id,
+            clientMessageMode: body.clientMessageMode || MESSAGE_MODE.DRAFT,
+          })
+        )
+        .catch((error) => console.error("[AI PM] start-all failed:", error?.message || error))
+        .finally(() => {
+          startAllRunning = false;
+        });
+      return send(res, { waiting: waiting.length, starting: Math.min(waiting.length, START_ALL_LIMIT) }, 202);
     })
   );
 

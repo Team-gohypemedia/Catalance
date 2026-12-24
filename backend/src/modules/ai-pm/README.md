@@ -17,6 +17,10 @@ Off by default. Nothing runs and the API refuses every action until you set, in 
 AI_PM_ENABLED=true
 # optional: WhatsApp messages are only logged, not sent (for a trial run)
 # AI_PM_WHATSAPP_DRY_RUN=true
+# optional: start the AI by itself on every paid project in progress with a hired expert, old and new
+# AI_PM_AUTO_START=true
+# optional, with auto-start: send client messages without a draft check (default: drafts)
+# AI_PM_AUTO_START_CLIENT_MODE=AUTO
 ```
 
 It reuses what is already configured: `OPENROUTER_API_KEY` (model `openai/gpt-4o-mini`, same as the
@@ -36,6 +40,21 @@ but two schedulers would both update task bookkeeping.
 5. As the project manager: open a project that has a hired expert and press
    **Start AI project manager**. Client messages start in **draft** mode (you press send); expert
    messages go automatically. Switch modes on the project's AI PM page.
+   Or, on the **AI Project Manager** page, use **Waiting for the AI**: every paid project in progress
+   with a hired expert where the AI is not running yet (admins see all, project managers their own),
+   with **Start** per project and **Start the AI on all**. With `AI_PM_AUTO_START=true` this happens by
+   itself: up to 5 projects every 15 minutes (at :07, :22, :37, :52), and new projects as soon as the
+   client has paid (status IN_PROGRESS). Unpaid projects (AWAITING_PAYMENT) wait. A paused or stopped
+   AI project is never restarted.
+
+### Projects that were already running
+
+The plan keeps the work recorded in Catalance: steps in `Project.verifiedTasks` are **Completed**
+(a phase with every step verified is **Client approved**, confirmed in Catalance), steps only in
+`Project.completedTasks` are **Said done, no proof yet**, and the remaining steps get due dates over the
+remaining share of the timeline, from today. The first phase not approved is **In progress**. The
+welcome says the AI joins from today and where the work is ("part 2 of 4") instead of "let's get
+started" (also when the expert was hired more than 2 days ago). The project's own record is not changed.
 
 ## Schedule (IST, Monday to Saturday)
 

@@ -125,3 +125,13 @@ export const RUN_KIND = Object.freeze({
 });
 
 export const isAiPmEnabled = (source = process.env) => String(source.AI_PM_ENABLED || "").trim().toLowerCase() === "true";
+
+// Auto-start: the AI starts by itself on every paid project in progress with a hired expert (old ones
+// included) when AI_PM_AUTO_START=true (and AI_PM_ENABLED=true). At most AUTO_START_BATCH projects
+// start per 15-minute tick, so experts are not all messaged in the same minute.
+export const AUTO_START_BATCH = 5;
+export const isAiPmAutoStartEnabled = (source = process.env) =>
+  isAiPmEnabled(source) && String(source.AI_PM_AUTO_START || "").trim().toLowerCase() === "true";
+/** Client messages of auto-started projects: DRAFT (a person presses send) unless AI_PM_AUTO_START_CLIENT_MODE=AUTO. */
+export const aiPmAutoStartClientMode = (source = process.env) =>
+  String(source.AI_PM_AUTO_START_CLIENT_MODE || "").trim().toUpperCase() === MESSAGE_MODE.AUTO ? MESSAGE_MODE.AUTO : MESSAGE_MODE.DRAFT;

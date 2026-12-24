@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createAiPmEngine, markSopTasksVerified, PROJECT_SCOPE_SELECT } from "../engine.js";
+import { buildPlan as realBuildPlan, createPlanStore as realCreatePlanStore } from "../plan-builder.js";
 import { atIst } from "../clock.js";
 import { checkOutgoing } from "../guard.js";
 
@@ -125,7 +126,7 @@ const createFakePrisma = (clock) => {
 const MON = "2026-12-21"; // Monday
 const day = (key, hour = 10, minute = 0) => atIst(key, hour, minute);
 
-const makeWorld = ({ start = day(MON, 9, 30) } = {}) => {
+const makeWorld = ({ start = day(MON, 9, 30), realPlan = false } = {}) => {
   let current = new Date(start);
   const clock = () => new Date(current);
   const prisma = createFakePrisma(clock);
@@ -156,6 +157,7 @@ const makeWorld = ({ start = day(MON, 9, 30) } = {}) => {
   const sopLibrary = {
     resolveForProject: async (project) => {
       seen.resolveForProject.push(project);
+      if (project.title === "Broken") throw new Error("no SOP for this project");
       return {
         source: "template",
         serviceKey: "website",
@@ -306,7 +308,10 @@ const makeWorld = ({ start = day(MON, 9, 30) } = {}) => {
     },
   };
 
-  const engine = createAiPmEngine({ prisma, sopLibrary, buildPlan, planStore, chatReader, verifier, composer, messenger, logger: quiet, now: clock, debounceMs: 0 });
+  // realPlan: the real plan builder and plan store (statuses from earlier work are kept).
+  const usedBuildPlan = realPlan ? realBuildPlan : buildPlan;
+  const usedPlanStore = realPlan ? { ...planStore, savePlan: realCreatePlanStore({ prisma, now: clock }).savePlan } : planStore;
+  const engine = createAiPmEngine({ prisma, sopLibrary, buildPlan: usedBuildPlan, planStore: usedPlanStore, chatReader, verifier, composer, messenger, logger: quiet, now: clock, debounceMs: 0 });
 
   const outbox = (aiProjectId, filter = {}) => prisma.aiPmOutbox.rows.filter((row) => row.aiProjectId === aiProjectId && Object.entries(filter).every(([k, v]) => row[k] === v));
   const escalations = (aiProjectId, type) => prisma.aiPmEscalation.rows.filter((row) => row.aiProjectId === aiProjectId && (!type || row.type === type));
@@ -935,4 +940,150 @@ test("questions reach the composer with plain fact sources (no money, no 'freela
   const text = seen.sources.join("\n");
   assert.match(text, /agreed work includes: Home, About/);
   assert.ok(!/freelancer|50000|999999|budget/i.test(text), text);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Old projects and auto-start
+// ---------------------------------------------------------------------------------------------
+
+const watchKickoffs = (w) => {
+  const kicks = [];
+  const original = w.composer.kickoff;
+  w.composer.kickoff = async (args) => {
+    kicks.push(args);
+    return original(args);
+  };
+  return kicks;
+};
+
+test("old project: the AI continues where the work is (verified work done) with a joining welcome", async () => {
+  const w = makeWorld({ realPlan: true });
+  const p1 = w.prisma.project.rows.find((row) => row.id === "p1");
+  p1.verifiedTasks = ["1-w1", "1-w2", "1-w3", "1-w4", "0-legacy"];
+  p1.completedTasks = ["1-w1", "2-w5"];
+  w.prisma.proposal.rows.find((row) => row.id === "prop_1").updatedAt = day("2026-11-02");
+  const kicks = watchKickoffs(w);
+
+  const result = await w.engine.startProject("p1", { userId: "pm_1" });
+  assert.equal(result.joining, true);
+  assert.equal(result.doneBefore, 4);
+
+  const [onboarding, build] = w.phases(result.aiProjectId);
+  assert.equal(onboarding.status, "APPROVED", "verified in Catalance before the AI joined");
+  assert.equal(onboarding.paymentStepStatus, "CONFIRMED");
+  assert.equal(build.status, "IN_PROGRESS", "the work continues in the first phase not approved yet");
+  for (const key of ["1-w1", "1-w2", "1-w3", "1-w4"]) {
+    assert.equal(w.taskByKey(result.aiProjectId, key).status, "COMPLETED");
+    assert.equal(w.taskByKey(result.aiProjectId, key).dueDate, null);
+  }
+  assert.equal(w.taskByKey(result.aiProjectId, "2-w5").status, "CLAIMED_DONE");
+  assert.equal(w.taskByKey(result.aiProjectId, "2-w6").status, "TODO");
+  assert.ok(w.taskByKey(result.aiProjectId, "2-w6").dueDate > w.clock());
+
+  assert.equal(kicks.length, 2);
+  for (const kick of kicks) {
+    assert.equal(kick.joining, true);
+    assert.deepEqual(kick.currentPhase, { name: build.name, order: 2 });
+    assert.equal(kick.doneBefore, true);
+  }
+  const expertKick = kicks.find((kick) => kick.role === "FREELANCER");
+  assert.deepEqual(expertKick.firstTasks.map((task) => task.title), ["Step 6"], "no finished or already-claimed task is listed again");
+
+  const ai = w.prisma.aiPmProject.rows.find((row) => row.id === result.aiProjectId);
+  assert.equal(ai.settings.joinedRunningProject, true);
+  assert.deepEqual(ai.settings.recordedBefore, { done: 4, submitted: 1 });
+  assert.deepEqual(p1.verifiedTasks, ["1-w1", "1-w2", "1-w3", "1-w4", "0-legacy"], "the project's own record is not changed");
+
+  // The daily run picks the open work only.
+  w.setTime(day(MON, 10));
+  await w.engine.runDaily(result.aiProjectId);
+  const daily = w.outbox(result.aiProjectId, { kind: "DAILY_TASKS" })[0];
+  assert.ok(daily, "today's tasks were sent");
+  assert.doesNotMatch(daily.body, /Step [1-4]\b/, "finished onboarding steps are not sent as today's work");
+});
+
+test("a new project starts at phase 1 with the normal welcome; an expert hired days ago gets the joining one", async () => {
+  const w = makeWorld({ realPlan: true });
+  const kicks = watchKickoffs(w);
+  const fresh = await w.engine.startProject("p1", { userId: "pm_1" }); // only an unknown key recorded ("0-legacy")
+  assert.equal(fresh.joining, false);
+  assert.equal(w.phases(fresh.aiProjectId)[0].status, "IN_PROGRESS");
+  assert.ok(w.tasks(fresh.aiProjectId).every((task) => task.status === "TODO"));
+  assert.ok(kicks.every((kick) => kick.joining === false));
+
+  w.prisma.proposal.rows.find((row) => row.id === "prop_2").updatedAt = new Date(w.clock().getTime() - 5 * 24 * 60 * 60 * 1000);
+  kicks.length = 0;
+  const older = await w.engine.startProject("p2", {});
+  assert.equal(older.joining, true);
+  assert.equal(w.phases(older.aiProjectId)[0].status, "IN_PROGRESS");
+  assert.ok(kicks.every((kick) => kick.joining === true && kick.currentPhase.order === 1 && kick.doneBefore === false));
+});
+
+test("listStartable: paid projects in progress with a hired expert and no AI yet, per manager", async () => {
+  const w = makeWorld();
+  w.prisma.project.rows.push(
+    { id: "p4", title: "Unpaid", status: "AWAITING_PAYMENT", ownerId: "client_1", managerId: "pm_1" },
+    { id: "p5", title: "All verified", status: "IN_PROGRESS", progress: 100, ownerId: "client_2", managerId: "pm_1" },
+    { id: "p6", title: "Paused project", status: "PAUSED", ownerId: "client_2", managerId: "pm_1" },
+    { id: "p8", title: "Only a quote", status: "IN_PROGRESS", ownerId: "client_2", managerId: "pm_1" }
+  );
+  w.prisma.proposal.rows.push(
+    { id: "prop_4", projectId: "p4", freelancerId: "fl_1", status: "ACCEPTED" },
+    { id: "prop_5", projectId: "p5", freelancerId: "fl_2", status: "ACCEPTED" },
+    { id: "prop_6", projectId: "p6", freelancerId: "fl_2", status: "ACCEPTED" },
+    { id: "prop_8", projectId: "p8", freelancerId: "fl_2", status: "PENDING" }
+  );
+
+  const all = await w.engine.listStartable();
+  assert.deepEqual(all.map((row) => row.projectId).sort(), ["p1", "p2"]);
+  const p1 = all.find((row) => row.projectId === "p1");
+  assert.equal(p1.clientName, "Riya Client");
+  assert.equal(p1.expertName, "Asha Expert");
+  assert.equal(p1.managerId, "pm_1");
+  assert.ok(!("budget" in p1) && !("spent" in p1));
+  assert.deepEqual((await w.engine.listStartable({ managerId: "pm_1" })).map((row) => row.projectId), ["p1"]);
+
+  const id = await startP1(w);
+  assert.deepEqual((await w.engine.listStartable()).map((row) => row.projectId), ["p2"]);
+  await w.engine.pause(id, { userId: "pm_1" });
+  assert.deepEqual((await w.engine.listStartable()).map((row) => row.projectId), ["p2"], "a paused AI project is never restarted");
+});
+
+test("autoStart: a few projects per run, marked automatic, client messages stay drafts, a failure waits 6 hours", async () => {
+  const w = makeWorld();
+  w.prisma.project.rows.push({ id: "p7", title: "Broken", description: "x", status: "IN_PROGRESS", ownerId: "client_1", managerId: "pm_1", verifiedTasks: [], completedTasks: [] });
+  w.prisma.proposal.rows.push({ id: "prop_7", projectId: "p7", freelancerId: "fl_1", status: "ACCEPTED" });
+
+  const first = await w.engine.autoStart({ limit: 2 });
+  assert.equal(first.started, 2);
+  assert.equal(first.failed, 0);
+  assert.equal(first.waiting, 1);
+  for (const projectId of ["p1", "p2"]) {
+    const ai = w.prisma.aiPmProject.rows.find((row) => row.projectId === projectId);
+    assert.equal(ai.settings.autoStarted, true);
+    assert.equal(ai.settings.startedById, null);
+    assert.equal(ai.clientMessageMode, "DRAFT");
+    assert.equal(w.outbox(ai.id, { kind: "KICKOFF", toRole: "FREELANCER" })[0].status, "SENT");
+    assert.equal(w.outbox(ai.id, { kind: "KICKOFF", toRole: "CLIENT" })[0].status, "DRAFT");
+  }
+
+  const second = await w.engine.autoStart({ limit: 2 });
+  assert.equal(second.started, 0);
+  assert.equal(second.failed, 1);
+  assert.match(second.results[0].error, /no SOP/);
+  assert.equal((await w.engine.autoStart({ limit: 2 })).results.length, 0, "not tried again every 15 minutes");
+  assert.equal((await w.engine.autoStart({ limit: 2, userId: "admin_1" })).failed, 1, "a person pressing start tries again");
+  w.setTime(new Date(w.clock().getTime() + 7 * 60 * 60 * 1000));
+  assert.equal((await w.engine.autoStart({ limit: 2 })).failed, 1, "tried again after 6 hours");
+
+  // Nothing left to start: no error, nothing sent twice.
+  w.prisma.project.rows.find((row) => row.id === "p7").title = "Fixed now";
+  const last = await w.engine.autoStart({ limit: 5, userId: "admin_1", clientMessageMode: "AUTO" });
+  assert.equal(last.started, 1);
+  const p7 = w.prisma.aiPmProject.rows.find((row) => row.projectId === "p7");
+  assert.equal(p7.clientMessageMode, "AUTO");
+  assert.equal(p7.settings.autoStarted, undefined, "started by a person, not automatically");
+  assert.equal(p7.settings.startedById, "admin_1");
+  assert.deepEqual(await w.engine.autoStart({ limit: 5 }), { started: 0, failed: 0, waiting: 0, results: [] });
+  assert.equal(w.prisma.aiPmProject.rows.length, 3);
 });

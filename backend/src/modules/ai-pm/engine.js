@@ -42,6 +42,7 @@ import {
   unclearEscalation,
 } from "./escalations.js";
 import { checkOutgoing } from "./guard.js";
+import { applyProgressToPlan, progressFromProject } from "./plan-builder.js";
 import { getSopFromTitle } from "../../../../src/shared/data/sopTemplates.js";
 import { resolveProjectPaymentPlan } from "../projects/project-payment-plan.js";
 import { buildPhaseOrderMap, isTaskPhaseLockedByPayment } from "../../../../src/shared/lib/project-verification-gates.js";
@@ -50,6 +51,12 @@ const LOW_CONFIDENCE = 0.5;
 const DONE_TASK_STATUSES = [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED, TASK_STATUS.COMPLETED];
 const ADMIN_ROLES = ["ADMIN", "SUBADMIN"];
 const MAX_PM_INSTRUCTIONS = 10;
+// An expert hired longer ago than this means the AI joins a running project (a "joining" welcome).
+const JOIN_AFTER_MS = 48 * 60 * 60 * 1000;
+// A project that failed to start automatically is tried again after this long (not every 15 minutes).
+const AUTO_START_RETRY_MS = 6 * 60 * 60 * 1000;
+// Projects the AI can run: paid and in progress (AWAITING_PAYMENT waits until the client pays).
+const STARTABLE_PROJECT_STATUSES = ["IN_PROGRESS"];
 
 /** Only scope fields: never budget, spent, amount or budgetSummary. */
 export const PROJECT_SCOPE_SELECT = Object.freeze({
@@ -1173,7 +1180,7 @@ export const createAiPmEngine = (deps = {}) => {
   };
 
   // ---------------- public: runs ----------------
-  const startProject = async (projectId, { userId = null, clientMessageMode = MESSAGE_MODE.DRAFT } = {}) => {
+  const startProject = async (projectId, { userId = null, clientMessageMode = MESSAGE_MODE.DRAFT, auto = false } = {}) => {
     if (!Object.values(MESSAGE_MODE).includes(clientMessageMode)) throw httpError("Invalid clientMessageMode", 400);
     return withLock(`project:${projectId}`, async () => {
       const exists = await prisma.aiPmProject.findUnique({ where: { projectId } });
@@ -1182,9 +1189,15 @@ export const createAiPmEngine = (deps = {}) => {
       if (!project) throw httpError("Project not found", 404);
       const proposal = await prisma.proposal.findFirst({
         where: { projectId, status: "ACCEPTED" },
-        select: { id: true, freelancerId: true },
+        select: { id: true, freelancerId: true, createdAt: true, updatedAt: true },
       });
       if (!proposal?.freelancerId) throw httpError("This project has no accepted proposal (no expert) yet.", 400);
+      // Work already recorded in Catalance (an old project): only the task keys, never money.
+      const recorded = await prisma.project.findUnique({
+        where: { id: projectId },
+        select: { verifiedTasks: true, completedTasks: true },
+      });
+      const progress = progressFromProject(recorded || {});
 
       let humanPmId = project.managerId || null;
       let humanPmFallback = false;
@@ -1197,7 +1210,13 @@ export const createAiPmEngine = (deps = {}) => {
       const now = new Date(nowFn());
       const scope = { ...project, proposalJson: stripMoney(project.proposalJson) };
       const sop = await sopLibrary.resolveForProject(scope);
-      const plan = buildPlan({ project: scope, sop, startDate: now, now });
+      const plan = applyProgressToPlan(buildPlan({ project: scope, sop, startDate: now, now, progress }), progress);
+      const planTasks = (plan?.phases || []).flatMap((phase) => phase.tasks || []);
+      const doneBefore = planTasks.filter((task) => task.status === TASK_STATUS.COMPLETED).length;
+      const submittedBefore = planTasks.filter((task) => task.status === TASK_STATUS.CLAIMED_DONE).length;
+      const hiredAt = proposal.updatedAt || proposal.createdAt || null;
+      const joining =
+        doneBefore + submittedBefore > 0 || (hiredAt != null && now.getTime() - new Date(hiredAt).getTime() > JOIN_AFTER_MS);
 
       const aiProject = await prisma.aiPmProject.create({
         data: {
@@ -1214,7 +1233,12 @@ export const createAiPmEngine = (deps = {}) => {
           clientMessageMode,
           freelancerMessageMode: MESSAGE_MODE.AUTO,
           chatCursorAt: now,
-          settings: { humanPmFallback, startedById: userId || null },
+          settings: {
+            humanPmFallback,
+            startedById: userId || null,
+            ...(auto ? { autoStarted: true } : {}),
+            ...(joining ? { joinedRunningProject: true, recordedBefore: { done: doneBefore, submitted: submittedBefore } } : {}),
+          },
         },
       });
 
@@ -1235,17 +1259,41 @@ export const createAiPmEngine = (deps = {}) => {
           humanPmId,
           humanPmFallback,
           endDate: plan?.endDate ? new Date(plan.endDate).toISOString() : null,
+          auto: Boolean(auto),
+          joining,
+          doneBefore,
+          submittedBefore,
         };
-        logChange(ctx, { entity: "project", id: aiProject.id, created: true, by: userId || null, why: humanPmFallback ? "no project manager on the project: an admin is the human PM" : "started" });
-        const first = ctx.phases[0];
-        if (first) await updatePhase(ctx, first, { status: PHASE_STATUS.IN_PROGRESS }, "first phase starts");
-        const firstTasks = first ? tasksOfPhase(ctx, first).slice(0, MAX_DAILY_TASKS).map((task) => ({ id: task.id, title: task.title })) : [];
+        const why = humanPmFallback ? "no project manager on the project: an admin is the human PM" : auto ? "started automatically" : "started";
+        logChange(ctx, { entity: "project", id: aiProject.id, created: true, by: userId || null, why });
+        // The first phase not approved yet is where the work is (phase 1 for a new project).
+        const first = ctx.phases.find((phase) => phase.status !== PHASE_STATUS.APPROVED) || null;
+        if (first && first.status === PHASE_STATUS.PENDING) {
+          await updatePhase(ctx, first, { status: PHASE_STATUS.IN_PROGRESS }, doneBefore ? "work continues here: earlier work was verified before the AI joined" : "first phase starts");
+        }
+        // "Next up" in the welcome: work not done yet. A step the expert already marked done (not
+        // verified) is left out there; the daily check asks for its link. Only if nothing else is open.
+        const openTasks = first ? tasksOfPhase(ctx, first).filter((task) => !COMPLETED_TASK_STATUSES.includes(task.status)) : [];
+        const notClaimed = openTasks.filter((task) => task.status !== TASK_STATUS.CLAIMED_DONE);
+        const firstTasks = (notClaimed.length ? notClaimed : openTasks)
+          .slice(0, MAX_DAILY_TASKS)
+          .map((task) => ({ id: task.id, title: task.title }));
         const phasesForMessage = ctx.phases.map((phase) => ({ name: phase.name, dueDate: phase.dueDate, order: phase.order }));
+        const currentPhase = first ? { name: first.name, order: ctx.phases.indexOf(first) + 1 } : null;
         for (const [person, role] of [
           [ctx.freelancer, SENDER_ROLE.FREELANCER],
           [ctx.client, SENDER_ROLE.CLIENT],
         ]) {
-          const composed = await compose("kickoff", { project: ctx.project, phases: phasesForMessage, firstTasks, person, role });
+          const composed = await compose("kickoff", {
+            project: ctx.project,
+            phases: phasesForMessage,
+            firstTasks,
+            person,
+            role,
+            joining,
+            currentPhase,
+            doneBefore: doneBefore > 0,
+          });
           await sendMessage(ctx, {
             kind: OUTBOX_KIND.KICKOFF,
             toRole: role,
@@ -1254,9 +1302,92 @@ export const createAiPmEngine = (deps = {}) => {
             dedupeKey: `kickoff:${role.toLowerCase()}`,
           });
         }
-        return { aiProjectId: aiProject.id, phases: ctx.phases.length, tasks: ctx.tasks.length, humanPmId, humanPmFallback };
+        return { aiProjectId: aiProject.id, phases: ctx.phases.length, tasks: ctx.tasks.length, humanPmId, humanPmFallback, joining, doneBefore };
       });
     });
+  };
+
+  // ---------------- public: projects the AI is not running yet ----------------
+
+  /**
+   * Paid projects in progress with a hired expert where the AI is not running yet (it never restarts a
+   * project that was paused or stopped: those have a row). managerId limits it to one project manager.
+   * Projects whose every step is already verified (progress 100) are left out: nothing to manage.
+   * -> [{ projectId, title, clientName, expertName, managerId, progress, hiredAt }] (newest first)
+   */
+  const listStartable = async ({ managerId = null, limit = 500 } = {}) => {
+    const projects = await prisma.project.findMany({
+      where: { status: { in: STARTABLE_PROJECT_STATUSES }, ...(managerId ? { managerId } : {}) },
+      select: { id: true, title: true, ownerId: true, managerId: true, progress: true, updatedAt: true },
+      orderBy: { updatedAt: "desc" },
+      take: Math.max(1, Math.min(Number(limit) || 500, 1000)),
+    });
+    const ids = (projects || []).map((project) => project.id);
+    if (!ids.length) return [];
+    const [running, accepted] = await Promise.all([
+      prisma.aiPmProject.findMany({ where: { projectId: { in: ids } }, select: { projectId: true } }),
+      prisma.proposal.findMany({
+        where: { projectId: { in: ids }, status: "ACCEPTED" },
+        select: { projectId: true, freelancerId: true, createdAt: true, updatedAt: true },
+      }),
+    ]);
+    const runningIds = new Set((running || []).map((row) => row.projectId));
+    const hired = new Map();
+    for (const row of accepted || []) if (row.freelancerId && !hired.has(row.projectId)) hired.set(row.projectId, row);
+    const waiting = projects.filter(
+      (project) => !runningIds.has(project.id) && hired.has(project.id) && !(Number(project.progress) >= 100)
+    );
+    const userIds = [...new Set(waiting.flatMap((project) => [project.ownerId, hired.get(project.id).freelancerId]).filter(Boolean))];
+    const people = userIds.length
+      ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true } })
+      : [];
+    const nameOf = new Map((people || []).map((user) => [user.id, user.fullName || null]));
+    return waiting.map((project) => {
+      const proposal = hired.get(project.id);
+      return {
+        projectId: project.id,
+        title: project.title || "Untitled project",
+        clientName: nameOf.get(project.ownerId) || null,
+        expertName: nameOf.get(proposal.freelancerId) || null,
+        managerId: project.managerId || null,
+        progress: Number(project.progress) || 0,
+        hiredAt: proposal.updatedAt || proposal.createdAt || null,
+      };
+    });
+  };
+
+  // Projects that failed to start automatically: projectId -> time of the failure (in memory).
+  const autoStartFailures = new Map();
+
+  /**
+   * Starts the AI on waiting projects (listStartable), one at a time, at most `limit` tries per call.
+   * Scheduled runs (no userId) skip a project that failed in the last 6 hours; a person pressing
+   * "start all" (userId) tries every one. Never throws for one project.
+   * -> { started, failed, waiting, results: [{ projectId, title, started?, joining?, error? }] }
+   */
+  const autoStart = async ({ limit = 5, managerId = null, userId = null, clientMessageMode = MESSAGE_MODE.DRAFT } = {}) => {
+    const mode = Object.values(MESSAGE_MODE).includes(clientMessageMode) ? clientMessageMode : MESSAGE_MODE.DRAFT;
+    const candidates = await listStartable({ managerId });
+    const nowMs = new Date(nowFn()).getTime();
+    const max = Math.max(1, Number(limit) || 5);
+    const results = [];
+    for (const candidate of candidates) {
+      if (results.length >= max) break;
+      const failedAt = autoStartFailures.get(candidate.projectId);
+      if (!userId && failedAt && nowMs - failedAt < AUTO_START_RETRY_MS) continue;
+      try {
+        const result = await startProject(candidate.projectId, { userId, clientMessageMode: mode, auto: !userId });
+        autoStartFailures.delete(candidate.projectId);
+        results.push({ projectId: candidate.projectId, title: candidate.title, started: true, joining: Boolean(result?.joining), aiProjectId: result?.aiProjectId || null });
+      } catch (error) {
+        if (error?.statusCode === 409 || error?.code === "P2002") continue; // started meanwhile (another run)
+        autoStartFailures.set(candidate.projectId, nowMs);
+        logger.warn?.(`[AI PM] could not start the AI on project ${candidate.projectId}:`, error?.message || error);
+        results.push({ projectId: candidate.projectId, title: candidate.title, started: false, error: String(error?.message || error) });
+      }
+    }
+    const started = results.filter((item) => item.started).length;
+    return { started, failed: results.length - started, waiting: Math.max(0, candidates.length - started), results };
   };
 
   const runDaily = (aiProjectId, { trigger = "schedule", force = false } = {}) =>
@@ -1867,6 +1998,8 @@ export const createAiPmEngine = (deps = {}) => {
 
   return {
     startProject,
+    listStartable,
+    autoStart,
     runDaily,
     runFollowUp,
     handleEvent,

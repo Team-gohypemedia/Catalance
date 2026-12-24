@@ -92,12 +92,18 @@ const fixtures = () => ({
 // ---- fake engine / sop library ---------------------------------------------------------------------
 
 let calls = [];
+let startable = [];
 const record = (name) => async (...args) => {
   calls.push({ name, args });
   return { ok: true, name };
 };
 const fakeEngine = {
   startProject: record("startProject"),
+  autoStart: record("autoStart"),
+  listStartable: async (options) => {
+    calls.push({ name: "listStartable", args: [options] });
+    return startable;
+  },
   pause: record("pause"),
   resume: record("resume"),
   takeOver: record("takeOver"),
@@ -169,6 +175,7 @@ after(() => new Promise((resolve) => server.close(resolve)));
 
 beforeEach(() => {
   calls = [];
+  startable = [{ projectId: "p9", title: "Waiting project", clientName: "Client One", expertName: "Free One", progress: 40 }];
   data = fixtures();
 });
 
@@ -429,4 +436,42 @@ test("test message: staff only, goes to the signed-in person, once every 30 seco
   assert.deepEqual(res.json.data.deliveries.map((d) => [d.channel, d.ok]), [["WHATSAPP", true], ["EMAIL", true]]);
   assert.equal(res.json.data.whatsappDryRun, false);
   assert.equal((await call("pm2", "POST", "/test-message", {})).status, 429);
+});
+
+test("startable: staff only, scoped (project manager: own projects, admin: all), with the auto-start flag", async () => {
+  assert.equal((await call("client1", "GET", "/startable")).status, 403);
+  const pm = await call("pm1", "GET", "/startable");
+  assert.equal(pm.status, 200);
+  assert.equal(pm.json.data.autoStart, false, "AI_PM_AUTO_START is not set in this test server");
+  assert.equal(pm.json.data.projects[0].projectId, "p9");
+  assert.deepEqual(calls[0], { name: "listStartable", args: [{ managerId: "pm1" }] });
+  calls = [];
+  await call("admin1", "GET", "/startable");
+  assert.deepEqual(calls[0], { name: "listStartable", args: [{ managerId: null }] });
+  const status = await call("pm1", "GET", "/status");
+  assert.equal(status.json.data.autoStart, false);
+});
+
+test("start-all: starts the waiting projects in the background for the person who pressed it", async () => {
+  assert.equal((await call("client1", "POST", "/start-all", {})).status, 403);
+  assert.equal((await call("pm1", "POST", "/start-all", { clientMessageMode: "SOMETIMES" })).status, 400);
+  calls = [];
+  const res = await call("pm1", "POST", "/start-all", { clientMessageMode: "AUTO" });
+  assert.equal(res.status, 202);
+  assert.deepEqual(res.json.data, { waiting: 1, starting: 1 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const auto = calls.find((entry) => entry.name === "autoStart");
+  assert.deepEqual(auto.args[0], { limit: 50, managerId: "pm1", userId: "pm1", clientMessageMode: "AUTO" });
+
+  calls = [];
+  await call("admin1", "POST", "/start-all", {});
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls.find((entry) => entry.name === "autoStart").args[0], { limit: 50, managerId: null, userId: "admin1", clientMessageMode: "DRAFT" });
+
+  startable = [];
+  calls = [];
+  const none = await call("admin1", "POST", "/start-all", {});
+  assert.equal(none.status, 200);
+  assert.deepEqual(none.json.data, { waiting: 0, starting: 0 });
+  assert.ok(!calls.some((entry) => entry.name === "autoStart"), "nothing to start");
 });

@@ -30,6 +30,11 @@ export const aiPmApi = {
   getRecord: (authFetch, projectId) => request(authFetch, `/ai-pm/projects/${id(projectId)}/record`),
   start: (authFetch, projectId, { clientMessageMode = "DRAFT" } = {}) =>
     request(authFetch, `/ai-pm/projects/${id(projectId)}/start`, json("POST", { clientMessageMode })),
+  // Paid projects with a hired expert where the AI is not running yet: { autoStart, projects: [...] }
+  listStartable: (authFetch) => request(authFetch, "/ai-pm/startable"),
+  // Starts the AI on all of them in the background: { waiting, starting }
+  startAll: (authFetch, { clientMessageMode = "DRAFT" } = {}) =>
+    request(authFetch, "/ai-pm/start-all", json("POST", { clientMessageMode })),
   control: (authFetch, projectId, action) =>
     request(authFetch, `/ai-pm/projects/${id(projectId)}/${action}`, json("POST", {})),
   setModes: (authFetch, projectId, modes) =>

@@ -611,3 +611,30 @@ test("sendTest: no phone and no email are reported, nothing is sent", async () =
   assert.deepEqual(deliveries.map((d) => [d.channel, d.ok, d.error]), [["WHATSAPP", false, "no_phone"], ["EMAIL", false, "no_email"]]);
   assert.equal(calls.whatsapp.length + calls.template.length + calls.email.length, 0);
 });
+
+test("joining welcome (old project): says where the work is, lists only open tasks, no money or 'freelancer' words", async () => {
+  const composer = createComposer();
+  const phases = [{ name: "Design" }, { name: "Build" }, { name: "Launch" }];
+  const firstTasks = [{ title: "Build the menu page" }, { title: "Add the contact form" }];
+  for (const language of ["en", "hi", "hinglish"]) {
+    const expert = await composer.kickoff({ project: PROJECT, phases, firstTasks, person: { fullName: "Aman Verma" }, role: "FREELANCER", language, joining: true, currentPhase: { name: "Build", order: 2 }, doneBefore: true });
+    const client = await composer.kickoff({ project: PROJECT, phases, person: { fullName: "Meera" }, role: "CLIENT", language, joining: true, currentPhase: { name: "Build", order: 2 } });
+    for (const [role, out] of [["FREELANCER", expert], ["CLIENT", client]]) {
+      const all = `${out.subject}\n${out.body}`;
+      assert.equal(out.subject, "Bloom Bakery website: your AI project manager");
+      assert.match(out.body, /\b2\b/, "names the current part");
+      assert.match(out.body, /Build/);
+      assert.doesNotMatch(all, /let's get started/i);
+      assert.equal(checkOutgoing(all, { role }).ok, true, all);
+      assert.doesNotMatch(all, /budget|margin|payout|commission|₹|\brs\b|replace|freelancer/i, all);
+    }
+    assert.match(expert.body, /1\. Build the menu page\.\n2\. Add the contact form\./);
+  }
+  const en = await composer.kickoff({ project: PROJECT, phases, firstTasks, person: { fullName: "Aman" }, role: "FREELANCER", joining: true, currentPhase: { name: "Build", order: 2 }, doneBefore: true });
+  assert.match(en.body, /^Hi Aman, I'm the Catalance AI project manager\. From today I'm helping with the Bloom Bakery website\./);
+  assert.match(en.body, /We are now on part 2 of 3: Build\./);
+  assert.match(en.body, /already approved in Catalance is marked as done/);
+  // Not joining: the normal welcome, unchanged.
+  const fresh = await composer.kickoff({ project: PROJECT, phases, firstTasks, person: { fullName: "Aman" }, role: "FREELANCER" });
+  assert.equal(fresh.subject, "Bloom Bakery website: let's get started");
+});
