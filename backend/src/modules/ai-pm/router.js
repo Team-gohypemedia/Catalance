@@ -3,6 +3,7 @@
 // Staff (PROJECT_MANAGER sees only projects where they are humanPmId or project.managerId;
 // ADMIN / SUBADMIN see all):
 //   GET    /status                                 enabled flag, model, counts
+//   POST   /test-message                           test WhatsApp + email to the signed-in staff member
 //   GET    /projects                               AI-run projects + counts
 //   GET    /projects/:projectId/record             the project record (engine.getRecord, PM audience)
 //   POST   /projects/:projectId/start              { clientMessageMode }
@@ -503,6 +504,35 @@ export const createAiPmRouter = ({
         llm: Boolean(String(env.OPENROUTER_API_KEY || env.OPENAI_API_KEY || "").trim()),
         model: model || null,
         counts: { activeProjects, totalProjects, openEscalations, draftsWaiting },
+      });
+    })
+  );
+
+  // Self-test: a message to the signed-in admin / project manager (their own phone and email), sent
+  // the same way the AI's messages to experts are. Once every 30 seconds per person.
+  const lastTestAt = new Map();
+  router.post(
+    "/test-message",
+    requireStaff,
+    asyncHandler(async (req, res) => {
+      const actor = await loadActor(req);
+      const now = Date.now();
+      if (now - (lastTestAt.get(actor.id) || 0) < 30000) throw new AppError("Please wait a few seconds before sending another test.", 429);
+      lastTestAt.set(actor.id, now);
+      const client = await db();
+      const user = await client.user.findUnique({
+        where: { id: actor.id },
+        select: { id: true, fullName: true, email: true, phoneNumber: true, phone: true },
+      });
+      if (!user) throw new AppError("Account not found.", 404);
+      const facade = await engine();
+      if (typeof facade.messenger?.sendTest !== "function") throw notReady(new Error("messenger.sendTest missing"));
+      const result = await facade.messenger.sendTest({ user });
+      return send(res, {
+        phone: user.phoneNumber || user.phone || null,
+        email: user.email || null,
+        whatsappDryRun: String(env.AI_PM_WHATSAPP_DRY_RUN || "").trim().toLowerCase() === "true",
+        deliveries: result?.deliveries || [],
       });
     })
   );

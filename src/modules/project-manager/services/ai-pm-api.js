@@ -23,6 +23,7 @@ const id = (value) => encodeURIComponent(String(value ?? ""));
 
 export const aiPmApi = {
   getStatus: (authFetch) => request(authFetch, "/ai-pm/status"),
+  sendTestMessage: (authFetch) => request(authFetch, "/ai-pm/test-message", json("POST", {})),
   listProjects: (authFetch) => request(authFetch, "/ai-pm/projects"),
   listEscalations: (authFetch, status = "OPEN") =>
     request(authFetch, `/ai-pm/escalations?status=${encodeURIComponent(status)}`),

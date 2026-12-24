@@ -112,7 +112,14 @@ const fakeEngine = {
     calls.push({ name: "getRecord", args: [aiProjectId, options] });
     return { aiProjectId, audience: options.audience, project: { title: "x", budget: 100, nested: [{ amount: 5, ok: 1 }] } };
   },
-  messenger: { sendDraft: record("sendDraft"), discard: record("discard") },
+  messenger: {
+    sendDraft: record("sendDraft"),
+    discard: record("discard"),
+    sendTest: async (input) => {
+      calls.push({ name: "sendTest", args: [input] });
+      return { deliveries: [{ channel: "WHATSAPP", ok: true, mode: "template", fallbackFrom: "window_closed" }, { channel: "EMAIL", ok: true }] };
+    },
+  },
 };
 const fakePlanStore = { applyEdit: record("applyEdit"), addTask: record("addTask") };
 const sops = new Map([["website", { serviceKey: "website", name: "Website", phases: [] }]]);
@@ -410,4 +417,16 @@ test("switched off (AI_PM_ENABLED not true): actions refused, pages and SOP admi
   const status = await fetch(`${base}/status`, { headers: { "x-test-user": "pm1" } });
   assert.notEqual(status.status, 503);
   await new Promise((resolve) => srv.close(resolve));
+});
+
+test("test message: staff only, goes to the signed-in person, once every 30 seconds", async () => {
+  assert.equal((await call("client1", "POST", "/test-message", {})).status, 403);
+  assert.equal((await call(null, "POST", "/test-message", {})).status, 401);
+  const res = await call("pm2", "POST", "/test-message", {});
+  assert.equal(res.status, 200);
+  const sent = calls.find((c) => c.name === "sendTest");
+  assert.equal(sent.args[0].user.id, "pm2");
+  assert.deepEqual(res.json.data.deliveries.map((d) => [d.channel, d.ok]), [["WHATSAPP", true], ["EMAIL", true]]);
+  assert.equal(res.json.data.whatsappDryRun, false);
+  assert.equal((await call("pm2", "POST", "/test-message", {})).status, 429);
 });

@@ -493,7 +493,37 @@ export const createMessenger = ({
     return summary;
   };
 
-  return { enqueue, sendDraft, discard, flushDue };
+  /**
+   * Self-test for an admin or project manager: one message to `user` by WhatsApp and by email through
+   * the same channel code as real messages (24-hour window check, template fallback, 91 in front).
+   * No outbox row, no project, no working-hours wait. Returns { deliveries: [{ channel, ok, mode?,
+   * fallbackFrom?, error? }] }. Never throws.
+   */
+  const sendTest = async ({ user, subject = "Catalance AI project manager: test message", body = null } = {}) => {
+    const row = {
+      toRole: "PM",
+      subject,
+      body:
+        text(body) ||
+        `Hi ${text(user?.fullName).split(/\s+/)[0] || "there"}, this is a test from the Catalance AI project manager. If you can read this, messages reach you here.`,
+    };
+    const aiProject = { id: null, projectId: null };
+    const deliveries = [];
+    for (const channel of [CHANNEL.WHATSAPP, CHANNEL.EMAIL]) {
+      try {
+        deliveries.push(
+          channel === CHANNEL.WHATSAPP
+            ? await sendWhatsappChannel({ row, aiProject, project: null, user })
+            : await sendEmailChannel({ row, project: null, user })
+        );
+      } catch (error) {
+        deliveries.push({ channel, ok: false, error: error?.message || "send_failed" });
+      }
+    }
+    return { deliveries };
+  };
+
+  return { enqueue, sendDraft, discard, flushDue, sendTest };
 };
 
 export const __testables = { statusFromDeliveries, templateLine, escapeHtml, blockedReason };

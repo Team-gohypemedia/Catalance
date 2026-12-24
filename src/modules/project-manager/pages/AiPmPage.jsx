@@ -8,6 +8,7 @@ import Loader from "@/components/common/Loader";
 import { useAuth } from "@/shared/context/AuthContext";
 import { PmShell } from "@/modules/project-manager/components/PmShell";
 import { AiPmEscalationCard } from "@/modules/project-manager/components/AiPmEscalationCard";
+import { AiPmTestCard } from "@/modules/project-manager/components/AiPmTestCard";
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
 import { aiPmApi, formatDate, formatDateTime, PROJECT_STATUS_LABELS } from "@/modules/project-manager/services/ai-pm-api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -146,6 +147,8 @@ const AiPmPage = () => {
         </Card>
 
         <div className="space-y-6">
+          <AiPmTestCard authFetch={authFetch} />
+
           <Card className="rounded-3xl border border-border/60 shadow-xs">
             <CardHeader className="pb-2">
               <CardTitle className="flex items-center gap-2 text-base">

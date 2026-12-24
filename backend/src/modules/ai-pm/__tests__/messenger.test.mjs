@@ -592,3 +592,22 @@ test("a 10-digit phone gets 91 in front for WhatsApp", async () => {
   assert.equal(whatsappNumber("14155550123"), "14155550123");
   assert.equal(whatsappNumber(""), "");
 });
+
+test("sendTest: WhatsApp (window check + template) and email to the person, without an outbox row", async () => {
+  const { prisma, messenger, calls, pm } = setup({ window: false });
+  const { deliveries } = await messenger.sendTest({ user: pm });
+  assert.deepEqual(deliveries.map((d) => [d.channel, d.ok, d.mode || null]), [["WHATSAPP", true, "template"], ["EMAIL", true, null]]);
+  assert.equal(calls.whatsapp.length, 0);
+  assert.equal(calls.template[0].to, pm.phoneNumber);
+  assert.match(calls.template[0].message, /test from the Catalance AI project manager/);
+  assert.equal(calls.template[0].link, "dashboard");
+  assert.equal(calls.email[0].to, pm.email);
+  assert.equal(prisma.tables.aiPmOutbox.length, 0);
+});
+
+test("sendTest: no phone and no email are reported, nothing is sent", async () => {
+  const { messenger, calls } = setup({ window: true });
+  const { deliveries } = await messenger.sendTest({ user: { id: "x", fullName: "No Contact", email: null, phone: null, phoneNumber: null } });
+  assert.deepEqual(deliveries.map((d) => [d.channel, d.ok, d.error]), [["WHATSAPP", false, "no_phone"], ["EMAIL", false, "no_email"]]);
+  assert.equal(calls.whatsapp.length + calls.template.length + calls.email.length, 0);
+});
