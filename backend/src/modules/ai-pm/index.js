@@ -22,13 +22,17 @@ export { createAiPmEngine };
 
 let instance = null;
 
+// The 24-hour customer-service window, with a margin so a message is never sent just as it closes.
+const WHATSAPP_WINDOW_MS = 23.5 * 60 * 60 * 1000;
+
 const buildDeps = () => {
   const logger = console;
   const now = () => new Date();
   const llm = createLlmClient({ logger });
+  const whatsappDryRun = String(process.env.AI_PM_WHATSAPP_DRY_RUN || "").trim().toLowerCase() === "true";
   const waSender = createWhatsappSender({
     prisma,
-    dryRun: String(process.env.AI_PM_WHATSAPP_DRY_RUN || "").trim().toLowerCase() === "true",
+    dryRun: whatsappDryRun,
     logger,
   });
 
@@ -77,6 +81,23 @@ const buildDeps = () => {
           delivered: false,
           reason: error?.message || "template_failed",
         })),
+      // Did this person write to the business number in the last 24 hours? (the webhook stores every
+      // incoming message in whatsapp_messages). Matches with or without the 91 in front.
+      // Off in a dry run: there the plain send only logs, and the template would really go out.
+      hasOpenWindow: whatsappDryRun ? null : async (phoneDigits) => {
+        if (typeof prisma.whatsAppMessage?.findFirst !== "function") return true;
+        const last10 = String(phoneDigits || "").slice(-10);
+        if (last10.length !== 10) return false;
+        const row = await prisma.whatsAppMessage.findFirst({
+          where: {
+            fromPhone: { in: [...new Set([String(phoneDigits), `91${last10}`, last10])] },
+            direction: "INBOUND",
+            createdAt: { gte: new Date(Date.now() - WHATSAPP_WINDOW_MS) },
+          },
+          select: { id: true },
+        });
+        return Boolean(row);
+      },
       sendEmail: (payload) => sendEmail(payload).then(Boolean).catch(() => false),
       notifyUser,
       emitChat,

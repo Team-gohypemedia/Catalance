@@ -27,6 +27,13 @@ const WINDOW_CLOSED_CODE = 131047;
 
 const text = (value) => String(value ?? "").trim();
 const digits = (value) => String(value ?? "").replace(/\D/g, "");
+/** WhatsApp number with country code: a 10-digit Indian number (or 0 + 10 digits) gets 91 in front. */
+export const whatsappNumber = (value) => {
+  const d = digits(value);
+  if (d.length === 10) return `91${d}`;
+  if (d.length === 11 && d.startsWith("0")) return `91${d.slice(1)}`;
+  return d;
+};
 
 // ------------------------------------------------------------------ shared helpers (also used by the bridge)
 
@@ -162,6 +169,9 @@ export const createMessenger = ({
   logger = console,
   sendWhatsapp = null,
   sendWhatsappTemplate = null,
+  // async (phoneDigits) => true when this person sent the business number a WhatsApp message in the
+  // last 24 hours (a plain message can reach them); without it every message tries the plain way first.
+  hasOpenWindow = null,
   sendEmail = null,
   notifyUser = null,
   emitChat = null,
@@ -222,11 +232,23 @@ export const createMessenger = ({
   };
 
   const sendWhatsappChannel = async ({ row, aiProject, project, user }) => {
-    const phone = digits(user?.phoneNumber || user?.phone);
+    const phone = whatsappNumber(user?.phoneNumber || user?.phone);
     if (!phone) return { channel: CHANNEL.WHATSAPP, ok: false, error: "no_phone" };
-    let sessionError = "not_configured";
-    let sessionCode = null;
-    if (sendWhatsapp) {
+    // A plain message only reaches someone who wrote to the business number in the last 24 hours.
+    // Meta accepts it anyway and reports the failure later (131047 in a status webhook), so without a
+    // recent message from this person the approved template goes out directly.
+    let windowOpen = true;
+    if (hasOpenWindow) {
+      try {
+        windowOpen = Boolean(await hasOpenWindow(phone));
+      } catch (error) {
+        logger.warn?.("[AI PM] WhatsApp window check failed:", error?.message || error);
+        windowOpen = true;
+      }
+    }
+    let sessionError = windowOpen ? "not_configured" : "window_closed";
+    let sessionCode = windowOpen ? null : WINDOW_CLOSED_CODE;
+    if (sendWhatsapp && windowOpen) {
       try {
         const result = await sendWhatsapp(phone, buildText(row.body));
         if (result?.ok) return { channel: CHANNEL.WHATSAPP, ok: true, id: result.id || null, mode: "session" };

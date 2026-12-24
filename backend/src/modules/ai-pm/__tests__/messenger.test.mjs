@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { checkOutgoing } from "../guard.js";
 import { createComposer, detectLanguage, isValidPolish, stripDeadlines } from "../composer.js";
-import { bodyToHtml, createMessenger, projectChatServiceKey } from "../messenger.js";
+import { bodyToHtml, createMessenger, projectChatServiceKey, whatsappNumber } from "../messenger.js";
 import { AI_PM_SENDER_NAME } from "../constants.js";
 import { createFakePrisma, quietLogger, seedProject } from "./messenger-fakes.mjs";
 
@@ -274,15 +274,23 @@ test("answer only when the sources answer it", async () => {
 
 // ------------------------------------------------------------------ messenger
 
-const setup = ({ at = WORK_TIME, aiProject = {}, whatsapp, template, email = true } = {}) => {
+const setup = ({ at = WORK_TIME, aiProject = {}, whatsapp, template, email = true, window } = {}) => {
   let clock = at;
   const prisma = createFakePrisma({ clock: () => clock });
   const seeded = seedProject(prisma, { aiProject });
-  const calls = { whatsapp: [], template: [], email: [], notify: [], emit: [] };
+  const calls = { whatsapp: [], template: [], email: [], notify: [], emit: [], window: [] };
   const messenger = createMessenger({
     prisma,
     now: () => clock,
     logger: quietLogger,
+    hasOpenWindow:
+      window === undefined
+        ? undefined
+        : async (phone) => {
+            calls.window.push(phone);
+            if (window instanceof Error) throw window;
+            return typeof window === "function" ? window(phone) : window;
+          },
     sendWhatsapp: async (phone, message) => {
       calls.whatsapp.push({ phone, message });
       return whatsapp ? whatsapp(phone, message) : { ok: true, id: "wamid.1" };
@@ -526,4 +534,61 @@ test("the word 'freelancer' is shown as 'expert' in what the client and expert s
   await messenger.enqueue(aiProject, { kind: "NOTE", toRole: "CLIENT", body: "Hi Meera, the freelancer has shared the logo." });
   assert.equal(prisma.tables.aiPmOutbox[0].body, "Hi Meera, the expert has shared the logo.");
   assert.equal(calls.whatsapp[0].message.text.body, "Hi Meera, the expert has shared the logo.");
+});
+
+// ------------------------------------------------------------------ WhatsApp 24-hour window
+
+const sendDaily = (messenger, aiProject, key = "daily:2026-12-24") =>
+  messenger.enqueue(aiProject, { kind: "DAILY_TASKS", toRole: "FREELANCER", subject: "Bloom Bakery website: today's tasks", body: DAILY_BODY, dedupeKey: key });
+const whatsappDelivery = (prisma) => prisma.tables.aiPmOutbox[0].deliveries.find((d) => d.channel === "WHATSAPP");
+
+test("expert has not written in 24 hours: the approved template goes out directly (Meta would drop a plain message)", async () => {
+  const { prisma, messenger, calls, aiProject, freelancer } = setup({ window: false });
+  const result = await sendDaily(messenger, aiProject);
+  assert.equal(result.status, "SENT");
+  assert.equal(calls.whatsapp.length, 0, "no plain message");
+  assert.equal(calls.template.length, 1);
+  assert.equal(calls.template[0].to, freelancer.phone);
+  assert.match(calls.template[0].message, /today's priority tasks/);
+  const delivery = whatsappDelivery(prisma);
+  assert.equal(delivery.ok, true);
+  assert.equal(delivery.mode, "template");
+  assert.equal(delivery.fallbackFrom, "window_closed");
+});
+
+test("expert wrote in the last 24 hours: a plain WhatsApp message, no template", async () => {
+  const { prisma, messenger, calls, aiProject } = setup({ window: true });
+  await sendDaily(messenger, aiProject);
+  assert.equal(calls.whatsapp.length, 1);
+  assert.equal(calls.template.length, 0);
+  assert.equal(whatsappDelivery(prisma).mode, "session");
+});
+
+test("window closed and the template fails: the WhatsApp delivery is marked failed with the reason", async () => {
+  const { prisma, messenger, calls, aiProject } = setup({ window: false, template: () => ({ delivered: false, reason: "missing_config" }) });
+  await sendDaily(messenger, aiProject);
+  assert.equal(calls.whatsapp.length, 0);
+  const delivery = whatsappDelivery(prisma);
+  assert.equal(delivery.ok, false);
+  assert.match(delivery.error, /window_closed; template: missing_config/);
+});
+
+test("the window check failing never blocks a message: the plain message is tried as before", async () => {
+  const { prisma, messenger, calls, aiProject } = setup({ window: new Error("db down") });
+  await sendDaily(messenger, aiProject);
+  assert.equal(calls.window.length, 1);
+  assert.equal(calls.whatsapp.length, 1);
+  assert.equal(whatsappDelivery(prisma).mode, "session");
+});
+
+test("a 10-digit phone gets 91 in front for WhatsApp", async () => {
+  const { messenger, calls, aiProject, freelancer } = setup({ window: false });
+  freelancer.phone = "98765 43210";
+  await sendDaily(messenger, aiProject);
+  assert.deepEqual(calls.window, ["919876543210"]);
+  assert.equal(calls.template[0].to, "919876543210");
+  assert.equal(whatsappNumber("09876543210"), "919876543210");
+  assert.equal(whatsappNumber("+91 98765 43210"), "919876543210");
+  assert.equal(whatsappNumber("14155550123"), "14155550123");
+  assert.equal(whatsappNumber(""), "");
 });
