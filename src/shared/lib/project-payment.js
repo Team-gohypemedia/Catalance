@@ -11,12 +11,51 @@ import {
   getMetaBrowserContext,
   trackPurchaseFromVerifyResponse,
 } from "@/shared/lib/meta-tracking";
+import { getStoredUser } from "@/shared/lib/auth-storage";
+import {
+  canPayWithoutRazorpay,
+  choosePaymentMethod,
+} from "@/shared/lib/payment-method-choice";
+
+// What is due right now, to show in the subadmin choice dialog. Optional.
+const loadDuePaymentDetails = async (authFetch, projectId) => {
+  try {
+    const response = await authFetch(`/projects/${projectId}`, { suppressToast: true });
+    if (!response.ok) return {};
+    const payload = await response.json().catch(() => null);
+    const project = payload?.data || null;
+    return {
+      projectTitle: project?.title || "",
+      installment: project?.paymentPlan?.nextDueInstallment || null,
+    };
+  } catch {
+    return {};
+  }
+};
+
+// Subadmin "Without Razorpay": the backend records the due installment as received.
+const recordPaymentWithoutRazorpay = async ({ authFetch, projectId, installment }) => {
+  const response = await authFetch(`/projects/${projectId}/payments/manual`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(
+      installment?.sequence ? { installmentSequence: installment.sequence } : {},
+    ),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(payload?.message || "Could not mark the payment as received.");
+  }
+  showAssignedManagerAfterPayment(payload?.data);
+  return payload?.data || payload;
+};
 
 export const processProjectInstallmentPayment = async ({
   authFetch,
   projectId,
   prefill,
   description,
+  user,
 }) => {
   if (typeof authFetch !== "function") {
     throw new Error("authFetch is required to process the payment.");
@@ -24,6 +63,23 @@ export const processProjectInstallmentPayment = async ({
 
   if (!projectId) {
     throw new Error("Project reference is missing for this payment.");
+  }
+
+  // Subadmins choose: Razorpay, or mark as received without taking a payment.
+  const viewer = user || getStoredUser();
+  if (canPayWithoutRazorpay(viewer)) {
+    const details = await loadDuePaymentDetails(authFetch, projectId);
+    const method = await choosePaymentMethod(details);
+    if (!method) {
+      throw new Error("Payment cancelled.");
+    }
+    if (method === "manual") {
+      return recordPaymentWithoutRazorpay({
+        authFetch,
+        projectId,
+        installment: details.installment,
+      });
+    }
   }
 
   const orderRes = await authFetch(`/projects/${projectId}/payments/order`, {

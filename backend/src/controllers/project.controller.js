@@ -14,6 +14,10 @@ import {
   resolveClientProjectStatusUpdateError,
 } from "../modules/projects/project-lifecycle.js";
 import {
+  canRecordPaymentWithoutRazorpay,
+  resolveInstallmentPaymentUpdate,
+} from "../modules/projects/manual-payment.js";
+import {
   autoSendProjectToTopMatches,
   sendProjectToSelectedFreelancers,
 } from "../services/proposal-auto-send.service.js";
@@ -2548,6 +2552,174 @@ export const payUpfront = asyncHandler(async (req, res) => {
       gstAmount,
       totalPaymentAmount: totalPayableAmount,
       paymentAmount: totalPayableAmount,
+      installment: {
+        ...installment,
+        baseAmount,
+        gstRate,
+        gstAmount,
+        totalWithGst: totalPayableAmount,
+      },
+      paymentPlan: updatedProject.paymentPlan,
+      message,
+    },
+  });
+});
+
+// Subadmin "paid without Razorpay": records the installment that is due as
+// received (no money is taken) and runs the same steps as a real payment.
+export const recordProjectPaymentWithoutRazorpay = asyncHandler(async (req, res) => {
+  const userId = req.user?.sub;
+  const { id } = req.params;
+
+  if (!userId) {
+    throw new AppError("Authentication required", 401);
+  }
+
+  // Role from the database, not the token, so a removed subadmin loses this at once.
+  const actor = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, role: true, roles: true, fullName: true },
+  });
+  if (!canRecordPaymentWithoutRazorpay(actor)) {
+    throw new AppError("Only a subadmin can mark a payment as received without Razorpay.", 403);
+  }
+
+  const project = await getProjectForUpfrontPayment(id);
+  const { acceptedProposal, paymentPlan, installment } = resolveDueInstallmentForPayment(project);
+
+  const alreadyRecordedError = () =>
+    new AppError("This payment was already recorded. Refresh the page to see what is due now.", 409);
+
+  // The dialog showed a specific installment; never record a different one.
+  const expectedSequence = req.body?.installmentSequence;
+  if (
+    expectedSequence !== undefined &&
+    expectedSequence !== null &&
+    Number(expectedSequence) !== Number(installment.sequence)
+  ) {
+    throw alreadyRecordedError();
+  }
+
+  const baseAmount = installment.amount;
+  const gstRate = 0.18;
+  const gstAmount = Math.round(baseAmount * gstRate);
+  const totalPayableAmount = baseAmount + gstAmount;
+  const { nextSpentAmount, nextStatus } = resolveInstallmentPaymentUpdate({
+    project,
+    paymentPlan,
+    installment,
+  });
+
+  // Only applies if nothing was paid in the meantime (double click, two tabs).
+  const { count } = await prisma.project.updateMany({
+    where: { id, spent: project.spent },
+    data: { spent: nextSpentAmount, status: nextStatus },
+  });
+  if (!count) {
+    throw alreadyRecordedError();
+  }
+
+  if (acceptedProposal?.freelancerId) {
+    await syncFreelancerOpenToWorkStatus(acceptedProposal.freelancerId).catch(() => null);
+  }
+
+  prisma.engagementAdminAuditLog
+    .create({
+      data: {
+        adminId: actor.id,
+        targetUserId: project.ownerId || null,
+        action: "PROJECT_PAYMENT_MARKED_RECEIVED",
+        entityType: "PROJECT",
+        entityId: id,
+        oldValue: { spent: project.spent, status: project.status },
+        newValue: {
+          spent: nextSpentAmount,
+          status: nextStatus,
+          installmentSequence: installment.sequence,
+          installmentLabel: installment.label || null,
+          amount: baseAmount,
+          gstAmount,
+          method: "WITHOUT_RAZORPAY",
+        },
+        reason: `Marked as received without Razorpay by ${actor.fullName || actor.role} (${actor.role}).`,
+      },
+    })
+    .catch((error) => {
+      console.error("[Payments] Failed to write the manual payment audit log:", error?.message || error);
+    });
+
+  const updatedProject = presentProjectPricingForViewer(hydrateProjectForResponse({
+    ...project,
+    spent: nextSpentAmount,
+    status: nextStatus,
+  }), { viewerId: userId, viewerRole: actor.role });
+
+  const message =
+    installment.sequence === 1
+      ? `${installment.label || "First payment"} (₹${baseAmount.toLocaleString()}) marked as received without Razorpay. "${project.title}" is now active.`
+      : `${installment.label || "Payment"} (₹${baseAmount.toLocaleString()}) marked as received without Razorpay for "${project.title}".`;
+
+  // Same freelancer message as a Razorpay payment (their share only).
+  if (acceptedProposal?.freelancerId) {
+    const freelancerShareAmount = usesQuotePricing(project)
+      ? resolveFreelancerPayFromClientPrice(baseAmount)
+      : baseAmount;
+    try {
+      await sendNotificationToUser(acceptedProposal.freelancerId, {
+        audience: "freelancer",
+        type: "payment",
+        title: "Client Payment Completed",
+        message:
+          installment.sequence === 1
+            ? `The client has paid for "${project.title}". The project is now active. Your share for this phase: ₹${freelancerShareAmount.toLocaleString()}.`
+            : `The client has paid the next installment for "${project.title}". Your share for this phase: ₹${freelancerShareAmount.toLocaleString()}.`,
+        data: {
+          projectId: id,
+          installmentSequence: installment.sequence,
+          freelancerAmount: freelancerShareAmount,
+        },
+      });
+    } catch (notificationError) {
+      console.error("Failed to notify freelancer after manual payment:", notificationError);
+    }
+  }
+
+  // A subadmin recording it for someone else's project: tell the client.
+  if (project.ownerId && project.ownerId !== userId) {
+    try {
+      await sendNotificationToUser(project.ownerId, {
+        audience: "client",
+        type: "payment",
+        title: "Payment received",
+        message: `${installment.label || "Your payment"} (₹${baseAmount.toLocaleString()}) for "${project.title}" has been marked as received.`,
+        data: { projectId: id, installmentSequence: installment.sequence },
+      });
+    } catch (notificationError) {
+      console.error("Failed to notify client after manual payment:", notificationError);
+    }
+  }
+
+  // PM assignment + welcome messages. paymentId is null, so the Meta "Purchase"
+  // hook skips it (no money was taken).
+  const projectManagerAssignment = await handleProjectPaymentSucceeded({
+    projectId: id,
+    installmentSequence: installment.sequence,
+    paymentId: null,
+    amount: totalPayableAmount,
+    userId: project.ownerId || userId,
+    req,
+  });
+
+  res.json({
+    data: {
+      assignedManager: projectManagerAssignment.manager,
+      project: updatedProject,
+      paymentMethod: "WITHOUT_RAZORPAY",
+      basePaymentAmount: baseAmount,
+      gstRate,
+      gstAmount,
+      totalPaymentAmount: totalPayableAmount,
+      paymentAmount: baseAmount,
       installment: {
         ...installment,
         baseAmount,

@@ -81,6 +81,20 @@ export const clearSession = () => {
   window.localStorage.removeItem(USER_KEY);
 };
 
+/** The saved user, read-only (no token expiry check, never clears the session). */
+export const getStoredUser = () => {
+  if (!isBrowser()) {
+    return null;
+  }
+
+  try {
+    const user = window.localStorage.getItem(USER_KEY);
+    return user ? JSON.parse(user) : null;
+  } catch {
+    return null;
+  }
+};
+
 export const getSession = (options = {}) => {
   if (!isBrowser()) {
     return null;

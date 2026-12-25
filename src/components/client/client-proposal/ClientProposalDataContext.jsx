@@ -15,13 +15,8 @@ import {
   resolveActiveProposalId,
 } from "@/shared/lib/client-proposal-storage";
 import { isFreelancerOpenToWork } from "@/shared/lib/freelancer-availability";
-import { openRazorpayCheckout } from "@/shared/lib/razorpay-checkout";
-import {
-  getMetaBrowserContext,
-  trackPurchaseFromVerifyResponse,
-} from "@/shared/lib/meta-tracking";
+import { processProjectInstallmentPayment } from "@/shared/lib/project-payment";
 import { toast } from "sonner";
-import { showProjectManagerWelcome } from "@/components/features/client/ProjectManagerWelcomeCard";
 import { ClientProposalDataContext } from "./client-proposal-data-context.js";
 import {
   isProposalEligibleForBudgetIncrease,
@@ -1334,66 +1329,22 @@ export const ClientProposalDataProvider = ({ children }) => {
       setProcessingPaymentProposalId(proposal.id);
 
       try {
-        const orderRes = await authFetch(`/projects/${proposal.projectId}/pay-upfront/order`, {
-          method: "POST",
-        });
-        const orderPayload = await orderRes.json().catch(() => null);
-
-        if (!orderRes.ok) {
-          if (orderRes.status === 503) {
-            const fallbackRes = await authFetch(`/projects/${proposal.projectId}/pay-upfront`, {
-              method: "POST",
-            });
-            const fallbackPayload = await fallbackRes.json().catch(() => null);
-            if (!fallbackRes.ok) {
-              throw new Error(fallbackPayload?.message || "Payment failed.");
-            }
-            toast.success(
-              fallbackPayload?.data?.message ||
-                "Payment completed. Project is now active.",
-            );
-            showProjectManagerWelcome(fallbackPayload?.data?.assignedManager);
-            await fetchProposals();
-            return true;
-          }
-
-          throw new Error(orderPayload?.message || "Unable to start payment.");
-        }
-
-        const orderData = orderPayload?.data || {};
-        const paymentProof = await openRazorpayCheckout({
-          key: orderData.key,
-          amountPaise: orderData.amountPaise,
-          currency: orderData.currency || "INR",
-          orderId: orderData.orderId,
-          description: `Upfront payment for ${orderData.projectTitle || "project"}`,
+        // Same payment as the Projects page (Razorpay, the direct fallback, and
+        // the subadmin "without Razorpay" choice); it also shows the PM card.
+        const paymentResult = await processProjectInstallmentPayment({
+          authFetch,
+          projectId: proposal.projectId,
+          user,
           prefill: {
             email: user?.email || "",
             name: user?.fullName || "",
             contact: user?.phone || user?.phoneNumber || "",
           },
-          notes: {
-            projectId: orderData.projectId,
-          },
         });
-
-        const verifyRes = await authFetch(`/projects/${proposal.projectId}/pay-upfront/verify`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...paymentProof, ...getMetaBrowserContext() }),
-        });
-        const verifyPayload = await verifyRes.json().catch(() => null);
-
-        if (!verifyRes.ok) {
-          throw new Error(verifyPayload?.message || "Payment verification failed.");
-        }
-
-        trackPurchaseFromVerifyResponse(verifyPayload?.data);
 
         toast.success(
-          verifyPayload?.data?.message || "Payment completed. Project is now active.",
+          paymentResult?.message || "Payment completed. Project is now active.",
         );
-        showProjectManagerWelcome(verifyPayload?.data?.assignedManager);
         await fetchProposals();
         return true;
       } catch (error) {
