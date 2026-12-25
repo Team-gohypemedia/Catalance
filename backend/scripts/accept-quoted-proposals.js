@@ -13,10 +13,17 @@
  *   node scripts/accept-quoted-proposals.js                     # DRY RUN (default): prints the plan, writes nothing
  *   node scripts/accept-quoted-proposals.js --confirm           # apply the plan
  *   node scripts/accept-quoted-proposals.js --project-ids=a,b   # only these projects (works with or without --confirm)
+ *   node scripts/accept-quoted-proposals.js --price-from-budget # quotes saved with no price (₹0) use the project budget
  *
  * FOR EACH PROJECT THAT HAS QUOTED PROPOSALS
  *   Skipped (reported only): the project already has an ACCEPTED proposal, is already paid (spent > 0),
  *   or its status is not DRAFT / OPEN / AWAITING_PAYMENT.
+ *   No price: a quote saved with amount 0 (sent before the project had a budget) is skipped, because hiring it
+ *   would set the project price to ₹0. With --price-from-budget its amount is first set from the project's
+ *   budget (same conversion as sending: on v3 projects the expert gets half of the client price).
+ *   Duplicates: the same client's OPEN / DRAFT projects with the same title are one project saved twice, and
+ *   accepting one removes the others (normal accept cleanup). Only one per group is accepted: a quote with
+ *   its own price first, then the higher client price, then the latest quote. The others are listed as REMOVE.
  *   Otherwise the earliest quote (the first freelancer who accepted) is accepted through
  *   proposal.controller.updateProposalStatus as that freelancer, with the same effects as a live accept:
  *     - that proposal becomes ACCEPTED; the project's other PENDING / QUOTED proposals become REJECTED
@@ -29,10 +36,14 @@
  *       20% prepayment that was already paid is applied (project goes IN_PROGRESS)
  */
 import { prisma } from "../src/lib/prisma.js";
-import { resolveClientPriceForProposal } from "../src/modules/projects/project-pricing.js";
+import {
+  resolveClientPriceForProposal,
+  resolveProposalAmountFromClientPrice,
+} from "../src/modules/projects/project-pricing.js";
 
 const args = process.argv.slice(2);
 const confirm = args.includes("--confirm");
+const priceFromBudget = args.includes("--price-from-budget");
 const listArg = (name) => {
   const raw = args.find((arg) => arg.startsWith(`--${name}=`));
   return raw
@@ -83,6 +94,7 @@ const buildPlan = async () => {
       title: true,
       status: true,
       spent: true,
+      budget: true,
       ownerId: true,
       paymentPlanVersion: true,
       owner: { select: { fullName: true } },
@@ -129,24 +141,72 @@ const buildPlan = async () => {
       });
     }
   }
+
+  // Price: never hire at ₹0.
+  for (const entry of plan) {
+    if (!entry.winner) continue;
+    if (Number(entry.winner.amount || 0) > 0) {
+      entry.clientPrice = resolveClientPriceForProposal(entry.project, entry.winner);
+      continue;
+    }
+    const budget = Number(entry.project.budget || 0);
+    if (budget <= 0) {
+      entry.skipReason = "the quote has no price (₹0) and the project has no budget";
+      entry.winner = null;
+    } else if (!priceFromBudget) {
+      entry.skipReason = `the quote has no price (₹0); the project budget is ${inr(budget)} (add --price-from-budget to use it)`;
+      entry.winner = null;
+    } else {
+      entry.setAmount = resolveProposalAmountFromClientPrice(entry.project, budget);
+      entry.clientPrice = resolveClientPriceForProposal(entry.project, { amount: entry.setAmount });
+      entry.priceFromBudget = true;
+    }
+  }
+
+  // Duplicates: accepting a project removes the same client's OPEN / DRAFT projects with the same title,
+  // so accept the best one of each group and list the others as removed.
+  const rank = (a, b) =>
+    Number(Boolean(a.priceFromBudget)) - Number(Boolean(b.priceFromBudget)) ||
+    (b.clientPrice || 0) - (a.clientPrice || 0) ||
+    b.winner.updatedAt - a.winner.updatedAt;
+  const removedBy = new Map(); // removed project id -> the accepted project that removes it
+  for (const entry of plan.filter((item) => item.winner).sort(rank)) {
+    if (removedBy.has(entry.project.id)) {
+      entry.winner = null;
+      entry.skipReason = null;
+      continue;
+    }
+    for (const sibling of entry.siblings) {
+      if (!removedBy.has(sibling.id)) removedBy.set(sibling.id, entry.project.id);
+    }
+  }
+  for (const entry of plan) {
+    if (!entry.winner && entry.project && removedBy.has(entry.project.id)) {
+      entry.removedAsDuplicateOf = removedBy.get(entry.project.id);
+    }
+  }
   return plan;
 };
 
 const printPlan = (plan) => {
   const toAccept = plan.filter((entry) => entry.winner);
-  const skipped = plan.filter((entry) => !entry.winner);
+  const removed = plan.filter((entry) => !entry.winner && entry.removedAsDuplicateOf);
+  const skipped = plan.filter((entry) => !entry.winner && !entry.removedAsDuplicateOf);
+  const quoteNames = (entry) =>
+    entry.quotes.map((proposal) => proposal.freelancer?.fullName || proposal.freelancer?.id).join(", ");
 
   console.log(`\nProjects with proposals in "Quote Received": ${plan.length}`);
   console.log(`  will be accepted (freelancer hired): ${toAccept.length}`);
+  console.log(`  removed as duplicates:               ${removed.length}`);
   console.log(`  skipped:                             ${skipped.length}\n`);
 
   for (const entry of toAccept) {
     const { project, quotes, winner, siblings } = entry;
-    const clientPrice = resolveClientPriceForProposal(project, winner);
+    const priceNote = entry.priceFromBudget ? " (from the project budget; the quote had no price)" : "";
     console.log(`ACCEPT  "${project.title}"  (project ${project.id}, ${upper(project.status)})`);
     console.log(`        client: ${project.owner?.fullName || project.ownerId}`);
     console.log(
-      `        hire:   ${winner.freelancer?.fullName || winner.freelancer?.id}  (proposal ${winner.id}, quoted ${winner.updatedAt.toISOString().slice(0, 10)})  client price ${inr(clientPrice)}`
+      `        hire:   ${winner.freelancer?.fullName || winner.freelancer?.id}  (proposal ${winner.id}, quoted ${winner.updatedAt.toISOString().slice(0, 10)})  client price ${inr(entry.clientPrice)}${priceNote}`
     );
     const othersOpen = project.proposals.filter(
       (proposal) => proposal.id !== winner.id && ["PENDING", "QUOTED"].includes(upper(proposal.status))
@@ -166,10 +226,15 @@ const printPlan = (plan) => {
     }
   }
 
+  for (const entry of removed) {
+    console.log(
+      `REMOVE  "${entry.project.title}"  (project ${entry.project.id}): duplicate of project ${entry.removedAsDuplicateOf} (same client and title); deleted with its proposals when that one is accepted. Quotes from: ${quoteNames(entry)}${entry.skipReason ? `. Note: ${entry.skipReason}` : ""}`
+    );
+  }
+
   for (const entry of skipped) {
     const title = entry.project?.title || "(missing project)";
-    const who = entry.quotes.map((proposal) => proposal.freelancer?.fullName || proposal.freelancer?.id).join(", ");
-    console.log(`SKIP    "${title}"  (project ${entry.project?.id || entry.quotes[0]?.projectId}): ${entry.skipReason}. Quotes from: ${who}`);
+    console.log(`SKIP    "${title}"  (project ${entry.project?.id || entry.quotes[0]?.projectId}): ${entry.skipReason}. Quotes from: ${quoteNames(entry)}`);
   }
   console.log("");
 };
@@ -226,6 +291,11 @@ const applyPlan = async (plan) => {
     }
 
     try {
+      if (entry.setAmount > 0) {
+        // --price-from-budget: give the ₹0 quote the project's price before hiring.
+        await prisma.proposal.update({ where: { id: winner.id }, data: { amount: entry.setAmount } });
+        console.log(`PRICE   ${label}: quote set to ${inr(entry.setAmount)} (client price ${inr(entry.clientPrice)})`);
+      }
       const updated = await updateProposalStatusAs({
         user: { id: winner.freelancer.id, role: winner.freelancer.role, email: winner.freelancer.email },
         proposalId: winner.id,
