@@ -17,6 +17,27 @@ import {
   choosePaymentMethod,
 } from "@/shared/lib/payment-method-choice";
 
+// The server decides who may skip Razorpay (role from the database, so a stale
+// or "active role" session cannot hide it) and says what is due.
+// Returns null when the backend does not have this endpoint yet.
+const loadPaymentOptions = async (authFetch, projectId) => {
+  try {
+    const response = await authFetch(`/projects/${projectId}/payments/options`, {
+      suppressToast: true,
+    });
+    if (!response.ok) return null;
+    const payload = await response.json().catch(() => null);
+    const data = payload?.data;
+    if (!data || typeof data.canRecordWithoutRazorpay !== "boolean") return null;
+    return {
+      canRecordWithoutRazorpay: data.canRecordWithoutRazorpay,
+      details: { projectTitle: data.projectTitle || "", installment: data.installment || null },
+    };
+  } catch {
+    return null;
+  }
+};
+
 // What is due right now, to show in the subadmin choice dialog. Optional.
 const loadDuePaymentDetails = async (authFetch, projectId) => {
   try {
@@ -66,9 +87,14 @@ export const processProjectInstallmentPayment = async ({
   }
 
   // Subadmins choose: Razorpay, or mark as received without taking a payment.
-  const viewer = user || getStoredUser();
-  if (canPayWithoutRazorpay(viewer)) {
-    const details = await loadDuePaymentDetails(authFetch, projectId);
+  // The server answers from the database; the saved session is only a fallback
+  // for an older backend without /payments/options.
+  const options = await loadPaymentOptions(authFetch, projectId);
+  const offerChoice = options
+    ? options.canRecordWithoutRazorpay
+    : canPayWithoutRazorpay(user || getStoredUser());
+  if (offerChoice) {
+    const details = options?.details || (await loadDuePaymentDetails(authFetch, projectId));
     const method = await choosePaymentMethod(details);
     if (!method) {
       throw new Error("Payment cancelled.");

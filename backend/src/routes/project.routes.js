@@ -12,6 +12,7 @@ import {
   verifyUpfrontPayment,
   payProjectInstallment,
   recordProjectPaymentWithoutRazorpay,
+  getProjectPaymentOptions,
   completeProject,
   requestFreelancerChange,
   submitProjectFreelancerReview,
@@ -48,6 +49,8 @@ projectRouter.post("/:id/complete", requireAuth, completeProject);
 projectRouter.post("/:id/payments/order", requireAuth, createProjectPaymentOrder);
 projectRouter.post("/:id/payments/verify", requireAuth, verifyProjectPayment);
 projectRouter.post("/:id/payments/direct", requireAuth, payProjectInstallment);
+// Asked before paying: may this viewer skip Razorpay (subadmin), and what is due.
+projectRouter.get("/:id/payments/options", requireAuth, getProjectPaymentOptions);
 // Subadmin only: mark the due installment as received without Razorpay.
 projectRouter.post("/:id/payments/manual", requireAuth, recordProjectPaymentWithoutRazorpay);
 projectRouter.post("/:id/pay-upfront/order", requireAuth, createUpfrontPaymentOrder);

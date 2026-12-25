@@ -2565,6 +2565,45 @@ export const payUpfront = asyncHandler(async (req, res) => {
   });
 });
 
+// What the Pay button needs before paying: whether this viewer may skip
+// Razorpay (role read from the database, not the session) and what is due.
+export const getProjectPaymentOptions = asyncHandler(async (req, res) => {
+  const userId = req.user?.sub;
+  const { id } = req.params;
+
+  if (!userId) {
+    throw new AppError("Authentication required", 401);
+  }
+
+  const [actor, project] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { role: true, roles: true } }),
+    getProjectForUpfrontPayment(id),
+  ]);
+  const canRecordWithoutRazorpay = canRecordPaymentWithoutRazorpay(actor);
+
+  if (!canRecordWithoutRazorpay && project.ownerId !== userId) {
+    throw new AppError("Only the project owner can make payments", 403);
+  }
+
+  let installment = null;
+  try {
+    const due = resolveProjectPaymentPlan(project, { requireAcceptedProposal: true })?.nextDueInstallment;
+    installment = due
+      ? { sequence: due.sequence, label: due.label, amount: due.amount, percentage: due.percentage }
+      : null;
+  } catch {
+    installment = null;
+  }
+
+  res.json({
+    data: {
+      canRecordWithoutRazorpay,
+      projectTitle: project.title || "",
+      installment,
+    },
+  });
+});
+
 // Subadmin "paid without Razorpay": records the installment that is due as
 // received (no money is taken) and runs the same steps as a real payment.
 export const recordProjectPaymentWithoutRazorpay = asyncHandler(async (req, res) => {
