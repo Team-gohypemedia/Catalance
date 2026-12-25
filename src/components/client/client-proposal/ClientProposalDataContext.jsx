@@ -17,11 +17,6 @@ import {
 import { isFreelancerOpenToWork } from "@/shared/lib/freelancer-availability";
 import { openRazorpayCheckout } from "@/shared/lib/razorpay-checkout";
 import {
-  autoSendProposalToTopMatches,
-  describeAutoSendResult,
-  resolveProposalProjectId,
-} from "@/shared/lib/proposal-auto-send";
-import {
   getMetaBrowserContext,
   trackPurchaseFromVerifyResponse,
 } from "@/shared/lib/meta-tracking";
@@ -702,60 +697,8 @@ export const ClientProposalDataProvider = ({ children }) => {
     [buildProposalMatchCacheKey, user?.id],
   );
 
-  // There is no manual freelancer picking step: the proposal goes straight to
-  // the top matched experts (max 5) and their quotes come back here.
-  const openFreelancerSelection = useCallback(
-    async (proposal) => {
-      if (!proposal || !user?.id) return;
-      if (sendingProposalId) return;
-
-      setSendingProposalId(proposal.id);
-
-      try {
-        let projectId = resolveProposalProjectId(proposal);
-
-        if (!projectId) {
-          const createRes = await authFetch("/projects", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(buildProjectDraftPayload(proposal)),
-            suppressToast: true,
-          });
-          const createPayload = await createRes.json().catch(() => null);
-          if (!createRes.ok) {
-            throw new Error(createPayload?.message || "Unable to save your proposal.");
-          }
-          projectId = createPayload?.data?.project?.id || createPayload?.data?.id || null;
-          if (!projectId) {
-            throw new Error("Unable to save your proposal.");
-          }
-          updateProposalProjectReference(
-            proposal,
-            projectId,
-            createPayload?.data?.project?.status || "DRAFT",
-          );
-        }
-
-        const result = await autoSendProposalToTopMatches({ authFetch, projectId });
-        if (proposal?.isLocalDraft && Array.isArray(result?.sentFreelancerIds) && result.sentFreelancerIds.length > 0) {
-          deleteLocalDraftProposal(proposal.id, user?.id);
-        }
-        toast.success(describeAutoSendResult(result));
-        setActiveTab("pending");
-        await fetchProposals({ suppressToast: true });
-      } catch (error) {
-        console.error("Failed to send proposal to top experts:", error);
-        toast.error(error?.message || "Unable to send your proposal right now.");
-      } finally {
-        setSendingProposalId(null);
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [authFetch, fetchProposals, sendingProposalId, user?.id],
-  );
-
-  // "Find Freelancers": open the picker with this proposal's matched freelancers; the client
-  // chooses who gets it (sendProposalToFreelancer). "Get Quotes" above sends to the top matches.
+  // "Find an Expert": open the picker with this proposal's matched experts; the client
+  // chooses who gets it (sendProposalToFreelancer). Nothing is sent automatically.
   const openFreelancerPicker = useCallback(
     (proposal) => {
       if (!proposal || !user?.id || sendingProposalId) return;
@@ -764,6 +707,8 @@ export const ClientProposalDataProvider = ({ children }) => {
     },
     [sendingProposalId, user?.id],
   );
+  // Same picker for every "send" entry point (cards, details dialog, ?action=send links).
+  const openFreelancerSelection = openFreelancerPicker;
 
   const updateProposalProjectReference = useCallback(
     (proposal, projectId, projectStatus = "DRAFT") => {
@@ -2040,7 +1985,7 @@ export const ClientProposalDataProvider = ({ children }) => {
         );
         const syncedAt = new Date().toISOString();
 
-        // Same service as "Get Quotes" (quote pricing, max 5 open invites, no duplicates);
+        // Backend send service (client-price conversion, max 5 open invites, no duplicates);
         // only the recipient is the freelancer the client chose.
         const sendRes = await authFetch(
           `/projects/${encodeURIComponent(project.id)}/send-to-freelancers`,
@@ -2066,7 +2011,7 @@ export const ClientProposalDataProvider = ({ children }) => {
             sendResult.alreadyHired
               ? "You already hired a freelancer for this project."
               : sendResult.limitReached
-                ? "This proposal is already with 5 freelancers, the most at one time. Wait for their quotes before inviting more."
+                ? "This proposal is already with 5 freelancers, the most at one time. Wait for them to reply before inviting more."
                 : "This freelancer already has your proposal, or can't take new work right now.",
           );
         }

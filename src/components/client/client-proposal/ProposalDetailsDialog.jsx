@@ -446,7 +446,7 @@ const ProposalDetailsDialog = ({
                 )}
                 {sendingProposalId === activeProposal?.id
                   ? "Sending..."
-                  : "Get Quotes"}
+                  : "Find an Expert"}
               </Button>
             ) : null}
 
@@ -476,7 +476,7 @@ const ProposalDetailsDialog = ({
                 )}
                 {sendingProposalId === activeProposal?.id
                   ? "Sending..."
-                  : "Get More Quotes"}
+                  : "Find More Experts"}
               </Button>
             ) : null}
 

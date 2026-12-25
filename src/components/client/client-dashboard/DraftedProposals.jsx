@@ -72,11 +72,6 @@ import {
 } from "@/components/client/client-proposal/proposal-utils.js";
 import { toast } from "sonner";
 import {
-  autoSendProposalToTopMatches,
-  describeAutoSendResult,
-  resolveProposalProjectId,
-} from "@/shared/lib/proposal-auto-send";
-import {
   CLIENT_DASHBOARD_PROPOSAL_ACTION_PARAM,
   CLIENT_DASHBOARD_PROPOSAL_ACTION_SEND,
 } from "@/shared/lib/proposal-dashboard-intent";
@@ -580,11 +575,10 @@ const parseProposalString = (text) => {
         <button
           type="button"
           onClick={item.onSend}
-          disabled={item.isSending}
           className="flex-1 flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--primary)] hover:bg-primary/80 text-xs font-bold text-white dark:text-[#141414] transition-colors cursor-pointer"
         >
           <Send className="size-3.5" />
-          <span>{item.isSending ? "Sending..." : "Get Quotes"}</span>
+          <span>Find an Expert</span>
         </button>
       </div>
     </div>
@@ -652,33 +646,15 @@ const Proposals = memo(function Proposals({
   const [draftCardHeight, setDraftCardHeight] = useState(0);
   const draftCardRefs = useRef({});
   const hasAutoOpenedProposalIntentRef = useRef(false);
-  const [autoSendingDraftId, setAutoSendingDraftId] = useState(null);
 
-  // No manual freelancer picking: drafts go straight to the top matched
-  // experts (max 5, ranked by the backend) and quotes come back on /client/proposal.
-  const requestQuotesForDraft = useCallback(
-    async (draft) => {
-      const draftAuthFetch = dashboardData?.authFetch;
-      const projectId = resolveProposalProjectId(draft);
-      if (!draft || !draftAuthFetch || !projectId || autoSendingDraftId) return;
-
-      setAutoSendingDraftId(draft.id);
-      try {
-        const result = await autoSendProposalToTopMatches({
-          authFetch: draftAuthFetch,
-          projectId,
-        });
-        toast.success(describeAutoSendResult(result));
-        dashboardData?.refreshDashboardData?.();
-      } catch (error) {
-        console.error("Failed to send proposal to top experts:", error);
-        toast.error(error?.message || "Unable to send your proposal right now.");
-      } finally {
-        setAutoSendingDraftId(null);
-      }
-    },
-    [autoSendingDraftId, dashboardData],
-  );
+  // "Find an Expert": open the expert list for this draft; the client chooses
+  // who gets the proposal (sendProposalToFreelancer). Nothing is sent automatically.
+  const openExpertSelectionForDraft = useCallback((draft) => {
+    if (!draft) return;
+    setSessionInvitedFreelancerIds([]);
+    setSelectedDraftForSend(draft);
+    setShowFreelancerSelect(true);
+  }, []);
 
   const handleOpenQuickProject = useCallback(() => {
     if (typeof onOpenQuickProject === "function") {
@@ -795,17 +771,23 @@ const Proposals = memo(function Proposals({
       return;
     }
 
-    if (!activeSavedDraft) return;
+    // Coming from "Find an Expert" in the chat: wait until the just-saved draft is
+    // loaded, so the expert list never opens for a different draft.
+    const intentDraftId = searchParams.get("draftId");
+    const intentDraft = intentDraftId
+      ? visibleSavedDrafts.find((proposal) => proposal.id === intentDraftId)
+      : activeSavedDraft;
+    if (!intentDraft) return;
     if (hasAutoOpenedProposalIntentRef.current) return;
 
     hasAutoOpenedProposalIntentRef.current = true;
-    void requestQuotesForDraft(activeSavedDraft);
+    openExpertSelectionForDraft(intentDraft);
 
     const nextSearchParams = new URLSearchParams(searchParams);
     nextSearchParams.delete(CLIENT_DASHBOARD_PROPOSAL_ACTION_PARAM);
     nextSearchParams.delete("draftId");
     setSearchParams(nextSearchParams, { replace: true });
-  }, [activeSavedDraft, isControlled, requestQuotesForDraft, searchParams, setSearchParams]);
+  }, [activeSavedDraft, isControlled, openExpertSelectionForDraft, searchParams, setSearchParams, visibleSavedDrafts]);
 
   useEffect(() => {
     if (isControlled || !showFreelancerSelect || !user?.id) return;
@@ -981,15 +963,14 @@ const Proposals = memo(function Proposals({
         dateLabel: formatDraftDate(proposal.updatedAt || proposal.createdAt),
         isAgencyProposal: resolveProposalAgencyFlag(proposal),
         serviceEntries: buildDraftServiceEntries(proposal),
-        isSending: autoSendingDraftId === proposal.id,
         onSend: () => {
           setActiveDraftId(proposal.id);
-          void requestQuotesForDraft(proposal);
+          openExpertSelectionForDraft(proposal);
         },
         onView: () => navigate(buildDraftProposalPath(proposal.id, "view")),
         onDelete: () => handleDeleteDraft(proposal.id),
       })),
-    [autoSendingDraftId, handleDeleteDraft, navigate, requestQuotesForDraft, visibleSavedDrafts],
+    [handleDeleteDraft, navigate, openExpertSelectionForDraft, visibleSavedDrafts],
   );
 
   const items = useMemo(

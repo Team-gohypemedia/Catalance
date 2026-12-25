@@ -125,8 +125,8 @@ const ProposalRowCard = ({
     !isMarketplaceApplication &&
     (isDraft || proposal.status === "pending" || proposal.status === "sent");
   const canAcceptApplication = Boolean(onAcceptApplication) && isMarketplaceApplication;
-  // "Find Freelancers": browse the matched freelancers and choose who gets the proposal.
-  // "Get Quotes" (primary) sends it to the top matches automatically.
+  // "Find an Expert": browse the matched experts and choose who gets the proposal.
+  // Nothing is sent automatically; onSend opens the same picker.
   const canFindFreelancers =
     Boolean(onFindFreelancers) &&
     !proposal.requiresPayment &&
@@ -168,9 +168,11 @@ const ProposalRowCard = ({
       : canSendToFreelancers
         ? canIncreaseBudget
           ? "Increase Budget"
-          : isSending
-            ? "Sending..."
-            : "Get Quotes"
+          : canFindFreelancers
+            ? "" // the "Find an Expert" button already covers it
+            : isSending
+              ? "Sending..."
+              : "Find an Expert"
         : proposal.requiresPayment && onPay
           ? isPaying
             ? "Processing..."
@@ -517,11 +519,16 @@ const ProposalRowCard = ({
                         type="button"
                         disabled={isSending}
                         onClick={() => onFindFreelancers?.(proposal)}
-                        title="See the matched freelancers and choose who gets your proposal"
-                        className="flex-1 flex h-11 items-center justify-center gap-2 rounded-xl border border-primary/40 bg-primary/5 hover:bg-primary/10 text-xs font-bold text-foreground transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                        title="See the matched experts and choose who gets your proposal"
+                        className={cn(
+                          "flex-1 flex h-11 items-center justify-center gap-2 rounded-xl text-xs font-bold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60",
+                          primaryActionLabel
+                            ? "border border-primary/40 bg-primary/5 hover:bg-primary/10 text-foreground"
+                            : "bg-[var(--primary)] hover:bg-primary/80 text-white dark:text-[#141414]",
+                        )}
                       >
-                        <UserSearch className="size-4 text-primary" />
-                        <span>Find Freelancers</span>
+                        <UserSearch className={cn("size-4", primaryActionLabel ? "text-primary" : "")} />
+                        <span>Find an Expert</span>
                       </button>
                     </div>
                     {primaryActionLabel ? renderPrimaryButton("w-full") : null}

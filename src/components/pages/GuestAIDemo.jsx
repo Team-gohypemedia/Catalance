@@ -3312,7 +3312,7 @@ const GuestAIDemo = () => {
     const [generatedProposals, setGeneratedProposals] = useState(() => readStoredGeneratedProposals(user?.id));
     const [selectedProposalPreview, setSelectedProposalPreview] = useState(null);
     const [isProceedingWithProposal, setIsProceedingWithProposal] = useState(false);
-    // In-chat WhatsApp OTP shown after "Find Expert" for guests.
+    // In-chat WhatsApp OTP shown after "Find an Expert" for guests.
     const [quoteOtpFlow, setQuoteOtpFlow] = useState(null);
     const [subadminAssignModalOpen, setSubadminAssignModalOpen] = useState(false);
     const [subadminSelectedProposal, setSubadminSelectedProposal] = useState(null);
@@ -3411,7 +3411,7 @@ const GuestAIDemo = () => {
     const userDisplayName = userPrefillName || "Logged-in user";
     const userDisplayEmail = user?.email || "";
     const userAvatar = user?.avatar || user?.profileImage || user?.image || "";
-    const selectedProposalPreviewCtaLabel = 'Find Expert';
+    const selectedProposalPreviewCtaLabel = 'Find an Expert';
     const orderedServices = useMemo(() => {
         if (!Array.isArray(services) || services.length < 2) {
             return Array.isArray(services) ? services : [];
@@ -6016,8 +6016,8 @@ const GuestAIDemo = () => {
         sessionId,
     ]);
 
-    // Saves the proposal for a signed-in client and continues to finding an expert
-    // (the dashboard sends it to the top matched experts; the first to accept is hired).
+    // Saves the proposal as a draft for a signed-in client and opens the dashboard's
+    // expert list, where the client chooses who gets it (nothing is sent automatically).
     const saveProposalForSignedInUser = async (proposalContent, sourceProposal = null, { onboardingPending = false } = {}) => {
         const payload = buildProjectDraftPayload({
             content: proposalContent,
@@ -6038,7 +6038,7 @@ const GuestAIDemo = () => {
             ? `${CLIENT_DASHBOARD_SEND_PROPOSAL_PATH}&draftId=draft-project:${projectId}`
             : CLIENT_DASHBOARD_SEND_PROPOSAL_PATH;
 
-        toast.success("Proposal saved! Finding your expert...");
+        toast.success("Proposal saved! Choose an expert to send it to.");
 
         if (onboardingPending) {
             navigate(ACCOUNT_ONBOARDING_PATH, {
@@ -6169,7 +6169,7 @@ const GuestAIDemo = () => {
             setQuoteOtpFlow(null);
         } catch (error) {
             console.error('Failed to save proposal after OTP verification:', error);
-            updateQuoteOtpFlow({ isVerifying: false, error: 'Your number is verified, but we could not save the proposal. Please tap "Find Expert" again.' });
+            updateQuoteOtpFlow({ isVerifying: false, error: 'Your number is verified, but we could not save the proposal. Please tap "Find an Expert" again.' });
             toast.error('Failed to save proposal. Please try again.');
         } finally {
             setIsProceedingWithProposal(false);
@@ -8430,7 +8430,7 @@ const GuestAIDemo = () => {
                             );
                             const proposalCardContent = messageContent || msg.content;
                             const proposalCard = msg.role === 'assistant' && isProposalMessage(proposalCardContent);
-                            const proposalCtaLabel = 'Find Expert';
+                            const proposalCtaLabel = 'Find an Expert';
                             const messageKey = `${msg.role}-${idx}`;
                             const isLatestAssistantMessage = msg.role === 'assistant' && idx === messages.length - 1;
                             const shouldEnableOptionClick = isLatestAssistantMessage && !isTyping && hasOptionInput;
@@ -8632,7 +8632,7 @@ const GuestAIDemo = () => {
                             );
                         })}
 
-                        {/* In-chat WhatsApp OTP after "Find Expert" (guests only, no redirect). */}
+                        {/* In-chat WhatsApp OTP after "Find an Expert" (guests only, no redirect). */}
                         {quoteOtpFlow && !user && (
                             <motion.div
                                 initial={{ opacity: 0, y: 10 }}
