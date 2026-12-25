@@ -7,7 +7,11 @@ import {
   resolveKickoffAmount,
   resolveProposalProjectTotal,
 } from "../project-pricing.js";
-import { isClientPaidProject } from "../project-lifecycle.js";
+import {
+  isClientHiredUnpaidProject,
+  isClientListedProject,
+  isClientPaidProject,
+} from "../project-lifecycle.js";
 import { resolveProposalProjectId } from "../proposal-auto-send.js";
 
 describe("project pricing helpers", () => {
@@ -35,13 +39,39 @@ describe("project pricing helpers", () => {
 });
 
 describe("client project list", () => {
-  it("shows only paid projects", () => {
+  it("knows which projects are paid", () => {
     assert.equal(isClientPaidProject({ status: "DRAFT" }), false);
     assert.equal(isClientPaidProject({ status: "OPEN" }), false);
     assert.equal(isClientPaidProject({ status: "AWAITING_PAYMENT", spent: 0 }), false);
     assert.equal(isClientPaidProject({ status: "IN_PROGRESS", spent: 20000 }), true);
     assert.equal(isClientPaidProject({ status: "COMPLETED" }), true);
     assert.equal(isClientPaidProject({ status: "IN_PROGRESS", isSubAdminAssignment: true }), true);
+  });
+
+  it("an expert-accepted project awaiting the first payment is a project", () => {
+    const hired = {
+      status: "AWAITING_PAYMENT",
+      spent: 0,
+      proposals: [{ status: "REJECTED" }, { status: "ACCEPTED" }],
+    };
+    assert.equal(isClientHiredUnpaidProject(hired), true);
+    assert.equal(isClientListedProject(hired), true);
+    assert.equal(isClientListedProject({ status: "AWAITING_PAYMENT", spent: 0 }), true);
+  });
+
+  it("proposals still waiting for an expert are not projects", () => {
+    assert.equal(isClientListedProject({ status: "DRAFT" }), false);
+    assert.equal(isClientListedProject({ status: "OPEN", proposals: [{ status: "PENDING" }] }), false);
+    assert.equal(
+      isClientListedProject({ status: "AWAITING_PAYMENT", proposals: [{ status: "PENDING" }] }),
+      false,
+    );
+  });
+
+  it("paid projects stay listed and are not 'awaiting payment'", () => {
+    const paid = { status: "IN_PROGRESS", spent: 20000, proposals: [{ status: "ACCEPTED" }] };
+    assert.equal(isClientListedProject(paid), true);
+    assert.equal(isClientHiredUnpaidProject(paid), false);
   });
 });
 

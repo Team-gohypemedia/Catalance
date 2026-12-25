@@ -2210,11 +2210,8 @@ export const ClientProposalDataProvider = ({ children }) => {
         draftKey && (sentFreelancersByDraftKey.get(draftKey) || []).length > 0;
 
       if (proposal.status === "accepted") {
-        // Hired but not paid yet: still a proposal, shown with "Pay & Start".
-        // Paid projects live on the Projects page only.
-        if (proposal.requiresPayment) {
-          groupedBuckets.pending.push(proposal);
-        }
+        // An accepted proposal is a project now: it lives on the Projects page
+        // (with "Pay 20%" until the first payment), not here.
         return;
       }
 
