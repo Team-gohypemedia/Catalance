@@ -17,6 +17,19 @@ const salesFlowRoutesToAgent = async (phone) => {
   }
 };
 
+// New question bot or old bot for this number: Admin → WhatsApp Bot Control → Settings → "Who gets
+// the new bot" once published; until then (or if that cannot be read) WHATSAPP_AI_AGENT_ENABLED /
+// _ALLOWLIST as before.
+const routesToWhatsappAgent = async (phone) => {
+  try {
+    const { shouldRouteToAgentNow } = await import("../modules/whatsapp-agent/brain/bot-config.js");
+    return await shouldRouteToAgentNow(phone);
+  } catch (error) {
+    console.error("[WhatsApp Webhook] Bot settings check failed, using the server settings:", error?.message || error);
+    return shouldRouteToWhatsappAgent(phone);
+  }
+};
+
 // Click-to-WhatsApp ad data on the first message (Meta "referral"), only the fields the sales flow uses.
 const pickReferral = (referral) => {
   if (!referral || typeof referral !== "object") return null;
@@ -139,9 +152,9 @@ whatsappWebhookRouter.post("/", async (req, res) => {
               msg.interactive?.button_reply?.title ||
               null;
 
-            // New WhatsApp AI agent (modules/whatsapp-agent). Off unless WHATSAPP_AI_AGENT_ENABLED=true;
-            // WHATSAPP_AI_AGENT_ALLOWLIST limits it to listed numbers. Everyone else keeps the old bot.
-            if (shouldRouteToWhatsappAgent(fromPhone) || (await salesFlowRoutesToAgent(fromPhone))) {
+            // New WhatsApp AI agent (modules/whatsapp-agent) for the numbers admins chose (or, with
+            // nothing published, WHATSAPP_AI_AGENT_ENABLED / _ALLOWLIST). Everyone else keeps the old bot.
+            if ((await routesToWhatsappAgent(fromPhone)) || (await salesFlowRoutesToAgent(fromPhone))) {
               try {
                 const agentModule = await import("../modules/whatsapp-agent/index.js");
                 const turn = agentModule.processWhatsappAgentMessage({

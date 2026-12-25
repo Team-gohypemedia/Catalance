@@ -549,8 +549,11 @@ export const listFreelancerProposals = async (userId) => {
   }
 };
 
-/** Same pause rule as the existing bot: an admin reply in the last 10 minutes silences automation. */
-export const hasRecentAdminReply = async (phone, now = Date.now()) => {
+/**
+ * Same pause rule as the existing bot: an admin reply in the last 10 minutes (or `pauseMs`, set in
+ * Admin → WhatsApp Bot Control → Settings) silences automation.
+ */
+export const hasRecentAdminReply = async (phone, now = Date.now(), pauseMs = ADMIN_PAUSE_MS) => {
   const last = await prisma.whatsAppMessage
     .findFirst({
       where: { OR: [{ fromPhone: phone }, { toPhone: phone }], direction: "OUTBOUND", status: "ADMIN_SENT" },
@@ -558,7 +561,8 @@ export const hasRecentAdminReply = async (phone, now = Date.now()) => {
       select: { createdAt: true },
     })
     .catch(() => null);
-  return Boolean(last && now - new Date(last.createdAt).getTime() < ADMIN_PAUSE_MS);
+  const window = Number(pauseMs) > 0 ? Number(pauseMs) : ADMIN_PAUSE_MS;
+  return Boolean(last && now - new Date(last.createdAt).getTime() < window);
 };
 
 export const notifyAdminsOfHandoff = async ({ phone, name, note }) => {

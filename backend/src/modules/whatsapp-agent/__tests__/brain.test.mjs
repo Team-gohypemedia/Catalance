@@ -251,7 +251,8 @@ const startApp = async ({ admin = true, prisma = createFakePrisma(), llm = fakeL
     req.user = { id: "admin1", role: "ADMIN" };
     return next();
   };
-  app.use("/brain", createBrainAdminRouter({ getStore: async () => store, getLlm: async () => llm, auth: [fakeAuth] }));
+  const getPlatform = async () => ({ listServices: async () => [{ id: "website_uiux", name: "Web Development" }] });
+  app.use("/brain", createBrainAdminRouter({ getStore: async () => store, getLlm: async () => llm, getPlatform, auth: [fakeAuth] }));
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });

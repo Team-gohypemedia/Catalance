@@ -59,6 +59,19 @@ const salesStatus = async () => {
   }
 };
 
+/** "Who gets the new bot" from the published admin settings (null: nothing published, server settings apply). */
+const adminRollout = async () => {
+  try {
+    const [{ getLiveBrain }, { resolveBotSettings }] = await Promise.all([import("./brain/store.js"), import("./brain/settings.js")]);
+    const content = await getLiveBrain();
+    if (!content) return null;
+    const { mode, numbers } = resolveBotSettings(content.settings).rollout;
+    return { mode, numbers: numbers.length };
+  } catch {
+    return null;
+  }
+};
+
 const safeEqual = (a, b) => {
   const left = Buffer.from(String(a || ""));
   const right = Buffer.from(String(b || ""));
@@ -82,6 +95,8 @@ whatsappAgentRouter.get("/status", async (_req, res) => {
       model: resolveAgentModel(),
       store: storeKind,
       simulator: Boolean(resolveSimulatorKey()),
+      // Admin → WhatsApp Bot Control → Settings; mode "server" (or null) means enabled/allowlistSize above decide.
+      adminRollout: await adminRollout(),
       salesFlow: await salesStatus(),
     },
   });

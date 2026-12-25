@@ -1,27 +1,42 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import {
   AlertTriangle,
   BookOpen,
   Bot,
-  GraduationCap,
   History,
   ListChecks,
   Loader2,
   MessageCircle,
-  Pencil,
+  MessageCircleQuestion,
+  MessagesSquare,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Undo2,
 } from "lucide-react";
 import AdminLayout from "./AdminLayout";
 import { AdminTopBar } from "./AdminTopBar";
+import MessagesEditor from "./whatsapp-bot/MessagesEditor";
+import BotSettingsEditor from "./whatsapp-bot/BotSettingsEditor";
+import BotSimulator from "./whatsapp-bot/BotSimulator";
+import QuestionFlowEditor from "./whatsapp-bot/QuestionFlowEditor";
+import {
+  changedSettingSections,
+  comparableSettings,
+  completeSettings,
+  effectiveMessages,
+  messagesWithProblems,
+  rolloutSummary,
+  stableJson,
+} from "./whatsapp-bot/bot-control-utils";
 import { useAuth } from "@/shared/context/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -50,31 +65,70 @@ import {
 } from "@/components/ui/alert-dialog";
 
 // Backend: backend/src/modules/whatsapp-agent/brain/admin-router.js (admin only on the server).
-// The bot reads the published version on every AI reply (new agent and old bot), within 30 s.
+// One versioned content controls the WhatsApp bot: its fixed messages and buttons, its behaviour
+// settings (including who gets the new bot), and the training for AI replies. The bot reads the
+// published version within 30 s. The service questions live in Admin → Service Questions.
 const TRAINING_API = "/whatsapp-agent/brain/admin";
 
-const EMPTY = Object.freeze({ instructions: "", faqs: [], notes: [] });
+const EMPTY = Object.freeze({ instructions: "", faqs: [], notes: [], messages: {}, settings: {}, interview: { guide: "", services: {} } });
 const DEFAULT_LIMITS = { instructions: 8000, faqs: 300, question: 500, answer: 3000, notes: 50, noteTitle: 120, noteText: 30000 };
+const NO_META = Object.freeze({ catalog: [], groups: [], defaults: null, services: [], server: null });
+
+const SETTING_NAMES = {
+  rollout: "Who gets the new bot",
+  ai: "AI replies",
+  signup: "Sign-up",
+  questions: "Project questions",
+  budgetOptions: "Budget buttons",
+  timelineOptions: "Timeline buttons",
+  services: "Services on WhatsApp",
+  experts: "Experts",
+  teamPauseMinutes: "Pause when the team replies",
+};
 
 const TEACH_EXAMPLES = [
+  "Let the AI ask the project questions in a natural conversation. Start with what their business does and keep budget and timeline for the end.",
+  "For SEO projects, always ask which city their customers are in.",
+  "Make the welcome message shorter and friendlier, and call the \"Hire an expert\" button \"Find an expert\".",
+  "Don't ask new customers for their email.",
+  "Show at most 3 experts and hide the match score.",
   "When someone asks about refunds, explain that they get a full refund if no expert accepts within 48 hours.",
   "Reply in Hindi when the customer writes in Hindi.",
-  "Be more formal and always end with a question that moves the customer to start a project.",
-  "We now offer Shopify store setup starting at ₹15,000.",
+  "Change the team hours in the hand-off message to Mon–Fri, 9am–6pm.",
 ];
 
 const tempId = (prefix) => `${prefix}_new_${Math.random().toString(36).slice(2, 10)}`;
-const normalize = (content) => ({
+const isMap = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/** Editor shape: settings complete (defaults + changes), messages only the changes. */
+const normalize = (content, defaults) => ({
   instructions: String(content?.instructions || ""),
   faqs: Array.isArray(content?.faqs) ? content.faqs.map((f) => ({ id: f.id || tempId("faq"), question: f.question || "", answer: f.answer || "" })) : [],
   notes: Array.isArray(content?.notes) ? content.notes.map((n) => ({ id: n.id || tempId("note"), title: n.title || "", text: n.text || "" })) : [],
+  messages: Object.fromEntries(Object.entries(isMap(content?.messages) ? content.messages : {}).filter(([, text]) => typeof text === "string")),
+  settings: completeSettings(content?.settings, defaults),
+  interview: {
+    guide: String(content?.interview?.guide || ""),
+    services: Object.fromEntries(Object.entries(isMap(content?.interview?.services) ? content.interview.services : {}).filter(([, text]) => typeof text === "string")),
+  },
 });
-// Rows left completely empty are dropped by the server, so they do not count as changes.
-const comparable = (content) =>
+
+/** The question training as the server keeps it: trimmed, empty service notes left out. */
+const comparableInterview = (interview) => ({
+  guide: String(interview?.guide || "").trim(),
+  services: Object.fromEntries(Object.entries(interview?.services || {}).map(([id, text]) => [id, String(text || "").trim()]).filter(([, text]) => text)),
+});
+
+// What the server would keep: empty rows, texts equal to the built-in ones and blank test-number
+// lines are dropped there, so they do not count as changes here.
+const comparable = (content, catalog) =>
   JSON.stringify({
     instructions: content.instructions.trim(),
     faqs: content.faqs.filter((f) => f.question.trim() || f.answer.trim()).map((f) => [f.question.trim(), f.answer.trim()]),
     notes: content.notes.filter((n) => n.title.trim() || n.text.trim()).map((n) => [n.title.trim(), n.text.trim()]),
+    messages: stableJson(effectiveMessages(content.messages, catalog)),
+    settings: stableJson(comparableSettings(content.settings)),
+    interview: stableJson(comparableInterview(content.interview)),
   });
 
 const formatWhen = (value) => {
@@ -83,19 +137,7 @@ const formatWhen = (value) => {
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 };
 
-/** WhatsApp *bold* and _italic_ in the test chat. */
-function WhatsappText({ text }) {
-  const parts = String(text || "").split(/(\*[^*\n]+\*|_[^_\n]+_)/g);
-  return (
-    <span className="whitespace-pre-wrap break-words">
-      {parts.map((part, index) => {
-        if (/^\*[^*\n]+\*$/.test(part)) return <strong key={index}>{part.slice(1, -1)}</strong>;
-        if (/^_[^_\n]+_$/.test(part)) return <em key={index}>{part.slice(1, -1)}</em>;
-        return <span key={index}>{part}</span>;
-      })}
-    </span>
-  );
-}
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 function CharCount({ value, max }) {
   const length = String(value || "").length;
@@ -141,15 +183,17 @@ export default function AdminWhatsappBotTraining() {
   const [unavailableMessage, setUnavailableMessage] = useState("");
   const [aiReady, setAiReady] = useState(true);
   const [limits, setLimits] = useState(DEFAULT_LIMITS);
+  const [meta, setMeta] = useState(NO_META); // message catalog, setting defaults, services, server rollout
   const [live, setLive] = useState(null);
   const [draftMeta, setDraftMeta] = useState(null); // { updatedAt } of the saved draft
   const [versions, setVersions] = useState([]);
 
   // ---------------------------------------------------------------- editor
-  const [content, setContent] = useState(() => normalize(EMPTY));
-  const [baseline, setBaseline] = useState(() => comparable(normalize(EMPTY)));
+  const [content, setContent] = useState(() => normalize(EMPTY, null));
+  const [baseline, setBaseline] = useState(() => comparable(normalize(EMPTY, null), []));
   const [errors, setErrors] = useState([]);
-  const [tab, setTab] = useState("instructions");
+  const [tab, setTab] = useState("questions");
+  const [focusKeys, setFocusKeys] = useState(null); // messages opened from the preview
   const [faqSearch, setFaqSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -157,29 +201,60 @@ export default function AdminWhatsappBotTraining() {
   const [publishing, setPublishing] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState(null);
   const [rollingBack, setRollingBack] = useState(false);
+  const tabsRef = useRef(null);
 
-  const dirty = useMemo(() => comparable(content) !== baseline, [content, baseline]);
-  const liveMatchesEditor = useMemo(() => Boolean(live) && comparable(normalize(live.content)) === comparable(content), [live, content]);
+  const current = useMemo(() => comparable(content, meta.catalog), [content, meta.catalog]);
+  const dirty = current !== baseline;
+  const liveSettings = useMemo(() => completeSettings(live?.content?.settings, meta.defaults), [live, meta.defaults]);
+  const liveMatchesEditor = useMemo(
+    () => Boolean(live) && comparable(normalize(live.content, meta.defaults), meta.catalog) === current,
+    [live, meta.defaults, meta.catalog, current],
+  );
+
+  const changedMessages = useMemo(() => Object.keys(effectiveMessages(content.messages, meta.catalog)).length, [content.messages, meta.catalog]);
+  const questionTraining = useMemo(() => {
+    const kept = comparableInterview(content.interview);
+    return { guide: Boolean(kept.guide), services: Object.keys(kept.services).length };
+  }, [content.interview]);
+  const messageProblemCount = useMemo(() => messagesWithProblems(content.messages, meta.catalog), [content.messages, meta.catalog]);
+  const changedSections = useMemo(() => (meta.defaults ? changedSettingSections(content.settings, meta.defaults) : []), [content.settings, meta.defaults]);
+  const rolloutChange = useMemo(() => {
+    if (!meta.defaults) return null;
+    const before = comparableSettings(liveSettings).rollout;
+    const after = comparableSettings(content.settings).rollout;
+    if (stableJson(before) === stableJson(after)) return null;
+    return { before: rolloutSummary(liveSettings, meta.server), after: rolloutSummary(content.settings, meta.server) };
+  }, [content.settings, liveSettings, meta.defaults, meta.server]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError("");
     try {
       const data = await api("/");
+      const defaults = isMap(data?.settingsDefaults) ? data.settingsDefaults : null;
+      const catalog = Array.isArray(data?.catalog) ? data.catalog : [];
       setAvailable(data?.available !== false);
       setUnavailableMessage(data?.message || "");
       setAiReady(Boolean(data?.ai));
       setLimits({ ...DEFAULT_LIMITS, ...(data?.limits || {}) });
+      setMeta({
+        catalog,
+        groups: Array.isArray(data?.groups) ? data.groups : [],
+        defaults,
+        services: Array.isArray(data?.services) ? data.services : [],
+        server: data?.server || null,
+      });
       setLive(data?.live || null);
       setDraftMeta(data?.draft ? { updatedAt: data.draft.updatedAt } : null);
       setVersions(Array.isArray(data?.versions) ? data.versions : []);
-      const start = normalize(data?.draft?.content || data?.live?.content || EMPTY);
+      const start = normalize(data?.draft?.content || data?.live?.content || EMPTY, defaults);
       setContent(start);
-      setBaseline(comparable(start));
+      setBaseline(comparable(start, catalog));
       setErrors([]);
+      setFocusKeys(null);
     } catch (error) {
-      console.error("Failed to load bot training:", error);
-      setLoadError(error?.message || "Failed to load the training.");
+      console.error("Failed to load the WhatsApp bot control:", error);
+      setLoadError(error?.message || "Failed to load the bot settings.");
     } finally {
       setLoading(false);
     }
@@ -199,20 +274,20 @@ export default function AdminWhatsappBotTraining() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
-  const update = (patch) => setContent((current) => ({ ...current, ...patch }));
-  const updateFaq = (id, patch) => setContent((current) => ({ ...current, faqs: current.faqs.map((f) => (f.id === id ? { ...f, ...patch } : f)) }));
-  const updateNote = (id, patch) => setContent((current) => ({ ...current, notes: current.notes.map((n) => (n.id === id ? { ...n, ...patch } : n)) }));
+  const update = (patch) => setContent((existing) => ({ ...existing, ...patch }));
+  const updateFaq = (id, patch) => setContent((existing) => ({ ...existing, faqs: existing.faqs.map((f) => (f.id === id ? { ...f, ...patch } : f)) }));
+  const updateNote = (id, patch) => setContent((existing) => ({ ...existing, notes: existing.notes.map((n) => (n.id === id ? { ...n, ...patch } : n)) }));
   const addFaq = (question = "", answer = "") => {
-    setContent((current) => ({ ...current, faqs: [{ id: tempId("faq"), question, answer }, ...current.faqs] }));
+    setContent((existing) => ({ ...existing, faqs: [{ id: tempId("faq"), question, answer }, ...existing.faqs] }));
     setFaqSearch("");
     setTab("faqs");
   };
-  const removeFaq = (id) => setContent((current) => ({ ...current, faqs: current.faqs.filter((f) => f.id !== id) }));
+  const removeFaq = (id) => setContent((existing) => ({ ...existing, faqs: existing.faqs.filter((f) => f.id !== id) }));
   const addNote = () => {
-    setContent((current) => ({ ...current, notes: [{ id: tempId("note"), title: "", text: "" }, ...current.notes] }));
+    setContent((existing) => ({ ...existing, notes: [{ id: tempId("note"), title: "", text: "" }, ...existing.notes] }));
     setTab("notes");
   };
-  const removeNote = (id) => setContent((current) => ({ ...current, notes: current.notes.filter((n) => n.id !== id) }));
+  const removeNote = (id) => setContent((existing) => ({ ...existing, notes: existing.notes.filter((n) => n.id !== id) }));
 
   const showErrors = (error, fallback) => {
     setErrors(error?.errors || []);
@@ -224,9 +299,9 @@ export default function AdminWhatsappBotTraining() {
     setSaving(true);
     try {
       const data = await api("/draft", { method: "PUT", body: { content, expectedUpdatedAt: draftMeta?.updatedAt || null } });
-      const saved = normalize(data?.draft?.content);
+      const saved = normalize(data?.draft?.content, meta.defaults);
       setContent(saved);
-      setBaseline(comparable(saved));
+      setBaseline(comparable(saved, meta.catalog));
       setDraftMeta({ updatedAt: data?.draft?.updatedAt });
       setErrors([]);
       toast.success("Draft saved. Customers still get the live version until you publish.");
@@ -278,12 +353,12 @@ export default function AdminWhatsappBotTraining() {
     try {
       const data = await api("/teach", { method: "POST", body: { request: teachRequest, content } });
       const before = content;
-      setContent(normalize(data?.content));
+      setContent(normalize(data?.content, meta.defaults));
       setTeachResult({ summary: data?.summary || "", changes: data?.changes || [], before });
       setErrors(data?.errors || []);
       if (data?.changes?.length) {
         setTeachRequest("");
-        toast.success("Changes are in the editor. Test them, then save or publish.");
+        toast.success("Changes are in the editor. Try them in the preview, then save or publish.");
       } else {
         toast.message(data?.summary || "Nothing was changed.");
       }
@@ -301,40 +376,23 @@ export default function AdminWhatsappBotTraining() {
     toast.message("The AI's change was undone.");
   };
 
-  // ---------------------------------------------------------------- test chat
-  const [chat, setChat] = useState([]);
-  const [chatInput, setChatInput] = useState("");
-  const [chatSending, setChatSending] = useState(false);
-  const [chatSource, setChatSource] = useState("editor"); // editor | live
+  // ---------------------------------------------------------------- from the preview
   const [fix, setFix] = useState(null); // { question, answer }
-  const chatEndRef = useRef(null);
 
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [chat, chatSending]);
-
-  const sendTest = async (event) => {
-    event?.preventDefault();
-    const text = chatInput.trim();
-    if (!text || chatSending) return;
-    const next = [...chat, { role: "user", content: text }];
-    setChat(next);
-    setChatInput("");
-    setChatSending(true);
-    try {
-      const body = chatSource === "live" ? { useLive: true, messages: next } : { content, messages: next };
-      const data = await api("/test", { method: "POST", body });
-      setChat([...next, { role: "assistant", content: data?.reply || "(no reply)" }]);
-    } catch (error) {
-      setChat([...next, { role: "assistant", content: error?.message || "The bot did not answer.", failed: true }]);
-    } finally {
-      setChatSending(false);
-    }
+  const showTab = (value) => {
+    setTab(value);
+    window.requestAnimationFrame(() => tabsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
 
-  const openFix = (index) => {
-    const question = [...chat.slice(0, index)].reverse().find((entry) => entry.role === "user")?.content || "";
-    setFix({ question, answer: chat[index]?.content || "" });
+  const openMessages = (keys) => {
+    setFocusKeys(keys);
+    showTab("messages");
+  };
+
+  // A question the AI wrote while asking about the project: it is trained, not edited word by word.
+  const openQuestionTraining = () => {
+    showTab("questions");
+    toast.message("The AI wrote that question. Train how it asks here: the guide, or the notes for this service.");
   };
 
   const saveFix = () => {
@@ -348,7 +406,6 @@ export default function AdminWhatsappBotTraining() {
     if (existing) updateFaq(existing.id, { answer });
     else addFaq(question, answer);
     setFix(null);
-    setChatSource("editor");
     toast.success(existing ? "FAQ updated in the editor. Ask again to check, then save or publish." : "Added to FAQs. Ask again to check, then save or publish.");
   };
 
@@ -364,26 +421,32 @@ export default function AdminWhatsappBotTraining() {
   return (
     <AdminLayout>
       <div className="relative flex flex-col gap-6 p-6">
-        <AdminTopBar label="WhatsApp Bot Training" />
+        <AdminTopBar label="WhatsApp Bot Control" />
 
         <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
           {/* ---------------------------------------------------- header */}
           <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
             <div>
               <h1 className="flex items-center gap-2 text-3xl font-bold tracking-tight">
-                <GraduationCap className="h-7 w-7 text-primary" />
-                Train the WhatsApp bot
+                <Bot className="h-7 w-7 text-primary" />
+                WhatsApp Bot Control
               </h1>
               <p className="mt-2 max-w-3xl text-muted-foreground">
-                Teach the bot how to talk and what to say, in plain words. Try your changes in the test chat, then publish: the bot uses the
-                published version for every AI reply within 30 seconds, with no code change. Payments, accounts and safety rules stay fixed.
+                Control what the WhatsApp bot says and does, in plain words: how the AI asks a client about their project, every message
+                and button, who gets it, and how its AI replies talk. Try it in the preview, then publish: the bot uses the published version within
+                30 seconds, with no code change. Payments, accounts and safety rules stay fixed. The questions for each service are in{" "}
+                <Link to="/admin/service-questions" className="font-medium text-primary hover:underline">
+                  Service Questions
+                </Link>
+                .
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
                 {live ? (
                   <Badge variant="secondary">Live: version {live.version}{live.publishedAt ? ` · ${formatWhen(live.publishedAt)}` : ""}</Badge>
                 ) : (
-                  <Badge variant="outline">Nothing published yet: the bot uses its built-in behaviour</Badge>
+                  <Badge variant="outline">Nothing published yet: the bot uses its built-in texts and behaviour</Badge>
                 )}
+                {meta.defaults ? <Badge variant="outline">{rolloutSummary(liveSettings, meta.server)}</Badge> : null}
                 {dirty ? <Badge className="bg-amber-500 text-white hover:bg-amber-500">Unsaved changes</Badge> : null}
                 {!dirty && draftMeta ? <Badge variant="outline">Draft saved, not published</Badge> : null}
                 {!dirty && !draftMeta && liveMatchesEditor ? <Badge variant="outline">Editor matches the live version</Badge> : null}
@@ -413,7 +476,7 @@ export default function AdminWhatsappBotTraining() {
 
           {loadError ? (
             <WarningNote>
-              <p className="font-medium">Could not load the training.</p>
+              <p className="font-medium">Could not load the bot settings.</p>
               <p>{loadError}</p>
             </WarningNote>
           ) : null}
@@ -421,14 +484,17 @@ export default function AdminWhatsappBotTraining() {
           {!loading && !available ? (
             <WarningNote>
               <p className="font-medium">Saving is not set up on this server yet.</p>
-              <p>{unavailableMessage || "The training table is missing."} You can still edit and use the test chat; changes are lost on reload.</p>
+              <p>{unavailableMessage || "The bot's table is missing."} You can still edit and use the preview; changes are lost on reload.</p>
             </WarningNote>
           ) : null}
 
           {!loading && !aiReady ? (
             <WarningNote>
               <p className="font-medium">The AI is not configured on this server.</p>
-              <p>The AI helper and the test chat need OPENROUTER_API_KEY. You can still edit, save and publish by hand.</p>
+              <p>
+                The AI helper and AI replies need OPENROUTER_API_KEY. Messages, buttons and questions still work in the preview, and you can
+                edit, save and publish by hand.
+              </p>
             </WarningNote>
           ) : null}
 
@@ -444,7 +510,7 @@ export default function AdminWhatsappBotTraining() {
           ) : null}
 
           {!loading || live || loadError ? (
-            <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
+            <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_440px]">
               {/* ---------------------------------------------------- left: editor */}
               <div className="min-w-0 space-y-6">
                 <Card>
@@ -454,7 +520,10 @@ export default function AdminWhatsappBotTraining() {
                       Tell the bot what to change
                     </CardTitle>
                     <CardDescription>
-                      Write it like you would tell a new team member. The AI updates the instructions and FAQs below; nothing goes live until you publish.
+                      Write it like you would tell a new team member: how to ask about projects, a message or button, a setting, a rule or an
+                      answer. The AI makes
+                      the change in the editor below; nothing goes live until you publish. Who gets the new bot and the AI switch are changed
+                      by hand only.
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-3">
@@ -464,7 +533,7 @@ export default function AdminWhatsappBotTraining() {
                       onKeyDown={(event) => {
                         if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void teach();
                       }}
-                      placeholder="For example: When someone asks about refunds, explain the 48-hour full refund rule."
+                      placeholder="For example: Make the welcome message shorter, and don't ask new customers for their email."
                       rows={3}
                       maxLength={4000}
                       disabled={teaching}
@@ -485,7 +554,7 @@ export default function AdminWhatsappBotTraining() {
                     <div className="flex justify-end">
                       <Button onClick={() => void teach()} disabled={!aiReady || teaching || !teachRequest.trim()}>
                         {teaching ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
-                        {teaching ? "Updating the training…" : "Apply with AI"}
+                        {teaching ? "Making the change…" : "Apply with AI"}
                       </Button>
                     </div>
                     {teachResult ? (
@@ -515,8 +584,22 @@ export default function AdminWhatsappBotTraining() {
                   </CardContent>
                 </Card>
 
+                <div ref={tabsRef} className="scroll-mt-6">
                 <Tabs value={tab} onValueChange={setTab}>
-                  <TabsList className="flex-wrap">
+                  <TabsList className="h-auto flex-wrap">
+                    <TabsTrigger value="questions">
+                      <MessageCircleQuestion className="mr-1.5 h-4 w-4" />
+                      Questions{content.settings?.questions?.mode === "ai" ? " (AI)" : ""}
+                    </TabsTrigger>
+                    <TabsTrigger value="messages">
+                      <MessagesSquare className="mr-1.5 h-4 w-4" />
+                      Messages{changedMessages ? ` (${changedMessages} changed)` : ""}
+                      {messageProblemCount ? <span className="ml-1.5 h-2 w-2 rounded-full bg-destructive" aria-label="Has problems" /> : null}
+                    </TabsTrigger>
+                    <TabsTrigger value="settings">
+                      <SlidersHorizontal className="mr-1.5 h-4 w-4" />
+                      Settings{changedSections.length ? ` (${changedSections.length} changed)` : ""}
+                    </TabsTrigger>
                     <TabsTrigger value="instructions">
                       <ListChecks className="mr-1.5 h-4 w-4" />
                       Instructions
@@ -535,14 +618,69 @@ export default function AdminWhatsappBotTraining() {
                     </TabsTrigger>
                   </TabsList>
 
+                  {/* -------------------------------------------- questions */}
+                  <TabsContent value="questions" className="mt-4">
+                    <QuestionFlowEditor
+                      api={api}
+                      settings={meta.defaults ? content.settings : null}
+                      interview={content.interview}
+                      services={meta.services}
+                      aiReady={aiReady}
+                      onSettingsChange={(settings) => update({ settings })}
+                      onInterviewChange={(interview) => update({ interview })}
+                    />
+                  </TabsContent>
+
+                  {/* -------------------------------------------- messages */}
+                  <TabsContent value="messages" className="mt-4">
+                    <Card>
+                      <CardHeader>
+                        <CardTitle className="text-lg">Messages and buttons</CardTitle>
+                        <CardDescription>
+                          {
+                            "Everything the bot sends that the AI does not write: the welcome, menus, buttons, project questions, the proposal summary, expert cards and updates. Words in {curly brackets} are filled in by the bot. Use \"Change this reply\" in the preview to jump to the text you see there."
+                          }
+                        </CardDescription>
+                      </CardHeader>
+                      <CardContent>
+                        {meta.catalog.length ? (
+                          <MessagesEditor
+                            catalog={meta.catalog}
+                            groups={meta.groups}
+                            messages={content.messages}
+                            onChange={(messages) => update({ messages })}
+                            focusKeys={focusKeys}
+                            onClearFocus={() => setFocusKeys(null)}
+                          />
+                        ) : (
+                          <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+                            The messages did not load. The server may need the latest backend update.
+                          </p>
+                        )}
+                      </CardContent>
+                    </Card>
+                  </TabsContent>
+
+                  {/* -------------------------------------------- settings */}
+                  <TabsContent value="settings" className="mt-4">
+                    <BotSettingsEditor
+                      settings={meta.defaults ? content.settings : null}
+                      defaults={meta.defaults}
+                      services={meta.services}
+                      server={meta.server}
+                      onChange={(settings) => update({ settings })}
+                    />
+                  </TabsContent>
+
                   {/* -------------------------------------------- instructions */}
                   <TabsContent value="instructions" className="mt-4">
                     <Card>
                       <CardHeader>
-                        <CardTitle className="text-lg">How the bot should talk and behave</CardTitle>
+                        <CardTitle className="text-lg">How the AI replies should talk and behave</CardTitle>
                         <CardDescription>
-                          One rule per line works best. These come on top of the bot&apos;s built-in style and win over it (for example the
-                          language or tone), but never over the fixed rules: it will not invent experts, prices or project details.
+                          One rule per line works best. These shape every reply the AI writes (answers to questions, the proposal text) on top
+                          of the bot&apos;s built-in style and win over it (for example the language or tone), but never over the fixed rules: it
+                          will not invent experts, prices or project details. Fixed messages and buttons are in the Messages tab.
                         </CardDescription>
                       </CardHeader>
                       <CardContent className="space-y-2">
@@ -582,7 +720,7 @@ export default function AdminWhatsappBotTraining() {
                         </div>
                         {!content.faqs.length ? (
                           <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-                            No FAQs yet. Add one, ask the AI helper above, or use <strong>Fix this answer</strong> in the test chat.
+                            No FAQs yet. Add one, ask the AI helper above, or use <strong>Change this reply</strong> on an AI answer in the preview.
                           </p>
                         ) : null}
                         {content.faqs.length && !visibleFaqs.length ? (
@@ -680,7 +818,10 @@ export default function AdminWhatsappBotTraining() {
                     <Card>
                       <CardHeader>
                         <CardTitle className="text-lg">Published versions</CardTitle>
-                        <CardDescription>Roll back puts an earlier version live again. It is saved as a new version, so nothing is lost.</CardDescription>
+                        <CardDescription>
+                          Each version holds the messages, settings and training together. Roll back puts an earlier version live again; it is
+                          saved as a new version, so nothing is lost.
+                        </CardDescription>
                       </CardHeader>
                       <CardContent>
                         {!versions.length ? (
@@ -713,94 +854,22 @@ export default function AdminWhatsappBotTraining() {
                     </Card>
                   </TabsContent>
                 </Tabs>
+                </div>
               </div>
 
-              {/* ---------------------------------------------------- right: test chat */}
+              {/* ---------------------------------------------------- right: the whole bot */}
               <div className="min-w-0">
-                <Card className="xl:sticky xl:top-6">
-                  <CardHeader className="pb-3">
-                    <CardTitle className="flex items-center gap-2 text-lg">
-                      <Bot className="h-5 w-5 text-primary" />
-                      Test chat
-                    </CardTitle>
-                    <CardDescription>
-                      Chat like a customer. Nothing is sent on WhatsApp and nothing is saved. Projects and experts are not available here.
-                    </CardDescription>
-                    <div className="flex gap-1 rounded-lg bg-muted p-1 text-sm">
-                      {[
-                        { value: "editor", label: dirty ? "Your edits (unsaved)" : "Your edits" },
-                        { value: "live", label: "Live version" },
-                      ].map((option) => (
-                        <button
-                          key={option.value}
-                          type="button"
-                          onClick={() => setChatSource(option.value)}
-                          className={`flex-1 rounded-md px-3 py-1.5 transition ${chatSource === option.value ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}
-                        >
-                          {option.label}
-                        </button>
-                      ))}
-                    </div>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    <div className="h-[420px] space-y-3 overflow-y-auto rounded-lg border bg-[#efeae2] p-3 dark:bg-muted/30">
-                      {!chat.length ? (
-                        <p className="pt-16 text-center text-sm text-muted-foreground">Ask something a customer would ask, like &quot;Do you offer refunds?&quot;</p>
-                      ) : null}
-                      {chat.map((entry, index) => (
-                        <div key={index} className={`flex ${entry.role === "user" ? "justify-end" : "justify-start"}`}>
-                          <div
-                            className={`max-w-[85%] rounded-lg px-3 py-2 text-sm shadow-sm ${
-                              entry.role === "user"
-                                ? "bg-[#d9fdd3] text-slate-900"
-                                : entry.failed
-                                  ? "bg-destructive/10 text-destructive"
-                                  : "bg-white text-slate-900 dark:bg-card dark:text-foreground"
-                            }`}
-                          >
-                            <WhatsappText text={entry.content} />
-                            {entry.role === "assistant" && !entry.failed ? (
-                              <button
-                                type="button"
-                                onClick={() => openFix(index)}
-                                className="mt-1 flex items-center gap-1 text-xs text-primary hover:underline"
-                              >
-                                <Pencil className="h-3 w-3" />
-                                Fix this answer
-                              </button>
-                            ) : null}
-                          </div>
-                        </div>
-                      ))}
-                      {chatSending ? (
-                        <div className="flex justify-start">
-                          <div className="rounded-lg bg-white px-3 py-2 text-sm text-muted-foreground shadow-sm dark:bg-card">
-                            <Loader2 className="inline h-4 w-4 animate-spin" /> typing…
-                          </div>
-                        </div>
-                      ) : null}
-                      <div ref={chatEndRef} />
-                    </div>
-                    <form onSubmit={sendTest} className="flex gap-2">
-                      <Input
-                        value={chatInput}
-                        onChange={(event) => setChatInput(event.target.value)}
-                        placeholder={aiReady ? "Type a message" : "The AI is not configured"}
-                        disabled={!aiReady || chatSending}
-                        maxLength={1500}
-                      />
-                      <Button type="submit" size="icon" disabled={!aiReady || chatSending || !chatInput.trim()} aria-label="Send">
-                        <Send className="h-4 w-4" />
-                      </Button>
-                    </form>
-                    {chat.length ? (
-                      <Button variant="ghost" size="sm" className="w-full" onClick={() => setChat([])} disabled={chatSending}>
-                        <RotateCcw className="mr-2 h-4 w-4" />
-                        Start a new test chat
-                      </Button>
-                    ) : null}
-                  </CardContent>
-                </Card>
+                <BotSimulator
+                  api={api}
+                  content={content}
+                  dirty={dirty}
+                  aiReady={aiReady}
+                  catalog={meta.catalog}
+                  messages={content.messages}
+                  onEditMessages={openMessages}
+                  onFixAnswer={(question, answer) => setFix({ question, answer })}
+                  onTrainQuestions={openQuestionTraining}
+                />
               </div>
             </div>
           ) : null}
@@ -811,23 +880,40 @@ export default function AdminWhatsappBotTraining() {
       <Dialog open={publishOpen} onOpenChange={(open) => !publishing && setPublishOpen(open)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Publish this training?</DialogTitle>
-            <DialogDescription>
-              Every customer chat uses it within 30 seconds. You can roll back from History at any time.
-            </DialogDescription>
+            <DialogTitle>Publish these changes?</DialogTitle>
+            <DialogDescription>Every WhatsApp chat uses them within 30 seconds. You can roll back from History at any time.</DialogDescription>
           </DialogHeader>
-          <div className="space-y-2">
-            <Label htmlFor="publish-note">What changed? (optional)</Label>
-            <Input
-              id="publish-note"
-              value={publishNote}
-              onChange={(event) => setPublishNote(event.target.value)}
-              placeholder="Added refund FAQ, Hindi replies"
-              maxLength={200}
-            />
-            <p className="text-xs text-muted-foreground">
-              {content.faqs.length} FAQs · {content.notes.length} notes · {content.instructions.trim() ? "instructions set" : "no instructions"}
-            </p>
+          <div className="space-y-3">
+            {rolloutChange ? (
+              <WarningNote>
+                <p className="font-medium">Who gets the new bot changes</p>
+                <p>
+                  {rolloutChange.before} → <strong>{rolloutChange.after}</strong>
+                </p>
+              </WarningNote>
+            ) : null}
+            <div className="space-y-2">
+              <Label htmlFor="publish-note">What changed? (optional)</Label>
+              <Input
+                id="publish-note"
+                value={publishNote}
+                onChange={(event) => setPublishNote(event.target.value)}
+                placeholder="Shorter welcome, no email question"
+                maxLength={200}
+              />
+            </div>
+            <div className="space-y-0.5 text-xs text-muted-foreground">
+              <p>
+                {plural(changedMessages, "message")} changed · {plural(changedSections.length, "setting")} changed · {plural(content.faqs.length, "FAQ")} ·{" "}
+                {plural(content.notes.length, "note")} · {content.instructions.trim() ? "instructions set" : "no instructions"}
+              </p>
+              <p>
+                Project questions: {content.settings?.questions?.mode === "ai" ? "AI conversation" : "fixed questions"}
+                {questionTraining.guide ? " · question guide set" : ""}
+                {questionTraining.services ? ` · notes for ${plural(questionTraining.services, "service")}` : ""}
+              </p>
+              {changedSections.length ? <p>Settings changed from the built-in: {changedSections.map((key) => SETTING_NAMES[key] || key).join(", ")}</p> : null}
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setPublishOpen(false)} disabled={publishing}>
@@ -841,24 +927,26 @@ export default function AdminWhatsappBotTraining() {
         </DialogContent>
       </Dialog>
 
-      {/* ---------------------------------------------------- fix an answer */}
+      {/* ---------------------------------------------------- fix an AI answer */}
       <Dialog open={Boolean(fix)} onOpenChange={(open) => !open && setFix(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Teach the right answer</DialogTitle>
-            <DialogDescription>This becomes an FAQ, so the bot answers it this way from now on (after you save or publish).</DialogDescription>
+            <DialogDescription>
+              This reply was written by the AI, so it becomes an FAQ: the bot answers it this way from now on (after you save or publish).
+            </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1">
               <Label htmlFor="fix-question">When a customer asks</Label>
-              <Input id="fix-question" value={fix?.question || ""} onChange={(event) => setFix((current) => ({ ...current, question: event.target.value }))} />
+              <Input id="fix-question" value={fix?.question || ""} onChange={(event) => setFix((existing) => ({ ...existing, question: event.target.value }))} />
             </div>
             <div className="space-y-1">
               <Label htmlFor="fix-answer">The bot should answer</Label>
               <Textarea
                 id="fix-answer"
                 value={fix?.answer || ""}
-                onChange={(event) => setFix((current) => ({ ...current, answer: event.target.value }))}
+                onChange={(event) => setFix((existing) => ({ ...existing, answer: event.target.value }))}
                 rows={5}
               />
             </div>
@@ -881,7 +969,8 @@ export default function AdminWhatsappBotTraining() {
           <AlertDialogHeader>
             <AlertDialogTitle>Roll back to version {rollbackTarget?.version}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Customers get version {rollbackTarget?.version} again within 30 seconds.
+              Customers get version {rollbackTarget?.version} again within 30 seconds: its messages, settings and training, including who
+              gets the new bot.
               {dirty ? " Your unsaved edits in the editor will be replaced." : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>

@@ -1,14 +1,20 @@
-// What admins teach the WhatsApp bot (Admin → WhatsApp bot training):
+// What admins set for the WhatsApp bot (Admin → WhatsApp Bot Control):
 //
 //   { instructions: string,                       how the bot talks and behaves, in plain words
 //     faqs:  [{ id, question, answer }],          facts customers ask about
-//     notes: [{ id, title, text }] }              longer knowledge: policies, service details…
+//     notes: [{ id, title, text }],               longer knowledge: policies, service details…
+//     messages: { key: text },                    fixed messages and buttons they changed (messages.js)
+//     settings: { section: value },               behaviour they changed (settings.js)
+//     interview: { guide: string,                  how the AI asks the project questions (interview.js)
+//                  services: { serviceId: text } } notes on asking about one service
 //
 // validateContent never throws: it trims, drops empty rows, gives every row a stable id and lists
 // what is wrong in plain words. applyTeachOperations applies the edits the AI helper proposes
 // (teach.js) so a request only ever changes what it names.
 
 import crypto from "crypto";
+import { getMessageEntry, validateMessages } from "./messages.js";
+import { SETTING_SECTIONS, changedSections, resolveBotSettings, validateBotSettings } from "./settings.js";
 
 export const LIMITS = Object.freeze({
   instructions: 8000,
@@ -18,7 +24,12 @@ export const LIMITS = Object.freeze({
   notes: 50,
   noteTitle: 120,
   noteText: 30000,
+  interviewGuide: 6000,
+  serviceNotes: 3000,
+  serviceNotesCount: 100,
 });
+
+const SERVICE_ID_RE = /^[a-z0-9_-]{1,80}$/i;
 
 const ID_RE = /^[a-z0-9_-]{1,40}$/i;
 
@@ -35,7 +46,7 @@ export const clamp = (value, max) => {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 };
 
-export const emptyContent = () => ({ instructions: "", faqs: [], notes: [] });
+export const emptyContent = () => ({ instructions: "", faqs: [], notes: [], messages: {}, settings: {}, interview: { guide: "", services: {} } });
 
 const cloneContent = (content) => JSON.parse(JSON.stringify(content || emptyContent()));
 
@@ -88,7 +99,46 @@ export const validateContent = (input) => {
     notes.push({ id: idFor(entry?.id, "note"), title: title.slice(0, LIMITS.noteTitle), text: text.slice(0, LIMITS.noteText) });
   });
 
-  return { ok: errors.length === 0, value: { instructions, faqs, notes }, errors };
+  const messages = validateMessages(source.messages);
+  errors.push(...messages.errors);
+  const settings = validateBotSettings(source.settings);
+  errors.push(...settings.errors);
+  const interview = validateInterview(source.interview);
+  errors.push(...interview.errors);
+
+  return {
+    ok: errors.length === 0,
+    value: { instructions, faqs, notes, messages: messages.value, settings: settings.stored, interview: interview.value },
+    errors,
+  };
+};
+
+/** How the AI asks the project questions: a guide for every service plus notes per service. */
+export const validateInterview = (input) => {
+  const source = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const errors = [];
+  let guide = clean(source.guide);
+  if (guide.length > LIMITS.interviewGuide) {
+    errors.push(`How the AI asks questions is ${guide.length} characters long; the limit is ${LIMITS.interviewGuide}.`);
+    guide = guide.slice(0, LIMITS.interviewGuide);
+  }
+  const services = {};
+  const raw = source.services && typeof source.services === "object" && !Array.isArray(source.services) ? source.services : {};
+  for (const [id, value] of Object.entries(raw)) {
+    const text = clean(value);
+    if (!text) continue; // notes left empty: nothing to keep
+    if (!SERVICE_ID_RE.test(id)) {
+      errors.push(`Question notes: "${clamp(id, 40)}" is not a service id.`);
+      continue;
+    }
+    if (Object.keys(services).length >= LIMITS.serviceNotesCount) {
+      errors.push(`Question notes can be kept for at most ${LIMITS.serviceNotesCount} services.`);
+      break;
+    }
+    if (text.length > LIMITS.serviceNotes) errors.push(`Question notes for ${id}: longer than ${LIMITS.serviceNotes} characters.`);
+    services[id] = text.slice(0, LIMITS.serviceNotes);
+  }
+  return { value: { guide, services }, errors };
 };
 
 export const contentStats = (content) => {
@@ -97,27 +147,37 @@ export const contentStats = (content) => {
     instructionsChars: String(value.instructions || "").length,
     faqs: (value.faqs || []).length,
     notes: (value.notes || []).length,
+    messages: Object.keys(value.messages || {}).length,
+    settings: Object.keys(value.settings || {}).length,
+    interview: (String(value.interview?.guide || "").trim() ? 1 : 0) + Object.keys(value.interview?.services || {}).length,
   };
 };
 
 export const isEmptyContent = (content) => {
   const stats = contentStats(content);
-  return !stats.instructionsChars && !stats.faqs && !stats.notes;
+  return !stats.instructionsChars && !stats.faqs && !stats.notes && !stats.messages && !stats.settings && !stats.interview;
 };
 
 const sameText = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
 
 /**
  * Applies the AI helper's edits. Unknown ids are ignored; an added FAQ whose question already
- * exists updates that FAQ instead of adding a duplicate. → { content, changes: [plain sentences] }
+ * exists updates that FAQ instead of adding a duplicate. → { content, changes, skipped } (plain sentences)
  */
 export const applyTeachOperations = (content, operations = {}) => {
   const next = cloneContent(content);
   next.faqs = Array.isArray(next.faqs) ? next.faqs : [];
   next.notes = Array.isArray(next.notes) ? next.notes : [];
+  const isMap = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  next.messages = isMap(next.messages) ? next.messages : {};
+  next.settings = isMap(next.settings) ? next.settings : {};
+  next.interview = isMap(next.interview) ? next.interview : {};
+  next.interview.guide = String(next.interview.guide || "");
+  next.interview.services = isMap(next.interview.services) ? next.interview.services : {};
   const ops = operations && typeof operations === "object" ? operations : {};
   const list = (value) => (Array.isArray(value) ? value : []);
   const changes = [];
+  const skipped = []; // edits that could not be applied, in plain words
 
   if (typeof ops.instructions === "string" && clean(ops.instructions) && clean(ops.instructions) !== clean(next.instructions)) {
     next.instructions = clean(ops.instructions);
@@ -175,5 +235,58 @@ export const applyTeachOperations = (content, operations = {}) => {
     changes.push(`Added note: "${clamp(title, 80)}"`);
   }
 
-  return { content: next, changes };
+  // Fixed messages and buttons: only catalog keys; a reset brings the built-in text back.
+  for (const key of list(ops.reset_messages).map(String)) {
+    const entry = getMessageEntry(key);
+    if (!entry || !Object.prototype.hasOwnProperty.call(next.messages, key)) continue;
+    delete next.messages[key];
+    changes.push(`Back to the built-in text: "${entry.label}"`);
+  }
+  for (const [key, raw] of Object.entries(isMap(ops.set_messages) ? ops.set_messages : {})) {
+    const entry = getMessageEntry(key);
+    if (!entry || typeof raw !== "string") continue;
+    const text = clean(raw);
+    const current = Object.prototype.hasOwnProperty.call(next.messages, key) ? next.messages[key] : entry.text;
+    if ((!text && !entry.optional) || text === current) continue;
+    if (text === entry.text) delete next.messages[key];
+    else next.messages[key] = text;
+    changes.push(`Changed message: "${entry.label}"`);
+  }
+
+  // Behaviour settings. Who gets the new bot and the AI switch and model are changed by hand only.
+  const patch = Object.fromEntries(
+    Object.entries(isMap(ops.settings) ? ops.settings : {}).filter(
+      ([key]) => key !== "rollout" && key !== "ai" && Object.prototype.hasOwnProperty.call(SETTING_SECTIONS, key)
+    )
+  );
+  if (Object.keys(patch).length) {
+    const before = resolveBotSettings(next.settings);
+    const merged = { ...before };
+    for (const [key, value] of Object.entries(patch)) merged[key] = isMap(value) && isMap(before[key]) ? { ...before[key], ...value } : value;
+    const checked = validateBotSettings(merged);
+    if (checked.errors.length) {
+      skipped.push(`Settings not changed: ${checked.errors[0]}`);
+    } else {
+      for (const key of changedSections(before, checked.value)) changes.push(`Changed setting: ${SETTING_SECTIONS[key]}`);
+      next.settings = checked.stored;
+    }
+  }
+
+  // How the AI asks the project questions. Like the instructions, the guide is the complete new
+  // text; an empty one is ignored so a slip never wipes it.
+  if (typeof ops.interview_guide === "string" && clean(ops.interview_guide) && clean(ops.interview_guide) !== clean(next.interview.guide)) {
+    next.interview.guide = clean(ops.interview_guide);
+    changes.push("Updated how the AI asks the project questions");
+  }
+  for (const [id, raw] of Object.entries(isMap(ops.interview_services) ? ops.interview_services : {})) {
+    if (!SERVICE_ID_RE.test(id) || typeof raw !== "string") continue;
+    const text = clean(raw);
+    const current = String(next.interview.services[id] || "");
+    if (text === clean(current)) continue;
+    if (text) next.interview.services[id] = text;
+    else delete next.interview.services[id];
+    changes.push(text ? `${current ? "Changed" : "Added"} question notes for ${id}` : `Removed question notes for ${id}`);
+  }
+
+  return { content: next, changes, skipped };
 };

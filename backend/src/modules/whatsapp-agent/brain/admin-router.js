@@ -1,20 +1,32 @@
-// Admin API of WhatsApp bot training, mounted (lazily) at /api/whatsapp-agent/brain/admin.
+// Admin API of the WhatsApp bot control page, mounted (lazily) at /api/whatsapp-agent/brain/admin.
 // Admins only: the same requireAuth + requireAdmin as routes/admin.routes.js.
 //
-//   GET  /            → { data: { available, draft, live, versions, ai, limits } }
+//   GET  /            → { data: { available, draft, live, versions, ai, limits, catalog, groups,
+//                                 settingsDefaults, services, server } }
 //   PUT  /draft       { content, expectedUpdatedAt? }     → { data: { draft } }
 //   POST /publish     { content?, note? }                 → { data: { live } }
 //   POST /rollback    { version }                         → { data: { live } }
+//   GET  /checklist/:serviceId                            → { data: { service, items } }   (what the AI must
+//                     find out for a service: its Service Questions plus the bot's own budget/timeline items)
 //   POST /teach       { request, content }                → { data: { content, changes, summary, errors } }
-//   POST /test        { messages, content? | useLive }    → { data: { reply } }
+//   POST /test        { messages, content? | useLive }    → { data: { reply } }   (AI answer only)
+//   POST /simulate    { content? | useLive, persona, state, text?, buttonId? }
+//                     → { data: { messages, state, session, errors } }  (the whole bot, sandboxed: preview.js)
 //
-// teach and test take the editor's content from the request, so they work on unsaved edits and
-// even before the migration is applied. Errors: { message, errors?, code? } with 400/404/409/502/503.
+// teach, test and simulate take the editor's content from the request, so they work on unsaved
+// edits and even before the migration is applied. Errors: { message, errors?, code? } with
+// 400/404/409/502/503.
 
 import express, { Router } from "express";
-import { LIMITS, emptyContent } from "./content.js";
+import { LIMITS, emptyContent, validateContent } from "./content.js";
+import { MESSAGE_GROUPS, messageCatalog } from "./messages.js";
+import { DEFAULT_BOT_SETTINGS, resolveBotSettings } from "./settings.js";
+import { describeChecklist } from "../interview.js";
+import { normalizeQuestions } from "../question-flow.js";
 import { getBrainStore } from "./store.js";
 import { previewReply, teachBrain } from "./teach.js";
+import { PERSONAS, initialPreviewState, runPreviewTurn } from "./preview.js";
+import { isAgentEnabled, parseAllowlist, resolveAgentModel, resolveFrontendUrl } from "../config.js";
 
 let authPromise = null;
 const loadAuth = () => {
@@ -47,30 +59,58 @@ const asyncRoute = (handler) => (req, res, next) => {
 
 const userIdOf = (req) => req.user?.id || req.user?.userId || req.user?.sub || null;
 
+const defaultGetPlatform = async () => import("../platform.js");
+
+/** How the server routes numbers when Settings → Who gets the new bot says "as the server is set up". */
+const serverRollout = (env = process.env) => ({
+  agentEnabled: isAgentEnabled(env),
+  allowlistSize: parseAllowlist(env.WHATSAPP_AI_AGENT_ALLOWLIST).length,
+  model: resolveAgentModel(env),
+});
+
 export const createBrainAdminRouter = ({
   getStore = getBrainStore,
   getLlm = defaultGetLlm,
+  getPlatform = defaultGetPlatform,
   auth = defaultAuth,
   trainingModel = String(process.env.WHATSAPP_BOT_TRAINING_MODEL || "").trim() || null,
+  frontendUrl = null,
 } = {}) => {
   const router = Router();
   router.use(express.json({ limit: "2mb" }));
   for (const middleware of auth) router.use(middleware);
 
+  const listServices = async () => {
+    try {
+      const platform = await getPlatform();
+      const list = await platform.listServices();
+      return (Array.isArray(list) ? list : []).map((service) => ({ id: service.id, name: service.name, description: service.description || "" }));
+    } catch {
+      return [];
+    }
+  };
+
   router.get(
     "/",
     asyncRoute(async (_req, res) => {
       const store = await getStore();
-      const ai = Boolean(await getLlm());
+      const [ai, services] = await Promise.all([getLlm().then(Boolean), listServices()]);
+      const extra = {
+        ai,
+        limits: LIMITS,
+        catalog: messageCatalog(),
+        groups: MESSAGE_GROUPS,
+        settingsDefaults: DEFAULT_BOT_SETTINGS,
+        services,
+        server: serverRollout(),
+      };
       try {
         const state = await store.getState();
-        return res.json({ data: { available: true, ...state, ai, limits: LIMITS } });
+        return res.json({ data: { available: true, ...state, ...extra } });
       } catch (error) {
         if (error?.code !== "TRAINING_UNAVAILABLE") throw error;
-        // The page still opens: editing, the AI helper and the test chat work; saving says why not.
-        return res.json({
-          data: { available: false, message: error.message, draft: null, live: null, versions: [], ai, limits: LIMITS },
-        });
+        // The page still opens: editing, the AI helper and the previews work; saving says why not.
+        return res.json({ data: { available: false, message: error.message, draft: null, live: null, versions: [], ...extra } });
       }
     })
   );
@@ -106,14 +146,39 @@ export const createBrainAdminRouter = ({
     })
   );
 
+  router.get(
+    "/checklist/:serviceId",
+    asyncRoute(async (req, res) => {
+      const serviceId = String(req.params.serviceId || "");
+      const services = await listServices();
+      const service = services.find((entry) => entry.id === serviceId);
+      if (!service) return res.status(404).json({ message: "That service was not found." });
+      const platform = await getPlatform();
+      const flow = typeof platform.getServiceFlow === "function" ? await platform.getServiceFlow(serviceId).catch(() => null) : null;
+      // Budget and timeline buttons as the editor has them (the page sends its unsaved settings).
+      let settings = DEFAULT_BOT_SETTINGS;
+      if (typeof req.query.settings === "string") {
+        try {
+          settings = resolveBotSettings(JSON.parse(req.query.settings));
+        } catch {
+          settings = DEFAULT_BOT_SETTINGS;
+        }
+      }
+      const items = describeChecklist(normalizeQuestions(flow?.questions), { budgetOptions: settings.budgetOptions, timelineOptions: settings.timelineOptions });
+      return res.json({ data: { service, items } });
+    })
+  );
+
   router.post(
     "/teach",
     asyncRoute(async (req, res) => {
+      const [llm, services] = await Promise.all([getLlm(), listServices()]);
       const result = await teachBrain({
-        llm: await getLlm(),
+        llm,
         content: req.body?.content ?? emptyContent(),
         request: req.body?.request,
         model: trainingModel,
+        services,
       });
       res.json({ data: result });
     })
@@ -134,6 +199,40 @@ export const createBrainAdminRouter = ({
         mode: req.body?.mode === "freelancer" ? "freelancer" : "client",
       });
       res.json({ data: result });
+    })
+  );
+
+  router.post(
+    "/simulate",
+    asyncRoute(async (req, res) => {
+      const persona = PERSONAS.includes(req.body?.persona) ? req.body.persona : "client";
+      let content;
+      if (req.body?.useLive) {
+        const store = await getStore();
+        content = (await store.getLive()) || null;
+      } else {
+        // The editor's content as the bot would get it once saved (limits applied); problems are
+        // shown, not refused, so a half-finished edit can still be tried.
+        const checked = validateContent(req.body?.content ?? emptyContent());
+        content = checked.value;
+        res.locals.previewErrors = checked.errors;
+      }
+      const text = String(req.body?.text ?? "");
+      const buttonId = req.body?.buttonId ? String(req.body.buttonId) : null;
+      // No message yet: a fresh sandbox, then the bot's answer to "hi" (what a customer sees first).
+      const state = req.body?.state || initialPreviewState(persona);
+      const [basePlatform, llm] = await Promise.all([getPlatform(), getLlm()]);
+      const result = await runPreviewTurn({
+        basePlatform,
+        llm,
+        content,
+        persona,
+        state,
+        text: (text || buttonId) ? text : "hi",
+        buttonId,
+        frontendUrl: frontendUrl || resolveFrontendUrl(),
+      });
+      res.json({ data: { ...result, errors: res.locals.previewErrors || [] } });
     })
   );
 

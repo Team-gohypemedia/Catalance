@@ -1,0 +1,351 @@
+// Every fixed message, button and label the WhatsApp question bot (agent.js) sends, with its
+// built-in text. Admins change them in Admin → WhatsApp Bot Control → Messages; only the changed
+// ones are stored (content.messages = { key: text }), so a built-in text that is improved in code
+// still reaches every message the team has not touched.
+//
+//   createTexts(overrides) → t(key, vars)   the text to send, {placeholders} filled in
+//   validateMessages(input) → { value, errors }
+//   messageCatalog()       → the list the admin page shows
+//
+// Placeholders are written {name}. Each message lists the ones it can use; anything else is refused
+// on save, so a typo can never reach a customer as "{nmae}".
+
+/** WhatsApp's own limits per kind of text (characters). Bodies leave room for what the bot adds. */
+export const KIND_LIMITS = Object.freeze({
+  text: 1500, // a plain message
+  body: 900, // the text above buttons or a list (WhatsApp allows 1024 in all)
+  line: 300, // a sentence the bot puts together with other text
+  button: 20, // reply button
+  cta: 20, // link button
+  listButton: 20, // the button that opens a list
+  section: 24, // list section title
+  row: 24, // list row title
+  rowDesc: 72, // list row description
+  header: 60,
+  footer: 60,
+  label: 40, // a word in a summary ("Budget")
+});
+
+export const KIND_NAMES = Object.freeze({
+  text: "Message",
+  body: "Message above buttons",
+  line: "Sentence",
+  button: "Button",
+  cta: "Link button",
+  listButton: "List button",
+  section: "List heading",
+  row: "List item",
+  rowDesc: "List item description",
+  header: "Header",
+  footer: "Footer (small grey text)",
+  label: "Word",
+});
+
+export const MESSAGE_GROUPS = Object.freeze([
+  { id: "signup", title: "Welcome and sign-up", description: "What a new number sees before it has an account." },
+  { id: "menu", title: "Main menu", description: "The menu for clients and for experts." },
+  { id: "services", title: "Choosing a service", description: "The service list. Order and hidden services are in Settings." },
+  { id: "questions", title: "Project questions", description: "Wording around the questions. The questions themselves are in Admin → Service Questions." },
+  { id: "draft", title: "Description, budget and timeline", description: "Asked only when a service has no question for them. The budget and timeline buttons are in Settings." },
+  { id: "review", title: "Review and proposal", description: "The summary before the proposal is written, and the proposal card." },
+  { id: "experts", title: "Finding experts", description: "Expert matches, expert cards and sending the proposal." },
+  { id: "projects", title: "My projects", description: "The client's project list and project card." },
+  { id: "expert_side", title: "Expert side", description: "What experts (freelancers) see: job offers, accept and decline." },
+  { id: "updates", title: "Updates to clients", description: "Sent to the client when an expert answers." },
+  { id: "team", title: "Talk to the team", description: "When someone asks for a person." },
+  { id: "links", title: "Website links", description: "The sign-in link to the website." },
+  { id: "other", title: "Other messages", description: "Common buttons, voice notes, errors." },
+  { id: "labels", title: "Words in summaries", description: "Short words used in project, proposal and job-offer summaries." },
+]);
+
+const m = (key, group, kind, label, text, options = {}) => ({ key, group, kind, label, text, vars: options.vars || [], hint: options.hint || "", optional: Boolean(options.optional) });
+
+// prettier-ignore
+const CATALOG = [
+  // ------------------------------------------------------------ welcome and sign-up
+  m("signup.welcome", "signup", "body", "Welcome message", "Welcome to *Catalance*! We help you get work done by trusted experts: websites, apps, AI, design and marketing.\n\nWhat would you like to do?"),
+  m("signup.btn_client", "signup", "button", "Button: hire an expert", "Hire an expert"),
+  m("signup.btn_expert", "signup", "button", "Button: get hired", "Get hired"),
+  m("signup.ask_name", "signup", "text", "Asks for the name", "Great. What's your full name?"),
+  m("signup.ask_name_suggested", "signup", "body", "Asks for the name (WhatsApp name known)", "Great. What's your full name? Tap below if it's *{suggested}*, or type your name.", { vars: ["suggested"], hint: "{suggested} is the name on their WhatsApp profile." }),
+  m("signup.btn_use_name", "signup", "button", "Button: use the WhatsApp name", "Use {suggested}", { vars: ["suggested"], hint: "Cut to 20 characters by WhatsApp, so keep the words before {suggested} short." }),
+  m("signup.name_invalid", "signup", "text", "Name not understood", "Please type your full name (for example: Priya Sharma)."),
+  m("signup.ask_email", "signup", "body", "Asks for the email", "Thanks! What's your email? We'll send your project updates and bills there.", { hint: "Not sent when Settings → Sign-up → Ask for email is off." }),
+  m("signup.btn_skip_email", "signup", "button", "Button: skip the email", "Skip for now"),
+  m("signup.email_invalid", "signup", "body", "Email not valid", "That doesn't look like an email. Please type it again, or skip."),
+  m("signup.email_linked", "signup", "text", "Email already has an account", "(That email already has a Catalance account, so I linked this one to your phone number. You can sign in with your phone on the website.)"),
+  m("signup.ready_client", "signup", "text", "Account ready (client)", "You're all set, {first_name}! Your Catalance account is ready.", { vars: ["first_name"] }),
+  m("signup.client_next", "signup", "body", "What to do next (client)", "Just tell me what work you need (for example: \"a website to sell cakes for my bakery\") and I'll write your project details and find experts for you."),
+  m("signup.client_seed_next", "signup", "line", "Next step when the first message described a project", "Let's turn your message into a proposal."),
+  m("signup.ready_expert", "signup", "text", "Account ready (expert)", "Your Catalance account is ready, {first_name}. Now let's get you hired!", { vars: ["first_name"] }),
+  m("signup.expert_profile", "signup", "body", "Asks the expert to fill in the profile", "Next, fill in your profile (your skills, past work and price) so clients can find you. Once it's approved, new job offers will come right here on WhatsApp."),
+  m("signup.btn_fill_profile", "signup", "cta", "Link button: fill the profile", "Fill my profile"),
+
+  // ------------------------------------------------------------ main menu
+  m("menu.client", "menu", "body", "Client menu", "Hi {first_name}! I'm the Catalance assistant. Just tell me what work you need done, or pick an option:", { vars: ["first_name"] }),
+  m("menu.btn_new", "menu", "button", "Button: start a project", "Start a project"),
+  m("menu.btn_projects", "menu", "button", "Button: my projects", "My projects"),
+  m("menu.btn_human", "menu", "button", "Button: talk to us", "Talk to us"),
+  m("menu.client_footer", "menu", "footer", "Client menu footer", "Catalance · Hire trusted experts", { optional: true }),
+  m("menu.client_footer_expert", "menu", "footer", "Client menu footer (person is also an expert)", "Type job offers to see work sent to you", { optional: true }),
+  m("menu.expert", "menu", "body", "Expert menu", "Hi {first_name}! New job offers will come to you right here. Need someone for your own work? Tap *Hire an expert*.", { vars: ["first_name"] }),
+  m("menu.btn_job_offers", "menu", "button", "Button: my job offers", "My job offers"),
+  m("menu.btn_hire", "menu", "button", "Button: hire an expert", "Hire an expert"),
+  m("menu.expert_footer", "menu", "footer", "Expert menu footer", "Catalance · Get hired · Type website to open it", { optional: true }),
+
+  // ------------------------------------------------------------ choosing a service
+  m("services.intro", "services", "body", "Service list message", "We offer {count} services. Pick one, or just tell me what you need (for example \"I need a logo for my bakery\").", { vars: ["count"] }),
+  m("services.intro_more", "services", "body", "Service list message (next page)", "More services. Pick one, or just tell me what you need."),
+  m("services.list_button", "services", "listButton", "List button", "Choose service"),
+  m("services.list_button_more", "services", "listButton", "List button (next page)", "More services"),
+  m("services.section", "services", "section", "List heading", "Services"),
+  m("services.row_more", "services", "row", "List item: more services", "More services"),
+  m("services.row_back", "services", "row", "List item: back to the first page", "Back to top services"),
+  m("services.row_back_desc", "services", "rowDesc", "Description of \"back to the first page\"", "Website, app, AI automation, SEO and more"),
+  m("services.which_after_seed", "services", "body", "Asks which service fits their message", "Got it. Which service fits best? Pick one, or type it."),
+  m("services.no_match", "services", "body", "Service not understood", "I couldn't match that to a service. Please pick one from the list, or describe it in other words."),
+  m("services.after_side_answer", "services", "line", "Back to the list after answering a question", "Now, which service do you need?"),
+
+  // ------------------------------------------------------------ project questions
+  m("questions.intro", "questions", "text", "Before the first question", "Great, let's plan your *{service}* project. I'll ask a few quick questions so I can find you the right experts.", { vars: ["service"] }),
+  m("questions.prefilled_one", "questions", "line", "One answer taken from their message", "I've already noted 1 detail from your message."),
+  m("questions.prefilled_many", "questions", "line", "Several answers taken from their message", "I've already noted {count} details from your message.", { vars: ["count"] }),
+  m("questions.btn_skip", "questions", "button", "Button: skip an optional question", "Skip"),
+  m("questions.optional_hint", "questions", "line", "Under an optional question", "_Optional: type your answer or tap {skip}._", { vars: ["skip"], hint: "{skip} is the Skip button's text." }),
+  m("questions.list_hint", "questions", "line", "Under a question with a list of options", "Tap *{button}* to pick one, or type your answer.", { vars: ["button"], hint: "{button} is the list button's text." }),
+  m("questions.list_button", "questions", "listButton", "List button for options", "Choose"),
+  m("questions.list_section", "questions", "section", "List heading for options", "Options"),
+  m("questions.row_skip", "questions", "row", "List item: skip this question", "Skip this question"),
+  m("questions.single_hint", "questions", "line", "Under numbered options (pick one)", "_Reply with the number, or type your own answer._"),
+  m("questions.multi_hint", "questions", "line", "Under numbered options (pick several)", "_Reply with one or more numbers, e.g. 1, 3, or type your own answer._"),
+  m("questions.skip_hint", "questions", "line", "Under an optional question with many options", "_Type *skip* if it doesn't apply._", { hint: "The bot understands the English word skip." }),
+  m("questions.back", "questions", "line", "Back to the question after answering one", "Back to the question:"),
+  m("questions.old_button", "questions", "line", "An old question's button was tapped", "That button was for an earlier question. Here's the current one:"),
+  m("questions.required", "questions", "line", "Tried to skip a required question", "This one is needed for your proposal."),
+  m("questions.answer_please", "questions", "line", "A question asked mid-way (AI answers off)", "Please answer the question below. To ask our team something, type *agent*."),
+  m("questions.pick_option", "questions", "line", "Answer not understood", "Please pick an option or type your answer."),
+  m("questions.new_project", "questions", "body", "Their answer sounds like a different project", "That sounds like a new *{service}* project. Start it instead, or use your message as the answer to: _{question}_", { vars: ["service", "question"] }),
+  m("questions.btn_start_new", "questions", "button", "Button: start the new project", "Start new project"),
+  m("questions.btn_use_answer", "questions", "button", "Button: use it as the answer", "Use as answer"),
+  m("questions.edit_pick", "questions", "body", "Which answer to change", "Which answer would you like to change?"),
+  m("questions.edit_list_button", "questions", "listButton", "List button: choose the question", "Choose question"),
+  m("questions.edit_section", "questions", "section", "List heading: their answers", "Your answers"),
+  m("questions.edit_skipped", "questions", "rowDesc", "A skipped answer in that list", "Skipped"),
+  m("questions.edit_send_new", "questions", "line", "Asks for the new answer", "Sure. Send your new answer:"),
+  m("questions.welcome_back", "questions", "body", "Coming back to unfinished questions", "Welcome back! Let's continue your *{service}* project. (Type *menu* to stop.)", { vars: ["service"] }),
+  m("questions.ai_edit_prompt", "questions", "text", "AI questions: after tapping Change an answer", "Sure. What would you like to change? Just tell me in your own words."),
+  m("questions.ai_details_label", "questions", "label", "AI questions: their project description in the summary", "What you need", { hint: "Used when a service has no questions of its own." }),
+  m("questions.ai_extra_label", "questions", "label", "AI questions: other details in the summary", "Other details", { hint: "Facts the client mentioned that no question covers, such as their city." }),
+
+  // ------------------------------------------------------------ description, budget, timeline
+  m("draft.ask_description", "draft", "body", "Asks for a description", "Got it: *{service}*. Describe what you need: goals, key features or pages, and anything you'd like to see.", { vars: ["service"] }),
+  m("draft.ask_budget", "draft", "body", "Asks for the budget", "What's your budget? Pick a range or type an amount (for example 60000 or 1.5 lakh)."),
+  m("draft.ask_timeline", "draft", "body", "Asks for the timeline", "When do you need it delivered?"),
+
+  // ------------------------------------------------------------ review and proposal
+  m("review.heading", "review", "line", "Above the summary", "Here's what I have:"),
+  m("review.skipped", "review", "label", "A skipped answer in the summary", "_Skipped_"),
+  m("review.confirm_create", "review", "line", "Asks to create the proposal", "Shall I create the proposal?"),
+  m("review.confirm_update", "review", "line", "Asks to update the proposal", "Shall I update the proposal?"),
+  m("review.save_note", "review", "line", "What creating the proposal does", "I'll write it and save it to your Catalance account."),
+  m("review.btn_create", "review", "button", "Button: create the proposal", "Create proposal"),
+  m("review.btn_update", "review", "button", "Button: update the proposal", "Update proposal"),
+  m("review.btn_change_answer", "review", "button", "Button: change an answer", "Change an answer"),
+  m("review.btn_start_over", "review", "button", "Button: start over", "Start over"),
+  m("review.change_what", "review", "body", "They said no to the summary", "No problem. What would you like to change? Type it (for example \"budget 80000\"), or pick an option."),
+  m("review.writing", "review", "text", "While the proposal is written", "Writing your proposal now. This can take up to a minute..."),
+  m("review.ready_header", "review", "header", "Proposal card header (new)", "Proposal ready"),
+  m("review.updated_header", "review", "header", "Proposal card header (changed)", "Proposal updated"),
+  m("review.ready_next", "review", "line", "Proposal card: next step", "It's saved in your Catalance account. Next, I can find the right experts for you."),
+  m("review.btn_find", "review", "button", "Button: find experts", "Find experts"),
+  m("review.btn_edit", "review", "button", "Button: edit", "Edit"),
+  m("review.edit_prompt", "review", "body", "Asks what to change in a saved project", "What would you like to change in *{project}*? For example: \"budget 80000\", \"timeline 6 weeks\" or \"also add online payments\".", { vars: ["project"] }),
+
+  // ------------------------------------------------------------ finding experts
+  m("experts.none", "experts", "body", "No match found", "I couldn't find a strong match for *{project}* right now. Our team can hand-pick experts for you, or you can look on the website.", { vars: ["project"] }),
+  m("experts.btn_ask_team", "experts", "button", "Button: ask the team", "Ask the team"),
+  m("experts.btn_browse", "experts", "button", "Button: browse the website", "Browse website"),
+  m("experts.list_header", "experts", "header", "Match list header", "Top matches", { optional: true }),
+  m("experts.found_one", "experts", "body", "One match found", "I found 1 freelancer for *{project}*. Tap one to see the profile and send your proposal.", { vars: ["project"] }),
+  m("experts.found_many", "experts", "body", "Several matches found", "I found {count} freelancers for *{project}*. Tap one to see the profile and send your proposal.", { vars: ["count", "project"] }),
+  m("experts.list_button", "experts", "listButton", "List button", "View experts"),
+  m("experts.list_section", "experts", "section", "List heading", "Best matches"),
+  m("experts.list_footer", "experts", "footer", "Match list footer", "Ranked by Catalance matching", { optional: true }),
+  m("experts.row_score", "experts", "line", "Match score in the list", "{score}% match", { vars: ["score"], hint: "Shown only when Settings → Experts → Show match score is on." }),
+  m("experts.agency_tag", "experts", "label", "After an agency's name", "(Agency)"),
+  m("experts.card_rating", "experts", "line", "Expert card: rating", "Rating {rating}/5", { vars: ["rating"] }),
+  m("experts.card_experience", "experts", "line", "Expert card: experience", "{experience} experience", { vars: ["experience"] }),
+  m("experts.card_score", "experts", "line", "Expert card: match score", "Match: {score}%", { vars: ["score"] }),
+  m("experts.card_skills", "experts", "line", "Expert card: skills", "Skills: {skills}", { vars: ["skills"] }),
+  m("experts.card_rate", "experts", "line", "Expert card: rate", "Rate: {rate}", { vars: ["rate"] }),
+  m("experts.card_why", "experts", "line", "Expert card: why this expert", "Why: {reason}", { vars: ["reason"] }),
+  m("experts.btn_send", "experts", "button", "Button: send the proposal", "Send proposal"),
+  m("experts.btn_profile", "experts", "button", "Button: view the profile", "View profile"),
+  m("experts.btn_back", "experts", "button", "Button: back to the list", "Back to list"),
+  m("experts.sent", "experts", "body", "Proposal sent", "Done! Your proposal was sent to *{expert}*. I'll message you here as soon as they respond.", { vars: ["expert"] }),
+  m("experts.btn_invite_another", "experts", "button", "Button: invite another", "Invite another"),
+  m("experts.btn_project_status", "experts", "button", "Button: project status", "Project status"),
+  m("experts.profile_body", "experts", "body", "Link to the expert's profile", "Here's the full profile with portfolio and reviews."),
+  m("experts.profile_site", "experts", "body", "Link to the proposal page (no public profile)", "See this freelancer's full profile alongside your proposal on Catalance."),
+  m("experts.no_project", "experts", "text", "No project to find experts for", "No project found. Create a proposal first."),
+
+  // ------------------------------------------------------------ my projects
+  m("projects.none", "projects", "body", "No projects yet", "You don't have any projects yet. Want to start one?"),
+  m("projects.list_body", "projects", "body", "Project list message", "Your projects. Tap one to see its status and proposals."),
+  m("projects.list_button", "projects", "listButton", "List button", "View projects"),
+  m("projects.list_section", "projects", "section", "List heading", "Projects"),
+  m("projects.row_proposals", "projects", "line", "Number of proposals in the list", "{count} proposals", { vars: ["count"] }),
+  m("projects.not_found", "projects", "text", "Project not found", "I couldn't find that project in your account."),
+  m("projects.proposals_heading", "projects", "label", "Project card: proposals heading", "Proposals:"),
+  m("projects.no_proposals", "projects", "line", "Project card: no proposals yet", "No proposals sent yet."),
+
+  // ------------------------------------------------------------ expert side
+  m("expert_side.hire_offer", "expert_side", "body", "An expert seems to want to hire", "Want to hire an expert for your own work? I'll ask a few quick questions, write up your project and help you send it to the right experts."),
+  m("expert_side.btn_yes_hire", "expert_side", "button", "Button: yes, hire", "Yes, hire expert"),
+  m("expert_side.hiring_on", "expert_side", "text", "Switched to hiring", "Hiring mode is on. I'll ask about your project, write it up and help you send it to experts. Type *job offers* anytime to go back to work sent to you."),
+  m("expert_side.mode_on", "expert_side", "body", "Switched back to getting hired", "Get-hired mode is on. Here are your options. Type *hire* anytime to post your own project."),
+  m("expert_side.invite_header", "expert_side", "header", "New invite header", "New project invite", { optional: true }),
+  m("expert_side.invite_intro", "expert_side", "line", "New invite first line", "Hi {first_name}, {client} invited you to a project on Catalance.", { vars: ["first_name", "client"] }),
+  m("expert_side.btn_accept", "expert_side", "button", "Button: accept", "Accept"),
+  m("expert_side.btn_decline", "expert_side", "button", "Button: decline", "Decline"),
+  m("expert_side.btn_details", "expert_side", "button", "Button: view details", "View details"),
+  m("expert_side.not_found", "expert_side", "text", "Job offer not found", "I couldn't find that proposal for your account."),
+  m("expert_side.declined", "expert_side", "body", "Declined", "Declined. Thanks for letting the client know."),
+  m("expert_side.accepted_quote", "expert_side", "body", "Accepted, quote sent", "Accepted! Your quote of {amount} for *{project}* was sent to the client. I'll tell you here when they hire you.", { vars: ["amount", "project"] }),
+  m("expert_side.accepted", "expert_side", "body", "Accepted, on the project", "You're on *{project}*! The client has been notified.", { vars: ["project"] }),
+  m("expert_side.btn_open_project", "expert_side", "button", "Button: open the project", "Open project"),
+  m("expert_side.decline_ask", "expert_side", "body", "Asks why they decline", "Sorry this one isn't a fit. Why are you declining? (It helps the client and our matching.)"),
+  m("expert_side.decline_list_button", "expert_side", "listButton", "List button: choose a reason", "Choose reason"),
+  m("expert_side.decline_section", "expert_side", "section", "List heading: reasons", "Reasons"),
+  m("expert_side.reason.budget_not_fit.title", "expert_side", "row", "Reason 1", "Budget too low"),
+  m("expert_side.reason.budget_not_fit.desc", "expert_side", "rowDesc", "Reason 1 description", "Budget does not fit the project scope", { optional: true }),
+  m("expert_side.reason.timeline_unrealistic.title", "expert_side", "row", "Reason 2", "Timeline too short"),
+  m("expert_side.reason.timeline_unrealistic.desc", "expert_side", "rowDesc", "Reason 2 description", "Timeline is not realistic", { optional: true }),
+  m("expert_side.reason.scope_unclear.title", "expert_side", "row", "Reason 3", "Scope unclear"),
+  m("expert_side.reason.scope_unclear.desc", "expert_side", "rowDesc", "Reason 3 description", "Project requirements are unclear", { optional: true }),
+  m("expert_side.reason.skill_mismatch.title", "expert_side", "row", "Reason 4", "Not my skill"),
+  m("expert_side.reason.skill_mismatch.desc", "expert_side", "rowDesc", "Reason 4 description", "Project is outside my current expertise", { optional: true }),
+  m("expert_side.reason.workload_capacity.title", "expert_side", "row", "Reason 5", "No capacity now"),
+  m("expert_side.reason.workload_capacity.desc", "expert_side", "rowDesc", "Reason 5 description", "I do not have capacity right now", { optional: true }),
+  m("expert_side.no_offers", "expert_side", "body", "No job offers", "No open invites right now. I'll message you here as soon as a client invites you."),
+  m("expert_side.btn_open_account", "expert_side", "button", "Button: open my account", "Open my account"),
+  m("expert_side.offers_body", "expert_side", "body", "Job offer list message", "Your proposals. Tap one for details."),
+  m("expert_side.offers_button", "expert_side", "listButton", "List button", "View job offers"),
+  m("expert_side.offers_section", "expert_side", "section", "List heading", "Proposals"),
+
+  // ------------------------------------------------------------ updates to clients
+  m("updates.declined", "updates", "body", "Expert declined", "{expert} declined your proposal for *{project}*. Want me to show you other experts?", { vars: ["expert", "project"] }),
+  m("updates.quoted", "updates", "body", "Expert accepted and sent a quote", "Good news! {expert} accepted your proposal for *{project}* and sent a quote. Review it and hire on the website.", { vars: ["expert", "project"] }),
+  m("updates.accepted", "updates", "body", "Expert accepted", "{expert} accepted your proposal for *{project}*. Open the website to complete the next step.", { vars: ["expert", "project"] }),
+  m("updates.btn_review_hire", "updates", "button", "Button: review and hire", "Review & hire"),
+
+  // ------------------------------------------------------------ talk to the team
+  m("team.handoff", "team", "text", "Team asked to join", "I've asked the Catalance team to join this chat. A team member will reply here shortly (Mon–Sat, 10am–7pm). You can keep typing your question meanwhile.", { hint: "Put your real working hours here." }),
+
+  // ------------------------------------------------------------ website links
+  m("links.body", "links", "body", "Sign-in link message", "Tap below to continue on Catalance. You will be signed in automatically (link valid for 15 minutes)."),
+  m("links.button", "links", "cta", "Link button", "Open Catalance"),
+  m("links.btn_open_website", "links", "button", "Button: open the website", "Open website"),
+
+  // ------------------------------------------------------------ other
+  m("other.btn_menu", "other", "button", "Button: menu", "Menu"),
+  m("other.btn_cancel", "other", "button", "Button: cancel", "Cancel"),
+  m("other.btn_talk_team", "other", "button", "Button: talk to the team", "Talk to team"),
+  m("other.media", "other", "text", "Voice note or file received", "I can't listen to voice notes or open files here yet. Please type your answer."),
+  m("other.pick_option", "other", "line", "After the voice-note message", "Or pick an option:"),
+  m("other.no_ai", "other", "body", "A question the bot cannot answer (AI off)", "I can't look that up right now, but our team can answer it. Tap *Talk to team*, or start a project:"),
+  m("other.error", "other", "line", "Something went wrong", "Something went wrong on our side. Please try again in a moment."),
+  m("other.sorry", "other", "body", "Error message", "Sorry, {error} Type *menu* to start again.", { vars: ["error"] }),
+
+  // ------------------------------------------------------------ words in summaries
+  m("labels.your_project", "labels", "label", "A project without a title", "Your project"),
+  m("labels.service", "labels", "label", "Service", "Service"),
+  m("labels.budget", "labels", "label", "Budget", "Budget"),
+  m("labels.timeline", "labels", "label", "Timeline", "Timeline"),
+  m("labels.features", "labels", "label", "Features", "Features"),
+  m("labels.status", "labels", "label", "Status", "Status"),
+  m("labels.payout", "labels", "label", "Expert's payout", "Your payout"),
+  m("labels.client", "labels", "label", "Client", "Client"),
+  m("labels.a_client", "labels", "label", "A client without a name", "a client"),
+  m("labels.freelancer", "labels", "label", "An expert without a name", "Freelancer"),
+  m("labels.the_freelancer", "labels", "label", "An expert without a name (start of a sentence)", "The freelancer"),
+  m("labels.project", "labels", "label", "A project without a title (job offers)", "Project"),
+];
+
+const BY_KEY = new Map(CATALOG.map((entry) => [entry.key, entry]));
+
+export const messageKeys = () => CATALOG.map((entry) => entry.key);
+export const getMessageEntry = (key) => BY_KEY.get(key) || null;
+export const defaultText = (key) => BY_KEY.get(key)?.text ?? "";
+
+/** The catalog for the admin page: every message with its built-in text, limit and placeholders. */
+export const messageCatalog = () =>
+  CATALOG.map((entry) => ({ ...entry, vars: [...entry.vars], max: KIND_LIMITS[entry.kind], kindName: KIND_NAMES[entry.kind] }));
+
+const PLACEHOLDER_RE = /\{([^{}\s]{1,40})\}/g;
+
+/** Fills {name} placeholders. Unknown ones stay as written (validation stops them being saved). */
+export const fillPlaceholders = (template, vars = {}) =>
+  String(template ?? "").replace(PLACEHOLDER_RE, (match, name) =>
+    Object.prototype.hasOwnProperty.call(vars, name) && vars[name] !== undefined && vars[name] !== null ? String(vars[name]) : match
+  );
+
+/** t(key, vars): the admin's text when they changed it, otherwise the built-in one. */
+export const createTexts = (overrides = {}) => {
+  const own = overrides && typeof overrides === "object" ? overrides : {};
+  return (key, vars = {}) => {
+    const template = Object.prototype.hasOwnProperty.call(own, key) && typeof own[key] === "string" ? own[key] : BY_KEY.has(key) ? BY_KEY.get(key).text : key;
+    return fillPlaceholders(template, vars);
+  };
+};
+
+const cleanText = (value) =>
+  String(value ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+const varList = (vars) => (vars.length ? vars.map((name) => `{${name}}`).join(", ") : "");
+
+/**
+ * Keeps only real changes: unknown keys are dropped, a text equal to the built-in one is not stored,
+ * an empty text means "use the built-in one" (except optional texts such as footers, where empty
+ * hides it). → { value: { key: text }, errors: [plain sentences] }
+ */
+export const validateMessages = (input) => {
+  const source = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const value = {};
+  const errors = [];
+  for (const [key, raw] of Object.entries(source)) {
+    const entry = BY_KEY.get(key);
+    if (!entry || (typeof raw !== "string" && typeof raw !== "number")) continue;
+    let text = cleanText(raw);
+    if (!text) {
+      if (entry.optional) value[key] = "";
+      continue;
+    }
+    if (text === entry.text) continue;
+    const max = KIND_LIMITS[entry.kind];
+    const name = `"${entry.label}"`;
+    if (["button", "cta", "listButton", "section", "row", "rowDesc", "header", "footer", "label"].includes(entry.kind) && text.includes("\n")) {
+      errors.push(`${name}: must be one line.`);
+      text = text.replace(/\s*\n\s*/g, " ");
+    }
+    if (text.length > max) {
+      errors.push(`${name} is ${text.length} characters; WhatsApp allows ${max} here.`);
+      text = text.slice(0, max);
+    }
+    const unknown = [...new Set([...text.matchAll(PLACEHOLDER_RE)].map((match) => match[1]).filter((placeholder) => !entry.vars.includes(placeholder)))];
+    if (unknown.length) {
+      const allowed = varList(entry.vars);
+      errors.push(
+        `${name}: ${unknown.map((placeholder) => `{${placeholder}}`).join(", ")} ${unknown.length === 1 ? "is" : "are"} not filled in here. ${
+          allowed ? `You can use ${allowed}.` : "This text has no placeholders."
+        }`
+      );
+    }
+    value[key] = text;
+  }
+  return { value, errors };
+};

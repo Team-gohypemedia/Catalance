@@ -6,6 +6,9 @@
 // (guest.controller.js resolveNextQuestionIndex: equals / not_equals / contains → nextQuestionSlug).
 
 import { buildButtons, buildList, buildText, clamp, LIMITS } from "./whatsapp-payloads.js";
+import { createTexts } from "./brain/messages.js";
+
+const BUILT_IN_TEXT = createTexts();
 
 // ---------------------------------------------------------------- normalising
 
@@ -233,16 +236,17 @@ const numbered = (options) => options.map((option, index) => `${index + 1}. ${op
 /**
  * One question as a WhatsApp message. Button ids: wa_qa:<questionIndex>:<optionIndex> and
  * wa_qskip:<questionIndex>. `number`/`total` drive the progress label (total null when branching).
+ * `t` gives the admin's wording of the hints and buttons (Admin → WhatsApp Bot Control → Messages).
  */
-export const renderQuestion = (question, { index, number = 1, total = null, intro = "" } = {}) => {
+export const renderQuestion = (question, { index, number = 1, total = null, intro = "", t = BUILT_IN_TEXT } = {}) => {
   const counter = total ? `*${Math.min(number, total)}/${total}*` : `*Q${number}.*`;
   const body = [intro, `${counter} ${question.text}`].filter(Boolean).join("\n\n");
-  const skip = { id: `wa_qskip:${index}`, title: "Skip" };
+  const skip = { id: `wa_qskip:${index}`, title: t("questions.btn_skip") };
   const fits = (text) => text.length <= LIMITS.INTERACTIVE_BODY;
 
   if (question.type === "input") {
     if (question.required) return buildText(body);
-    return buildButtons({ body: `${body}\n\n_Optional: type your answer or tap Skip._`, buttons: [skip] });
+    return buildButtons({ body: `${body}\n\n${t("questions.optional_hint", { skip: skip.title })}`, buttons: [skip] });
   }
 
   const options = question.options;
@@ -258,31 +262,29 @@ export const renderQuestion = (question, { index, number = 1, total = null, intr
       });
     }
     const rowSlots = question.required ? LIMITS.LIST_ROWS : LIMITS.LIST_ROWS - 1;
-    const listBody = `${body}\n\nTap *Choose* to pick one, or type your answer.`;
+    const listButton = t("questions.list_button");
+    const listBody = `${body}\n\n${t("questions.list_hint", { button: listButton })}`;
     if (options.length <= rowSlots && fits(listBody)) {
       return buildList({
         body: listBody,
-        buttonText: "Choose",
-        sectionTitle: "Options",
+        buttonText: listButton,
+        sectionTitle: t("questions.list_section"),
         rows: [
           ...options.map((option, k) => ({
             id: optionId(k),
             title: option.label,
             description: option.label.length > LIMITS.LIST_ROW_TITLE ? option.label : "",
           })),
-          ...(question.required ? [] : [{ id: skip.id, title: "Skip this question" }]),
+          ...(question.required ? [] : [{ id: skip.id, title: t("questions.row_skip") }]),
         ],
       });
     }
   }
 
-  const hint =
-    question.type === "multi_option"
-      ? "_Reply with one or more numbers, e.g. 1, 3, or type your own answer._"
-      : "_Reply with the number, or type your own answer._";
+  const hint = question.type === "multi_option" ? t("questions.multi_hint") : t("questions.single_hint");
   const text = `${body}\n\n${numbered(options)}\n\n${hint}`;
   if (!question.required && fits(text)) return buildButtons({ body: text, buttons: [skip] });
-  return buildText(question.required ? text : `${text}\n_Type *skip* if it doesn't apply._`);
+  return buildText(question.required ? text : `${text}\n${t("questions.skip_hint")}`);
 };
 
 // ---------------------------------------------------------------- answers → project fields

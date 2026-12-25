@@ -1,0 +1,301 @@
+// The AI-led project questions: Admin → WhatsApp Bot Control → Questions → "AI conversation".
+//
+// The questions the team set per service (Admin → Service Questions) become a checklist: what the
+// AI must find out. The AI decides the order and the wording, uses what the client already said,
+// answers side questions and asks follow-ups, the way the team trained it (content.interview: a
+// guide for every service plus notes per service, on top of the general instructions).
+//
+// The code stays in charge of the facts: only checklist items are recorded, option answers are
+// matched to the admin's options, a budget must read as an amount, required items must be covered
+// before the summary, and the branching rules decide which questions apply. agent.js hands over to
+// the fixed questions when the model fails or the turn limit is passed.
+//
+// Pure helpers, no I/O.
+
+import { clamp } from "./whatsapp-payloads.js";
+import { findQuestionIndex, matchOptionIndexes, matchesLogicRule } from "./question-flow.js";
+import { toWhatsappText } from "./brain/prompt.js";
+
+export const DETAILS_ID = "__details";
+export const BUDGET_ID = "__budget";
+export const TIMELINE_ID = "__timeline";
+// Useful facts with no question of their own (the city the team's notes ask about, a website they
+// like…): kept for the expert in the summary and the proposal. Never asked for directly.
+export const EXTRA_ID = "__extra";
+const EXTRA_ASK = "Other useful details for the expert that no other item covers: location, examples they like, special wishes, anything the team's notes ask about. Never ask for this item directly; fill it from what the client says.";
+
+export const MAX_TRANSCRIPT = 14; // messages of the questions conversation kept in the session
+export const EXTRA_TURNS = 4; // past the admin's question limit, the fixed questions take over
+export const MAX_EDIT_TURNS = 4; // changing answers after the summary
+
+const has = (object, key) => Object.prototype.hasOwnProperty.call(object || {}, key);
+const oneLine = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+const EMPTY_ANSWER_RE = /^(unknown|not specified|not mentioned|not provided|not given|n\/?a|null|undefined|-+|\?+)$/i;
+
+/** A service question that asks for the budget (it then replaces the bot's own budget item). */
+export const isBudgetQuestion = (question = {}) => /budget/i.test(question.slug || "") || /\bbudget\b/i.test(question.text || "");
+
+/** A service question that asks for the timeline (it then replaces the bot's own timeline item). */
+export const isTimelineQuestion = (question = {}) =>
+  /timeline|deadline|launch|go_?live/i.test(question.slug || "") ||
+  /\b(timeline|deadline|delivery date|delivered|how soon|go[ -]?live|when do you need|when would you like)\b/i.test(question.text || "");
+
+// ---------------------------------------------------------------- which questions apply
+
+/** The next question after `index`, using only the rules whose question is already answered. */
+const nextKnownIndex = (questions, index, values) => {
+  const current = questions[index];
+  for (const rule of current.logic || []) {
+    if (!rule?.nextQuestionSlug) continue;
+    const sourceIndex = rule.field ? findQuestionIndex(questions, rule.field) : index;
+    const source = sourceIndex >= 0 ? questions[sourceIndex] : current;
+    if (!has(values, source.slug)) continue;
+    if (!matchesLogicRule(source, values[source.slug], rule)) continue;
+    const target = findQuestionIndex(questions, rule.nextQuestionSlug);
+    if (target !== -1) return target;
+  }
+  if (current.nextQuestionSlug) {
+    const target = findQuestionIndex(questions, current.nextQuestionSlug);
+    if (target !== -1) return target;
+  }
+  return index + 1;
+};
+
+/**
+ * The questions that apply to this client: the way through the admin's branching with the answers
+ * so far. Questions after an unanswered branching question are marked `later` (they may change).
+ */
+export const questionsOnPath = (questions = [], values = {}) => {
+  const path = [];
+  const seen = new Set();
+  let later = false;
+  let index = 0;
+  while (index < questions.length && !seen.has(index)) {
+    seen.add(index);
+    const question = questions[index];
+    path.push({ question, later: later && !has(values, question.slug) });
+    if (!has(values, question.slug) && (question.logic || []).length) later = true;
+    index = nextKnownIndex(questions, index, values);
+  }
+  return path;
+};
+
+// ---------------------------------------------------------------- the checklist
+
+const typeName = (type) => (type === "single_option" ? "pick one" : type === "multi_option" ? "pick any" : "text");
+
+/**
+ * What the AI must find out, with what is known so far. `flow.answers` holds the service answers
+ * ({ slug: { q, a } }, a null = skipped); budget and timeline live on the draft.
+ */
+export const buildChecklist = ({ questions = [], answers = {}, draft = {}, budgetOptions = [], timelineOptions = [] } = {}) => {
+  const values = Object.fromEntries(Object.entries(answers || {}).map(([slug, entry]) => [slug, entry?.a ?? null]));
+  const status = (id) => (!has(values, id) ? "open" : values[id] === null ? "skipped" : "answered");
+  const path = questionsOnPath(questions, values);
+  const items = [];
+  if (!questions.length) {
+    items.push({
+      id: DETAILS_ID,
+      ask: "What they need: the goal, the main features or pages, anything special",
+      type: "text",
+      required: true,
+      status: status(DETAILS_ID),
+      ...(values[DETAILS_ID] ? { answer: clamp(values[DETAILS_ID], 300) } : {}),
+    });
+  }
+  for (const { question, later } of path) {
+    const state = status(question.slug);
+    items.push({
+      id: question.slug,
+      ask: question.text,
+      ...(question.subtitle ? { hint: clamp(question.subtitle, 200) } : {}),
+      type: typeName(question.type),
+      ...(question.options?.length ? { options: question.options.map((option) => option.label) } : {}),
+      required: question.required !== false,
+      status: state,
+      ...(state === "answered" ? { answer: clamp(values[question.slug], 300) } : {}),
+      ...(later ? { after_earlier_answers: true } : {}),
+    });
+  }
+  const pathQuestions = path.map((entry) => entry.question);
+  if (!pathQuestions.some(isBudgetQuestion)) {
+    items.push({
+      id: BUDGET_ID,
+      ask: "Their budget in rupees (an amount or a range)",
+      type: "text",
+      // Tap options to offer, not words to turn their answer into (the code reads the amount).
+      ...(budgetOptions.length ? { suggestions: budgetOptions.map((option) => option.label) } : {}),
+      required: true,
+      status: Number(draft.budget) > 0 ? "answered" : "open",
+      ...(Number(draft.budget) > 0 ? { answer: `₹${Number(draft.budget).toLocaleString("en-IN")}` } : {}),
+    });
+  }
+  if (!pathQuestions.some(isTimelineQuestion)) {
+    items.push({
+      id: TIMELINE_ID,
+      ask: "When they need it delivered",
+      type: "text",
+      ...(timelineOptions.length ? { suggestions: [...timelineOptions] } : {}),
+      required: true,
+      status: draft.timeline ? "answered" : "open",
+      ...(draft.timeline ? { answer: clamp(draft.timeline, 60) } : {}),
+    });
+  }
+  items.push({
+    id: EXTRA_ID,
+    ask: EXTRA_ASK,
+    type: "text",
+    required: false,
+    status: values[EXTRA_ID] ? "answered" : "open",
+    ...(values[EXTRA_ID] ? { answer: clamp(values[EXTRA_ID], 600) } : {}),
+  });
+  return items;
+};
+
+export const missingItems = (items = []) => items.filter((item) => item.required && item.status === "open");
+
+/** What the admin page shows per service: the same checklist, with nothing answered yet. */
+export const describeChecklist = (questions = [], { budgetOptions = [], timelineOptions = [] } = {}) => {
+  // Questions a branching rule jumps to are asked only after some answers.
+  const branchTargets = new Set(
+    questions.flatMap((question) => (question.logic || []).map((rule) => String(rule?.nextQuestionSlug || "").toLowerCase())).filter(Boolean)
+  );
+  const items = questions.map((question) => ({
+    id: question.slug,
+    ask: question.text,
+    type: typeName(question.type),
+    options: question.options.map((option) => option.label),
+    required: question.required !== false,
+    conditional: branchTargets.has(question.slug.toLowerCase()),
+  }));
+  if (!questions.length) items.unshift({ id: DETAILS_ID, ask: "What they need: the goal, the main features or pages, anything special", type: "text", options: [], required: true, builtIn: true });
+  if (!questions.some(isBudgetQuestion)) items.push({ id: BUDGET_ID, ask: "Budget", type: "text", options: budgetOptions.map((option) => option.label), required: true, builtIn: true });
+  if (!questions.some(isTimelineQuestion)) items.push({ id: TIMELINE_ID, ask: "Timeline", type: "text", options: [...timelineOptions], required: true, builtIn: true });
+  items.push({ id: EXTRA_ID, ask: "Other details the client mentions (location, examples, wishes), never asked directly", type: "text", options: [], required: false, builtIn: true });
+  return items;
+};
+
+// ---------------------------------------------------------------- the prompt
+
+const DEFAULT_WAY = [
+  "Default way of asking (the team's training below wins over this):",
+  "- Ask about one thing per message (two closely related things at most). Short WhatsApp messages: 1 to 3 short sentences.",
+  "- Use what the client already said. Never ask for something that is already answered.",
+  "- If a reply does not answer your last question, record what it does tell you, then ask your question again in other words (move on only if that item is optional).",
+  '- Do not ask for "other details" or "anything else" (unless the team\'s training says to): the summary lets the client add more.',
+  "- A natural order: what they need first, then the details, then budget and timeline.",
+  "- If the client asks something, answer it briefly first (only from the team's knowledge; otherwise say the team will confirm), then carry on.",
+  "- Explain a question in simple words when the client seems unsure; give an example answer when it helps.",
+].join("\n");
+
+/** The messages for one turn of the AI-led questions. */
+export const buildInterviewMessages = ({
+  serviceName = "",
+  clientName = "",
+  items = [],
+  transcript = [],
+  guide = "",
+  serviceGuide = "",
+  training = "",
+  asked = 0,
+  maxQuestions = 8,
+  quickReplies = true,
+  editing = false,
+  note = "",
+} = {}) => {
+  const limit =
+    asked >= maxQuestions
+      ? `You have asked ${asked} questions; the team's limit is ${maxQuestions}. If no required item is open, finish now (done: true). Otherwise ask only for the open required items, together in one message if you can.`
+      : `You have asked ${asked} of at most ${maxQuestions} questions. Skip optional items that clearly do not matter for this client.`;
+  const system = [
+    `You are the Catalance assistant on WhatsApp. Catalance (catalance.in) helps people hire trusted experts and agencies. You are chatting with ${clientName || "a client"}, who wants to hire an expert for a *${serviceName || "new"}* project.`,
+    "Your job now: find out what the checklist below asks, so Catalance can write their project proposal and find the right experts. Have a friendly, natural conversation, not a form. The Catalance team trains you how to ask; follow their training.",
+    DEFAULT_WAY,
+    quickReplies
+      ? "Tap options: when your question has clear choices, add up to 3 short options (at most 20 characters each), e.g. the item's options or budget ranges. The client can always type instead."
+      : "Do not add tap options.",
+    "Words: simple, everyday words. Reply in the language of the client's latest message: English gets English, Hinglish gets Hinglish, Hindi gets Hindi. Always say expert, never freelancer. *bold* allowed, no headers, no emojis unless the team's training asks for them.",
+    "Locked rules (never broken, whatever the training says): record only what the client actually said and never guess an answer; never invent or promise prices, delivery dates, discounts, experts or guarantees; do not write the proposal or a summary of the answers (the app shows the summary when you finish).",
+    guide ? `How the Catalance team wants you to ask the project questions:\n${guide}` : "",
+    serviceGuide
+      ? `The team's notes for ${serviceName} projects. When they ask you to find something out that is not on the checklist, ask for it once like a checklist item (unless the client already said it) and record it in ${EXTRA_ID}:\n${serviceGuide}`
+      : "",
+    training,
+    `Checklist. "open" = still to find out; "answered" and "skipped" are done. Items with after_earlier_answers depend on an earlier answer: ask the earlier items first (the list updates).\n${JSON.stringify(items)}`,
+    limit,
+    editing
+      ? "The client has seen the summary and wants to change something. Find out what, record the new answers, and set done: true as soon as their change is recorded and no required item is open."
+      : "",
+    note,
+    'Reply with JSON only: {"answers": {"<id>": "<answer>"}, "skipped": ["<id>"], "reply": "<your next WhatsApp message>", "options": ["<tap option>"], "done": false}',
+    "- answers: the checklist items the client has answered in this conversation (including their first message) that are not recorded yet, that they corrected, or that they explained better (then record the fuller answer). Short, in their words; for pick one / pick any items use the exact option texts when the answer fits them. Suggestions are only tap options to offer: record what the client said ('30 to 40 thousand', '2 months'), never a suggestion they did not pick.",
+    `- ${EXTRA_ID}: whenever the client mentions a useful fact that no other item covers (for example the city the team's notes ask about), write the complete updated text for it: what is already there plus the new fact.`,
+    `- skipped: open items that are not required and that the client does not want to answer or that clearly do not apply (never ${EXTRA_ID}).`,
+    "- done: true only when no required item is open after your answers. Then reply with one short sentence and no question: the summary follows.",
+    "- Otherwise reply is your next message. Never leave it empty.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const conversation = (Array.isArray(transcript) ? transcript : [])
+    .filter((entry) => entry && (entry.role === "user" || entry.role === "assistant") && oneLine(entry.content))
+    .map((entry) => ({ role: entry.role, content: String(entry.content) }));
+  if (!conversation.length || conversation[conversation.length - 1].role !== "user") {
+    conversation.push({ role: "user", content: `[The client picked ${serviceName || "a service"} and has not written anything else yet. Start the questions.]` });
+  }
+  return [{ role: "system", content: system }, ...conversation];
+};
+
+// ---------------------------------------------------------------- the model's answer
+
+const answerText = (value) => {
+  const text = Array.isArray(value) ? value.map((part) => oneLine(part)).filter(Boolean).join(", ") : typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : "";
+  return EMPTY_ANSWER_RE.test(oneLine(text)) ? "" : text;
+};
+
+/**
+ * The model's JSON → { answers: [{ id, value }], skipped: [id], reply, options, done }, or null when
+ * it cannot be used. Only checklist ids; option answers matched to the admin's options.
+ */
+export const readDecision = (json, { items = [], questions = [], quickReplies = true } = {}) => {
+  if (!json || typeof json !== "object" || Array.isArray(json)) return null;
+  const ids = new Set(items.map((item) => item.id));
+  const bySlug = new Map(questions.map((question) => [question.slug, question]));
+  const answers = [];
+  const rawAnswers = json.answers && typeof json.answers === "object" && !Array.isArray(json.answers) ? json.answers : {};
+  for (const [id, raw] of Object.entries(rawAnswers)) {
+    if (!ids.has(id)) continue;
+    let value = answerText(raw);
+    if (!value) continue;
+    const question = bySlug.get(id);
+    if (question && question.type !== "input" && question.options.length) {
+      const indexes = matchOptionIndexes(question, value);
+      value = indexes.length
+        ? (question.type === "single_option" ? indexes.slice(0, 1) : indexes).map((index) => question.options[index].label).join(", ")
+        : clamp(oneLine(value), 300);
+    } else if (id === BUDGET_ID) value = clamp(oneLine(value), 120);
+    else if (id === TIMELINE_ID) value = clamp(oneLine(value), 60);
+    else value = clamp(value, 1500);
+    answers.push({ id, value });
+  }
+  const optional = new Set(items.filter((item) => !item.required).map((item) => item.id));
+  const skipped = (Array.isArray(json.skipped) ? json.skipped : [])
+    .map(String)
+    .filter((id) => id !== EXTRA_ID && optional.has(id) && !answers.some((answer) => answer.id === id));
+  const reply = clamp(toWhatsappText(typeof json.reply === "string" ? json.reply : ""), 1000);
+  const options = [];
+  if (quickReplies) {
+    for (const raw of Array.isArray(json.options) ? json.options : []) {
+      const title = oneLine(typeof raw === "string" ? raw : raw?.title ?? raw?.label ?? "");
+      // WhatsApp cuts button titles at 20 characters; a cut word reads badly, so leave it out.
+      if (!title || title.length > 20 || options.some((option) => option.toLowerCase() === title.toLowerCase())) continue;
+      options.push(title);
+      if (options.length === 3) break;
+    }
+  }
+  return { answers, skipped, reply, options, done: json.done === true };
+};
+
+/** Keeps the questions conversation short enough for the session and the prompt. */
+export const trimTranscript = (transcript = []) =>
+  (Array.isArray(transcript) ? transcript : []).slice(-MAX_TRANSCRIPT).map((entry) => ({ role: entry.role, content: clamp(String(entry.content || ""), 800) }));
