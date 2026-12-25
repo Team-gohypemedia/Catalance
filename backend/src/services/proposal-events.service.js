@@ -9,9 +9,8 @@
 //     fromStatus, toStatus, actorId, actorRole: "CLIENT" | "FREELANCER" | "ADMIN" | "SYSTEM", at: Date }
 //
 // Status meaning (see proposal.controller.js updateProposalStatus):
-//   - expert accepted an invite: toStatus "QUOTED" + actorRole "FREELANCER" (quote-priced v3 projects),
-//     or toStatus "ACCEPTED" + actorRole "FREELANCER" (older non-v3 projects, where that also awards it)
-//   - client hired an expert:    toStatus "ACCEPTED" + actorRole "CLIENT"
+//   - expert accepted an invite: toStatus "ACCEPTED" + actorRole "FREELANCER" (that also hires the expert)
+//   - client hired an expert:    toStatus "ACCEPTED" + actorRole "CLIENT" (older proposals still "QUOTED")
 
 export const PROPOSAL_EVENT_HOOK_TIMEOUT_MS = 4000;
 

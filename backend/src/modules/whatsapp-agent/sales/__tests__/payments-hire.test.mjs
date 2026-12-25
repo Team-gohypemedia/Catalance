@@ -57,7 +57,8 @@ const setup = async ({ quote = 9000, spent = 0, paymentPlanVersion = "v3" } = {}
   razorpay.pay(prepayment.paymentLinkId, { paymentId: "pay_HIRE1" });
   await service.confirmFromCallback(callbackQuery({ prepayment, paymentId: "pay_HIRE1" }));
 
-  // What the website's hire does before the event (proposal.controller.js updateProposalStatus, client "Hire Now").
+  // What the website's hire does before the event (proposal.controller.js updateProposalStatus: the expert accepts,
+  // or the client's "Hire Now" on an older quote).
   const hireOnWebsite = () => {
     const project = prisma._db.project[0];
     project.proposals[0].status = "ACCEPTED";
@@ -164,16 +165,11 @@ test("applyOnHire: nothing to do without an accepted proposal or a paid prepayme
   assert.equal((await s.service.applyOnHire({})).reason, "missing_project");
 });
 
-test("onProposalEvent: only the client's hire on a project with a PAID prepayment applies it", async () => {
+test("onProposalEvent: only a hire on a project with a PAID prepayment applies it", async () => {
   const s = await setup();
   s.hireOnWebsite();
   assert.equal((await s.service.onProposalEvent(s.event({ type: "proposal.created" }))).reason, "ignored_type");
   assert.equal((await s.service.onProposalEvent(s.event({ toStatus: "QUOTED", actorRole: "FREELANCER", actorId: "expert_1" }))).reason, "ignored_status");
-  assert.equal(
-    (await s.service.onProposalEvent(s.event({ actorRole: "FREELANCER", actorId: "expert_1" }))).reason,
-    "not_client_hire",
-    "legacy projects: an expert accepting is not the client hiring"
-  );
   assert.equal((await s.service.onProposalEvent(s.event({ actorRole: "SYSTEM", actorId: null }))).reason, "not_client_hire");
   assert.equal((await s.service.onProposalEvent(s.event({ projectId: "no_prepayment_project" }))).reason, "no_paid_prepayment");
   assert.equal(s.project().spent, 0);
@@ -184,6 +180,18 @@ test("onProposalEvent: only the client's hire on a project with a PAID prepaymen
   assert.equal(s.project().spent, 3600);
   const repeat = await s.service.onProposalEvent(s.event());
   assert.equal(repeat.reason, "no_paid_prepayment");
+  assert.equal(s.hireCalls.success.length, 1);
+});
+
+test("onProposalEvent: the expert accepting the client's proposal is a hire and applies the prepayment", async () => {
+  const s = await setup();
+  s.hireOnWebsite();
+  const result = await s.service.onProposalEvent(s.event({ fromStatus: "PENDING", actorRole: "FREELANCER", actorId: "expert_1" }));
+  assert.equal(result.handled, true);
+  assert.equal(result.applied, true);
+  assert.equal(s.project().spent, 3600);
+  assert.equal(s.project().status, "IN_PROGRESS");
+  assert.equal(s.row().status, "APPLIED");
   assert.equal(s.hireCalls.success.length, 1);
 });
 

@@ -1,11 +1,11 @@
 // WhatsApp sales flow, part D: the first 20% (+18% GST) paid from WhatsApp BEFORE an expert is hired.
 // Contract: CONTRACTS.md "D". Data: model WhatsAppPrepayment (prisma/schema.prisma).
 //
-// Why a separate record: on the website the client hires first and pays after (QUOTED → "Hire Now" → ACCEPTED →
-// AWAITING_PAYMENT → Pay & Start → IN_PROGRESS). Many existing rules key off Project.spent > 0 (invites stop, the
-// post-hire step is skipped, ...), so the WhatsApp prepayment never touches Project.spent until the lead hires. At hire
-// (`applyOnHire`, triggered by `onProposalEvent` when the CLIENT moves a proposal to ACCEPTED) it is applied through the
-// same steps as the website's verifyUpfrontPayment success path.
+// Why a separate record: on the website the expert is hired first and the client pays after (expert accepts, or the
+// client hires an older QUOTED expert → ACCEPTED → AWAITING_PAYMENT → Pay & Start → IN_PROGRESS). Many existing rules
+// key off Project.spent > 0 (invites stop, the post-hire step is skipped, ...), so the WhatsApp prepayment never
+// touches Project.spent until the hire. At hire (`applyOnHire`, triggered by `onProposalEvent` when a proposal moves
+// to ACCEPTED) it is applied through the same steps as the website's verifyUpfrontPayment success path.
 //
 // Statuses: CREATED → PAID → APPLIED; CREATED → EXPIRED | CANCELLED | FAILED (FAILED may still turn PAID later);
 // PAID | MISMATCH → REFUND_PENDING → REFUNDED; PAID → MISMATCH (amount/plan check failed at hire, team alerted).
@@ -958,14 +958,17 @@ export const createPrepaymentService = ({
     return { applied: true, reason: "applied", prepayment: fresh, assignedManager: assignment?.manager || null };
   };
 
-  /** E's proposal event: the CLIENT (project owner) hired an expert on a project with a PAID prepayment → apply it. */
+  /**
+   * E's proposal event: an expert was hired on a project with a PAID prepayment → apply it. A hire is the CLIENT
+   * (project owner) choosing the expert, or the expert (FREELANCER) accepting the client's proposal.
+   */
   const onProposalEvent = async (event = {}) => {
     try {
       if (event?.type !== "proposal.status_changed") return { handled: false, reason: "ignored_type" };
       if (upper(event.toStatus) !== "ACCEPTED") return { handled: false, reason: "ignored_status" };
       const role = upper(event.actorRole);
       const byOwner = Boolean(event.actorId && event.ownerId && String(event.actorId) === String(event.ownerId));
-      if (role === "FREELANCER" || !(role === "CLIENT" || byOwner)) return { handled: false, reason: "not_client_hire" };
+      if (!(role === "CLIENT" || role === "FREELANCER" || byOwner)) return { handled: false, reason: "not_client_hire" };
       if (!event.projectId) return { handled: false, reason: "missing_project" };
       const paid = await table.findFirst({ where: { projectId: String(event.projectId), status: S.PAID }, select: { id: true } });
       if (!paid) return { handled: false, reason: "no_paid_prepayment" };

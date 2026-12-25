@@ -286,7 +286,9 @@ const loadModules = async () => {
 
 const SCENARIOS = [
   { name: "client invites an expert (createProposal)", fn: "createProposal", user: { id: "client_1", role: "CLIENT" }, body: { projectId: "proj_1", freelancerId: "exp_3", amount: 18000, coverLetter: "hi" } },
-  { name: "expert accepts the invite → QUOTED", fn: "updateProposalStatus", user: { id: "exp_1", role: "FREELANCER" }, params: { id: "prop_q" }, body: { status: "ACCEPTED" } },
+  // Changed on purpose after the baseline (the expert accepting now hires them, it no longer sends a quote),
+  // so the no-hooks baseline comparison skips it; see "expert accepting hires them" below.
+  { name: "expert accepts the invite → ACCEPTED (hired)", fn: "updateProposalStatus", user: { id: "exp_1", role: "FREELANCER" }, params: { id: "prop_q" }, body: { status: "ACCEPTED" }, changedSinceBaseline: true },
   { name: "client hires a quoted expert → ACCEPTED", fn: "updateProposalStatus", user: { id: "client_1", role: "CLIENT" }, params: { id: "prop_q2" }, body: { status: "ACCEPTED" } },
   { name: "expert declines with a reason", fn: "updateProposalStatus", user: { id: "exp_1", role: "FREELANCER" }, params: { id: "prop_q" }, body: { status: "REJECTED", rejectionReasonKey: "custom", rejectionReason: "Too busy" } },
 ];
@@ -296,7 +298,7 @@ test("controller: with no hooks the responses and DB writes equal the original c
   const { controller, baseController } = await loadModules();
   if (!baseController) return t.skip(`git commit ${BASELINE_COMMIT} not available`);
   assert.ok(!baselineSource["controllers/proposal.controller.BASELINE.js"].includes("emitProposalEvent"), "baseline is the pre-change file");
-  for (const scenario of SCENARIOS) {
+  for (const scenario of SCENARIOS.filter((s) => !s.changedSinceBaseline)) {
     const run = async (mod) => {
       const db = makeDb();
       globalThis.__partEFakePrisma = db.client;
@@ -326,7 +328,7 @@ test("controller: emits proposal events with from/to status and actor role", { s
   const brief = events.map((e) => [e.type, e.proposalId === undefined ? "?" : e.projectId, e.fromStatus, e.toStatus, e.actorRole, e.ownerId]);
   assert.deepEqual(brief, [
     ["proposal.created", "proj_1", null, "PENDING", "CLIENT", "client_1"],
-    ["proposal.status_changed", "proj_1", "PENDING", "QUOTED", "FREELANCER", "client_1"],
+    ["proposal.status_changed", "proj_1", "PENDING", "ACCEPTED", "FREELANCER", "client_1"],
     ["proposal.status_changed", "proj_1", "QUOTED", "ACCEPTED", "CLIENT", "client_1"],
   ]);
   assert.equal(events[1].freelancerId, "exp_1");
@@ -367,11 +369,59 @@ test("controller: a failing hook never breaks the request", { skip: !canHook && 
   try {
     const { status, body } = await quiet(() => invoke(controller.updateProposalStatus, SCENARIOS[1]));
     assert.equal(status, 200);
-    assert.equal(body.data.status, "QUOTED");
+    assert.equal(body.data.status, "ACCEPTED");
   } finally {
     console.error = originalError;
     __resetProposalEventHooks();
   }
+});
+
+test("controller: an expert accepting the client's proposal hires them (no quote step)", { skip: !canHook && "module.registerHooks unavailable" }, async () => {
+  __resetProposalEventHooks();
+  const { controller } = await loadModules();
+  const db = makeDb();
+  globalThis.__partEFakePrisma = db.client;
+  globalThis.__partENotifications = [];
+  const { status, body } = await quiet(() => invoke(controller.updateProposalStatus, SCENARIOS[1]));
+  assert.equal(status, 200);
+  assert.equal(body.data.status, "ACCEPTED");
+  assert.equal(db.proposals.get("prop_q").status, "ACCEPTED");
+  assert.equal(db.proposals.get("prop_q2").status, "REJECTED", "the other open quote is closed");
+  assert.equal(db.proposals.get("prop_q2").rejectionReasonKey, "system_awarded_to_another");
+  // The project waits for the client's first payment, priced at the client price (2x the v3 quote).
+  assert.deepEqual(
+    db.calls.filter((c) => c[0] === "project.update"),
+    [["project.update", "proj_1", { status: "AWAITING_PAYMENT", budget: 18000 }]]
+  );
+  assert.ok(globalThis.__partENotifications.includes("Proposal Accepted! 🎉"), "the client is told to pay and start");
+  assert.ok(!globalThis.__partENotifications.includes("New quote received"));
+
+  // Accepting again is a no-op.
+  const callsBefore = db.calls.length;
+  globalThis.__partENotifications = [];
+  const again = await quiet(() => invoke(controller.updateProposalStatus, SCENARIOS[1]));
+  assert.equal(again.body.data.status, "ACCEPTED");
+  assert.equal(db.calls.length, callsBefore, "no new writes");
+  assert.deepEqual(globalThis.__partENotifications, []);
+});
+
+test("controller: an expert cannot accept once another expert is hired", { skip: !canHook && "module.registerHooks unavailable" }, async () => {
+  __resetProposalEventHooks();
+  const { controller } = await loadModules();
+  const db = makeDb();
+  db.proposals.get("prop_q2").status = "ACCEPTED";
+  globalThis.__partEFakePrisma = db.client;
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await assert.rejects(
+      quiet(() => invoke(controller.updateProposalStatus, SCENARIOS[1])),
+      (error) => error.statusCode === 409
+    );
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(db.proposals.get("prop_q").status, "PENDING");
 });
 
 test("auto-send: keepPrivate keeps a DRAFT project DRAFT and emits proposal.created per invite", { skip: !canHook && "module.registerHooks unavailable" }, async () => {

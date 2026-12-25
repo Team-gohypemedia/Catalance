@@ -1,8 +1,8 @@
 // "When experts reply" (spec step 8): reacts to proposal events on projects that have a WhatsAppLead.
 //
 // Status meaning (proposal.controller.js updateProposalStatus):
-//   expert accepted the invite = toStatus "QUOTED" by the FREELANCER (quote-priced v3 projects; all sales
-//     projects are v3), or toStatus "ACCEPTED" by the FREELANCER on older non-v3 projects (that also awards it)
+//   expert accepted the invite = toStatus "ACCEPTED" by the FREELANCER: that hires the expert (project →
+//     AWAITING_PAYMENT). Older proposals can still be "QUOTED" (expert accepted before this rule, not hired yet)
 //   client hired an expert     = toStatus "ACCEPTED" by the CLIENT (project → AWAITING_PAYMENT)
 //
 // First acceptance: with settings flow.autoHireFirstAcceptance (default true) the expert is hired at once

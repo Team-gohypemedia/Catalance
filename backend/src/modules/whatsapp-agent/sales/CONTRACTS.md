@@ -47,9 +47,9 @@ lead-store.js or llm-json.js** without asking the lead (you may ADD exports to c
 | **E** experts, handoff, follow-ups | `backend/src/services/proposal-events.service.js` (new), additive edits in `backend/src/controllers/proposal.controller.js` and `backend/src/services/proposal-auto-send.service.js`, `sales/experts.js`, `sales/handoff.js`, `sales/acceptance.js`, `sales/followups.js` |
 | **F** flow + wiring | `sales/sales-flow.js`, `sales/proposal-doc.js`, `sales/index.js`, `../agent.js`, `../index.js`, `../router.js`, `../platform.js` (additive only), `../whatsapp-payloads.js`, `../whatsapp-sender.js`, `../plain-words.js`, `backend/src/routes/whatsapp-webhook.routes.js` |
 
-Proposal statuses (existing system, v3 pricing): expert accepts an invite = `QUOTED` (actor FREELANCER); client hires = `ACCEPTED`
-(actor CLIENT) → project `AWAITING_PAYMENT`; legacy non-v3 projects: expert accepting sets `ACCEPTED` directly (actor FREELANCER).
-New projects and projects that get invites are v3.
+Proposal statuses (existing system): expert accepts an invite = `ACCEPTED` (actor FREELANCER), which hires the expert →
+project `AWAITING_PAYMENT`. Proposals the expert accepted before this rule may still be `QUOTED`; the client hiring one sets
+`ACCEPTED` (actor CLIENT) → project `AWAITING_PAYMENT`. New projects and projects that get invites are v3 (pricing only).
 | lead | `constants.js`, `lead-store.js`, `llm-json.js`, `CONTRACTS.md`, schema/migration, `../llm.js` |
 
 Parts are built at the same time. Code against the interfaces below; when another part's file does not exist yet, use a
