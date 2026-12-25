@@ -3312,7 +3312,7 @@ const GuestAIDemo = () => {
     const [generatedProposals, setGeneratedProposals] = useState(() => readStoredGeneratedProposals(user?.id));
     const [selectedProposalPreview, setSelectedProposalPreview] = useState(null);
     const [isProceedingWithProposal, setIsProceedingWithProposal] = useState(false);
-    // In-chat WhatsApp OTP shown after "Get My Quotes" for guests.
+    // In-chat WhatsApp OTP shown after "Find Expert" for guests.
     const [quoteOtpFlow, setQuoteOtpFlow] = useState(null);
     const [subadminAssignModalOpen, setSubadminAssignModalOpen] = useState(false);
     const [subadminSelectedProposal, setSubadminSelectedProposal] = useState(null);
@@ -3411,7 +3411,7 @@ const GuestAIDemo = () => {
     const userDisplayName = userPrefillName || "Logged-in user";
     const userDisplayEmail = user?.email || "";
     const userAvatar = user?.avatar || user?.profileImage || user?.image || "";
-    const selectedProposalPreviewCtaLabel = 'Get My Quotes';
+    const selectedProposalPreviewCtaLabel = 'Find Expert';
     const orderedServices = useMemo(() => {
         if (!Array.isArray(services) || services.length < 2) {
             return Array.isArray(services) ? services : [];
@@ -6016,7 +6016,8 @@ const GuestAIDemo = () => {
         sessionId,
     ]);
 
-    // Saves the proposal for a signed-in client and continues to the quotes step.
+    // Saves the proposal for a signed-in client and continues to finding an expert
+    // (the dashboard sends it to the top matched experts; the first to accept is hired).
     const saveProposalForSignedInUser = async (proposalContent, sourceProposal = null, { onboardingPending = false } = {}) => {
         const payload = buildProjectDraftPayload({
             content: proposalContent,
@@ -6037,7 +6038,7 @@ const GuestAIDemo = () => {
             ? `${CLIENT_DASHBOARD_SEND_PROPOSAL_PATH}&draftId=draft-project:${projectId}`
             : CLIENT_DASHBOARD_SEND_PROPOSAL_PATH;
 
-        toast.success("Proposal saved! Taking you to your quotes...");
+        toast.success("Proposal saved! Finding your expert...");
 
         if (onboardingPending) {
             navigate(ACCOUNT_ONBOARDING_PATH, {
@@ -6085,7 +6086,7 @@ const GuestAIDemo = () => {
         }
 
         // Guest: keep a local copy (synced on login) and verify the phone inside the chat
-        // ("Where should we send your quotes?") instead of redirecting to the sign-in page.
+        // ("Where should we send updates about your expert?") instead of redirecting to the sign-in page.
         const nextProposals = upsertStoredGeneratedProposal(
             proposalContent,
             user?.id,
@@ -6168,7 +6169,7 @@ const GuestAIDemo = () => {
             setQuoteOtpFlow(null);
         } catch (error) {
             console.error('Failed to save proposal after OTP verification:', error);
-            updateQuoteOtpFlow({ isVerifying: false, error: 'Your number is verified, but we could not save the proposal. Please tap "Get My Quotes" again.' });
+            updateQuoteOtpFlow({ isVerifying: false, error: 'Your number is verified, but we could not save the proposal. Please tap "Find Expert" again.' });
             toast.error('Failed to save proposal. Please try again.');
         } finally {
             setIsProceedingWithProposal(false);
@@ -8429,7 +8430,7 @@ const GuestAIDemo = () => {
                             );
                             const proposalCardContent = messageContent || msg.content;
                             const proposalCard = msg.role === 'assistant' && isProposalMessage(proposalCardContent);
-                            const proposalCtaLabel = 'Get My Quotes';
+                            const proposalCtaLabel = 'Find Expert';
                             const messageKey = `${msg.role}-${idx}`;
                             const isLatestAssistantMessage = msg.role === 'assistant' && idx === messages.length - 1;
                             const shouldEnableOptionClick = isLatestAssistantMessage && !isTyping && hasOptionInput;
@@ -8631,7 +8632,7 @@ const GuestAIDemo = () => {
                             );
                         })}
 
-                        {/* In-chat WhatsApp OTP after "Get My Quotes" (guests only, no redirect). */}
+                        {/* In-chat WhatsApp OTP after "Find Expert" (guests only, no redirect). */}
                         {quoteOtpFlow && !user && (
                             <motion.div
                                 initial={{ opacity: 0, y: 10 }}
@@ -8645,7 +8646,7 @@ const GuestAIDemo = () => {
                                     <div className={`text-[13.5px] leading-normal ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
                                         {quoteOtpFlow.step === 'otp'
                                             ? `Enter the 6-digit code we sent on WhatsApp to ${quoteOtpFlow.pendingPhone?.countryCode || ''} ${quoteOtpFlow.pendingPhone?.phoneNumber || ''}.`
-                                            : 'Where should we send your quotes?'}
+                                            : 'Where should we send updates about your expert?'}
                                     </div>
                                     <form
                                         className="flex flex-col gap-2 sm:flex-row sm:items-center"

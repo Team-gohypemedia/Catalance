@@ -33,7 +33,7 @@ export const autoSendProposalToTopMatches = async ({ authFetch, projectId }) => 
 
   const normalizedProjectId = String(projectId || "").trim();
   if (!normalizedProjectId) {
-    throw new Error("Save the proposal before requesting quotes.");
+    throw new Error("Save the proposal before finding an expert.");
   }
 
   if (inFlightAutoSends.has(normalizedProjectId)) {
@@ -79,12 +79,12 @@ export const describeAutoSendResult = (result = {}) => {
   }
 
   if (sentCount > 0) {
-    return `Your proposal was sent to ${sentCount} top ${sentCount === 1 ? "expert" : "experts"}. Your quotes will appear here.`;
+    return `Your proposal was sent to ${sentCount} top ${sentCount === 1 ? "expert" : "experts"}. We'll let you know when an expert accepts.`;
   }
 
   if (invitedCount > 0) {
-    return "Your proposal is with our top experts. Your quotes will appear here.";
+    return "Your proposal is with our top experts. We'll let you know when an expert accepts.";
   }
 
-  return "We are finding the right experts for you. Your quotes will appear here.";
+  return "We are finding the right experts for you. We'll let you know when an expert accepts.";
 };
