@@ -180,6 +180,9 @@ const AdminWhatsappAnalytics = lazy(
 const AdminWhatsappSalesBot = lazy(
   () => import("@/components/features/admin/AdminWhatsappSalesBot"),
 );
+const AdminWhatsappBotTraining = lazy(
+  () => import("@/components/features/admin/AdminWhatsappBotTraining"),
+);
 
 const AdminFreelancerOnboarding = lazy(
 
@@ -983,6 +986,14 @@ const App = () => {
               element={
                 <AdminRoute>
                   <AdminWhatsappSalesBot />
+                </AdminRoute>
+              }
+            />
+            <Route
+              path="/admin/whatsapp-bot/training"
+              element={
+                <AdminRoute>
+                  <AdminWhatsappBotTraining />
                 </AdminRoute>
               }
             />

@@ -4,7 +4,8 @@ import { createAgent } from "./agent.js";
 import { createSessionStore } from "./session-store.js";
 import { createWhatsappSender } from "./whatsapp-sender.js";
 import { createLlmClient } from "./llm.js";
-import { resolveFrontendUrl } from "./config.js";
+import { resolveFrontendUrl, shouldAwaitWebhookWork } from "./config.js";
+import { getLiveBrain } from "./brain/store.js";
 
 export { shouldRouteToWhatsappAgent, isAgentEnabled } from "./config.js";
 
@@ -83,6 +84,8 @@ export const buildWhatsappAgent = async ({ dryRun = false, useLlm = true } = {})
     frontendUrl,
     jwtSecret,
     aiPmBridge: dryRun ? null : await loadAiPmBridge(prisma),
+    // Admin training (Admin → WhatsApp bot training), read live; the simulator uses it too.
+    brain: { getLive: getLiveBrain },
     ...(sales || {}),
   });
   return { agent, sender, store };
@@ -124,7 +127,6 @@ export const processWhatsappAgentMessage = ({ fromPhone, userText, buttonId, sen
  * 20–40 s. On a long-running server (the VPS) the turn continues after the 200; on serverless
  * (Vercel) the function may be frozen once it responds, so there the webhook waits for the turn.
  */
-export const shouldAwaitAgentTurn = (source = process.env) =>
-  Boolean(source.VERCEL) || String(source.WHATSAPP_AI_AGENT_AWAIT_TURN || "").toLowerCase() === "true";
+export const shouldAwaitAgentTurn = shouldAwaitWebhookWork;
 
 export const __testables = { runInPhoneQueue, phoneQueues };

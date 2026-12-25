@@ -8,6 +8,7 @@ import { buildButtons, buildCtaUrl, buildList, buildText, clamp, formatInr } fro
 import { buildMagicLinkUrl, signMagicLinkToken } from "./magic-link.js";
 import { CLIENT_TOOLS, FREELANCER_TOOLS, parseToolCall } from "./tools.js";
 import { MAX_MATCHES, digitsOnly } from "./config.js";
+import { baseAgentLines, buildBrainSection, toWhatsappText } from "./brain/prompt.js";
 import {
   BUDGET_HINT_RE,
   BUSINESS_NAME_HINT_RE,
@@ -123,15 +124,6 @@ const stripMarkdown = (markdown) =>
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-/** Model text → WhatsApp formatting (**b** → *b*, no markdown headers). */
-const toWhatsappText = (text) =>
-  String(text || "")
-    .replace(/\*\*(.+?)\*\*/g, "*$1*")
-    .replace(/__(.+?)__/g, "_$1_")
-    .replace(/^#+\s*/gm, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-
 const extractJson = (text) => {
   const source = String(text || "");
   const start = source.indexOf("{");
@@ -155,13 +147,16 @@ const labeledValue = (source, labelPattern) => {
  * The proposal's own title, like the website (proposal-utils resolveProposalProjectName): a
  * "Project Name/Title:" line, then the first "# " heading, then the "Business Name:" line.
  */
-export const titleFromMarkdown = (markdown, { useBusinessName = true } = {}) => {
+export const titleFromMarkdown = (markdown, { useBusinessName = true, exclude = [] } = {}) => {
   const source = String(markdown || "");
   const heading = String(source.match(/^#\s+(.+)$/m)?.[1] || "").replace(/[*_`#]/g, "").trim();
   const candidates = [labeledValue(source, "project\\s+(?:title|name)"), heading];
   if (useBusinessName) candidates.push(labeledValue(source, "business\\s+name"));
+  // The proposal writer sometimes puts the client's own name as the heading ("# Ravi Kumar"); that
+  // is never the project's title.
+  const excluded = new Set(exclude.map((name) => String(name || "").trim().toLowerCase()).filter(Boolean));
   for (const title of candidates) {
-    if (title.length >= 4 && !GENERIC_TITLE_RE.test(title)) return clamp(title, 120);
+    if (title.length >= 4 && !GENERIC_TITLE_RE.test(title) && !excluded.has(title.toLowerCase())) return clamp(title, 120);
   }
   return null;
 };
@@ -203,7 +198,20 @@ export const createAgent = ({
   // WhatsApp sales flow (sales/): only passed when WHATSAPP_SALES_FLOW_ENABLED=true and its parts loaded.
   salesFlow = null,
   isSalesFlowEnabled = null,
+  // Admin training (brain/): { getLive: async () => content | null }. Absent → the bot runs untrained.
+  brain = null,
 }) => {
+  /** The team's training for this message ("" when there is none or it cannot be read). */
+  const trainingFor = async (query, { maxKnowledgeChars = 6000 } = {}) => {
+    if (!brain || typeof brain.getLive !== "function") return "";
+    try {
+      return buildBrainSection(await brain.getLive(), { query, maxKnowledgeChars });
+    } catch (error) {
+      logger.warn?.("[WhatsApp Agent] Training not applied:", error?.message || error);
+      return "";
+    }
+  };
+
   // ---------------------------------------------------------------- helpers bound to a turn
   const makeTurn = async ({ phone, text, buttonId, senderName }) => {
     const session = await store.load(phone);
@@ -667,12 +675,17 @@ export const createAgent = ({
   const answerQuickQuestion = async (turn) => {
     if (!llm) return null;
     try {
+      const training = await trainingFor(turn.text, { maxKnowledgeChars: 3000 });
       const message = await llm.complete({
         messages: [
           {
             role: "system",
-            content:
-              "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) helps people hire trusted experts and agencies; clients post their project, an expert accepts it and payment is made step by step through the website. Always say expert, never freelancer. Answer in at most 2 short sentences, simple everyday words, *bold* allowed, no headers. Never invent prices, dates, fees or guarantees; for those say the team will confirm. Do not ask a question.",
+            content: [
+              "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) helps people hire trusted experts and agencies; clients post their project, an expert accepts it and payment is made step by step through the website. Always say expert, never freelancer. Answer in at most 2 short sentences, simple everyday words, *bold* allowed, no headers. Never invent prices, dates, fees or guarantees (unless the Catalance team's knowledge below states them); otherwise say the team will confirm. Do not ask a question.",
+              training,
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
           },
           { role: "user", content: turn.text },
         ],
@@ -689,6 +702,7 @@ export const createAgent = ({
 
   const answerSideQuestion = async (turn, flowDef, question) => {
     try {
+      const training = await trainingFor(`${flowDef.name}\n${question.text}\n${turn.text}`, { maxKnowledgeChars: 3000 });
       const message = await llm.complete({
         messages: [
           {
@@ -698,8 +712,11 @@ export const createAgent = ({
               `The client is answering the questionnaire for a ${flowDef.name} project. Current question: "${question.text}"${
                 question.options.length ? ` (options: ${question.options.map((o) => o.label).join(", ")})` : ""
               }.`,
-              "Answer the client's question in at most 2 short sentences, simple everyday words, *bold* allowed, no headers. Never invent prices, dates or guarantees. Do not ask a new question.",
-            ].join("\n"),
+              "Answer the client's question in at most 2 short sentences, simple everyday words, *bold* allowed, no headers. Never invent prices, dates or guarantees (unless the Catalance team's knowledge below states them). Do not ask a new question.",
+              training ? `\n${training}` : "",
+            ]
+              .filter(Boolean)
+              .join("\n"),
           },
           { role: "user", content: turn.text },
         ],
@@ -992,7 +1009,7 @@ export const createAgent = ({
     const { markdown } = await platform.generateProposalMarkdown({ draft, clientName: turn.user.fullName, chatHistory, service });
     // The questionnaire's business name already gave a title ("Ravi's Bakery – SEO"): keep it unless
     // the proposal names the project itself.
-    const heading = titleFromMarkdown(markdown, { useBusinessName: !draft.businessName });
+    const heading = titleFromMarkdown(markdown, { useBusinessName: !draft.businessName, exclude: [turn.user.fullName] });
     if (heading) draft.title = heading;
     const editingId = turn.session.state.editingProjectId;
     const project = editingId
@@ -1496,14 +1513,7 @@ export const createAgent = ({
   // ---------------------------------------------------------------- LLM
   const buildSystemPrompt = async (turn) => {
     const isFreelancer = turn.session.mode === "freelancer";
-    const lines = [
-      "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) helps people hire trusted experts and agencies for websites, apps, software, AI automation, design, branding and marketing.",
-      "Words: use simple, everyday English (reply in Hinglish if the user writes Hinglish), like talking to a friend who has never used a freelance website. Short sentences, no business or tech jargon. Always call the people who do the work *experts* - never say freelancer. Say *hire an expert* / *start a project* for clients and *get hired* / *find work* / *job offers* for experts.",
-      `You are chatting with ${turn.user?.fullName || "a user"}, a ${isFreelancer ? "expert (someone who gets hired for work)" : "client (someone hiring)"} on Catalance.`,
-      "Style: WhatsApp messages, short and friendly (max 3 short sentences or a few bullet lines), plain language, *bold* allowed, no markdown headers, no emojis. Ask one question at a time.",
-      "Never invent freelancers, prices, ratings, project ids or statuses — only use what tools return. Never promise discounts or delivery dates.",
-      "When a tool returns ui_sent: true the user already sees buttons/lists — then reply with one short sentence at most, or nothing.",
-    ];
+    const lines = baseAgentLines({ userName: turn.user?.fullName, isFreelancer });
     if (isFreelancer) {
       lines.push("Help the expert see and respond to job offers (accepting/declining happens with the buttons on each invite), and open their dashboard on the website.");
       lines.push("Experts do not send proposals; clients do. If the expert wants to hire someone, post a project or create a proposal for their own project, tell them to type *hire* (it switches this chat to hiring).");
@@ -1520,6 +1530,11 @@ export const createAgent = ({
         lines.push("This person is also an expert. For job offers they received as an expert, tell them to type *job offers*.");
       }
     }
+    // The team's training goes last so its instructions read as the most specific guidance. The
+    // last few user messages pick the knowledge ("and how long does it take?" follows the topic).
+    const recentUser = (turn.session.state.history || []).filter((entry) => entry.role === "user").slice(-2).map((entry) => entry.content);
+    const training = await trainingFor([...recentUser, turn.text].join("\n"));
+    if (training) lines.push(training);
     return lines.join("\n\n");
   };
 

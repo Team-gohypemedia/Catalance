@@ -5,6 +5,7 @@
 //   POST /simulate        – dry-run a message (header x-agent-sim-key: WHATSAPP_AGENT_SIM_KEY)
 //   /sales/admin/*        – sales flow admin API (sales/admin-router.js, loaded on first request)
 //   /sales/pay/*          – sales flow 20% pay links: callback, webhook (sales/payments-router.js, lazy)
+//   /brain/admin/*        – bot training: instructions, FAQs, notes, test chat, publish (brain/admin-router.js, lazy)
 
 import crypto from "crypto";
 import { Router } from "express";
@@ -48,6 +49,7 @@ export const lazyRouter = (load, label = "router") => {
 
 whatsappAgentRouter.use("/sales/admin", lazyRouter(async () => (await import("./sales/admin-router.js")).salesAdminRouter, "sales admin"));
 whatsappAgentRouter.use("/sales/pay", lazyRouter(async () => (await import("./sales/payments-router.js")).salesPaymentsRouter, "sales payments"));
+whatsappAgentRouter.use("/brain/admin", lazyRouter(async () => (await import("./brain/admin-router.js")).brainAdminRouter, "bot training"));
 
 const salesStatus = async () => {
   try {
@@ -67,7 +69,8 @@ whatsappAgentRouter.get("/status", async (_req, res) => {
   let storeKind = "unknown";
   try {
     const { getAgentSessionStore } = await import("./index.js");
-    storeKind = (await getAgentSessionStore()).kind;
+    const store = await getAgentSessionStore();
+    storeKind = typeof store.probe === "function" ? await store.probe() : store.kind;
   } catch {
     storeKind = "unavailable";
   }

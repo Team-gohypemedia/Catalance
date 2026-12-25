@@ -8,6 +8,7 @@ import { parseAnswer, normalizeQuestion } from "../question-flow.js";
 import { createSessionStore } from "../session-store.js";
 import { createWhatsappSender } from "../whatsapp-sender.js";
 import { shouldAwaitAgentTurn, __testables } from "../index.js";
+import { shouldAwaitWebhookWork } from "../config.js";
 
 const SECRET = "s".repeat(40);
 const CLIENT_PHONE = "919876543210";
@@ -211,10 +212,36 @@ test("project title follows the website: Project Name, heading, then Business Na
   assert.equal(titleFromMarkdown("# Proposal"), null);
 });
 
+test("the client's own name is never the project title (Dec 19: a project titled 'Ravindra Nath Jha')", () => {
+  const exclude = ["Ravindra Nath Jha"];
+  assert.equal(titleFromMarkdown("# Ravindra Nath Jha\n\nBusiness Name: Pubesto", { useBusinessName: false, exclude }), null);
+  assert.equal(titleFromMarkdown("# RAVINDRA NATH JHA\n\nBusiness Name: Pubesto", { exclude }), "Pubesto");
+  assert.equal(titleFromMarkdown("**Project Name:** Ravindra Nath Jha\n# Pubesto store", { exclude }), "Pubesto store");
+  assert.equal(titleFromMarkdown("# Pubesto online store", { exclude }), "Pubesto online store");
+});
+
+test("session store status is true before the first message when the table is missing", async () => {
+  const missing = Object.assign(new Error("The table `public.whatsapp_agent_sessions` does not exist in the current database."), { code: "P2021" });
+  const fail = async () => {
+    throw missing;
+  };
+  const store = createSessionStore({ prisma: { whatsAppAgentSession: { findFirst: fail, findUnique: fail, upsert: fail } }, logger: { warn() {} } });
+  assert.equal(store.kind, "prisma", "unknown until checked");
+  assert.equal(await store.probe(), "memory");
+  assert.equal(store.persistent, false);
+
+  const ok = createSessionStore({ prisma: { whatsAppAgentSession: { findFirst: async () => null } } });
+  assert.equal(await ok.probe(), "prisma");
+});
+
 test("webhook turn handling: background on the VPS, awaited on Vercel, one turn at a time per phone", async () => {
   assert.equal(shouldAwaitAgentTurn({}), false);
   assert.equal(shouldAwaitAgentTurn({ VERCEL: "1" }), true);
   assert.equal(shouldAwaitAgentTurn({ WHATSAPP_AI_AGENT_AWAIT_TURN: "true" }), true);
+  // The webhook uses the same rule for the old bot and the staging forward (Dec 21: old-bot replies
+  // left the frozen Vercel function 70-130 s late, only when another webhook woke it, or never).
+  assert.equal(shouldAwaitWebhookWork({ VERCEL: "1" }), true);
+  assert.equal(shouldAwaitWebhookWork({}), false);
 
   const { runInPhoneQueue, phoneQueues } = __testables;
   const order = [];

@@ -1332,6 +1332,23 @@ model WhatsAppAgentSession {
   @@map("whatsapp_agent_sessions")
 }
 
+// WhatsApp bot training edited by admins (Admin → WhatsApp bot training). One draft row, numbered
+// published versions; the highest published version is live. Additive only: no foreign keys.
+model WhatsAppBotBrain {
+  id          String    @id @default(cuid())
+  version     Int?      @unique // null for the draft; 1, 2, 3… once published
+  status      String    @default("draft") // draft | published | archived
+  content     Json      @default("{}") // { instructions, faqs: [{ id, question, answer }], notes: [{ id, title, text }] }
+  note        String?
+  createdById String?
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status])
+  @@map("whatsapp_bot_brain_versions")
+}
+
 // ============================================================================
 // AI Project Manager (module: src/modules/ai-pm). Additive only. A human project
 // manager stays in charge: the AI never approves phases, releases payments,

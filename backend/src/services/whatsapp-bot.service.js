@@ -130,8 +130,25 @@ export const sendWhatsappTextMessage = async ({ to, text }) => {
   }
 };
 
+// Admin training (Admin → WhatsApp bot training) for this message; "" when there is none. Loaded
+// lazily and never allowed to break a reply.
+const loadTrainingSection = async (userMessage, conversationHistory) => {
+  try {
+    const [{ getLiveBrain }, { buildBrainSection }] = await Promise.all([
+      import("../modules/whatsapp-agent/brain/store.js"),
+      import("../modules/whatsapp-agent/brain/prompt.js"),
+    ]);
+    const recentUser = conversationHistory.filter((entry) => entry?.role === "user").slice(-2).map((entry) => entry.text || "");
+    return buildBrainSection(await getLiveBrain(), { query: [...recentUser, userMessage].join("\n"), maxKnowledgeChars: 5000 });
+  } catch (error) {
+    console.warn("[WhatsApp Bot] Training not applied:", error?.message || error);
+    return "";
+  }
+};
+
 // AI Response Generator for Catalance Assistant
 export const generateAiChatbotResponse = async (userMessage, conversationHistory = []) => {
+  const training = await loadTrainingSection(userMessage, conversationHistory);
   const prompt = `You are the friendly, helpful AI Assistant for Catalance (catalance.in).
 Catalance connects clients with top vetted freelancers for Website Development, Mobile App Development, AI Agents, UI/UX Design, SEO, and Digital Marketing.
 
@@ -141,7 +158,7 @@ Your Goal:
 - Keep responses short, concise, and engaging (2 to 4 sentences maximum).
 - Help the user with project questions, hiring freelancers, pricing, or getting started.
 - If they ask for human support or contacting team, reassure them that an admin has been notified.
-
+${training ? `\n${training}\n` : ""}
 User Message: "${userMessage}"
 Recent Conversation History: ${JSON.stringify(conversationHistory)}
 `;

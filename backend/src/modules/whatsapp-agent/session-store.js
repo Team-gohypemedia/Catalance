@@ -56,6 +56,20 @@ export const createSessionStore = ({ prisma = null, forceMemory = false, logger 
       return !useMemory;
     },
 
+    /**
+     * Checks the table once so `kind` is true before the first message: without this a fresh
+     * instance reports "prisma" until a load fails, which hides a missing migration.
+     */
+    async probe() {
+      if (useMemory) return store.kind;
+      try {
+        await prisma.whatsAppAgentSession.findFirst({ select: { id: true } });
+      } catch (error) {
+        if (!fallBack(error)) throw error;
+      }
+      return store.kind;
+    },
+
     async load(phone) {
       if (!useMemory) {
         try {

@@ -28,6 +28,15 @@ export const shouldRouteToWhatsappAgent = (phone, source = process.env) => {
   return sender.length === 10 && allowlist.includes(sender);
 };
 
+/**
+ * Whether the webhook must finish its work (agent turn, old-bot reply, forward) before answering
+ * Meta. On serverless (Vercel) the function is frozen once it responds, so anything still running
+ * is paused until the next request happens to wake that instance, or is lost. On a long-running
+ * server (the VPS) the work continues after the 200.
+ */
+export const shouldAwaitWebhookWork = (source = process.env) =>
+  Boolean(read("VERCEL", source)) || read("WHATSAPP_AI_AGENT_AWAIT_TURN", source).toLowerCase() === "true";
+
 export const resolveAgentModel = (source = process.env) => {
   const override = read("WHATSAPP_AI_AGENT_MODEL", source);
   if (override) return override;

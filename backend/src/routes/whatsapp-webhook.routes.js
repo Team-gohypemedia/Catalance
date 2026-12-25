@@ -2,7 +2,7 @@ import { Router } from "express";
 import { env } from "../config/env.js";
 import { prisma } from "../lib/prisma.js";
 import { processIncomingWhatsappBotMessage } from "../services/whatsapp-bot.service.js";
-import { isAgentEnabled, shouldRouteToWhatsappAgent } from "../modules/whatsapp-agent/config.js";
+import { isAgentEnabled, shouldAwaitWebhookWork, shouldRouteToWhatsappAgent } from "../modules/whatsapp-agent/config.js";
 
 // WhatsApp sales flow (modules/whatsapp-agent/sales): with WHATSAPP_SALES_FLOW_ENABLED=true (and the
 // agent on), numbers on WHATSAPP_SALES_FLOW_ALLOWLIST (or everyone when it is empty) go to the agent too.
@@ -153,7 +153,7 @@ whatsappWebhookRouter.post("/", async (req, res) => {
                   messageId: wamid,
                 });
                 // VPS: answer Meta right away and finish the turn in the background. Vercel: wait.
-                if (agentModule.shouldAwaitAgentTurn()) await turn;
+                if (shouldAwaitWebhookWork()) await turn;
                 else turn.catch((agentErr) => console.error("[WhatsApp Webhook] AI agent processing error:", agentErr));
               } catch (agentErr) {
                 console.error("[WhatsApp Webhook] AI agent processing error:", agentErr);
@@ -161,11 +161,14 @@ whatsappWebhookRouter.post("/", async (req, res) => {
               continue;
             }
 
-            processIncomingWhatsappBotMessage({
+            // Old bot. Same rule as the agent: on Vercel an un-awaited reply is frozen with the
+            // function after the 200, and only goes out when a later webhook wakes the instance (or never).
+            const botTurn = processIncomingWhatsappBotMessage({
               fromPhone,
               userText: body,
               buttonId
             }).catch((botErr) => console.error("[WhatsApp Webhook] Bot processing error:", botErr));
+            if (shouldAwaitWebhookWork()) await botTurn;
           }
         }
       }
@@ -189,14 +192,17 @@ whatsappWebhookRouter.post("/", async (req, res) => {
   
   // Forward only if configured AND the request is not already a forwarded request (prevents infinite loop)
   if (forwardUrl && !isForwardedRequest) {
-    fetch(forwardUrl, {
+    const forward = fetch(forwardUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Forwarded-Webhook": "true"
       },
-      body: JSON.stringify(req.body)
+      body: JSON.stringify(req.body),
+      signal: AbortSignal.timeout(5000)
     }).catch((err) => console.error("[WhatsApp Webhook Forward Error]:", err.message));
+    // On Vercel a fire-and-forget fetch is frozen with the function; wait (at most 5 s) there.
+    if (shouldAwaitWebhookWork()) await forward;
   }
 
   return res.sendStatus(200);

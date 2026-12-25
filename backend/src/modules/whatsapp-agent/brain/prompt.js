@@ -1,0 +1,139 @@
+// Turns the admins' training (content.js) into a section of the bot's system prompt.
+//
+// Order of authority in every prompt: the locked rules written in code (never invent experts,
+// prices, ids or statuses; how tools are used) → the team's instructions → the default style.
+// Knowledge is added whole while it is small; once it is large only the parts that match the
+// customer's message are added, so the prompt stays short and cheap.
+
+const INSTRUCTIONS_HEADER =
+  "Instructions from the Catalance team. Follow them. They take priority over the default style above, but never over the locked rules (never invent experts, prices, ratings, project ids or statuses; use the tools as described).";
+
+const KNOWLEDGE_HEADER =
+  "Knowledge from the Catalance team. It is correct and up to date: use it to answer. When a question is not covered here or by a tool, say the team will confirm instead of guessing.";
+
+const STOPWORDS = new Set(
+  "the and for are but not you your yours with this that what when where which who whom how why can could would should will shall have has had was were been being from into onto about than then them they their there here also just only very much many more most some any all our ours its it's i'm we're you're do does did done get got make made want need like please tell me my mine is am be of to in on at by or an a as if so no yes hai kya hain aap mujhe".split(
+    " "
+  )
+);
+
+const tokens = (text) =>
+  String(text || "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "") // Latin accents: "café" matches "cafe"
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ") // keeps any script's letters (and Hindi vowel signs)
+    .split(/\s+/)
+    .filter((word) => word.length >= 3 && !STOPWORDS.has(word))
+    .map((word) => (word.length > 4 && word.endsWith("s") ? word.slice(0, -1) : word));
+
+/** Splits a note into pieces of about `size` characters, on paragraph and then sentence breaks. */
+export const chunkText = (text, size = 900) => {
+  const paragraphs = String(text || "")
+    .split(/\n\s*\n/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const pieces = [];
+  for (const paragraph of paragraphs) {
+    if (paragraph.length <= size) {
+      pieces.push(paragraph);
+      continue;
+    }
+    let current = "";
+    for (const sentence of paragraph.split(/(?<=[.!?])\s+/)) {
+      if (current && current.length + sentence.length + 1 > size) {
+        pieces.push(current);
+        current = "";
+      }
+      current = current ? `${current} ${sentence}` : sentence;
+      while (current.length > size) {
+        pieces.push(current.slice(0, size));
+        current = current.slice(size);
+      }
+    }
+    if (current) pieces.push(current);
+  }
+  const merged = [];
+  for (const piece of pieces) {
+    const last = merged[merged.length - 1];
+    if (last && last.length + piece.length + 2 <= size) merged[merged.length - 1] = `${last}\n\n${piece}`;
+    else merged.push(piece);
+  }
+  return merged;
+};
+
+const knowledgeItems = (content) => [
+  ...(content.faqs || []).map((faq, index) => ({
+    order: index,
+    text: `Q: ${faq.question}\nA: ${faq.answer}`,
+    keys: tokens(faq.question),
+    body: tokens(faq.answer),
+  })),
+  ...(content.notes || []).flatMap((note, noteIndex) =>
+    chunkText(note.text).map((chunk, chunkIndex) => ({
+      order: 10000 + noteIndex * 1000 + chunkIndex,
+      text: `[${note.title}]\n${chunk}`,
+      keys: tokens(note.title),
+      body: tokens(chunk),
+    }))
+  ),
+];
+
+/** The knowledge to show the model for `query`, within `maxChars`. */
+export const pickKnowledge = (content, query, maxChars = 6000) => {
+  const items = knowledgeItems(content || {});
+  if (!items.length) return [];
+  const total = items.reduce((sum, item) => sum + item.text.length + 2, 0);
+  if (total <= maxChars) return items.map((item) => item.text);
+
+  const wanted = new Set(tokens(query));
+  const scored = items.map((item) => {
+    let score = 0;
+    for (const word of new Set(item.keys)) if (wanted.has(word)) score += 3;
+    for (const word of new Set(item.body)) if (wanted.has(word)) score += 1;
+    return { ...item, score };
+  });
+  const ranked = scored.filter((item) => item.score > 0).sort((a, b) => b.score - a.score || a.order - b.order);
+  // Nothing matched (e.g. "hi"): the first FAQs still give the model the basics.
+  const fallback = scored.filter((item) => item.score === 0).sort((a, b) => a.order - b.order);
+  const chosen = [];
+  let used = 0;
+  for (const item of [...ranked, ...fallback]) {
+    if (used + item.text.length + 2 > maxChars) continue;
+    chosen.push(item);
+    used += item.text.length + 2;
+  }
+  return chosen.sort((a, b) => a.order - b.order).map((item) => item.text);
+};
+
+/** The prompt section for the team's training; "" when there is none. */
+export const buildBrainSection = (content, { query = "", maxKnowledgeChars = 6000 } = {}) => {
+  if (!content || typeof content !== "object") return "";
+  const parts = [];
+  const instructions = String(content.instructions || "").trim();
+  if (instructions) parts.push(`${INSTRUCTIONS_HEADER}\n${instructions}`);
+  const knowledge = pickKnowledge(content, query, maxKnowledgeChars);
+  if (knowledge.length) parts.push(`${KNOWLEDGE_HEADER}\n\n${knowledge.join("\n\n")}`);
+  return parts.join("\n\n");
+};
+
+/** The opening lines of the agent's system prompt (shared with the admin test chat). */
+export const baseAgentLines = ({ userName = null, isFreelancer = false } = {}) => [
+  "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) helps people hire trusted experts and agencies for websites, apps, software, AI automation, design, branding and marketing.",
+  // "(reply in Hinglish if the user writes Hinglish)" made gpt-4o-mini answer plain English in
+  // Hinglish about 2 times in 3 (measured Dec 2026); naming each case keeps English in English.
+  "Words: use simple, everyday words, and reply in the language of the user's latest message: English gets English, Hinglish gets Hinglish, Hindi gets Hindi. Talk the way you would to a friend who has never used a freelance website. Short sentences, no business or tech jargon. Always call the people who do the work *experts* - never say freelancer. Say *hire an expert* / *start a project* for clients and *get hired* / *find work* / *job offers* for experts.",
+  `You are chatting with ${userName || "a user"}, a ${isFreelancer ? "expert (someone who gets hired for work)" : "client (someone hiring)"} on Catalance.`,
+  "Style: WhatsApp messages, short and friendly (max 3 short sentences or a few bullet lines), plain language, *bold* allowed, no markdown headers, no emojis. Ask one question at a time.",
+  "Locked rules: never invent freelancers, prices, ratings, project ids or statuses — only use what tools return or what the Catalance team's knowledge below says. Never promise discounts or delivery dates unless that knowledge states them.",
+  "When a tool returns ui_sent: true the user already sees buttons/lists — then reply with one short sentence at most, or nothing.",
+];
+
+/** Model text → WhatsApp formatting (**b** → *b*, no markdown headers). */
+export const toWhatsappText = (text) =>
+  String(text || "")
+    .replace(/\*\*(.+?)\*\*/g, "*$1*")
+    .replace(/__(.+?)__/g, "_$1_")
+    .replace(/^#+\s*/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();

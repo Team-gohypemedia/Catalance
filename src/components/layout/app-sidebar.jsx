@@ -19,6 +19,7 @@ import MessageSquareCode from "lucide-react/dist/esm/icons/message-square-code";
 import Mail from "lucide-react/dist/esm/icons/mail";
 import Layers from "lucide-react/dist/esm/icons/layers";
 import Bot from "lucide-react/dist/esm/icons/bot";
+import GraduationCap from "lucide-react/dist/esm/icons/graduation-cap";
 import Newspaper from "lucide-react/dist/esm/icons/newspaper";
 
 import BookOpen from "lucide-react/dist/esm/icons/book-open";
@@ -214,6 +215,12 @@ const navConfigs = {
       title: "WhatsApp Sales Bot",
       url: "/admin/whatsapp-bot",
       icon: Bot,
+      isActive: true,
+    },
+    {
+      title: "WhatsApp Bot Training",
+      url: "/admin/whatsapp-bot/training",
+      icon: GraduationCap,
       isActive: true,
     },
 
