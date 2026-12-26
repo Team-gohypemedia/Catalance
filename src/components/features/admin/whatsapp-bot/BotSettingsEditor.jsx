@@ -200,15 +200,18 @@ export default function BotSettingsEditor({ settings, defaults, services = [], s
       {/* ------------------------------------------------ budget and timeline */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-lg">Budget and timeline buttons</CardTitle>
+          <CardTitle className="text-lg">Timeline and budget buttons</CardTitle>
           <CardDescription>
-            Shown only when a service has no budget or timeline question of its own. WhatsApp allows 3 buttons of up to 20 characters. The amount is what
-            the project gets when the button is tapped.
+            Timeline buttons are shown when a service has no timeline question of its own. WhatsApp allows 3 buttons of up to 20 characters. The bot no
+            longer asks for the budget (it recommends one from the price table), so the budget buttons only serve chats that were already at that
+            question; the amount is what the project gets when one is tapped.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-6 lg:grid-cols-2">
           <div className="space-y-2">
-            <p className="text-sm font-medium">Budget</p>
+            <p className="text-sm font-medium">
+              Budget <span className="font-normal text-muted-foreground">(older chats only)</span>
+            </p>
             {budget.map((option, index) => (
               <div key={index} className="flex items-center gap-2">
                 <Input

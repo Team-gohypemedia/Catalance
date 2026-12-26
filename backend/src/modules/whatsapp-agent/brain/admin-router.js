@@ -9,11 +9,13 @@
 //   GET  /checklist/:serviceId                            → { data: { service, items } }   (what the AI must
 //                     find out for a service: its Service Questions plus the bot's own budget/timeline items)
 //   POST /teach       { request, content }                → { data: { content, changes, summary, errors } }
+//   POST /starter     { content }                         → { data: { content, changes, skipped } }   (adds
+//                     Catalance's real refund, payment, fee, process and contact facts that are missing)
 //   POST /test        { messages, content? | useLive }    → { data: { reply } }   (AI answer only)
 //   POST /simulate    { content? | useLive, persona, state, text?, buttonId? }
 //                     → { data: { messages, state, session, errors } }  (the whole bot, sandboxed: preview.js)
 //
-// teach, test and simulate take the editor's content from the request, so they work on unsaved
+// teach, starter, test and simulate take the editor's content from the request, so they work on unsaved
 // edits and even before the migration is applied. Errors: { message, errors?, code? } with
 // 400/404/409/502/503.
 
@@ -26,6 +28,7 @@ import { normalizeQuestions } from "../question-flow.js";
 import { getBrainStore } from "./store.js";
 import { previewReply, teachBrain } from "./teach.js";
 import { PERSONAS, initialPreviewState, runPreviewTurn } from "./preview.js";
+import { withStarterContent } from "./starter-content.js";
 import { isAgentEnabled, parseAllowlist, resolveAgentModel, resolveFrontendUrl } from "../config.js";
 
 let authPromise = null;
@@ -61,6 +64,9 @@ const userIdOf = (req) => req.user?.id || req.user?.userId || req.user?.sub || n
 
 const defaultGetPlatform = async () => import("../platform.js");
 
+/** The Sales Bot's price table (read only; falls back to the built-in rows). */
+const defaultGetPriceTable = async () => (await import("../sales/settings.js")).getSettingsStore().get("price_table");
+
 /** How the server routes numbers when Settings → Who gets the new bot says "as the server is set up". */
 const serverRollout = (env = process.env) => ({
   agentEnabled: isAgentEnabled(env),
@@ -72,6 +78,7 @@ export const createBrainAdminRouter = ({
   getStore = getBrainStore,
   getLlm = defaultGetLlm,
   getPlatform = defaultGetPlatform,
+  getPriceTable = defaultGetPriceTable,
   auth = defaultAuth,
   trainingModel = String(process.env.WHATSAPP_BOT_TRAINING_MODEL || "").trim() || null,
   frontendUrl = null,
@@ -155,7 +162,8 @@ export const createBrainAdminRouter = ({
       if (!service) return res.status(404).json({ message: "That service was not found." });
       const platform = await getPlatform();
       const flow = typeof platform.getServiceFlow === "function" ? await platform.getServiceFlow(serviceId).catch(() => null) : null;
-      // Budget and timeline buttons as the editor has them (the page sends its unsaved settings).
+      // Timeline buttons as the editor has them (the page sends its unsaved settings). The budget is
+      // never asked, so it has no buttons.
       let settings = DEFAULT_BOT_SETTINGS;
       if (typeof req.query.settings === "string") {
         try {
@@ -164,7 +172,7 @@ export const createBrainAdminRouter = ({
           settings = DEFAULT_BOT_SETTINGS;
         }
       }
-      const items = describeChecklist(normalizeQuestions(flow?.questions), { budgetOptions: settings.budgetOptions, timelineOptions: settings.timelineOptions });
+      const items = describeChecklist(normalizeQuestions(flow?.questions), { timelineOptions: settings.timelineOptions });
       return res.json({ data: { service, items } });
     })
   );
@@ -184,6 +192,14 @@ export const createBrainAdminRouter = ({
     })
   );
 
+  // Nothing is saved: the editor shows the result for the admin to check, then saves and publishes.
+  router.post(
+    "/starter",
+    asyncRoute(async (req, res) => {
+      res.json({ data: withStarterContent(req.body?.content ?? emptyContent()) });
+    })
+  );
+
   router.post(
     "/test",
     asyncRoute(async (req, res) => {
@@ -197,6 +213,7 @@ export const createBrainAdminRouter = ({
         content: content || emptyContent(),
         messages: req.body?.messages,
         mode: req.body?.mode === "freelancer" ? "freelancer" : "client",
+        priceTable: await Promise.resolve(getPriceTable?.()).catch(() => null),
       });
       res.json({ data: result });
     })
@@ -231,6 +248,7 @@ export const createBrainAdminRouter = ({
         text: (text || buttonId) ? text : "hi",
         buttonId,
         frontendUrl: frontendUrl || resolveFrontendUrl(),
+        getPriceTable,
       });
       res.json({ data: { ...result, errors: res.locals.previewErrors || [] } });
     })

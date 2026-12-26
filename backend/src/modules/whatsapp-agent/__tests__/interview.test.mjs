@@ -144,25 +144,34 @@ test("AI helper operations: the guide is replaced whole (never wiped), service n
 });
 
 // ------------------------------------------------------------------ checklist and decisions
-test("checklist: the service questions plus the bot's budget and timeline; a budget question replaces the bot's own", () => {
+test("checklist: the service questions plus the bot's budget (never required, never asked) and timeline; a budget question replaces the bot's own", () => {
   const questions = normalizeQuestions(SEO_FLOW.questions);
-  let items = buildChecklist({ questions, answers: {}, draft: {}, budgetOptions: DEFAULT_BOT_SETTINGS.budgetOptions, timelineOptions: ["1 month"] });
+  let items = buildChecklist({ questions, answers: {}, draft: {}, timelineOptions: ["1 month"] });
   assert.deepEqual(items.map((i) => i.id), ["business", "goal", "website_url", BUDGET_ID, TIMELINE_ID, EXTRA_ID]);
   assert.equal(items.find((i) => i.id === EXTRA_ID).required, false); // never blocks the summary
-  // Budget buttons are tap suggestions, not words to turn "30 to 40 thousand" into.
-  assert.deepEqual(items.find((i) => i.id === BUDGET_ID).suggestions, DEFAULT_BOT_SETTINGS.budgetOptions.map((o) => o.label));
-  assert.equal(items.find((i) => i.id === BUDGET_ID).options, undefined);
+  // The budget is noted only when the client names one: no budget buttons, never required.
+  const budget = items.find((i) => i.id === BUDGET_ID);
+  assert.equal(budget.required, false);
+  assert.equal(budget.suggestions, undefined);
+  assert.equal(budget.options, undefined);
+  assert.match(budget.ask, /Never ask for it/);
   assert.deepEqual(items.find((i) => i.id === "goal").options, ["More calls", "More sales", "Brand awareness"]);
-  assert.deepEqual(missingItems(items).map((i) => i.id), ["business", "goal", BUDGET_ID, TIMELINE_ID]);
+  assert.deepEqual(missingItems(items).map((i) => i.id), ["business", "goal", TIMELINE_ID]);
 
   items = buildChecklist({ questions, answers: { business: { q: "x", a: "Bakery" }, website_url: { q: "x", a: null } }, draft: { budget: 40000, timeline: "1 month" } });
   assert.equal(items.find((i) => i.id === "business").status, "answered");
   assert.equal(items.find((i) => i.id === "website_url").status, "skipped");
   assert.equal(items.find((i) => i.id === BUDGET_ID).answer, "₹40,000");
   assert.deepEqual(missingItems(items).map((i) => i.id), ["goal"]);
+  // A recommended budget is not the client's answer.
+  items = buildChecklist({ questions, answers: {}, draft: { budget: 23000, budgetRecommended: true } });
+  assert.equal(items.find((i) => i.id === BUDGET_ID).status, "open");
 
-  const withBudget = normalizeQuestions([...SEO_FLOW.questions, { slug: "project_budget", text: "What is your budget?", type: "input" }]);
-  assert.ok(!buildChecklist({ questions: withBudget }).some((i) => i.id === BUDGET_ID));
+  // A team's budget question replaces the bot's own and is never required either.
+  const withBudget = normalizeQuestions([...SEO_FLOW.questions, { slug: "project_budget", text: "What is your budget?", type: "input", required: true }]);
+  const withBudgetItems = buildChecklist({ questions: withBudget });
+  assert.ok(!withBudgetItems.some((i) => i.id === BUDGET_ID));
+  assert.equal(withBudgetItems.find((i) => i.id === "project_budget").required, false);
   // No service questions: the AI asks what they need.
   assert.deepEqual(buildChecklist({ questions: [] }).map((i) => i.id), [DETAILS_ID, BUDGET_ID, TIMELINE_ID, EXTRA_ID]);
 });
@@ -237,19 +246,21 @@ test("admin page checklist: built-in items are marked, branch targets are condit
       { slug: "platform", text: "Which platform?", type: "single_option", options: ["Shopify", "Custom"], logic: [{ condition: "equals", value: "Shopify", nextQuestionSlug: "theme" }] },
       { slug: "theme", text: "Which Shopify theme?", type: "input", required: false },
     ]),
-    { budgetOptions: DEFAULT_BOT_SETTINGS.budgetOptions, timelineOptions: ["1 month"] }
+    { timelineOptions: ["1 month"] }
   );
   assert.deepEqual(items.map((i) => [i.id, Boolean(i.conditional), Boolean(i.builtIn)]), [["platform", false, false], ["theme", true, false], [BUDGET_ID, false, true], [TIMELINE_ID, false, true], [EXTRA_ID, false, true]]);
   assert.equal(items.find((i) => i.id === "theme").required, false);
+  // The editor marks what the AI only notes (never asks): the budget and the other details.
+  assert.deepEqual(items.filter((i) => i.notedOnly).map((i) => i.id), [BUDGET_ID, EXTRA_ID]);
 });
 
 // ------------------------------------------------------------------ the agent
 const FULL_SCRIPT = [
   // 1: the first message already says the business; the AI asks the goal with tap options.
   { answers: { business: "Bakery in Pune" }, reply: "Nice! What's your main goal with SEO?", options: ["More calls", "More sales"], done: false },
-  // 2: tapped "More sales"; the website link is optional and skipped.
-  { answers: { goal: "More sales", [EXTRA_ID]: "Customers are mostly in Pune." }, skipped: ["website_url"], reply: "Got it. What budget do you have in mind?", options: ["Under ₹25k", "₹25k – ₹1L"], done: false },
-  // 3: budget typed.
+  // 2: tapped "More sales"; the website link is optional and skipped. The budget is never asked.
+  { answers: { goal: "More sales", [EXTRA_ID]: "Customers are mostly in Pune." }, skipped: ["website_url"], reply: "Got it. Do you want customers from all of Pune or a few areas?", options: ["All of Pune", "A few areas"], done: false },
+  // 3: the client names a budget themselves: it is recorded.
   { answers: { [BUDGET_ID]: "around 40k" }, reply: "And when do you need it?", options: [], done: false },
   // 4: timeline; everything required is known.
   { answers: { [TIMELINE_ID]: "1 month" }, reply: "Thanks! Here's your summary.", done: true },
@@ -275,9 +286,9 @@ test("AI questions: the AI asks in its own words and order, trained by the team;
   out = await say("More sales", "wa_qai:1");
   assert.equal(lastUserOf(llm.calls[1]), "More sales");
   assert.match(systemOf(llm.calls[1]), /"id":"business".*"status":"answered"/);
-  assert.deepEqual(buttonTitles(out[0]), ["Under ₹25k", "₹25k – ₹1L"]);
+  assert.deepEqual(buttonTitles(out[0]), ["All of Pune", "A few areas"]);
 
-  out = await say("around 40k");
+  out = await say("All of Pune, my budget is around 40k");
   assert.equal((await session()).draft.budget, 40000);
   assert.equal(out[0].message.type, "text");
 
@@ -312,7 +323,7 @@ test("AI questions: 'done' with a required answer missing → asked again once, 
   const { say, session } = setup({ llm });
   const out = await say("I need SEO for my bakery in Pune");
   assert.equal(llm.calls.length, 2);
-  assert.match(systemOf(llm.calls[1]), /Not finished: these required items are still open: business, goal, __budget, __timeline/);
+  assert.match(systemOf(llm.calls[1]), /Not finished: these required items are still open: business, goal, __timeline\./, "the budget is never a required item");
   assert.match(bodyOf(out.at(-1)), /What does your business do\?/);
   const s = await session();
   assert.equal(s.step, "q_flow");
@@ -453,7 +464,7 @@ test("AI helper: 'ask about budget last' becomes the question guide; service not
   assert.match(llm.calls[0].messages[0].content, /interview_guide/);
 });
 
-test("admin API: a service's checklist, with the editor's budget buttons", async () => {
+test("admin API: a service's checklist, with the editor's timeline buttons and no budget buttons", async () => {
   const app = express();
   const platform = { listServices: async () => SERVICES, getServiceFlow: async (key) => (key === "seo" ? SEO_FLOW : null) };
   const store = { getState: async () => ({ draft: null, live: null, versions: [] }), getLive: async () => null };
@@ -466,13 +477,17 @@ test("admin API: a service's checklist, with the editor's budget buttons", async
   });
   const base = `http://127.0.0.1:${server.address().port}/brain`;
   try {
-    const settings = encodeURIComponent(JSON.stringify({ budgetOptions: [{ label: "Under ₹50k", amount: 50000 }] }));
+    const settings = encodeURIComponent(JSON.stringify({ budgetOptions: [{ label: "Under ₹50k", amount: 50000 }], timelineOptions: ["ASAP"] }));
     let res = await fetch(`${base}/checklist/seo?settings=${settings}`);
     let json = await res.json();
     assert.equal(res.status, 200);
     assert.equal(json.data.service.name, "SEO");
     assert.deepEqual(json.data.items.map((i) => i.id), ["business", "goal", "website_url", BUDGET_ID, TIMELINE_ID, EXTRA_ID]);
-    assert.deepEqual(json.data.items.find((i) => i.id === BUDGET_ID).options, ["Under ₹50k"]);
+    const budget = json.data.items.find((i) => i.id === BUDGET_ID);
+    assert.deepEqual(budget.options, [], "the budget is never asked, so no buttons");
+    assert.equal(budget.required, false);
+    assert.equal(budget.notedOnly, true);
+    assert.deepEqual(json.data.items.find((i) => i.id === TIMELINE_ID).options, ["ASAP"]);
     res = await fetch(`${base}/checklist/branding`);
     json = await res.json();
     assert.deepEqual(json.data.items.map((i) => i.id), [DETAILS_ID, BUDGET_ID, TIMELINE_ID, EXTRA_ID]);

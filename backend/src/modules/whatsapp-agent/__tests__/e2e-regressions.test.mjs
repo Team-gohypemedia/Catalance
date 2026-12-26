@@ -141,19 +141,30 @@ test("'Use as answer' keeps the typed text as the answer to the current question
 test("onboarding: a greeting is not taken as the name, and a first-message project continues after sign-up", async () => {
   const platform = makePlatform();
   const { say, store } = setup({ platform });
-  await say(CLIENT_PHONE, "I need a website for my bakery with online orders");
-  await say(CLIENT_PHONE, "", "wa_role:client");
-  let { out } = await say(CLIENT_PHONE, "hi");
+  // No WhatsApp profile name: the need is clear, so no welcome; only the name is asked, once.
+  let { out } = await say(CLIENT_PHONE, "I need a website for my bakery with online orders", null, null);
   assert.match(allText(out), /full name/i);
-  ({ out } = await say(CLIENT_PHONE, "yes"));
+  assert.doesNotMatch(allText(out), /email/i);
+  ({ out } = await say(CLIENT_PHONE, "hi", null, null));
   assert.match(allText(out), /full name/i);
-  await say(CLIENT_PHONE, "Han Solo");
-  ({ out } = await say(CLIENT_PHONE, "han@example.com"));
-  assert.equal(platform.calls.find((c) => c[0] === "createWhatsappUser")[1].fullName, "Han Solo");
+  ({ out } = await say(CLIENT_PHONE, "yes", null, null));
+  assert.match(allText(out), /full name/i);
+  ({ out } = await say(CLIENT_PHONE, "Han Solo", null, null));
+  assert.deepEqual(platform.calls.find((c) => c[0] === "createWhatsappUser")[1], { phone: CLIENT_PHONE, fullName: "Han Solo", email: null, role: "CLIENT" });
   const session = await store.load(CLIENT_PHONE);
   assert.equal(session.draft.serviceKey, "website_uiux", "the questionnaire started from the first message");
   assert.match(session.draft.seed, /bakery/);
   assert.match(allText(out), /Web Development/);
+});
+
+test("help first: a new number's clear first message makes the account with the WhatsApp name and starts the questions", async () => {
+  const platform = makePlatform();
+  const { say, store } = setup({ platform });
+  const { out } = await say(CLIENT_PHONE, "I need a website for my bakery with online orders");
+  assert.deepEqual(platform.calls.find((c) => c[0] === "createWhatsappUser")[1], { phone: CLIENT_PHONE, fullName: "Ravi Kumar", email: null, role: "CLIENT" });
+  assert.doesNotMatch(allText(out), /full name|email|Hire an expert/i, "nothing asked first, no welcome");
+  assert.match(allText(out), /Web Development/);
+  assert.equal((await store.load(CLIENT_PHONE)).step, "q_flow");
 });
 
 test("a plain model answer comes with menu buttons so the client is never stuck", async () => {

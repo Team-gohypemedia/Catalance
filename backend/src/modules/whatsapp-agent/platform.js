@@ -7,9 +7,7 @@ import jwt from "jsonwebtoken";
 import { prisma } from "../../lib/prisma.js";
 import { env } from "../../config/env.js";
 import { invokeController } from "./invoke-controller.js";
-import { digitsOnly, lastTenDigits, ADMIN_PAUSE_MS } from "./config.js";
-
-const PHONE_ONLY_EMAIL_DOMAIN = "phone.catalance.local"; // same as modules/users/user.service.js
+import { digitsOnly, lastTenDigits, ADMIN_PAUSE_MS, PHONE_ONLY_EMAIL_DOMAIN } from "./config.js";
 
 export const FALLBACK_SERVICES = Object.freeze([
   { id: "website_uiux", name: "Web Development" },
@@ -153,6 +151,22 @@ export const createWhatsappUser = async ({ phone, fullName, email, role }) => {
     },
   });
   return { user: toAgentUser(created), usedEmail: useRealEmail ? cleanEmail : null };
+};
+
+/**
+ * Puts the client's real email on a WhatsApp-made account (asked after their first proposal).
+ * Only replaces the placeholder email; an email used by another account is refused.
+ * → { ok: true, user } | { ok: false, reason: "taken" | "has_email" | "not_found" }
+ */
+export const setUserEmail = async ({ userId, email }) => {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, email: true } });
+  if (!user) return { ok: false, reason: "not_found" };
+  if (user.email === cleanEmail) return { ok: true, user: await getUser(userId) };
+  if (user.email && !user.email.endsWith(`@${PHONE_ONLY_EMAIL_DOMAIN}`)) return { ok: false, reason: "has_email" };
+  if (await isEmailTaken(cleanEmail)) return { ok: false, reason: "taken" };
+  await prisma.user.update({ where: { id: userId }, data: { email: cleanEmail } });
+  return { ok: true, user: await getUser(userId) };
 };
 
 /**

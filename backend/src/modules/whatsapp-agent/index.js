@@ -86,10 +86,16 @@ export const buildWhatsappAgent = async ({ dryRun = false, useLlm = true } = {})
     aiPmBridge: dryRun ? null : await loadAiPmBridge(prisma),
     // Admin training (Admin → WhatsApp bot training), read live; the simulator uses it too.
     brain: { getLive: getLiveBrain },
+    // The Sales Bot's price table (admin-editable; its built-in rows until it is changed). Price
+    // answers and the recommended budget come only from it.
+    getPriceTable: loadPriceTable,
     ...(sales || {}),
   });
   return { agent, sender, store };
 };
+
+/** The admin's price table; never throws (the settings store falls back to the built-in rows). */
+export const loadPriceTable = async () => (await import("./sales/settings.js")).getSettingsStore().get("price_table");
 
 // One turn at a time per phone: two quick messages from the same person must not load and save
 // the same session concurrently (the later save would drop the earlier turn's changes).

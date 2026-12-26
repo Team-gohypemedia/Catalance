@@ -3,12 +3,18 @@
 // ones are stored (content.messages = { key: text }), so a built-in text that is improved in code
 // still reaches every message the team has not touched.
 //
-//   createTexts(overrides) → t(key, vars)   the text to send, {placeholders} filled in
+//   createTexts(overrides, lang) → t(key, vars)   the text to send, {placeholders} filled in
 //   validateMessages(input) → { value, errors }
 //   messageCatalog()       → the list the admin page shows
 //
 // Placeholders are written {name}. Each message lists the ones it can use; anything else is refused
 // on save, so a typo can never reach a customer as "{nmae}".
+//
+// Language: English by default. A client who writes Hindi or Hinglish gets the built-in Hindi or
+// Hinglish text (messages-i18n.js) for every message the team has not changed; a message the team
+// changed is sent in their words.
+
+import { TRANSLATIONS } from "./messages-i18n.js";
 
 /** WhatsApp's own limits per kind of text (characters). Bodies leave room for what the bot adds. */
 export const KIND_LIMITS = Object.freeze({
@@ -46,7 +52,8 @@ export const MESSAGE_GROUPS = Object.freeze([
   { id: "menu", title: "Main menu", description: "The menu for clients and for experts." },
   { id: "services", title: "Choosing a service", description: "The service list. Order and hidden services are in Settings." },
   { id: "questions", title: "Project questions", description: "Wording around the questions. The questions themselves are in Admin → Service Questions." },
-  { id: "draft", title: "Description, budget and timeline", description: "Asked only when a service has no question for them. The budget and timeline buttons are in Settings." },
+  { id: "draft", title: "Description, budget and timeline", description: "Asked only when a service has no question for them. The budget is never asked: the bot recommends one from the price table." },
+  { id: "price", title: "Prices", description: "Answers to \"how much does it cost?\". The ranges come from Admin → Sales Bot → Prices." },
   { id: "review", title: "Review and proposal", description: "The summary before the proposal is written, and the proposal card." },
   { id: "experts", title: "Finding experts", description: "Expert matches, expert cards and sending the proposal." },
   { id: "projects", title: "My projects", description: "The client's project list and project card." },
@@ -70,7 +77,11 @@ const CATALOG = [
   m("signup.ask_name_suggested", "signup", "body", "Asks for the name (WhatsApp name known)", "Great. What's your full name? Tap below if it's *{suggested}*, or type your name.", { vars: ["suggested"], hint: "{suggested} is the name on their WhatsApp profile." }),
   m("signup.btn_use_name", "signup", "button", "Button: use the WhatsApp name", "Use {suggested}", { vars: ["suggested"], hint: "Cut to 20 characters by WhatsApp, so keep the words before {suggested} short." }),
   m("signup.name_invalid", "signup", "text", "Name not understood", "Please type your full name (for example: Priya Sharma)."),
-  m("signup.ask_email", "signup", "body", "Asks for the email", "Thanks! What's your email? We'll send your project updates and bills there.", { hint: "Not sent when Settings → Sign-up → Ask for email is off." }),
+  m("signup.ask_email", "signup", "body", "Asks for the email (new experts)", "Thanks! What's your email? We'll send your project updates and bills there.", { hint: "Asked to new experts at sign-up. Clients are asked after their first proposal instead. Not sent when Settings → Sign-up → Ask for email is off." }),
+  m("signup.email_after", "signup", "body", "Asks a client for the email after the proposal", "Want your proposal and project updates by email too? Just type your email address.", { hint: "Sent once, after a client's first proposal is saved. Not sent when Settings → Sign-up → Ask for email is off." }),
+  m("signup.email_saved", "signup", "text", "Email saved", "Thanks! Project updates will also go to {email}.", { vars: ["email"] }),
+  m("signup.email_taken", "signup", "text", "Email already used by another account", "That email already has a Catalance account, so this one stays on your phone number. You can sign in on the website with your phone."),
+  m("signup.email_skipped", "signup", "text", "Email skipped", "No problem. You can add your email later in your profile on the website."),
   m("signup.btn_skip_email", "signup", "button", "Button: skip the email", "Skip for now"),
   m("signup.email_invalid", "signup", "body", "Email not valid", "That doesn't look like an email. Please type it again, or skip."),
   m("signup.email_linked", "signup", "text", "Email already has an account", "(That email already has a Catalance account, so I linked this one to your phone number. You can sign in with your phone on the website.)"),
@@ -139,8 +150,15 @@ const CATALOG = [
 
   // ------------------------------------------------------------ description, budget, timeline
   m("draft.ask_description", "draft", "body", "Asks for a description", "Got it: *{service}*. Describe what you need: goals, key features or pages, and anything you'd like to see.", { vars: ["service"] }),
-  m("draft.ask_budget", "draft", "body", "Asks for the budget", "What's your budget? Pick a range or type an amount (for example 60000 or 1.5 lakh)."),
+  m("draft.ask_budget", "draft", "body", "Asks for the budget (old chats only)", "What's your budget? Pick a range or type an amount (for example 60000 or 1.5 lakh).", { hint: "No longer asked: the bot recommends a budget instead. Only chats started before that change can still see it." }),
   m("draft.ask_timeline", "draft", "body", "Asks for the timeline", "When do you need it delivered?"),
+
+  // ------------------------------------------------------------ prices
+  m("price.range", "price", "line", "A price range", "*{scenario}*: {range} + {gst}% GST, {time}.", { vars: ["scenario", "range", "gst", "time"], hint: "{scenario}, {range} and {time} come from the price table, e.g. \"Business website\", \"₹10,000 to ₹25,000\", \"2 to 3 weeks\"." }),
+  m("price.range_no_time", "price", "line", "A price range (no time in the table)", "*{scenario}*: {range} + {gst}% GST.", { vars: ["scenario", "range", "gst"] }),
+  m("price.time", "price", "line", "How long it takes", "*{scenario}*: usually {time}.", { vars: ["scenario", "time"], hint: "Sent when a client asks how long the work takes. {time} comes from the price table, e.g. \"2 to 3 weeks\"." }),
+  m("price.depends", "price", "line", "After the price range", "The exact price depends on what you need. Experts confirm it in their quotes."),
+  m("price.no_table", "price", "line", "A service with no price in the table", "The price for {service} depends on the work. Once your project is posted, experts send you their quotes.", { vars: ["service"] }),
 
   // ------------------------------------------------------------ review and proposal
   m("review.heading", "review", "line", "Above the summary", "Here's what I have:"),
@@ -160,6 +178,9 @@ const CATALOG = [
   m("review.btn_find", "review", "button", "Button: find experts", "Find experts"),
   m("review.btn_edit", "review", "button", "Button: edit", "Edit"),
   m("review.edit_prompt", "review", "body", "Asks what to change in a saved project", "What would you like to change in *{project}*? For example: \"budget 80000\", \"timeline 6 weeks\" or \"also add online payments\".", { vars: ["project"] }),
+  m("review.budget_recommended", "review", "line", "A budget the bot recommended", "{amount} (recommended)", { vars: ["amount"], hint: "Shown in the summary when the client did not name a budget." }),
+  m("review.budget_open", "review", "label", "No budget yet", "To be discussed", { hint: "The client named no budget and the price table has no price for this service." }),
+  m("review.budget_note", "review", "line", "Under a recommended budget", "That's the budget we recommend for this work. Have a different budget in mind? Just type it (for example \"budget 15000\")."),
 
   // ------------------------------------------------------------ finding experts
   m("experts.none", "experts", "body", "No match found", "I couldn't find a strong match for *{project}* right now. Our team can hand-pick experts for you, or you can look on the website.", { vars: ["project"] }),
@@ -263,6 +284,7 @@ const CATALOG = [
   m("labels.budget", "labels", "label", "Budget", "Budget"),
   m("labels.timeline", "labels", "label", "Timeline", "Timeline"),
   m("labels.features", "labels", "label", "Features", "Features"),
+  m("labels.per_month", "labels", "label", "After a monthly amount", "a month"),
   m("labels.status", "labels", "label", "Status", "Status"),
   m("labels.payout", "labels", "label", "Expert's payout", "Your payout"),
   m("labels.client", "labels", "label", "Client", "Client"),
@@ -290,11 +312,21 @@ export const fillPlaceholders = (template, vars = {}) =>
     Object.prototype.hasOwnProperty.call(vars, name) && vars[name] !== undefined && vars[name] !== null ? String(vars[name]) : match
   );
 
-/** t(key, vars): the admin's text when they changed it, otherwise the built-in one. */
-export const createTexts = (overrides = {}) => {
+export const MESSAGE_LANGUAGES = Object.freeze(["en", "hinglish", "hi"]);
+
+/**
+ * t(key, vars): the admin's text when they changed it, otherwise the built-in one in the client's
+ * language (English when there is no translation).
+ */
+export const createTexts = (overrides = {}, lang = "en") => {
   const own = overrides && typeof overrides === "object" ? overrides : {};
+  const translated = lang !== "en" && TRANSLATIONS[lang] ? TRANSLATIONS[lang] : {};
+  const has = (source, key) => Object.prototype.hasOwnProperty.call(source, key);
   return (key, vars = {}) => {
-    const template = Object.prototype.hasOwnProperty.call(own, key) && typeof own[key] === "string" ? own[key] : BY_KEY.has(key) ? BY_KEY.get(key).text : key;
+    let template;
+    if (has(own, key) && typeof own[key] === "string") template = own[key];
+    else if (has(translated, key)) template = translated[key];
+    else template = BY_KEY.has(key) ? BY_KEY.get(key).text : key;
     return fillPlaceholders(template, vars);
   };
 };

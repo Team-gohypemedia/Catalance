@@ -15,7 +15,7 @@ const BUILT_IN_TEXT = createTexts();
 export const normToken = (value) =>
   String(value ?? "")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ") // \p{M} keeps Hindi vowel signs: "वेबसाइट" stays one word
     .trim();
 
 const TYPE_ALIASES = {
@@ -335,19 +335,19 @@ export const composeDescription = (seed, entries = []) => {
 
 // Words people use for each Catalance service. Matched on whole words; the longest/most matches win.
 const SERVICE_ALIASES = {
-  website_uiux: ["website", "web site", "webpage", "landing page", "online store", "ecommerce", "e commerce", "shopify", "wordpress", "web design", "portfolio site"],
-  app_development: ["app", "mobile app", "android", "ios", "iphone app", "flutter", "react native", "play store"],
+  website_uiux: ["website", "web site", "webpage", "landing page", "online store", "ecommerce", "e commerce", "shopify", "wordpress", "web design", "portfolio site", "वेबसाइट", "वेब साइट", "ऑनलाइन स्टोर", "ऑनलाइन दुकान"],
+  app_development: ["app", "mobile app", "android", "ios", "iphone app", "flutter", "react native", "play store", "ऐप", "एप", "मोबाइल ऐप", "एंड्रॉइड"],
   software_development: ["software", "saas", "web app", "web application", "dashboard", "management system", "billing system", "custom system", "portal"],
-  ai_automation: ["ai", "automation", "automate", "artificial intelligence", "chatgpt", "gpt", "llm", "ai agent", "chatbot", "chat bot"],
+  ai_automation: ["ai", "automation", "automate", "artificial intelligence", "chatgpt", "gpt", "llm", "ai agent", "chatbot", "chat bot", "चैटबॉट", "ऑटोमेशन"],
   whatsapp_chatbot: ["whatsapp bot", "whatsapp chatbot", "whatsapp chat bot", "whatsapp automation"],
   voice_agent: ["voice agent", "voice bot", "calling agent", "ai calling", "ivr", "voice assistant"],
-  branding: ["logo", "branding", "brand identity", "brand kit", "rebrand", "rebranding"],
+  branding: ["logo", "branding", "brand identity", "brand kit", "rebrand", "rebranding", "लोगो", "ब्रांडिंग"],
   creative_design: ["graphic design", "poster", "banner", "brochure", "flyer", "packaging", "illustration", "design"],
-  seo: ["seo", "search engine", "google ranking", "rank on google", "rank higher", "organic traffic"],
-  social_media_marketing_organic: ["social media", "instagram", "facebook page", "linkedin page", "content calendar"],
+  seo: ["seo", "search engine", "google ranking", "rank on google", "rank higher", "organic traffic", "एसईओ", "गूगल रैंकिंग"],
+  social_media_marketing_organic: ["social media", "instagram", "facebook page", "linkedin page", "content calendar", "सोशल मीडिया", "इंस्टाग्राम"],
   paid_advertising_performance: ["ads", "google ads", "meta ads", "facebook ads", "instagram ads", "ppc", "paid ads", "performance marketing", "ad campaign"],
   lead_generation: ["lead generation", "leads", "lead gen", "cold email", "outreach"],
-  video_services: ["video", "videos", "video editing", "reels", "youtube", "explainer video", "shoot"],
+  video_services: ["video", "videos", "video editing", "reels", "youtube", "explainer video", "shoot", "वीडियो", "रील्स"],
   writing_content: ["content writing", "blog", "blogs", "copywriting", "articles", "content writer"],
   crm_erp_integrated_solutions: ["crm", "erp", "zoho", "salesforce", "odoo", "hubspot"],
 };

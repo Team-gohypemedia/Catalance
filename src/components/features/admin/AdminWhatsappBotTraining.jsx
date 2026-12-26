@@ -369,6 +369,29 @@ export default function AdminWhatsappBotTraining() {
     }
   };
 
+  // Catalance's real refund, payment, fee, process and contact facts (backend brain/starter-content.js),
+  // added to the editor only: the admin checks them, then saves or publishes.
+  const [addingStarter, setAddingStarter] = useState(false);
+  const addStarter = async () => {
+    setAddingStarter(true);
+    try {
+      const data = await api("/starter", { method: "POST", body: { content } });
+      const changes = data?.changes || [];
+      if (!changes.length) {
+        toast.message("Catalance's policies are already in your training.");
+        return;
+      }
+      const before = content;
+      setContent(normalize(data?.content, meta.defaults));
+      setTeachResult({ summary: "Added Catalance's refund, payment, fee, process and contact facts. Check them, then save or publish.", changes, before });
+      toast.success("Policies added to the editor. Check them, then save or publish.");
+    } catch (error) {
+      toast.error(error?.message || "The policies could not be added.");
+    } finally {
+      setAddingStarter(false);
+    }
+  };
+
   const undoTeach = () => {
     if (!teachResult?.before) return;
     setContent(teachResult.before);
@@ -716,6 +739,15 @@ export default function AdminWhatsappBotTraining() {
                           <Button variant="outline" onClick={() => addFaq()} disabled={content.faqs.length >= limits.faqs}>
                             <Plus className="mr-2 h-4 w-4" />
                             Add FAQ
+                          </Button>
+                          <Button
+                            variant="outline"
+                            onClick={addStarter}
+                            disabled={addingStarter || content.faqs.length >= limits.faqs}
+                            title="Refunds, payments, fees, how a project works and how to reach the team, as written on catalance.in"
+                          >
+                            {addingStarter ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <BookOpen className="mr-2 h-4 w-4" />}
+                            Add Catalance&apos;s policies
                           </Button>
                         </div>
                         {!content.faqs.length ? (

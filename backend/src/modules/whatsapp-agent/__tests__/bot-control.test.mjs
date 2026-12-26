@@ -269,9 +269,8 @@ test("agent: the admin's welcome, buttons and menu are sent; sign-up skips the e
   let out = await say("hi");
   assert.equal(bodyOf(out[0]), "Namaste! *Catalance* par aapka swagat hai.");
   assert.deepEqual(buttonTitles(out[0]), ["Expert chahiye", "Get hired"]);
+  // A client with a WhatsApp profile name is signed up at once: no name or email questions.
   out = await say("", "wa_role:client");
-  assert.deepEqual(buttonIds(out[0]), ["wa_name_ok"]);
-  out = await say("", "wa_name_ok");
   assert.deepEqual(platform.box.calls.find((c) => c[0] === "createWhatsappUser")[1], { fullName: "Ravi Kumar", email: null, role: "CLIENT" });
   const menu = out[out.length - 1];
   assert.match(bodyOf(menu), /^You're all set, Ravi!/);
@@ -281,7 +280,7 @@ test("agent: the admin's welcome, buttons and menu are sent; sign-up skips the e
   assert.equal(bodyOf(out[0]), "Hello Ravi, kya banwana hai?");
 });
 
-test("agent: service order and hidden services, the admin's budget and timeline buttons and amounts", async () => {
+test("agent: service order and hidden services; the budget is never asked; the admin's timeline buttons and amounts", async () => {
   const { say, store } = setup({
     platform: makePlatform({ user: CLIENT }),
     content: {
@@ -298,13 +297,15 @@ test("agent: service order and hidden services, the admin's budget and timeline 
   out = await say("", "wa_svc:website_uiux");
   assert.match(bodyOf(out[0]), /Describe what you need/);
   out = await say("An online store for my bakery with home delivery");
-  assert.deepEqual(buttonTitles(out[0]), ["Upto ₹50k", "₹50k+"]);
-  out = await say("", "wa_bud:b2");
-  assert.deepEqual(buttonTitles(out[0]), ["ASAP"]);
-  assert.equal((await store.load(PHONE)).draft.budget, 90000);
+  assert.deepEqual(buttonTitles(out[0]), ["ASAP"], "no budget buttons: straight to the timeline");
   out = await say("", "wa_tl:t1");
   assert.equal((await store.load(PHONE)).draft.timeline, "ASAP");
   assert.match(bodyOf(out[0]), /Timeline: ASAP/);
+  assert.equal((await store.load(PHONE)).draft.budgetRecommended, true, "a budget is recommended instead");
+  // An old chat's budget button still works and keeps the admin's amount.
+  out = await say("", "wa_bud:b2");
+  assert.equal((await store.load(PHONE)).draft.budget, 90000);
+  assert.equal((await store.load(PHONE)).draft.budgetRecommended, false);
   // A typed request for a hidden service is not matched to it.
   out = await say("menu");
   out = await say("I need a logo and brand identity for my cafe");
@@ -377,13 +378,12 @@ test("preview: a new number signs up and starts a project with the admin's texts
   let r = await step(null, { text: "hi" });
   assert.equal(bodyOf(r.messages[0]), "Preview welcome!");
   r = await step(r.state, { buttonId: "wa_role:client" });
-  r = await step(r.state, { buttonId: "wa_name_ok" });
-  assert.match(bodyOf(r.messages.at(-1)), /You're all set, Test!/);
+  assert.match(bodyOf(r.messages.at(-1)), /You're all set, Test!/, "signed up with the WhatsApp name, nothing asked");
   assert.equal(r.state.sandbox.user.fullName, "Test Visitor");
   r = await step(r.state, { buttonId: "wa_new" });
   r = await step(r.state, { buttonId: "wa_svc:seo" });
   r = await step(r.state, { text: "Rank my bakery website on Google in Pune" });
-  r = await step(r.state, { buttonId: "wa_bud:b1" });
+  assert.deepEqual(buttonIds(r.messages[0]).slice(0, 1), ["wa_tl:t1"], "the budget is not asked");
   r = await step(r.state, { buttonId: "wa_tl:t2" });
   r = await step(r.state, { buttonId: "wa_gen" });
   assert.equal(r.state.sandbox.projects.length, 1);
@@ -453,7 +453,8 @@ test("admin API: the page gets the message catalog, settings defaults, services 
     assert.equal(bodyOf(res.json.data.messages[0]), "Draft welcome");
     assert.ok(res.json.data.errors.some((e) => /WhatsApp allows 20/.test(e)));
     res = await app.call("POST", "/simulate", { persona: "new", content: {}, state: res.json.data.state, buttonId: "wa_role:client" });
-    assert.equal(res.json.data.session.step, "onb_name");
+    assert.equal(res.json.data.session.mode, "client", "signed up with the WhatsApp name");
+    assert.equal(res.json.data.state.sandbox.user.fullName, "Test Visitor");
 
     res = await app.call("POST", "/simulate", { persona: "new", useLive: true });
     assert.equal(bodyOf(res.json.data.messages[0]), "Live welcome");

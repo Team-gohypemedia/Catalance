@@ -7,7 +7,7 @@
 // database, nobody is messaged on WhatsApp, the team gets no alert, and website links are signed
 // with a throwaway key so they cannot sign anyone in.
 //
-//   runPreviewTurn({ basePlatform, llm, content, persona, state, text, buttonId })
+//   runPreviewTurn({ basePlatform, llm, content, persona, state, text, buttonId, getPriceTable })
 //     → { messages: [{ message, text }], state, session: { mode, step } }
 
 import crypto from "crypto";
@@ -128,6 +128,14 @@ export const createPreviewPlatform = ({ base, sandbox }) => {
       box.user = { id: `preview_${String(role || "client").toLowerCase()}`, fullName, email: email || null, role, roles: [role], phone: PREVIEW_PHONE };
       return { user: box.user, usedEmail: email || null };
     },
+    // The email asked after the first proposal: kept in the sandbox only.
+    setUserEmail: async ({ userId, email }) => {
+      const user = userById(userId);
+      if (!user) return { ok: false, reason: "not_found" };
+      if (user.email) return { ok: false, reason: "has_email" };
+      user.email = String(email || "").toLowerCase().trim();
+      return { ok: true, user };
+    },
     addUserRole: async (userId, role) => {
       const user = userById(userId);
       if (!user) return null;
@@ -191,7 +199,7 @@ export const createPreviewPlatform = ({ base, sandbox }) => {
 };
 
 /** One preview message through the real agent. Never touches real accounts or sends anything. */
-export const runPreviewTurn = async ({ basePlatform, llm = null, content = null, persona = "client", state = null, text = "", buttonId = null, frontendUrl = "https://catalance.in" }) => {
+export const runPreviewTurn = async ({ basePlatform, llm = null, content = null, persona = "client", state = null, text = "", buttonId = null, frontendUrl = "https://catalance.in", getPriceTable = null }) => {
   const who = PERSONAS.includes(persona) ? persona : "client";
   const current = readState(state, who);
   const store = createSessionStore({ forceMemory: true, logger: quiet });
@@ -207,6 +215,7 @@ export const runPreviewTurn = async ({ basePlatform, llm = null, content = null,
     jwtSecret: crypto.randomBytes(32).toString("hex"), // links in a preview can never sign anyone in
     logger: quiet,
     brain: { getLive: async () => content },
+    getPriceTable, // the real price table (read only), so price answers match the live bot
   });
   const result = await agent.handleMessage({
     phone: PREVIEW_PHONE,

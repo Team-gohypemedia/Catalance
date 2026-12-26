@@ -70,9 +70,13 @@ function Checklist({ state }) {
                 Only after some answers
               </Badge>
             ) : null}
-            {item.builtIn ? (
+            {item.notedOnly ? (
               <Badge variant="outline" className="h-5 px-1.5 text-[10px]">
-                {item.id === "__extra" ? "Noted by the AI" : "Asked by the bot"}
+                Noted by the AI, never asked
+              </Badge>
+            ) : item.builtIn ? (
+              <Badge variant="outline" className="h-5 px-1.5 text-[10px]">
+                Asked by the bot
               </Badge>
             ) : null}
           </div>
@@ -109,9 +113,9 @@ export default function QuestionFlowEditor({ api, settings, interview, services 
     setGuide(guide.trim() ? `${guide.replace(/\s+$/, "")}\n${line}` : line);
   };
 
-  // What the AI must find out per service, loaded when the service is opened. The budget and
-  // timeline options follow the editor's (unsaved) buttons.
-  const optionsKey = JSON.stringify({ budgetOptions: settings.budgetOptions, timelineOptions: settings.timelineOptions });
+  // What the AI must find out per service, loaded when the service is opened. The timeline options
+  // follow the editor's (unsaved) buttons; the budget is never asked, so it has none.
+  const optionsKey = JSON.stringify({ timelineOptions: settings.timelineOptions });
   const loadChecklist = async (serviceId) => {
     const cached = checklists[serviceId];
     if (cached && cached.key === optionsKey && !cached.error) return;
@@ -140,8 +144,9 @@ export default function QuestionFlowEditor({ api, settings, interview, services 
             How the bot asks about a project
           </CardTitle>
           <CardDescription>
-            After a client picks a service, the bot finds out what that service&apos;s questions ask, plus the budget and timeline. Then it shows
-            the summary and writes the proposal.
+            After a client picks a service, the bot finds out what that service&apos;s questions ask, plus the timeline. Then it shows the
+            summary and writes the proposal. The budget is never asked: the bot notes an amount the client names, gives prices from the price table
+            when asked, and otherwise recommends a budget in the summary.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

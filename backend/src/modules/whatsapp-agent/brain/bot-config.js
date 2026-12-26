@@ -6,9 +6,12 @@ import { resolveBotSettings, rolloutDecision } from "./settings.js";
 import { getLiveBrain } from "./store.js";
 import { shouldRouteToWhatsappAgent } from "../config.js";
 
-/** { t, settings } for one conversation turn. content = training content (or null: built-in). */
-export const resolveBotConfig = (content) => ({
-  t: createTexts(content?.messages),
+/**
+ * { t, settings } for one conversation turn. content = training content (or null: built-in);
+ * lang = the client's language ("en" | "hinglish" | "hi"), English by default.
+ */
+export const resolveBotConfig = (content, { lang = "en" } = {}) => ({
+  t: createTexts(content?.messages, lang),
   settings: resolveBotSettings(content?.settings),
 });
 

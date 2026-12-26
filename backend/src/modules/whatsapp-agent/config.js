@@ -3,6 +3,9 @@
 
 const read = (key, source = process.env) => String(source?.[key] ?? "").trim();
 
+// The placeholder email of an account made from a phone number (same as modules/users/user.service.js).
+export const PHONE_ONLY_EMAIL_DOMAIN = "phone.catalance.local";
+
 export const digitsOnly = (value) => String(value || "").replace(/\D/g, "");
 export const lastTenDigits = (value) => digitsOnly(value).slice(-10);
 

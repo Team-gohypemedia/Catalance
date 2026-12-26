@@ -129,6 +129,20 @@ export const baseAgentLines = ({ userName = null, isFreelancer = false } = {}) =
   "When a tool returns ui_sent: true the user already sees buttons/lists — then reply with one short sentence at most, or nothing.",
 ];
 
+const LANGUAGE_NAMES = Object.freeze({
+  en: "English",
+  hinglish: "Hinglish (Hindi written in Roman letters, mixed with English words)",
+  hi: "Hindi (in Devanagari script)",
+});
+
+/** The prompt line for the client's language (detected per message; English by default). */
+export const languageRule = (lang = "en") => {
+  const name = LANGUAGE_NAMES[lang] || LANGUAGE_NAMES.en;
+  return lang === "hinglish" || lang === "hi"
+    ? `Language: the client writes in ${name}. Write your whole reply, and any tap options, in ${name}. Prices and numbers stay as digits (₹10,000).`
+    : "Language: the client writes in English. Reply in English (switch only if their next message is in Hindi or Hinglish).";
+};
+
 /** Model text → WhatsApp formatting (**b** → *b*, no markdown headers). */
 export const toWhatsappText = (text) =>
   String(text || "")

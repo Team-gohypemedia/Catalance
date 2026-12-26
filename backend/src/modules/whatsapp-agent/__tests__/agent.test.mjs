@@ -112,22 +112,33 @@ test("helpers", () => {
   assert.equal(isDraftComplete({ serviceKey: "x", description: "a long description", budget: 1, timeline: "1 month" }), true);
 });
 
-test("unknown number goes through onboarding and becomes a client", async () => {
+test("unknown number: a greeting gets the welcome; a client is signed up with the WhatsApp name, nothing asked", async () => {
   const { say, platform, store } = setup();
   let { out } = await say(CLIENT_PHONE, "hi");
   assert.deepEqual(buttonIds(out[0]), ["wa_role:client", "wa_role:freelancer"]);
   ({ out } = await say(CLIENT_PHONE, "", "wa_role:client"));
-  assert.deepEqual(buttonIds(out[0]), ["wa_name_ok"]);
-  ({ out } = await say(CLIENT_PHONE, "", "wa_name_ok"));
-  assert.deepEqual(buttonIds(out[0]), ["wa_skip_email"]);
-  ({ out } = await say(CLIENT_PHONE, "not-an-email"));
-  assert.match(out[0].text, /doesn't look like an email/);
-  ({ out } = await say(CLIENT_PHONE, "ravi@example.com"));
-  assert.deepEqual(platform.calls.find((c) => c[0] === "createWhatsappUser")[1], { phone: CLIENT_PHONE, fullName: "Ravi Kumar", email: "ravi@example.com", role: "CLIENT" });
+  // Help first: the profile name is used and the email waits until after the first proposal.
+  assert.deepEqual(platform.calls.find((c) => c[0] === "createWhatsappUser")[1], { phone: CLIENT_PHONE, fullName: "Ravi Kumar", email: null, role: "CLIENT" });
   assert.deepEqual(buttonIds(out[0]), ["wa_new", "wa_projects", "wa_human"]);
+  assert.equal(out.length, 1);
   const session = await store.load(CLIENT_PHONE);
   assert.equal(session.mode, "client");
   assert.ok(session.userId);
+});
+
+test("unknown number without a WhatsApp name: a client is asked the name once, never the email", async () => {
+  const { agent, sender, platform } = setup();
+  const say = async (text, buttonId = null) => {
+    const before = sender.outbox.length;
+    await agent.handleMessage({ phone: CLIENT_PHONE, text, buttonId, senderName: null });
+    return sender.outbox.slice(before);
+  };
+  await say("hi");
+  let out = await say("", "wa_role:client");
+  assert.match(out[0].text, /full name/);
+  out = await say("Ravi Kumar");
+  assert.deepEqual(platform.calls.find((c) => c[0] === "createWhatsappUser")[1], { phone: CLIENT_PHONE, fullName: "Ravi Kumar", email: null, role: "CLIENT" });
+  assert.deepEqual(buttonIds(out[0]), ["wa_new", "wa_projects", "wa_human"]);
 });
 
 test("new freelancer gets a magic link to complete the profile", async () => {
@@ -151,12 +162,17 @@ test("guided flow without LLM: draft → proposal → match → send → freelan
   ({ out } = await say(CLIENT_PHONE, "", "wa_svc:website_uiux"));
   assert.match(out[0].text, /Describe what you need/);
   ({ out } = await say(CLIENT_PHONE, "An online store for my bakery with cake ordering, payments, delivery slots"));
-  assert.deepEqual(buttonIds(out[0]), ["wa_bud:b1", "wa_bud:b2", "wa_bud:b3"]);
-  ({ out } = await say(CLIENT_PHONE, "around 60k"));
+  // The budget is never asked: straight to the timeline.
   assert.deepEqual(buttonIds(out[0]), ["wa_tl:t1", "wa_tl:t2", "wa_tl:t3"]);
   ({ out } = await say(CLIENT_PHONE, "", "wa_tl:t2"));
   assert.equal(buttonIds(out[0])[0], "wa_gen");
-  assert.match(out[0].text, /₹60,000/);
+  // Recommended from the price table (online store, Shopify or WooCommerce: ₹15,000 to ₹40,000).
+  assert.match(out[0].text, /Budget: ₹36,000 \(recommended\)/);
+  assert.match(out[0].text, /different budget in mind/);
+  // The client's own amount replaces it.
+  ({ out } = await say(CLIENT_PHONE, "budget 60000"));
+  assert.match(out[0].text, /Budget: ₹60,000\n/);
+  assert.doesNotMatch(out[0].text, /recommended/);
 
   ({ out } = await say(CLIENT_PHONE, "", "wa_gen"));
   assert.match(out[0].text, /Writing your proposal/);
@@ -280,21 +296,21 @@ test("admin questionnaire: asked one by one with branching, review, change an an
   assert.match(out[0].text, /Which features do you need\?[\s\S]*1\. Online payments[\s\S]*4\. Live chat/);
   assert.deepEqual(buttonIds(out[0]), ["wa_qskip:3"], "optional question offers Skip");
 
+  // The admin's budget question is passed over (the budget is never asked): straight to the timeline.
   ({ out } = await say(CLIENT_PHONE, "1, 2"));
-  assert.deepEqual(buttonIds(out[0]), ["wa_qa:4:0", "wa_qa:4:1", "wa_qa:4:2"]);
-
-  ({ out } = await say(CLIENT_PHONE, "₹25k – ₹1L", "wa_qa:4:1"));
   assert.match(out[0].text, /What is your timeline\?/);
+  assert.doesNotMatch(out[0].text, /budget/i);
 
   ({ out } = await say(CLIENT_PHONE, "6 weeks"));
   assert.match(out[0].text, /How many products will you sell\?\n\s+about 40 cakes/);
   assert.match(out[0].text, /Online payments, Order tracking/);
-  assert.match(out[0].text, /Budget: ₹25,000/);
+  assert.match(out[0].text, /Budget: ₹36,000 \(recommended\)/, "a store: the price table's recommended price");
+  assert.doesNotMatch(out[0].text, /What is your budget/, "the passed-over budget question is not listed");
   assert.doesNotMatch(out[0].text, /How many pages/, "the other branch is never asked");
   assert.deepEqual(buttonIds(out[1]), ["wa_gen", "wa_qedit", "wa_new"]);
 
   ({ out } = await say(CLIENT_PHONE, "", "wa_qedit"));
-  assert.deepEqual(rowIds(out[0]), ["wa_qre:0", "wa_qre:1", "wa_qre:3", "wa_qre:4", "wa_qre:5"]);
+  assert.deepEqual(rowIds(out[0]), ["wa_qre:0", "wa_qre:1", "wa_qre:3", "wa_qre:5"]);
   ({ out } = await say(CLIENT_PHONE, "", "wa_qre:5"));
   assert.match(out[0].text, /new answer[\s\S]*What is your timeline\?/);
   ({ out } = await say(CLIENT_PHONE, "2 months"));
@@ -304,8 +320,10 @@ test("admin questionnaire: asked one by one with branching, review, change an an
   assert.match(out[0].text, /Writing your proposal/);
   const [{ draft, service, chatHistory }] = generated;
   assert.equal(service.proposalStructure, "## Overview\n## Scope", "the admin's proposal template is used");
-  assert.equal(draft.budget, 25000);
+  assert.equal(draft.budget, 36000);
+  assert.equal(draft.budgetRecommended, true);
   assert.equal(draft.timeline, "2 months");
+  assert.ok(!chatHistory.some((entry) => entry.content === "What is your budget?"), "the proposal writer never sees the passed-over budget question");
   assert.equal(draft.flow.answers.features.a, "Online payments, Order tracking");
   assert.ok(chatHistory.some((entry) => entry.role === "assistant" && entry.content === "What type of website do you need?"));
   const created = platform.calls.find((c) => c[0] === "createProjectFromDraft")[1];
@@ -342,13 +360,13 @@ test("questionnaire: required answers cannot be skipped, optional ones can, stal
 
   ({ out } = await say(CLIENT_PHONE, "5 pages"));
   ({ out } = await say(CLIENT_PHONE, "skip"));
-  assert.deepEqual(buttonIds(out[0]), ["wa_qa:4:0", "wa_qa:4:1", "wa_qa:4:2"], "optional features question skipped by typing skip");
+  assert.match(out[0].text, /What is your timeline\?/, "optional features question skipped by typing skip; the budget question is passed over");
 
   ({ out } = await say(CLIENT_PHONE, "what is the difference?"));
-  assert.match(out[0].text, /type \*agent\*[\s\S]*What is your budget\?/, "a side question is not taken as the answer");
+  assert.match(out[0].text, /type \*agent\*[\s\S]*What is your timeline\?/, "a side question is not taken as the answer");
 
   ({ out } = await say(CLIENT_PHONE, "hello"));
-  assert.match(out[0].text, /Welcome back[\s\S]*What is your budget\?/, "a greeting resumes the questionnaire");
+  assert.match(out[0].text, /Welcome back[\s\S]*What is your timeline\?/, "a greeting resumes the questionnaire");
 
   ({ out } = await say(CLIENT_PHONE, "menu"));
   assert.deepEqual(buttonIds(out[0]), ["wa_new", "wa_projects", "wa_human"]);
@@ -382,7 +400,7 @@ test("LLM prefill: details in the first message skip their questions; budgets ar
   const { draft } = await store.load(CLIENT_PHONE);
   assert.equal(draft.flow.answers.website_type.a, "E-commerce store");
   assert.equal(draft.flow.answers.features.a, "Online payments", "unknown options are dropped");
-  assert.equal(draft.flow.answers.budget, undefined, "the message named no amount, so the budget is still asked");
+  assert.equal(draft.flow.answers.budget, undefined, "the message named no amount, so no budget is recorded");
 });
 
 test("LLM answers a side question, then asks the same question again", async () => {
@@ -416,14 +434,16 @@ test("the name question is filled from the account and budget/timeline come from
   const { say, store } = setup({ platform });
 
   let { out } = await say(CLIENT_PHONE, "", "wa_svc:seo");
-  assert.match(out[0].text, /\*1\/4\* What's your company or brand name\?$/, "name is not asked; admin 'Q2.' prefix removed");
+  assert.match(out[0].text, /\*1\/3\* What's your company or brand name\?$/, "name is not asked, nor the budget; admin 'Q2.' prefix removed");
   await say(CLIENT_PHONE, "Ravi's Bakery");
-  await say(CLIENT_PHONE, "12 articles");
-  await say(CLIENT_PHONE, "30k per month");
+  ({ out } = await say(CLIENT_PHONE, "12 articles"));
+  assert.match(out[0].text, /When would you like to start\?/, "the estimated_budget question is passed over");
   ({ out } = await say(CLIENT_PHONE, "", "wa_qa:4:1"));
   assert.match(out[0].text, /What's your name\?\n\s+Ravi Kumar/);
+  assert.match(out[0].text, /Budget: ₹[\d,]+ a month \(recommended\)/);
   const { draft } = await store.load(CLIENT_PHONE);
-  assert.equal(draft.budget, 30000, "budget from estimated_budget, not from 'How much content'");
+  assert.equal(draft.budgetRecommended, true, "never taken from 'How much content'");
+  assert.equal(draft.budgetUnit, "month");
   assert.equal(draft.timeline, "Within 2 weeks");
   assert.equal(draft.businessName, "Ravi's Bakery");
   assert.equal(draft.title, "Ravi's Bakery – SEO", "named after the business, never the client's own name");
