@@ -3,12 +3,19 @@
 // ({ type, dedupeKey, title, whatHappened, triedSoFar, decisionNeeded, relatedTaskId?, relatedPhaseId?,
 // sourceMessageId? }). The engine stores them (one per dedupeKey per project) and tells the human PM.
 // Nothing here changes state, sends anything or reads money.
+//
+// Thresholds come from AI PM Control → Rules (the engine passes its resolved settings as `rules`:
+// clientSilentWorkingDays, clientSilentSecondDays, expertSilentWorkingDays, taskLateDays,
+// answerSlaWorkingHours, maxRevisionRounds). Missing values fall back to the constants, so the texts and
+// dedupe keys are exactly the old ones with the default rules.
 
 import {
+  ANSWER_SLA_WORKING_HOURS,
   CLIENT_SILENT_FIRST_ESCALATION_WORKING_DAYS,
   CLIENT_SILENT_SECOND_ESCALATION_DAYS,
   ESCALATION_TYPE,
   FREELANCER_SILENT_WORKING_DAYS,
+  MAX_REVISION_ROUNDS,
   OPEN_TASK_STATUSES,
   PHASE_STATUS,
   TASK_LATE_ESCALATION_DAYS,
@@ -21,6 +28,34 @@ const DONE_TASK_STATUSES = [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED, TASK_STA
 
 const toTime = (value) => (value ? new Date(value).getTime() : null);
 const isoKey = (value) => (value ? new Date(value).toISOString() : "none");
+
+const positive = (value, fallback) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback);
+
+/** The thresholds to use: rules values when given (AI PM Control), else the constants. */
+export const escalationThresholds = (rules = {}) => {
+  const source = rules || {};
+  return {
+    clientSilentWorkingDays: positive(source.clientSilentWorkingDays, CLIENT_SILENT_FIRST_ESCALATION_WORKING_DAYS),
+    clientSilentSecondDays: positive(source.clientSilentSecondDays, CLIENT_SILENT_SECOND_ESCALATION_DAYS),
+    expertSilentWorkingDays: positive(source.expertSilentWorkingDays, FREELANCER_SILENT_WORKING_DAYS),
+    taskLateDays: positive(source.taskLateDays, TASK_LATE_ESCALATION_DAYS),
+    answerSlaWorkingHours: positive(source.answerSlaWorkingHours, ANSWER_SLA_WORKING_HOURS),
+    maxRevisionRounds: positive(source.maxRevisionRounds, MAX_REVISION_ROUNDS),
+  };
+};
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+const ordinal = (n) => {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  return `${n}${{ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th"}`;
+};
+/** "2wd" -> "2 working days", "5d" -> "5 days" (silence level labels used in dedupe keys). */
+const levelWords = (level) => {
+  const match = /^(\d+)(wd|d)$/.exec(String(level || ""));
+  if (!match) return String(level || "");
+  return plural(Number(match[1]), match[2] === "wd" ? "working day" : "day");
+};
 
 /** Short, money-free quote of someone's message for a PM escalation (amounts are redacted). */
 export const safeQuote = (text, max = 220) => {
@@ -48,11 +83,11 @@ const roleWord = (role) => (role === "CLIENT" ? "The client" : role === "FREELAN
 // State rules (checked on every daily run, follow-up and sweep)
 // ---------------------------------------------------------------------------------------------
 
-/** Open (not finished) task whose due date passed at least TASK_LATE_ESCALATION_DAYS ago. */
-export const isTaskLate = (task, now) =>
+/** Open (not finished) task whose due date passed at least `lateDays` (default TASK_LATE_ESCALATION_DAYS) ago. */
+export const isTaskLate = (task, now, lateDays = TASK_LATE_ESCALATION_DAYS) =>
   Boolean(task?.dueDate) &&
   OPEN_TASK_STATUSES.includes(task.status) &&
-  daysBetween(task.dueDate, now) >= TASK_LATE_ESCALATION_DAYS;
+  daysBetween(task.dueDate, now) >= lateDays;
 
 /**
  * Will this phase miss its due date at the current pace? Conservative on purpose:
@@ -94,38 +129,50 @@ export const phaseStartOf = (phase, phaseTasks, fallback) => {
   return phase?.createdAt ? new Date(phase.createdAt) : fallback ? new Date(fallback) : null;
 };
 
-export const clientSilenceLevel = (requestedAt, now) => {
+/**
+ * Silence levels reached since `requestedAt`: "<n>wd" after `firstWorkingDays` working days and "<n>d"
+ * after `secondDays` calendar days (defaults 2 and 5: "2wd", "5d").
+ */
+export const clientSilenceLevel = (
+  requestedAt,
+  now,
+  { firstWorkingDays = CLIENT_SILENT_FIRST_ESCALATION_WORKING_DAYS, secondDays = CLIENT_SILENT_SECOND_ESCALATION_DAYS } = {}
+) => {
   if (!requestedAt) return [];
   const levels = [];
-  if (workingDaysBetween(requestedAt, now) >= CLIENT_SILENT_FIRST_ESCALATION_WORKING_DAYS) levels.push("2wd");
-  if (daysBetween(requestedAt, now) >= CLIENT_SILENT_SECOND_ESCALATION_DAYS) levels.push("5d");
+  if (workingDaysBetween(requestedAt, now) >= firstWorkingDays) levels.push(`${firstWorkingDays}wd`);
+  if (daysBetween(requestedAt, now) >= secondDays) levels.push(`${secondDays}d`);
   return levels;
 };
 
-/** Freelancer got a reminder and has written nothing since, for at least one working day. */
-export const isFreelancerSilent = ({ lastReminderAt, freelancerLastMessageAt }, now) => {
+/** Freelancer got a reminder and has written nothing since, for at least `silentWorkingDays` (default 1). */
+export const isFreelancerSilent = ({ lastReminderAt, freelancerLastMessageAt }, now, silentWorkingDays = FREELANCER_SILENT_WORKING_DAYS) => {
   if (!lastReminderAt) return false;
   const reminded = toTime(lastReminderAt);
   const lastMessage = toTime(freelancerLastMessageAt);
   if (lastMessage && lastMessage >= reminded) return false;
-  return workingDaysBetween(lastReminderAt, now) >= FREELANCER_SILENT_WORKING_DAYS;
+  return workingDaysBetween(lastReminderAt, now) >= silentWorkingDays;
 };
 
 /**
  * All state-based escalations due now for one project. `state` = { aiProject, project: { title },
- * phases, tasks, settings, now }. Returns specs; dedupe keys make repeated checks harmless.
+ * phases, tasks, settings, now, rules? }. `settings` is the project's own bookkeeping (lastReminderAt...),
+ * `rules` the AI PM Control settings (thresholds). Returns specs; dedupe keys make repeated checks harmless.
  */
-export const evaluateEscalations = ({ aiProject, project, phases = [], tasks = [], settings = {}, now }) => {
+export const evaluateEscalations = ({ aiProject, project, phases = [], tasks = [], settings = {}, now, rules = {} }) => {
   const out = [];
   const title = project?.title || "this project";
+  const limits = escalationThresholds(rules);
+  const silence = { firstWorkingDays: limits.clientSilentWorkingDays, secondDays: limits.clientSilentSecondDays };
+  const expertDays = limits.expertSilentWorkingDays;
 
   // Freelancer silent a working day after the reminder.
-  if (isFreelancerSilent(settings, now)) {
+  if (isFreelancerSilent(settings, now, expertDays)) {
     out.push({
       type: ESCALATION_TYPE.FREELANCER_SILENT,
       dedupeKey: `freelancer-silent:${istDateKey(settings.lastReminderAt)}`,
       title: `Expert has not replied on ${title}`,
-      whatHappened: `The expert did not reply to today's tasks and has written nothing for at least one working day after the reminder (${istDateKey(settings.lastReminderAt)}).`,
+      whatHappened: `The expert did not reply to today's tasks and has written nothing for at least ${expertDays === 1 ? "one working day" : plural(expertDays, "working day")} after the reminder (${istDateKey(settings.lastReminderAt)}).`,
       triedSoFar: "Sent the daily task message and one reminder in the project chat, WhatsApp and email.",
       decisionNeeded: "Please call or message the expert. Should the AI keep sending tasks, or pause the project?",
     });
@@ -133,7 +180,7 @@ export const evaluateEscalations = ({ aiProject, project, phases = [], tasks = [
 
   // Tasks two days late.
   for (const task of tasks) {
-    if (!isTaskLate(task, now)) continue;
+    if (!isTaskLate(task, now, limits.taskLateDays)) continue;
     out.push({
       type: ESCALATION_TYPE.WORK_SLIPPING,
       dedupeKey: `late:${task.id}`,
@@ -170,12 +217,12 @@ export const evaluateEscalations = ({ aiProject, project, phases = [], tasks = [
 
     // Client silent on a phase approval.
     if (phase.status === PHASE_STATUS.AWAITING_APPROVAL && phase.approvalRequestedAt) {
-      for (const level of clientSilenceLevel(phase.approvalRequestedAt, now)) {
+      for (const level of clientSilenceLevel(phase.approvalRequestedAt, now, silence)) {
         out.push({
           type: ESCALATION_TYPE.CLIENT_SILENT,
           dedupeKey: `client-silent:phase:${phase.id}:${level}:${isoKey(phase.approvalRequestedAt)}`,
           title: `Client has not approved "${phase.name}" on ${title}`,
-          whatHappened: `The AI asked the client to approve "${phase.name}" on ${istDateKey(phase.approvalRequestedAt)} and there is no answer yet (${level === "2wd" ? "2 working days" : "5 days"}). The phase stays unapproved.`,
+          whatHappened: `The AI asked the client to approve "${phase.name}" on ${istDateKey(phase.approvalRequestedAt)} and there is no answer yet (${levelWords(level)}). The phase stays unapproved.`,
           triedSoFar: "Sent the approval request with the links, and one reminder.",
           decisionNeeded: "Please contact the client. The phase will not be approved without them.",
           relatedPhaseId: phase.id,
@@ -189,12 +236,12 @@ export const evaluateEscalations = ({ aiProject, project, phases = [], tasks = [
     if (task.status !== TASK_STATUS.VERIFIED || task.waitingOn !== WAITING_ON.CLIENT || !task.verifiedAt) continue;
     const phase = phases.find((item) => item.id === task.phaseId);
     if (phase?.status === PHASE_STATUS.AWAITING_APPROVAL) continue; // covered by the phase rule
-    for (const level of clientSilenceLevel(task.verifiedAt, now)) {
+    for (const level of clientSilenceLevel(task.verifiedAt, now, silence)) {
       out.push({
         type: ESCALATION_TYPE.CLIENT_SILENT,
         dedupeKey: `client-silent:task:${task.id}:${level}:${isoKey(task.verifiedAt)}`,
         title: `Client has not reviewed "${task.title}" on ${title}`,
-        whatHappened: `The work was checked on ${istDateKey(task.verifiedAt)} and sent to the client for approval; no answer yet (${level === "2wd" ? "2 working days" : "5 days"}). It stays pending.`,
+        whatHappened: `The work was checked on ${istDateKey(task.verifiedAt)} and sent to the client for approval; no answer yet (${levelWords(level)}). It stays pending.`,
         triedSoFar: "Sent the approval request with the link, and one reminder.",
         decisionNeeded: "Please contact the client.",
         relatedTaskId: task.id,
@@ -247,11 +294,12 @@ export const qualityEscalation = ({ projectTitle, message, task, reason }) => ({
   relatedPhaseId: task?.phaseId || null,
 });
 
-export const fourthRevisionEscalation = ({ projectTitle, message, phase, summary }) => ({
+/** One change request more than the included rounds (`maxRounds`, default 3: the "4th" request). */
+export const fourthRevisionEscalation = ({ projectTitle, message, phase, summary, maxRounds = MAX_REVISION_ROUNDS }) => ({
   type: ESCALATION_TYPE.FOURTH_REVISION,
   dedupeKey: `fourth-revision:${phase.id}:${message.id}`,
-  title: `4th change request on "${phase.name}" (${projectTitle})`,
-  whatHappened: `The client asked for another change: "${safeQuote(summary || message.content)}". "${phase.name}" already had ${phase.revisionRounds} change rounds (3 are included).`,
+  title: `${ordinal(maxRounds + 1)} change request on "${phase.name}" (${projectTitle})`,
+  whatHappened: `The client asked for another change: "${safeQuote(summary || message.content)}". "${phase.name}" already had ${phase.revisionRounds} change rounds (${maxRounds} ${maxRounds === 1 ? "is" : "are"} included).`,
   triedSoFar: "The AI did not create a task for this change.",
   decisionNeeded: "Approve an extra change round (the AI then adds the task), or reply to the client yourself.",
   sourceMessageId: message.id,
@@ -293,10 +341,10 @@ export const blockerEscalation = ({ projectTitle, message, task }) => ({
   relatedPhaseId: task?.phaseId || null,
 });
 
-export const overdueAnswerEscalation = ({ projectTitle, tag }) => ({
+export const overdueAnswerEscalation = ({ projectTitle, tag, hours = ANSWER_SLA_WORKING_HOURS }) => ({
   type: ESCALATION_TYPE.UNCLEAR,
   dedupeKey: `answer-overdue:${tag.id}`,
-  title: `Question not answered in 2 working hours on ${projectTitle}`,
+  title: `Question not answered in ${plural(hours, "working hour")} on ${projectTitle}`,
   whatHappened: `${roleWord(tag.senderRole)} asked: "${safeQuote(tag.summary)}" and it has no answer yet.`,
   triedSoFar: "The AI could not answer it from the project details.",
   decisionNeeded: "Please reply to them.",

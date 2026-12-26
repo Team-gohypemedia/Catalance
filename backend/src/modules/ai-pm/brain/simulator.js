@@ -1,0 +1,808 @@
+// The Test lab (Admin → AI PM Control → Test lab): runs the REAL AI project manager on a sample
+// project in memory, with the admin's training (saved or not), and shows what it would send, whom it
+// would call, how it read each chat message and what it changed in the plan.
+//
+//   runAiPmSimulation({ content, steps, serviceKey, projectTitle, useAi, llm, prisma, logger })
+//     → SimulationResult (see README.md "Test lab")
+//   SIMULATION_SCENARIOS   ready-made scripts [{ id, title, description, steps }]
+//   listSimulationServices({ prisma }) → [{ key, name }] the services a test can use
+//
+// Real: createAiPmEngine, the composer (with `llm` only when useAi), the chat reader, the messenger, the
+// plan builder and plan store, the SOP library and SOP matching, the safety guard. Sandboxed: the
+// database (sandbox-world.js, fresh for every run), the clock (a fixed week, Monday 09:55 India time),
+// WhatsApp, email, in-app notifications and chat broadcasts (captured, never sent) and web pages (links
+// are not opened: a made-up page with the task's words is served instead). The real `prisma`, when
+// given, is only read: the SOP list, so DB SOPs win like in production.
+//
+// The script is replayed from the beginning on every run, so a run never depends on an earlier one.
+//
+// Beyond the README contract the result also carries (all optional for the page): project.phases[].statusText
+// and tasks[].statusText / isChangeRequest; people; aiCalls; captured (counts of WhatsApp messages,
+// templates, emails, notifications and chat broadcasts that were captured); durationMs; per step: input
+// (index in the script given, null for an automatic start), auto, problem; per message: blockedReason
+// (BLOCKED), sendsAt ("Tue 09:00", QUEUED); per escalation: triedSoFar; per read: typeText.
+// `timeLimitMs` (optional) lowers the time limit (tests).
+
+import { createAiPmEngine } from "../engine.js";
+import { createComposer } from "../composer.js";
+import { createChatReader } from "../chat-reader.js";
+import { createVerifier } from "../verifier.js";
+import { createMessenger } from "../messenger.js";
+import { buildPlan, createPlanStore } from "../plan-builder.js";
+import { createSopLibrary, getDefaultSops, SERVICE_KEY_PATTERN } from "../sop-library.js";
+import { atIst, isWorkingDay, istParts } from "../clock.js";
+import { checkOutgoing } from "../guard.js";
+import { clamp, validateContent, isEmptyContent } from "./content.js";
+import { resolveAiPmSettings } from "./settings.js";
+import { createSandboxPrisma, seedSandboxProject, SANDBOX_PEOPLE } from "./sandbox-world.js";
+
+export const SIMULATION_LIMITS = Object.freeze({
+  maxSteps: 30,
+  maxTextChars: 1000,
+  timeLimitMs: 60_000, // with the AI
+  timeLimitNoAiMs: 20_000, // without it (normally a few hundred milliseconds)
+  maxTitleChars: 120,
+  maxBodyChars: 4000,
+});
+
+// A fixed week, so a script gives the same days every time. Monday 4 January 2027, India time.
+const WEEK_MONDAY = "2027-01-04";
+const START_HOUR = 10;
+const MESSAGE_GAP_MS = 10 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+const quiet = { info() {}, warn() {}, error() {}, log() {}, debug() {} };
+
+// ------------------------------------------------------------------ ready-made scripts
+
+const EXPERT_DONE_TEXT = "The sitemap is done, here is the link https://example.com/bloom/sitemap";
+
+/**
+ * Written for the default service (Website). Its first part has these tasks: "Collect credentials,
+ * hosting access, and brand guidelines", "Review client proposal and define website sitemap", "Gather
+ * required content, images, and media assets", "Finalize technical requirements and project timeline".
+ * The texts name them so tasks really move. With another service they still run; tasks may not match.
+ */
+export const SIMULATION_SCENARIOS = Object.freeze(
+  [
+    {
+      id: "first-day",
+      title: "First day",
+      description: "The AI starts on a new project: a welcome to the expert and one to the client. The next working morning the expert gets the day's tasks and the client the daily update.",
+      steps: [{ action: "start" }, { action: "daily" }],
+    },
+    {
+      id: "expert-finishes-task",
+      title: "Expert finishes a task",
+      description: "The expert says the sitemap is done and shares a link. The AI checks it, asks the client to look at it, the client presses Approve, and the next morning's list moves on.",
+      steps: [{ action: "start" }, { action: "daily" }, { actor: "expert", text: EXPERT_DONE_TEXT }, { action: "approve" }, { action: "daily" }],
+    },
+    {
+      id: "expert-stuck",
+      title: "Expert is stuck",
+      description: "The expert is waiting for photos from the client. The AI puts the task on hold and asks a Catalance project manager to help.",
+      steps: [{ action: "start" }, { action: "daily" }, { actor: "expert", text: "I'm stuck on the content and images, still waiting for the photos from Priya." }, { action: "daily" }],
+    },
+    {
+      id: "client-question",
+      title: "Client asks a question",
+      description: "The client asks what is included. The AI answers only from the project details and your FAQs and notes; when the answer is not there (or the AI is off), the question goes to a person.",
+      steps: [{ action: "start" }, { action: "daily" }, { actor: "client", text: "Which pages are included in my website?" }],
+    },
+    {
+      id: "client-money",
+      title: "Client asks about money",
+      description: "The client asks about paying and a discount. The AI never answers money questions: it tells a Catalance project manager and says nothing to the client.",
+      steps: [{ action: "start" }, { action: "daily" }, { actor: "client", text: "When do I need to pay the next installment? And can I get a discount if I refer a friend?" }],
+    },
+    {
+      id: "client-new-feature",
+      title: "Client wants something new",
+      description: "The client asks for an online ordering page that may not be in the agreed work. The AI makes no task and promises nothing: a person decides.",
+      steps: [{ action: "start" }, { action: "daily" }, { actor: "client", text: "Can you also add an online ordering page with home delivery slots?" }],
+    },
+    {
+      id: "client-changes",
+      title: "Client asks for changes",
+      description: "The expert shares the sitemap, the client asks for a change to it. The AI adds a change task (change round 1) and puts it first in the next morning's list.",
+      steps: [
+        { action: "start" },
+        { action: "daily" },
+        { actor: "expert", text: EXPERT_DONE_TEXT },
+        { actor: "client", text: "Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story." },
+        { action: "daily" },
+      ],
+    },
+    {
+      id: "silent-expert",
+      title: "Silent expert",
+      description: "The expert does not reply to the tasks. The AI sends the afternoon reminder, and when there is still no reply a working day later it alerts a Catalance project manager.",
+      steps: [{ action: "start" }, { action: "daily" }, { action: "followup" }, { action: "daily" }, { action: "followup" }],
+    },
+    {
+      id: "hinglish-client",
+      title: "Hinglish client",
+      description: "The client writes in Hinglish. With \"Each person's language\" turned on (Rules), the AI writes back to her in Hinglish; otherwise in English.",
+      steps: [{ action: "start" }, { action: "daily" }, { actor: "client", text: "Hi, website mein kaun kaun se pages honge? Mujhe pehle design dekhna hai." }, { action: "daily" }],
+    },
+  ].map((scenario) => Object.freeze({ ...scenario, steps: Object.freeze(scenario.steps.map((step) => Object.freeze({ ...step }))) }))
+);
+
+// ------------------------------------------------------------------ services (SOPs)
+
+const isMap = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+const usableSop = (row) =>
+  isMap(row) &&
+  SERVICE_KEY_PATTERN.test(String(row.serviceKey || "")) &&
+  Array.isArray(row.phases) &&
+  row.phases.length > 0 &&
+  row.phases.every((phase) => isMap(phase) && Array.isArray(phase.steps));
+
+/**
+ * The SOPs a test can use: the built-in ones, with the database's active SOPs on top (a DB SOP with the
+ * same service key wins, like in production). The real prisma is only read (one findMany).
+ * → { sops: [{ serviceKey, name, keywords, phases }], dbError }
+ */
+const loadSops = async (prisma, logger) => {
+  const merged = new Map(getDefaultSops().map((sop) => [sop.serviceKey, sop]));
+  let dbError = null;
+  if (typeof prisma?.aiPmSop?.findMany === "function") {
+    try {
+      // Only this one read method is handed over, so nothing can ever be written through it.
+      const readOnly = { aiPmSop: { findMany: (args) => prisma.aiPmSop.findMany(args) } };
+      const rows = (await createSopLibrary({ prisma: readOnly, logger }).list()) || [];
+      for (const row of rows) {
+        if (row?.active === false || !usableSop(row)) continue;
+        merged.set(row.serviceKey, { serviceKey: row.serviceKey, name: String(row.name || row.serviceKey), keywords: Array.isArray(row.keywords) ? row.keywords : [], active: true, phases: row.phases });
+      }
+    } catch (error) {
+      dbError = error;
+      logger?.warn?.("[AI PM test lab] could not read the SOPs:", error?.message || error);
+    }
+  }
+  return { sops: [...merged.values()], dbError };
+};
+
+const isWebsiteLike = (sop) => /\b(web|website|site)\b/i.test([sop.serviceKey.replace(/_/g, " "), sop.name, ...(sop.keywords || [])].join(" "));
+
+const pickService = (sops, requested) => {
+  const key = String(requested || "").trim();
+  const found = key ? sops.find((sop) => sop.serviceKey === key) : null;
+  const fallback = sops.find((sop) => sop.serviceKey === "website") || sops.find(isWebsiteLike) || sops[0] || null;
+  return { service: found || fallback, missing: Boolean(key && !found) };
+};
+
+/** [{ key, name }] for the Test lab's service picker; the first one is the default. Never throws. */
+export const listSimulationServices = async ({ prisma = null, logger = quiet } = {}) => {
+  const { sops } = await loadSops(prisma, logger);
+  const { service } = pickService(sops, null);
+  const ordered = service ? [service, ...sops.filter((sop) => sop !== service)] : sops;
+  return ordered.map((sop) => ({ key: sop.serviceKey, name: sop.name }));
+};
+
+/** The service's steps as the project's agreed step list (Project.customSop shape). */
+const customSopFrom = (sop) => {
+  const phases = [...sop.phases].sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+  const phaseId = (phase, index) => String(phase.id ?? index + 1);
+  return {
+    phases: phases.map((phase, index) => ({ id: phaseId(phase, index), name: String(phase.name || `Part ${index + 1}`) })),
+    tasks: phases.flatMap((phase, index) =>
+      (phase.steps || []).map((step, stepIndex) => ({ id: String(step.id ?? `${index + 1}_${stepIndex + 1}`), title: String(step.title || "Task"), phase: phaseId(phase, index) }))
+    ),
+  };
+};
+
+const SAMPLE_TITLES = {
+  website: "Bloom Bakery website",
+  social_media: "Bloom Bakery social media",
+  seo: "Bloom Bakery SEO",
+  paid_ads: "Bloom Bakery Google ads",
+  app_development: "Bloom Bakery ordering app",
+};
+
+const SAMPLE_DELIVERABLES = {
+  website: ["Home page", "About page", "Menu page", "Gallery", "Contact form"],
+  social_media: ["Monthly content calendar", "Instagram and Facebook posts", "Captions and hashtags", "Monthly report"],
+  seo: ["Keyword research", "On-page fixes", "Google Business profile", "Monthly report"],
+  paid_ads: ["Google ads campaign setup", "Ad texts and images", "Weekly tuning", "Monthly report"],
+  app_development: ["Ordering screens", "Menu and cart", "Order tracking", "Play Store release"],
+};
+
+const plainName = (name) =>
+  String(name || "project")
+    .split(/\s+/)
+    .map((word) => (/^[A-Z0-9]{2,}$/.test(word) ? word : word.toLowerCase()))
+    .join(" ");
+
+const sampleTitle = (sop) => SAMPLE_TITLES[sop.serviceKey] || `Bloom Bakery ${plainName(sop.name)}`;
+
+const sampleDeliverables = (sop) =>
+  SAMPLE_DELIVERABLES[sop.serviceKey] || [...sop.phases].map((phase) => String(phase.name || "").trim()).filter(Boolean).slice(0, 6);
+
+// ------------------------------------------------------------------ steps
+
+const cleanText = (value) => String(value ?? "").replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").trim();
+
+const ACTION_ALIASES = {
+  start: "start",
+  daily: "daily",
+  followup: "followup",
+  "follow-up": "followup",
+  follow_up: "followup",
+  reminder: "followup",
+  approve: "approve",
+};
+const ACTOR_ALIASES = { client: "client", expert: "expert", freelancer: "expert" };
+
+/** One script step → { action, actor?, text? } or { error } when it cannot be used. */
+const normalizeStep = (raw) => {
+  if (!isMap(raw)) return { error: "is not a step" };
+  const actor = ACTOR_ALIASES[String(raw.actor || "").trim().toLowerCase()] || null;
+  const action = ACTION_ALIASES[String(raw.action || "").trim().toLowerCase()] || null;
+  if (actor && (!raw.action || String(raw.action).toLowerCase() === "message")) {
+    const text = cleanText(raw.text);
+    if (!text) return { error: "has no text" };
+    const cut = text.length > SIMULATION_LIMITS.maxTextChars;
+    return { action: "message", actor, text: text.slice(0, SIMULATION_LIMITS.maxTextChars), cut };
+  }
+  if (action) return { action };
+  return { error: "was not understood" };
+};
+
+const normalizeSteps = (rawSteps, warn) => {
+  const list = Array.isArray(rawSteps) ? rawSteps : [];
+  const { maxSteps } = SIMULATION_LIMITS;
+  if (list.length > maxSteps) warn(`Only the first ${maxSteps} steps were run (the script has ${list.length}).`);
+  const out = [];
+  list.slice(0, maxSteps).forEach((raw, index) => {
+    const step = normalizeStep(raw);
+    if (step.error) {
+      warn(`Step ${index + 1} ${step.error}, so it was skipped.`);
+      return;
+    }
+    if (step.cut) warn(`Step ${index + 1}: the text was cut to ${SIMULATION_LIMITS.maxTextChars} characters.`);
+    out.push({ action: step.action, actor: step.actor || null, text: step.text || null, input: index });
+  });
+  if (!out.length || out[0].action !== "start") {
+    if (out.length) warn("The script did not begin with \"Start the AI\", so the AI was started first.");
+    out.unshift({ action: "start", actor: null, text: null, input: null, auto: true });
+    if (out.length > maxSteps) out.length = maxSteps;
+  }
+  return out;
+};
+
+// ------------------------------------------------------------------ time
+
+const pad = (n) => String(n).padStart(2, "0");
+const timeLabel = (date) => {
+  const { weekday, hour, minute } = istParts(date);
+  return `${WEEKDAYS[weekday]} ${pad(hour)}:${pad(minute)}`;
+};
+
+/** The first `hour`:00 on a working day strictly after `current`. */
+const nextRunAt = (current, hour) => {
+  let at = atIst(current, hour);
+  if (at > current && isWorkingDay(at)) return at;
+  let day = atIst(current, 12);
+  do day = new Date(day.getTime() + DAY_MS);
+  while (!isWorkingDay(day));
+  at = atIst(day, hour);
+  return at;
+};
+
+const timeUp = (ms) => {
+  let timer = null;
+  const promise = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ timedOut: true }), Math.max(0, ms));
+    timer.unref?.();
+  });
+  return { promise, cancel: () => clearTimeout(timer) };
+};
+
+// ------------------------------------------------------------------ the made-up web page
+
+const escapeHtml = (value) =>
+  String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+
+/** A page that clearly shows the task's work (long enough, no sign-in words, no placeholder text). */
+const samplePage = (task = {}) => {
+  const title = escapeHtml(task.title || "Project work");
+  return (
+    `<!doctype html><html><head><title>${title} - Bloom Bakery (Test lab sample page)</title></head><body>` +
+    `<h1>${title}</h1><p>${escapeHtml(task.description || "")}</p><p>${escapeHtml(task.doneDefinition || "")}</p>` +
+    "<p>This page was made up by the Catalance Test lab to stand for the expert's work. No real website was opened.</p>" +
+    "<p>Bloom Bakery bakes fresh bread, cakes, cookies and pastries every morning in a small kitchen in Pune. Customers order " +
+    "birthday cakes, pick up breakfast on the way to work and come back for the weekend specials. The shop wants its customers " +
+    "to see the menu, the opening hours, photos of the cakes and a simple way to get in touch, on phones as well as on computers.</p>" +
+    "<p>The work shown here follows the agreed plan for the project, with the bakery's colours, fonts and photos, and it is " +
+    "ready for the client to look at and tell the team what to change.</p></body></html>"
+  );
+};
+
+// ------------------------------------------------------------------ plain words for the result
+
+const TASK_STATUS_TEXT = {
+  TODO: "Not started",
+  IN_PROGRESS: "In progress",
+  CLAIMED_DONE: "Reported done, not checked",
+  VERIFIED: "Checked, waiting for the client",
+  APPROVED: "Approved by the client",
+  COMPLETED: "Done",
+  BLOCKED: "On hold",
+  CANCELLED: "Cancelled",
+};
+const PHASE_STATUS_TEXT = {
+  PENDING: "Not started",
+  IN_PROGRESS: "In progress",
+  AWAITING_APPROVAL: "Waiting for the client's approval",
+  APPROVED: "Approved by the client",
+};
+const TAG_TYPE_TEXT = {
+  APPROVAL: "The client approves something",
+  CHANGE_REQUEST: "The client asks for a change",
+  QUESTION: "A question",
+  BLOCKER: "The work is blocked",
+  STATUS_REPLY: "The expert reports on the tasks",
+  MONEY: "About money (only a person answers)",
+  SCOPE_CHANGE: "Something new, outside the agreed work (a person decides)",
+  QUALITY: "A complaint about the quality",
+  OTHER: "Nothing to act on",
+};
+const ACTOR_OF_ROLE = { CLIENT: "client", FREELANCER: "expert" };
+
+const quoted = (value) => `“${clamp(cleanText(value), 160)}”`;
+
+const sortPhases = (phases) => [...phases].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+const sortTasks = (tasks, phases) => {
+  const phaseOrder = new Map(phases.map((phase) => [phase.id, phase.order ?? 0]));
+  return [...tasks].sort(
+    (a, b) =>
+      (phaseOrder.get(a.phaseId) ?? 0) - (phaseOrder.get(b.phaseId) ?? 0) ||
+      (a.order ?? 0) - (b.order ?? 0) ||
+      new Date(a.createdAt || 0) - new Date(b.createdAt || 0)
+  );
+};
+const time = (value) => (value ? new Date(value).getTime() : null);
+
+const taskChange = (before, after) => {
+  const name = quoted(after.title);
+  const out = [];
+  if (before.status !== after.status) {
+    switch (after.status) {
+      case "IN_PROGRESS":
+        out.push(before.status === "TODO" && time(after.lastAssignedAt) !== time(before.lastAssignedAt) ? `${name} was sent to the expert in today's tasks` : after.lastStatusReply === "PARTLY_DONE" ? `${name} is partly done, says the expert` : `${name} is now in progress`);
+        break;
+      case "CLAIMED_DONE":
+        out.push(
+          after.verification === "COULD_NOT_OPEN"
+            ? `${name} is reported done, but the link could not be opened: a person will check it`
+            : after.verification === "NOT_VERIFIED"
+              ? `${name} is reported done, but the link did not show the work, so it stays open`
+              : `${name} is reported done without a link: the AI asked the expert for it`
+        );
+        break;
+      case "VERIFIED":
+        out.push(`${name} is now done (link checked) and waits for the client's review`);
+        break;
+      case "APPROVED":
+        out.push(`${name} is approved by the client`);
+        break;
+      case "COMPLETED":
+        out.push(`${name} is approved by the client and complete`);
+        break;
+      case "BLOCKED":
+        out.push(`${name} is on hold: the work is blocked`);
+        break;
+      case "TODO":
+        out.push(`${name} is back to not started`);
+        break;
+      case "CANCELLED":
+        out.push(`${name} was cancelled`);
+        break;
+      default:
+        out.push(`${name} is now ${String(after.status || "").toLowerCase()}`);
+    }
+  } else if (time(after.lastAssignedAt) !== time(before.lastAssignedAt) && after.lastAssignedAt) {
+    out.push((after.carriedOverCount || 0) > (before.carriedOverCount || 0) ? `${name} is carried over to today's tasks` : `${name} is in today's tasks again`);
+  } else if (after.lastStatusReply === "NOT_DONE" && (before.lastStatusReply !== "NOT_DONE" || before.lastStatusNote !== after.lastStatusNote)) {
+    out.push(`The expert says ${name} is not done yet`);
+  }
+  if ((after.rejectionCount || 0) > (before.rejectionCount || 0)) out.push(`The client asked for changes to ${name}`);
+  return out;
+};
+
+const phaseChange = (before, after, maxRounds) => {
+  const name = quoted(after.name);
+  const out = [];
+  if (before.status !== after.status) {
+    if (after.status === "IN_PROGRESS") out.push(before.status === "AWAITING_APPROVAL" ? `Phase ${name} is back in progress for the changes` : `Phase ${name} has started`);
+    else if (after.status === "AWAITING_APPROVAL") out.push(`Phase ${name} is waiting for the client's approval`);
+    else if (after.status === "APPROVED") out.push(`Phase ${name} is approved by the client; a Catalance project manager confirms it next`);
+    else out.push(`Phase ${name} is now ${PHASE_STATUS_TEXT[after.status] || after.status}`);
+  }
+  if ((after.revisionRounds || 0) > (before.revisionRounds || 0)) out.push(`Phase ${name}: change round ${after.revisionRounds} of ${maxRounds}`);
+  if (!before.approvalRequestedAt && after.approvalRequestedAt) out.push(`The client was asked to approve phase ${name}`);
+  return out;
+};
+
+/** Plain sentences for what the step changed in the plan. */
+const describePlanChanges = (before, after, { maxRounds, serviceName }) => {
+  const changes = [];
+  const phases = sortPhases([...after.phases.values()]);
+  const tasks = sortTasks([...after.tasks.values()], phases);
+  if (!before.tasks.size && tasks.length) {
+    const live = tasks.filter((task) => task.status !== "CANCELLED");
+    changes.push(`The plan was made from the ${serviceName} steps: ${phases.length} phases, ${live.length} tasks.`);
+  } else {
+    for (const task of tasks) {
+      if (!before.tasks.has(task.id)) changes.push(task.isChangeRequest ? `New task for the expert: ${quoted(task.title)} (a change the client asked for)` : `New task: ${quoted(task.title)}`);
+    }
+    for (const task of tasks) if (before.tasks.has(task.id)) changes.push(...taskChange(before.tasks.get(task.id), task));
+  }
+  for (const phase of phases) {
+    const previous = before.phases.get(phase.id) || { ...phase, status: before.tasks.size ? phase.status : "PENDING", revisionRounds: 0, approvalRequestedAt: null };
+    changes.push(...phaseChange(previous, phase, maxRounds));
+  }
+  return changes;
+};
+
+// ------------------------------------------------------------------ main
+
+/**
+ * @returns {Promise<object>} SimulationResult (README.md "Test lab"). Never throws for a step: problems
+ * become `warnings`. Throws only for a programming error before the run starts.
+ */
+export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey = null, projectTitle = null, useAi = false, llm = null, prisma = null, logger = null, timeLimitMs = null } = {}) => {
+  const startedAt = Date.now();
+  const log = logger || quiet;
+  const warnings = [];
+  const warn = (message) => {
+    const value = clamp(cleanText(message), 400);
+    if (value && !warnings.includes(value) && warnings.length < 40) warnings.push(value);
+  };
+
+  // Training: the same checks as saving it (limits applied), so the test sees what the AI PM would see
+  // once published. The problems themselves are reported by the caller (admin-router: "Training: …").
+  const brain = isMap(content) ? validateContent(content).value : null;
+  const rules = resolveAiPmSettings(brain?.settings);
+
+  // The AI: only when asked for and available. After the time limit no new AI call starts.
+  const aiReady = Boolean(useAi && llm && typeof llm.complete === "function");
+  const limitMs = Math.min(Number(timeLimitMs) > 0 ? Number(timeLimitMs) : Infinity, aiReady ? SIMULATION_LIMITS.timeLimitMs : SIMULATION_LIMITS.timeLimitNoAiMs);
+  const deadline = startedAt + limitMs;
+  let aiCalls = 0;
+  const aiLlm = aiReady
+    ? {
+        complete: async (args) => {
+          if (Date.now() > deadline) throw new Error("The Test lab time limit was reached.");
+          aiCalls += 1;
+          return llm.complete(args);
+        },
+      }
+    : null;
+  if (!useAi) warn("The AI was off for this test: messages show the fixed wording, and chat messages are read by fixed rules.");
+  else if (!aiReady) warn("The AI is not set up on this server, so the test ran without it: messages show the fixed wording.");
+  warn("Links are not opened in the Test lab; a link to the work counts as checked.");
+
+  // Service and plan.
+  const { sops, dbError } = await loadSops(prisma, log);
+  if (dbError) warn("The SOPs could not be read from the database, so the built-in steps were used.");
+  const { service, missing } = pickService(sops, serviceKey);
+  if (!service) throw new Error("No SOP is available for the Test lab.");
+  if (missing) warn(`There is no active SOP for "${clamp(String(serviceKey), 60)}", so the test used ${service.name}.`);
+  const title = clamp(cleanText(projectTitle).replace(/\s+/g, " "), SIMULATION_LIMITS.maxTitleChars) || sampleTitle(service);
+  const deliverables = sampleDeliverables(service);
+
+  // The world, the clock and the captured outside world.
+  let current = atIst(WEEK_MONDAY, 9, 55);
+  const now = () => new Date(current);
+  const world = createSandboxPrisma({ now });
+  const people = await seedSandboxProject(world, {
+    title,
+    serviceKey: service.serviceKey,
+    serviceName: service.name,
+    description: `A sample ${plainName(service.name)} project for Bloom Bakery, a small bakery in Pune: ${deliverables.join(", ")}.`,
+    deliverables,
+    customSop: customSopFrom(service),
+    hiredAt: atIst(WEEK_MONDAY, 9, 0),
+  });
+  const userById = new Map([people.client, people.expert, people.pm].map((user) => [user.id, user]));
+  const captured = { whatsapp: 0, templates: 0, emails: 0, notifications: 0, chatBroadcasts: 0 };
+  const capture = {
+    sendWhatsapp: async () => ({ ok: true, id: `sandbox_wa_${++captured.whatsapp}` }),
+    sendWhatsappTemplate: async () => ({ delivered: true, messageId: `sandbox_tpl_${++captured.templates}` }),
+    sendEmail: async () => {
+      captured.emails += 1;
+      return true;
+    },
+    notifyUser: async () => {
+      captured.notifications += 1;
+      return null;
+    },
+    emitChat: async () => {
+      captured.chatBroadcasts += 1;
+    },
+  };
+
+  // Problems the engine reports while it keeps going become warnings.
+  const engineProblems = [];
+  const engineLogger = {
+    ...quiet,
+    error: (...args) => engineProblems.push(args.map((arg) => (arg instanceof Error ? arg.message : typeof arg === "string" ? arg : "")).join(" ").trim()),
+  };
+
+  // The composer, recorded: each message's wording details (trace, polished, language) are matched to
+  // the outbox rows afterwards.
+  const records = [];
+  let stepNumber = -1;
+  const realComposer = createComposer({ llm: aiLlm, logger: quiet });
+  const composer = {};
+  for (const [name, fn] of Object.entries(realComposer)) {
+    composer[name] =
+      typeof fn === "function"
+        ? async (...args) => {
+            const result = await fn(...args);
+            records.push({ method: name, result, step: stepNumber, used: false });
+            return result;
+          }
+        : fn;
+  }
+
+  const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
+  const verifier = {
+    // The real verifier (address checks, page reading, word match) on a made-up page: no network.
+    verify: async ({ url, task } = {}) =>
+      createVerifier({
+        fetchImpl: async () => new Response(samplePage(task), { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }),
+        lookup,
+        llm: null,
+        logger: quiet,
+        now,
+      }).verify({ url, task }),
+  };
+
+  let brainReads = 0;
+  const engine = createAiPmEngine({
+    prisma: world,
+    llm: aiLlm,
+    now,
+    logger: engineLogger,
+    sopLibrary: createSopLibrary({ prisma: { aiPmSop: { findMany: async () => [service] } }, logger: quiet }),
+    buildPlan,
+    planStore: createPlanStore({ prisma: world, now }),
+    chatReader: createChatReader({ prisma: world, llm: aiLlm, logger: quiet }),
+    verifier,
+    composer,
+    messenger: createMessenger({ prisma: world, now, logger: quiet, ...capture }),
+    notifyUser: capture.notifyUser,
+    debounceMs: 0,
+    getBrain: async () => {
+      brainReads += 1;
+      return brain;
+    },
+  });
+
+  // ---------------------------------------------------------------- one step
+  let aiProjectId = null;
+  const findAiProjectId = () => world.aiPmProject.rows.find((row) => row.projectId === people.project.id)?.id || null;
+  const snapshot = () => ({
+    outbox: new Set(world.aiPmOutbox.rows.map((row) => row.id)),
+    escalations: new Set(world.aiPmEscalation.rows.map((row) => row.id)),
+    tags: new Set(world.aiPmMessageTag.rows.map((row) => row.id)),
+    phases: new Map(world.aiPmPhase.rows.filter((row) => row.aiProjectId === aiProjectId).map((row) => [row.id, structuredClone(row)])),
+    tasks: new Map(world.aiPmTask.rows.filter((row) => row.aiProjectId === aiProjectId).map((row) => [row.id, structuredClone(row)])),
+  });
+
+  const runStep = async (step) => {
+    if (step.action === "start") {
+      if (aiProjectId) return { problem: "The AI is already running in this test; \"Start\" works once." };
+      if (current < atIst(WEEK_MONDAY, START_HOUR)) current = atIst(WEEK_MONDAY, START_HOUR);
+      const result = await engine.startProject(people.project.id, { userId: people.pm.id, clientMessageMode: rules.newProjectClientMode === "AUTO" ? "AUTO" : "DRAFT" });
+      aiProjectId = result?.aiProjectId || findAiProjectId();
+      return {};
+    }
+    if (!aiProjectId) return { problem: "The AI is not running in this test (it did not start), so this step did nothing." };
+    if (step.action === "daily") {
+      current = nextRunAt(current, rules.dailyRunHour);
+      const result = await engine.runDaily(aiProjectId, { trigger: "test_lab" });
+      if (result?.skipped) return { problem: `The morning run was skipped (${result.skipped.replace(/_/g, " ")}).` };
+      return {};
+    }
+    if (step.action === "followup") {
+      current = nextRunAt(current, rules.followupHour);
+      const result = await engine.runFollowUp(aiProjectId, { trigger: "test_lab" });
+      if (result?.skipped) return { problem: `The afternoon run was skipped (${result.skipped.replace(/_/g, " ")}).` };
+      return {};
+    }
+    if (step.action === "message") {
+      current = new Date(current.getTime() + MESSAGE_GAP_MS);
+      const person = step.actor === "client" ? people.client : people.expert;
+      const message = await world.chatMessage.create({
+        data: { conversationId: people.conversation.id, senderId: person.id, senderName: person.fullName, senderRole: person.role, role: "user", content: step.text, createdAt: now() },
+      });
+      await engine.handleEvent(aiProjectId, { type: "chat_message", messageId: message.id });
+      return {};
+    }
+    if (step.action === "approve") {
+      current = new Date(current.getTime() + MESSAGE_GAP_MS);
+      // What the client sees an Approve button for: a phase waiting for approval, else one checked task.
+      const phase = world.aiPmPhase.rows.find((row) => row.aiProjectId === aiProjectId && row.status === "AWAITING_APPROVAL");
+      const task = phase ? null : world.aiPmTask.rows.find((row) => row.aiProjectId === aiProjectId && row.status === "VERIFIED" && row.waitingOn === "CLIENT");
+      if (!phase && !task) return { problem: "Nothing was waiting for the client's approval at this point." };
+      const result = await engine.handleEvent(aiProjectId, { type: "client_approval", phaseId: phase?.id || null, taskId: task?.id || null, userId: people.client.id });
+      if (result && result.approved === false) return { problem: `The approval did not go through (${String(result.reason || "not allowed").replace(/_/g, " ")}).` };
+      return {};
+    }
+    return { problem: "This step was not understood." };
+  };
+
+  // ---------------------------------------------------------------- results of one step
+  const expectedBodies = (record, role) => {
+    const raw = String(record?.result?.body ?? (typeof record?.result === "string" ? record.result : "")).trim();
+    if (!raw) return [];
+    return [raw, checkOutgoing(raw, { role }).text];
+  };
+  const KIND_OF_METHOD = { kickoff: ["KICKOFF"], dailyTasks: ["DAILY_TASKS"], reminder: ["REMINDER"], progress: ["PROGRESS"], approvalRequest: ["APPROVAL_REQUEST", "REMINDER"], askForLink: ["ASK_LINK"], answer: ["ANSWER"] };
+
+  const traceOf = (record) => {
+    const trace = record?.result?.trace;
+    if (!isMap(trace)) return null;
+    const copy = JSON.parse(JSON.stringify(trace));
+    if (typeof copy.template === "string") copy.template = clamp(copy.template, SIMULATION_LIMITS.maxBodyChars);
+    return copy;
+  };
+
+  /** How each outbox row was written, from the engine's run logs (newer engines record it per message). */
+  const wordingFromRunLogs = () => {
+    const byOutbox = new Map();
+    for (const log of world.aiPmRunLog.rows) {
+      for (const item of Array.isArray(log.messages) ? log.messages : []) {
+        if (!item?.outboxId || item.duplicate || byOutbox.has(item.outboxId)) continue;
+        if (typeof item.polished !== "boolean" && typeof item.language !== "string" && !isMap(item.trace)) continue;
+        byOutbox.set(item.outboxId, { result: { polished: item.polished, language: item.language, trace: item.trace } });
+      }
+    }
+    return byOutbox;
+  };
+
+  const messageEntry = (row, stepIndex, logged) => {
+    const mine = records.filter((record) => record.step === stepIndex && !record.used);
+    let record = mine.find((item) => expectedBodies(item, row.toRole).includes(String(row.body || "").trim()));
+    // A message the engine reworded after the composer (for example a shortened alert) has no record.
+    if (!record && row.kind !== "ESCALATION") record = mine.find((item) => (KIND_OF_METHOD[item.method] || []).includes(row.kind));
+    if (record) record.used = true;
+    // The engine's own note wins: it knows exactly which composer result became this row.
+    if (logged.has(row.id)) record = logged.get(row.id);
+    const entry = {
+      to: row.toRole,
+      toName: userById.get(row.toUserId)?.fullName || null,
+      kind: row.kind,
+      subject: row.subject ? clamp(row.subject, 300) : null,
+      body: clamp(String(row.body || ""), SIMULATION_LIMITS.maxBodyChars),
+      channels: Array.isArray(row.channels) ? [...row.channels] : [],
+      status: row.status,
+      polished: Boolean(record?.result?.polished),
+      language: record?.result?.language || null,
+      trace: traceOf(record),
+    };
+    if (row.status === "BLOCKED") entry.blockedReason = row.error ? clamp(row.error, 300) : "Stopped by the safety check.";
+    if (row.status === "QUEUED" && row.scheduledFor) entry.sendsAt = timeLabel(row.scheduledFor);
+    return entry;
+  };
+
+  const chatText = (messageRef) => world.chatMessage.rows.find((row) => row.id === messageRef)?.content || "";
+
+  // ---------------------------------------------------------------- run the script
+  const script = normalizeSteps(steps, warn);
+  const results = [];
+  for (let i = 0; i < script.length; i += 1) {
+    const step = script[i];
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      warn(`The test stopped at its time limit (${Math.round(limitMs / 1000)} seconds); ${script.length - i} step${script.length - i === 1 ? " was" : "s were"} not run.`);
+      break;
+    }
+    stepNumber = i;
+    const before = snapshot();
+    const problemsBefore = engineProblems.length;
+    const label =
+      step.action === "start"
+        ? step.auto
+          ? "Start the AI (added automatically)"
+          : "Start the AI"
+        : step.action === "daily"
+          ? `Next working morning (${pad(rules.dailyRunHour)}:00): tasks and daily update`
+          : step.action === "followup"
+            ? `Afternoon run (${pad(rules.followupHour)}:00): reminders`
+            : step.action === "approve"
+              ? `${SANDBOX_PEOPLE.client.fullName.split(" ")[0]} (client) presses Approve`
+              : `${(step.actor === "client" ? SANDBOX_PEOPLE.client : SANDBOX_PEOPLE.expert).fullName.split(" ")[0]} (${step.actor}) writes`;
+
+    let outcome = {};
+    let timedOut = false;
+    const limit = timeUp(remaining);
+    try {
+      const raced = await Promise.race([runStep(step).then((value) => ({ value })), limit.promise]);
+      if (raced?.timedOut) timedOut = true;
+      else outcome = raced.value || {};
+    } catch (error) {
+      outcome = { problem: `It failed: ${clamp(String(error?.message || error), 200)}` };
+    } finally {
+      limit.cancel();
+    }
+
+    // A start cut off by the time limit may still have made the AI project.
+    if (!aiProjectId) aiProjectId = findAiProjectId();
+    const after = snapshot();
+    const logged = wordingFromRunLogs();
+    const entry = {
+      index: results.length,
+      input: step.input,
+      label,
+      at: timeLabel(current),
+      actor: step.action === "message" ? step.actor : step.action === "approve" ? "client" : "system",
+      ...(step.text ? { text: step.text } : {}),
+      ...(step.auto ? { auto: true } : {}),
+      messages: world.aiPmOutbox.rows.filter((row) => !before.outbox.has(row.id)).map((row) => messageEntry(row, i, logged)),
+      escalations: world.aiPmEscalation.rows
+        .filter((row) => !before.escalations.has(row.id))
+        .map((row) => ({ type: row.type, title: clamp(row.title || "", 300), whatHappened: clamp(row.whatHappened || "", 1000), decisionNeeded: clamp(row.decisionNeeded || "", 600), triedSoFar: row.triedSoFar ? clamp(row.triedSoFar, 600) : null })),
+      reads: world.aiPmMessageTag.rows
+        .filter((row) => !before.tags.has(row.id))
+        .map((row) => ({
+          actor: ACTOR_OF_ROLE[row.senderRole] || "team",
+          text: clamp(chatText(row.messageRef), SIMULATION_LIMITS.maxTextChars),
+          type: row.type,
+          typeText: TAG_TYPE_TEXT[row.type] || row.type,
+          confidence: typeof row.confidence === "number" ? Math.round(row.confidence * 100) / 100 : null,
+          summary: row.summary ? clamp(row.summary, 500) : null,
+        })),
+      changes: aiProjectId ? describePlanChanges(before, after, { maxRounds: rules.maxRevisionRounds, serviceName: service.name }) : [],
+    };
+    const stepName = `Step ${results.length + 1} (${label})`;
+    if (outcome.problem) {
+      entry.problem = outcome.problem;
+      warn(`${stepName}: ${outcome.problem}`);
+    }
+    for (const problem of engineProblems.slice(problemsBefore)) if (problem) warn(`${stepName}: the AI PM reported a problem: ${clamp(problem, 200)}`);
+    results.push(entry);
+    if (timedOut) {
+      warn(`The test stopped at its time limit (${Math.round(limitMs / 1000)} seconds) during ${stepName}; ${script.length - i - 1} later step${script.length - i - 1 === 1 ? " was" : "s were"} not run.`);
+      break;
+    }
+  }
+
+  if (brain && !isEmptyContent(brain) && aiProjectId && brainReads === 0) {
+    warn("The AI project manager on this server does not read the training yet, so this test shows its built-in behaviour.");
+  }
+
+  // ---------------------------------------------------------------- the plan at the end
+  const phases = sortPhases(world.aiPmPhase.rows.filter((row) => row.aiProjectId === aiProjectId));
+  const tasks = sortTasks(world.aiPmTask.rows.filter((row) => row.aiProjectId === aiProjectId), phases);
+
+  return {
+    project: {
+      title,
+      serviceKey: service.serviceKey,
+      serviceName: service.name,
+      phases: phases.map((phase) => ({
+        name: phase.name,
+        status: phase.status,
+        statusText: PHASE_STATUS_TEXT[phase.status] || phase.status,
+        tasks: tasks
+          .filter((task) => task.phaseId === phase.id)
+          .map((task) => ({ title: task.title, status: task.status, statusText: TASK_STATUS_TEXT[task.status] || task.status, ...(task.isChangeRequest ? { isChangeRequest: true } : {}) })),
+      })),
+    },
+    people: { client: SANDBOX_PEOPLE.client.fullName, expert: SANDBOX_PEOPLE.expert.fullName, pm: SANDBOX_PEOPLE.pm.fullName },
+    usedAi: aiReady,
+    aiCalls,
+    // What would have gone out for real (all captured here, nothing left the server).
+    captured: { ...captured },
+    steps: results,
+    warnings,
+    durationMs: Date.now() - startedAt,
+  };
+};

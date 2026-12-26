@@ -40,6 +40,10 @@ test("four jobs in IST; the auto-start job runs between sweeps", async () => {
   try {
     assert.deepEqual(cron.jobs.map((item) => item.expression), [AI_PM_SCHEDULES.daily, AI_PM_SCHEDULES.followUp, AI_PM_SCHEDULES.sweep, AI_PM_SCHEDULES.autoStart]);
     assert.equal(AI_PM_SCHEDULES.autoStart, "7-59/15 * * * *");
+    // Daily run and follow-up tick every hour Mon–Sat; the hour comes from AI PM Control → Rules
+    // (hour gating is tested in brain-engine.test.mjs).
+    assert.equal(AI_PM_SCHEDULES.daily, "0 * * * 1-6");
+    assert.equal(AI_PM_SCHEDULES.followUp, "0 * * * 1-6");
     assert.ok(cron.jobs.every((item) => item.options.timezone === "Asia/Kolkata"));
   } finally {
     handle.stop();

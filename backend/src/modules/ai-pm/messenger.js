@@ -9,6 +9,8 @@
 //   otherwise                                -> sent now: SENT (all channels ok) / PARTIAL / FAILED
 // PM escalations go now (no working hours, no draft mode) but still pass the guard.
 // dedupeKey is unique per AI project: a second enqueue with the same key returns the first row.
+// Working hours: 9 to 21 IST unless the caller passes `workHours: { startHour, endHour }` to enqueue /
+// flushDue (the engine passes the hours set in AI PM Control → Rules).
 
 import { AI_PM_SENDER_NAME, CHANNEL, MESSAGE_MODE, OUTBOX_STATUS, PROJECT_STATUS } from "./constants.js";
 import { isWorkingHours, nextOpening } from "./clock.js";
@@ -352,7 +354,10 @@ export const createMessenger = ({
   /**
    * @returns {Promise<{ skipped?: "paused"|"takeover"|"missing", outbox?: object, status?: string, duplicate?: boolean, reasons?: string[] }>}
    */
-  const enqueue = async (aiProjectInput, { kind, toRole, toUserId = null, subject = null, body, channels = null, dedupeKey = null } = {}) => {
+  const enqueue = async (
+    aiProjectInput,
+    { kind, toRole, toUserId = null, subject = null, body, channels = null, dedupeKey = null, workHours = null } = {}
+  ) => {
     const role = String(toRole || "").toUpperCase();
     if (!ROLES.has(role)) throw new Error(`AI PM messenger: unknown toRole "${toRole}"`);
     const aiProject = await loadAiProject(aiProjectInput);
@@ -376,9 +381,9 @@ export const createMessenger = ({
     if (reasons.length) status = OUTBOX_STATUS.BLOCKED;
     else if (role === "CLIENT" && aiProject.clientMessageMode === MESSAGE_MODE.DRAFT) status = OUTBOX_STATUS.DRAFT;
     else if (role === "FREELANCER" && aiProject.freelancerMessageMode === MESSAGE_MODE.DRAFT) status = OUTBOX_STATUS.DRAFT;
-    else if (role !== "PM" && !isWorkingHours(at)) {
+    else if (role !== "PM" && !isWorkingHours(at, workHours)) {
       status = OUTBOX_STATUS.QUEUED;
-      scheduledFor = nextOpening(at);
+      scheduledFor = nextOpening(at, workHours);
     } else {
       status = OUTBOX_STATUS.QUEUED;
       scheduledFor = at;
@@ -455,7 +460,7 @@ export const createMessenger = ({
   };
 
   /** Sends QUEUED rows whose time has come. Rows of paused / taken-over projects stay QUEUED. */
-  const flushDue = async ({ limit = 100 } = {}) => {
+  const flushDue = async ({ limit = 100, workHours = null } = {}) => {
     const at = now();
     const rows = await prisma.aiPmOutbox.findMany({
       where: { status: OUTBOX_STATUS.QUEUED, OR: [{ scheduledFor: null }, { scheduledFor: { lte: at } }] },
@@ -471,7 +476,7 @@ export const createMessenger = ({
           summary.skipped += 1;
           continue;
         }
-        if (row.toRole !== "PM" && !isWorkingHours(at)) {
+        if (row.toRole !== "PM" && !isWorkingHours(at, workHours)) {
           summary.skipped += 1;
           continue;
         }

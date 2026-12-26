@@ -1572,6 +1572,23 @@ model AiPmRunLog {
   @@map("ai_pm_run_logs")
 }
 
+// AI project manager training edited by admins (Admin → AI PM Control): a draft plus numbered
+// published versions, same shape as WhatsAppBotBrain. Additive only: no foreign keys.
+model AiPmBrain {
+  id          String    @id @default(cuid())
+  version     Int?      @unique // null for the draft; 1, 2, 3… once published
+  status      String    @default("draft") // draft | published | archived
+  content     Json      @default("{}") // { instructions, knowledge, messages, settings, services }
+  note        String?
+  createdById String?
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status])
+  @@map("ai_pm_brain_versions")
+}
+
 // ============================================================================
 // WhatsApp sales flow (module: src/modules/whatsapp-agent/sales). Additive only.
 // Spec: "Catalance WhatsApp Bot: Final Spec for Conversions" (23 Dec 2026).

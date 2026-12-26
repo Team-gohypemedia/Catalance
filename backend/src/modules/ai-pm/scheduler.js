@@ -1,6 +1,12 @@
 // Cron schedule for the AI project manager (IST). Started from the server bootstrap only when
 // AI_PM_ENABLED=true. Each job processes projects one at a time; errors are logged, never thrown.
 // The auto-start job does something only while AI_PM_AUTO_START=true (read on every tick).
+//
+// The daily run and the follow-up happen at the hours set in Admin → AI PM Control → Rules
+// (dailyRunHour, followupHour; 10:00 and 17:00 by default). Cron strings are fixed when the server
+// starts, so both jobs tick at minute 0 of every hour, Monday to Saturday, and act only in the hour the
+// live setting names (read on every tick, so a change needs no restart). Each acts at most once per IST
+// day; runDaily also skips a project that already had today's run.
 
 import cron from "node-cron";
 
@@ -12,24 +18,47 @@ import {
   aiPmAutoStartClientMode,
   isAiPmAutoStartEnabled,
 } from "./constants.js";
+import { istDateKey, istParts } from "./clock.js";
+import { resolveAiPmSettings } from "./brain/settings.js";
 
 export const AI_PM_SCHEDULES = Object.freeze({
-  daily: `0 ${DAILY_RUN_HOUR} * * 1-6`, // 10:00 Mon–Sat
-  followUp: `0 ${FOLLOWUP_HOUR} * * 1-6`, // 17:00 Mon–Sat
+  daily: "0 * * * 1-6", // every hour Mon–Sat; runs in the hour of Rules dailyRunHour (10:00 by default)
+  followUp: "0 * * * 1-6", // every hour Mon–Sat; runs in the hour of Rules followupHour (17:00 by default)
   sweep: "*/15 * * * *",
   autoStart: "7-59/15 * * * *", // :07 :22 :37 :52, between sweeps
 });
 
+// A timer that fires a moment before the full hour still counts as that hour's tick.
+const TICK_SLACK_MS = 5 * 60 * 1000;
+
+const hourText = (hour) => `${String(hour).padStart(2, "0")}:00`;
+
 let started = null;
 
 /**
- * Starts the three jobs. `engine` defaults to the real singleton from ./index.js.
- * `cronImpl` is injectable for tests. Returns { stop() }. Calling it twice returns the same jobs.
+ * Starts the four jobs. `engine` defaults to the real singleton from ./index.js.
+ * `cronImpl`, `now` and `getRules` are injectable for tests. `getRules` gives the live Rules (AI PM
+ * Control); by default the engine's getRules (index.js wires it to the published training), else the
+ * built-in defaults. Returns { stop() }. Calling it twice returns the same jobs.
  */
-export const startAiPmScheduler = async (engine = null, { cronImpl = cron, logger = console, env = process.env } = {}) => {
+export const startAiPmScheduler = async (
+  engine = null,
+  { cronImpl = cron, logger = console, env = process.env, now = () => new Date(), getRules = null } = {}
+) => {
   if (started) return started;
   const ai = engine || (await import("./index.js")).getAiPm();
   const running = new Set();
+
+  const readRules = async () => {
+    try {
+      const source = getRules || (typeof ai.getRules === "function" ? () => ai.getRules() : null);
+      const rules = source ? await source() : null;
+      return rules && typeof rules === "object" ? { ...resolveAiPmSettings(null), ...rules } : resolveAiPmSettings(null);
+    } catch (error) {
+      logger.warn?.("[AI PM] could not read the AI PM Control rules; using the defaults:", error?.message || error);
+      return resolveAiPmSettings(null);
+    }
+  };
 
   const guarded = (name, fn) => async () => {
     if (running.has(name)) {
@@ -50,26 +79,52 @@ export const startAiPmScheduler = async (engine = null, { cronImpl = cron, logge
     }
   };
 
+  // Hourly tick -> acts only in the hour of the live setting, and at most once per IST day.
+  const lastDay = new Map();
+  const atSetHour = (name, settingKey, fn) => async () => {
+    const tick = new Date(new Date(now()).getTime() + TICK_SLACK_MS);
+    const rules = await readRules();
+    if (istParts(tick).hour !== rules[settingKey]) return null;
+    const dateKey = istDateKey(tick);
+    if (lastDay.get(name) === dateKey) return null;
+    lastDay.set(name, dateKey);
+    return fn();
+  };
+
   const options = { timezone: TIMEZONE };
   const jobs = [
-    cronImpl.schedule(AI_PM_SCHEDULES.daily, guarded("daily run", () => ai.runDailyAll({ trigger: "schedule" })), options),
-    cronImpl.schedule(AI_PM_SCHEDULES.followUp, guarded("follow-up", () => ai.runFollowUpAll({ trigger: "schedule" })), options),
-    cronImpl.schedule(AI_PM_SCHEDULES.sweep, guarded("sweep", () => ai.sweep()), options),
+    cronImpl.schedule(
+      AI_PM_SCHEDULES.daily,
+      guarded("daily run", atSetHour("daily", "dailyRunHour", () => ai.runDailyAll({ trigger: "schedule" }))),
+      { ...options, name: "ai-pm-daily" }
+    ),
+    cronImpl.schedule(
+      AI_PM_SCHEDULES.followUp,
+      guarded("follow-up", atSetHour("followUp", "followupHour", () => ai.runFollowUpAll({ trigger: "schedule" }))),
+      { ...options, name: "ai-pm-follow-up" }
+    ),
+    cronImpl.schedule(AI_PM_SCHEDULES.sweep, guarded("sweep", () => ai.sweep()), { ...options, name: "ai-pm-sweep" }),
     cronImpl.schedule(
       AI_PM_SCHEDULES.autoStart,
       guarded("auto-start", async () => {
         if (!isAiPmAutoStartEnabled(env) || typeof ai.autoStart !== "function") return null;
-        const result = await ai.autoStart({ limit: AUTO_START_BATCH, clientMessageMode: aiPmAutoStartClientMode(env) });
+        // AI_PM_AUTO_START_CLIENT_MODE wins when it is set; otherwise Rules newProjectClientMode.
+        const envMode = String(env.AI_PM_AUTO_START_CLIENT_MODE || "").trim();
+        const clientMessageMode = envMode ? aiPmAutoStartClientMode(env) : (await readRules()).newProjectClientMode;
+        const result = await ai.autoStart({ limit: AUTO_START_BATCH, clientMessageMode });
         if (result?.started || result?.failed) {
           logger.log?.(`[AI PM] auto-start: ${result.started} started, ${result.failed} failed, ${result.waiting} still waiting.`);
         }
         return result?.results || null;
       }),
-      options
+      { ...options, name: "ai-pm-auto-start" }
     ),
   ];
+  const rules = await readRules();
   logger.log?.(
-    `[AI PM] scheduler started (10:00 daily, 17:00 follow-up, sweep every 15 min, IST; auto-start ${isAiPmAutoStartEnabled(env) ? "on" : "off"}).`
+    `[AI PM] scheduler started (daily run ${hourText(rules.dailyRunHour ?? DAILY_RUN_HOUR)} and follow-up ${hourText(rules.followupHour ?? FOLLOWUP_HOUR)} IST, ` +
+      `Monday to Saturday, as set in AI PM Control → Rules (checked every hour); sweep every 15 min; ` +
+      `auto-start ${isAiPmAutoStartEnabled(env) ? "on" : "off"}).`
   );
   started = {
     jobs,

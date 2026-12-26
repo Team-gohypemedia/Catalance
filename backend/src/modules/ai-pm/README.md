@@ -58,6 +58,10 @@ started" (also when the expert was hired more than 2 days ago). The project's ow
 
 ## Schedule (IST, Monday to Saturday)
 
+The times, the message hours and the alert thresholds below are the defaults; admins change them in
+**Admin → AI PM Control → Rules** (see `brain/README.md`). The daily and follow-up jobs tick every hour
+and act at the hour set there, once per day.
+
 | When | What |
 |---|---|
 | 10:00 | Daily run: read replies and chat, check links, update the record, send today's tasks and the client update |
@@ -67,6 +71,13 @@ started" (also when the expert was hired more than 2 days ago). The project's ow
 
 Messages to clients and experts go out only 9 am to 9 pm, Monday to Saturday; outside those hours
 they wait. Escalations to the PM go out at once.
+
+## Training (Admin → AI PM Control)
+
+Admins train the AI PM's style, knowledge (FAQs, notes, per-service notes), the wording of every fixed
+message and the Rules above, test it in a sandboxed Test lab (the real engine on a sample project,
+nothing sent) and publish. Versioned in `ai_pm_brain_versions`; without that table or without training
+the AI PM runs exactly as before. Details: `brain/README.md`.
 
 ## Human PM controls (AI Project Manager page)
 

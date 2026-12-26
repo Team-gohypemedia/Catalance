@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import Bot from "lucide-react/dist/esm/icons/bot";
+import BrainCircuit from "lucide-react/dist/esm/icons/brain-circuit";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right";
 import Mail from "lucide-react/dist/esm/icons/mail";
 import RefreshCcw from "lucide-react/dist/esm/icons/refresh-ccw";
@@ -31,7 +32,8 @@ const Stat = ({ label, value }) => (
 );
 
 const AiPmPage = () => {
-  const { authFetch } = useAuth();
+  const { authFetch, user } = useAuth();
+  const isAdmin = user?.role === "ADMIN";
   const status = useAsyncResource(() => aiPmApi.getStatus(authFetch), [authFetch]);
   const projects = useAsyncResource(() => aiPmApi.listProjects(authFetch), [authFetch]);
   const escalations = useAsyncResource(() => aiPmApi.listEscalations(authFetch, "OPEN"), [authFetch]);
@@ -60,10 +62,20 @@ const AiPmPage = () => {
       title="AI Project Manager"
       subtitle="The AI sends daily tasks, checks work links and keeps clients updated. You see everything here and make the decisions."
       actions={
-        <Button variant="outline" className="h-9 rounded-full px-4 text-xs font-semibold" onClick={refreshAll}>
-          <RefreshCcw className="mr-1.5 h-3.5 w-3.5" />
-          Refresh
-        </Button>
+        <>
+          {isAdmin ? (
+            <Button asChild variant="outline" className="h-9 rounded-full px-4 text-xs font-semibold">
+              <Link to="/admin/ai-pm/control">
+                <BrainCircuit className="mr-1.5 h-3.5 w-3.5" />
+                Train the AI PM
+              </Link>
+            </Button>
+          ) : null}
+          <Button variant="outline" className="h-9 rounded-full px-4 text-xs font-semibold" onClick={refreshAll}>
+            <RefreshCcw className="mr-1.5 h-3.5 w-3.5" />
+            Refresh
+          </Button>
+        </>
       }
     >
       {status.data && !status.data.enabled ? (

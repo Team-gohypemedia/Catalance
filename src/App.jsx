@@ -92,6 +92,9 @@ const ManagerAiPmProject = lazy(
 const AdminAiPmSops = lazy(
   () => import("@/components/features/admin/AdminAiPmSops"),
 );
+const AdminAiPmControl = lazy(
+  () => import("@/components/features/admin/AdminAiPmControl"),
+);
 const EmailAuthPage = lazy(() => import("@/components/Forms/EmailAuth"));
 const PhoneAuthPage = lazy(() => import("@/components/Forms/PhoneAuth"));
 const WhatsappContinue = lazy(() => import("@/pages/WhatsappContinue.jsx"));
@@ -922,6 +925,14 @@ const App = () => {
               element={
                 <AdminRoute>
                   <AdminAiPmSops />
+                </AdminRoute>
+              }
+            />
+            <Route
+              path="/admin/ai-pm/control"
+              element={
+                <AdminRoute>
+                  <AdminAiPmControl />
                 </AdminRoute>
               }
             />

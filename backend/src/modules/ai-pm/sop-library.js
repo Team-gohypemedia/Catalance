@@ -16,6 +16,7 @@ import { createRequire } from "node:module";
 import { z } from "zod";
 
 import { SOP_TEMPLATES, getSopFromTitle } from "../../../../src/shared/data/sopTemplates.js";
+import { checkOutgoing } from "./guard.js";
 
 const require = createRequire(import.meta.url);
 
@@ -164,16 +165,34 @@ export const defaultTypicalDays = (title) => {
   return rule ? rule.days : 2;
 };
 
-// Some template titles carry money words ("Finalize budget allocation and KPIs"). Task titles are sent to
-// the expert and the client, and the outgoing guard blocks money words, so we use money-free wording.
-export const cleanStepTitle = (title) =>
-  String(title || "")
+// Some template titles carry money words ("Finalize budget allocation and KPIs") or read like a request
+// for secrets ("Request API keys"). Task titles are sent to the expert and the client, and the outgoing
+// guard (guard.js) blocks those words, so we use wording that keeps the meaning and passes the guard.
+const passesGuard = (text) => ["FREELANCER", "CLIENT"].every((role) => checkOutgoing(text, { role }).ok);
+
+// Used only when a title would be stopped by the guard (other titles keep their exact words).
+const GUARD_SAFE_WORDING = [
+  [/\bapi\s+(?:keys?|tokens?)\b/gi, "API access details"],
+  [/\b(?:secret|access|private)\s+(?:keys?|tokens?)\b/gi, "access details"],
+  [/\bpayments?\b(?=\s*(?:,|;|\.|$|\band\b|\bor\b|&))/gi, "payment gateway"],
+  [/\bcredentials\b/gi, "access details"],
+  [/\b(?:login|log-in|sign[-\s]?in)\s+(?:details|credentials|info)\b/gi, "access details"],
+];
+
+export const cleanStepTitle = (title) => {
+  const text = String(title || "")
     .replace(/\bbudget allocation\b/gi, "campaign split")
     .replace(/\bcampaign budget\b/gi, "campaign size")
     .replace(/\bbudgets?\b/gi, "plan")
     .replace(/\bpayouts?\b/gi, "plan")
     .replace(/\s{2,}/g, " ")
     .trim();
+  if (!text || passesGuard(text)) return text;
+  const reworded = GUARD_SAFE_WORDING.reduce((value, [pattern, words]) => value.replace(pattern, words), text)
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return passesGuard(reworded) ? reworded : text;
+};
 
 // ---------------------------------------------------------------------------------------------
 // Default library (from SOP_TEMPLATES, keyed by the spec service names)

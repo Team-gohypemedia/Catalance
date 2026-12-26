@@ -1,5 +1,8 @@
 // Working-time helpers in IST (UTC+05:30, no DST). Working days are Monday to Saturday,
-// working hours 9 am to 9 pm. Every function is pure and takes Date objects (UTC instants).
+// working hours 9 am to 9 pm by default. Every function is pure and takes Date objects (UTC instants).
+// isWorkingHours, nextOpening and workingHoursBetween take optional hours `{ startHour, endHour }`
+// (AI PM Control → Rules); without them, or when they do not make sense, WORK_START_HOUR and
+// WORK_END_HOUR are used.
 
 import { IST_OFFSET_MINUTES, WORKING_DAYS, WORK_END_HOUR, WORK_START_HOUR } from "./constants.js";
 
@@ -43,20 +46,33 @@ export const atIst = (value, hour = 0, minute = 0) => {
 
 export const isWorkingDay = (value) => WORKING_DAYS.includes(istParts(value).weekday);
 
-export const isWorkingHours = (value) => {
-  if (!isWorkingDay(value)) return false;
-  const { hour } = istParts(value);
-  return hour >= WORK_START_HOUR && hour < WORK_END_HOUR;
+const validHour = (value) => Number.isInteger(value) && value >= 0 && value <= 24;
+
+/** The { startHour, endHour } to use: the given ones when they make sense, else the defaults. */
+export const resolveWorkHours = (hours) => {
+  const start = hours?.startHour ?? WORK_START_HOUR;
+  const end = hours?.endHour ?? WORK_END_HOUR;
+  return validHour(start) && validHour(end) && start < end
+    ? { startHour: start, endHour: end }
+    : { startHour: WORK_START_HOUR, endHour: WORK_END_HOUR };
 };
 
-/** `value` itself if inside working hours, else the next 9 am IST on a working day. */
-export const nextOpening = (value) => {
+export const isWorkingHours = (value, hours) => {
+  if (!isWorkingDay(value)) return false;
+  const { startHour, endHour } = resolveWorkHours(hours);
+  const { hour } = istParts(value);
+  return hour >= startHour && hour < endHour;
+};
+
+/** `value` itself if inside working hours, else the next opening (9 am IST by default) on a working day. */
+export const nextOpening = (value, hours) => {
+  const open = resolveWorkHours(hours);
   const date = toDate(value);
-  if (isWorkingHours(date)) return date;
-  let candidate = atIst(date, WORK_START_HOUR);
+  if (isWorkingHours(date, open)) return date;
+  let candidate = atIst(date, open.startHour);
   if (candidate.getTime() <= date.getTime()) candidate = new Date(candidate.getTime() + DAY_MS);
   while (!isWorkingDay(candidate)) candidate = new Date(candidate.getTime() + DAY_MS);
-  return atIst(candidate, WORK_START_HOUR);
+  return atIst(candidate, open.startHour);
 };
 
 /** Adds n working days (Sundays skipped), keeping the IST time of day. */
@@ -88,8 +104,9 @@ export const workingDaysBetween = (a, b) => {
 /** Calendar days elapsed (fractional). */
 export const daysBetween = (a, b) => (toDate(b).getTime() - toDate(a).getTime()) / DAY_MS;
 
-/** Working hours (Mon–Sat, 9–21 IST) elapsed between a and b, in hours (fractional). */
-export const workingHoursBetween = (a, b) => {
+/** Working hours (Mon–Sat, 9–21 IST by default) elapsed between a and b, in hours (fractional). */
+export const workingHoursBetween = (a, b, hours) => {
+  const { startHour, endHour } = resolveWorkHours(hours);
   const start = toDate(a);
   const end = toDate(b);
   if (end <= start) return 0;
@@ -97,8 +114,8 @@ export const workingHoursBetween = (a, b) => {
   let dayCursor = atIst(start, 0);
   while (dayCursor < end) {
     if (isWorkingDay(dayCursor)) {
-      const open = atIst(dayCursor, WORK_START_HOUR);
-      const close = atIst(dayCursor, WORK_END_HOUR);
+      const open = atIst(dayCursor, startHour);
+      const close = atIst(dayCursor, endHour);
       const from = Math.max(open.getTime(), start.getTime());
       const to = Math.min(close.getTime(), end.getTime());
       if (to > from) total += (to - from) / HOUR_MS;

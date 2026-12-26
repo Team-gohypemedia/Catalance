@@ -19,6 +19,7 @@ import MessageSquareCode from "lucide-react/dist/esm/icons/message-square-code";
 import Mail from "lucide-react/dist/esm/icons/mail";
 import Layers from "lucide-react/dist/esm/icons/layers";
 import Bot from "lucide-react/dist/esm/icons/bot";
+import BrainCircuit from "lucide-react/dist/esm/icons/brain-circuit";
 import SlidersHorizontal from "lucide-react/dist/esm/icons/sliders-horizontal";
 import Newspaper from "lucide-react/dist/esm/icons/newspaper";
 
@@ -264,6 +265,12 @@ const navConfigs = {
       title: "AI PM SOPs",
       url: "/admin/ai-pm-sops",
       icon: ClipboardList,
+      isActive: true,
+    },
+    {
+      title: "AI PM Control",
+      url: "/admin/ai-pm/control",
+      icon: BrainCircuit,
       isActive: true,
     },
     {

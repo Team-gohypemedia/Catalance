@@ -3,13 +3,17 @@
 // A human project manager stays in charge: the AI never approves phases, never marks payment steps,
 // never changes scope / price / deadline / freelancer, and never answers money questions.
 // Every action of a run is appended to that run's AiPmRunLog with an ISO timestamp.
+//
+// Training (Admin → AI PM Control, brain/README.md): `deps.getBrain()` gives the published training
+// (or null). Each run reads it once (loadContext → ctx.brain) and resolves the Rules
+// (ctx.rules = resolveAiPmSettings(ctx.brain?.settings)). Every composer call gets `brain` and the
+// recipient's `language`; the engine's own sentences (progress facts, task notes) come from the
+// message catalog. Without training everything behaves exactly as before.
 
 import {
   COMPLETED_TASK_STATUSES,
   ESCALATION_STATUS,
   ESCALATION_TYPE,
-  MAX_DAILY_TASKS,
-  MAX_REVISION_ROUNDS,
   MESSAGE_MODE,
   OPEN_TASK_STATUSES,
   OUTBOX_KIND,
@@ -24,9 +28,12 @@ import {
   TASK_STATUS,
   VERIFICATION,
   WAITING_ON,
-  ANSWER_SLA_WORKING_HOURS,
 } from "./constants.js";
 import { addWorkingDays, atIst, istDateKey, isWorkingDay, workingHoursBetween } from "./clock.js";
+import { createAiPmTexts } from "./brain/messages.js";
+import { serviceNotesFor } from "./brain/runtime.js";
+import { resolveAiPmSettings } from "./brain/settings.js";
+import { detectLanguage } from "./composer.js";
 import {
   blockerEscalation,
   couldNotOpenEscalation,
@@ -47,8 +54,11 @@ import { getSopFromTitle } from "../../../../src/shared/data/sopTemplates.js";
 import { resolveProjectPaymentPlan } from "../projects/project-payment-plan.js";
 import { buildPhaseOrderMap, isTaskPhaseLockedByPayment } from "../../../../src/shared/lib/project-verification-gates.js";
 
-const LOW_CONFIDENCE = 0.5;
 const DONE_TASK_STATUSES = [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED, TASK_STATUS.COMPLETED];
+const LANGUAGES = ["en", "hi", "hinglish"];
+// A short English message ("ok", "1 done https://…") says nothing about how a person writes: their
+// remembered language changes to English only from a message with at least this many words.
+const MIN_WORDS_FOR_ENGLISH = 4;
 const ADMIN_ROLES = ["ADMIN", "SUBADMIN"];
 const MAX_PM_INSTRUCTIONS = 10;
 // An expert hired longer ago than this means the AI joins a running project (a "joining" welcome).
@@ -116,12 +126,27 @@ const toKeyArray = (value) => {
   return [...new Set(list.map((item) => String(item || "").trim()).filter(Boolean))];
 };
 
+/** Composer output -> { subject, body } (+ language, polished, trace when the composer gives them). */
 const normalizeComposed = (value) => {
   if (!value) return null;
   if (typeof value === "string") return value.trim() ? { subject: null, body: value } : null;
-  if (typeof value === "object" && typeof value.body === "string" && value.body.trim()) return { subject: value.subject || null, body: value.body };
+  if (typeof value === "object" && typeof value.body === "string" && value.body.trim()) {
+    const out = { subject: value.subject || null, body: value.body };
+    if (typeof value.language === "string") out.language = value.language;
+    if (typeof value.polished === "boolean") out.polished = value.polished;
+    if (value.trace && typeof value.trace === "object") out.trace = value.trace;
+    return out;
+  }
   return null;
 };
+
+/** Text of a chat message for language detection: no WhatsApp marker, no links. */
+const languageSample = (text) =>
+  String(text || "")
+    .replace(/^\[via WhatsApp\]\s*/i, "")
+    .replace(/\bhttps?:\/\/\S+/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 
 const sortPhases = (phases) => [...phases].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 const sortTasks = (tasks, phases) => {
@@ -244,6 +269,25 @@ export const createAiPmEngine = (deps = {}) => {
   const nowFn = deps.now || (() => new Date());
   const stamp = () => new Date(nowFn()).toISOString();
 
+  // ---------------- training (AI PM Control) ----------------
+  const getBrain = typeof deps.getBrain === "function" ? deps.getBrain : async () => null;
+  /** The published training or null. Never throws: training must never break a run. */
+  const readBrain = async () => {
+    try {
+      const value = await getBrain();
+      return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+    } catch (error) {
+      logger.warn?.("[AI PM] training not loaded; running without it:", error?.message || error);
+      return null;
+    }
+  };
+  const rulesOf = (brain) => resolveAiPmSettings(brain?.settings);
+  /** Every Rules setting with defaults filled in (AI PM Control → Rules), read now. */
+  const getRules = async () => rulesOf(await readBrain());
+  const workHoursOf = (rules) => ({ startHour: rules.workStartHour, endHour: rules.workEndHour });
+  const newProjectClientMode = (rules) =>
+    Object.values(MESSAGE_MODE).includes(rules?.newProjectClientMode) ? rules.newProjectClientMode : MESSAGE_MODE.DRAFT;
+
   // ---------------- locks (one run per project at a time) ----------------
   const locks = new Map();
   const withLock = (aiProjectId, fn) => {
@@ -260,10 +304,13 @@ export const createAiPmEngine = (deps = {}) => {
   // ---------------- context ----------------
   const loadUser = async (id) => (id ? prisma.user.findUnique({ where: { id }, select: USER_SELECT }) : null);
 
-  const loadContext = async (aiProjectOrId, { kind, trigger = null, lazyLog = false } = {}) => {
+  // `brain`: the training already read by the caller in this operation (startProject); otherwise it is
+  // read here, once per run.
+  const loadContext = async (aiProjectOrId, { kind, trigger = null, lazyLog = false, brain } = {}) => {
     const aiProject =
       typeof aiProjectOrId === "string" ? await prisma.aiPmProject.findUnique({ where: { id: aiProjectOrId } }) : aiProjectOrId;
     if (!aiProject) throw httpError("AI project not found", 404);
+    const liveBrain = brain !== undefined ? brain : await readBrain();
     const project = await prisma.project.findUnique({ where: { id: aiProject.projectId }, select: PROJECT_SCOPE_SELECT });
     const phases = sortPhases(await prisma.aiPmPhase.findMany({ where: { aiProjectId: aiProject.id } }));
     const tasks = sortTasks(await prisma.aiPmTask.findMany({ where: { aiProjectId: aiProject.id } }), phases);
@@ -297,6 +344,9 @@ export const createAiPmEngine = (deps = {}) => {
       phases,
       tasks,
       settings,
+      brain: liveBrain,
+      rules: rulesOf(liveBrain),
+      t: createAiPmTexts(liveBrain?.messages),
       now: new Date(nowFn()),
       silent: Boolean(aiProject.takeoverById),
       moved: [],
@@ -387,9 +437,20 @@ export const createAiPmEngine = (deps = {}) => {
   };
 
   // ---------------- messages ----------------
+  /** Channels from Rules for clients and experts; PM messages keep the messenger's own channels. */
+  const channelsFor = (ctx, toRole) => {
+    if (toRole === SENDER_ROLE.FREELANCER && Array.isArray(ctx.rules?.expertChannels) && ctx.rules.expertChannels.length) return [...ctx.rules.expertChannels];
+    if (toRole === SENDER_ROLE.CLIENT && Array.isArray(ctx.rules?.clientChannels) && ctx.rules.clientChannels.length) return [...ctx.rules.clientChannels];
+    return null;
+  };
+
   const sendMessage = async (ctx, { kind, toRole, toUserId, composed, dedupeKey, channels }) => {
     const message = normalizeComposed(composed);
     const entry = { at: stamp(), kind, toRole, toUserId: toUserId || null, dedupeKey: dedupeKey || null };
+    // How the composer wrote it (language, AI wording, which trained texts it used): kept in the run log.
+    if (message?.language) entry.language = message.language;
+    if (typeof message?.polished === "boolean") entry.polished = message.polished;
+    if (message?.trace) entry.trace = message.trace;
     if (!message) {
       ctx.run.messages.push({ ...entry, skipped: "empty" });
       return { skipped: "empty" };
@@ -407,14 +468,16 @@ export const createAiPmEngine = (deps = {}) => {
       ctx.run.messages.push({ ...entry, skipped: "no_recipient" });
       return { skipped: "no_recipient" };
     }
+    const useChannels = channels || channelsFor(ctx, toRole);
     const raw = await messenger.enqueue(ctx.aiProject, {
       kind,
       toRole,
       toUserId,
       subject: message.subject,
       body: message.body,
-      ...(channels ? { channels } : {}),
+      ...(useChannels ? { channels: useChannels } : {}),
       dedupeKey,
+      workHours: workHoursOf(ctx.rules),
     });
     // A message the safety guard refused never reached the person: treat it as not sent.
     const blocked = (raw?.status || raw?.outbox?.status) === "BLOCKED";
@@ -440,12 +503,52 @@ export const createAiPmEngine = (deps = {}) => {
     return result || {};
   };
 
-  const compose = async (fn, args) => {
+  /** The language to write to this recipient in: "en" unless Rules say "each person's language". */
+  const languageFor = (ctx, toRole) => {
+    if (ctx.rules?.language !== "auto") return "en";
+    if (toRole !== SENDER_ROLE.CLIENT && toRole !== SENDER_ROLE.FREELANCER) return "en";
+    const remembered = ctx.settings?.languages?.[toRole];
+    return LANGUAGES.includes(remembered) ? remembered : "en";
+  };
+
+  /**
+   * The one way the engine asks the composer for a message: every call gets the training (`brain`,
+   * content or null) and the recipient's language. Composer errors mean "no message" (null).
+   */
+  const compose = async (ctx, fn, args, toRole) => {
     try {
-      return normalizeComposed(await composer[fn](args));
+      return normalizeComposed(
+        await composer[fn]({ ...args, brain: ctx.brain || null, language: args?.language ?? languageFor(ctx, toRole) })
+      );
     } catch (error) {
       logger.warn?.(`[AI PM] composer.${fn} failed:`, error?.message || error);
       return null;
+    }
+  };
+
+  /** Remembers each person's language from their messages (only when Rules say "each person's language"). */
+  const rememberLanguages = (ctx, messages) => {
+    if (ctx.rules?.language !== "auto") return;
+    for (const role of [SENDER_ROLE.CLIENT, SENDER_ROLE.FREELANCER]) {
+      const texts = messages
+        .filter((message) => message.senderRole === role)
+        .slice(-5)
+        .map((message) => languageSample(message.content))
+        .filter(Boolean);
+      if (!texts.length) continue;
+      let detected;
+      try {
+        detected = detectLanguage(texts);
+      } catch {
+        continue;
+      }
+      if (!LANGUAGES.includes(detected)) continue;
+      const words = texts.join(" ").split(/\s+/).filter((word) => /\p{L}/u.test(word));
+      if (detected === "en" && words.length < MIN_WORDS_FOR_ENGLISH) continue;
+      if (ctx.settings.languages?.[role] === detected) continue;
+      // Kept in the project settings, so it is saved with them at the end of the run.
+      ctx.settings.languages = { ...(ctx.settings.languages || {}), [role]: detected };
+      logChange(ctx, { entity: "project", id: ctx.aiProject.id, set: { language: { [role]: detected } }, why: "the language of their recent messages" });
     }
   };
 
@@ -477,10 +580,15 @@ export const createAiPmEngine = (deps = {}) => {
     }
     ctx.run.escalations.push({ at: stamp(), id: row.id, type: row.type, title: row.title, dedupeKey: row.dedupeKey });
     let composed =
-      (await compose("escalation", {
-        project: ctx.project,
-        escalation: { title: spec.title, whatHappened: spec.whatHappened, triedSoFar: spec.triedSoFar, decisionNeeded: spec.decisionNeeded },
-      })) || {
+      (await compose(
+        ctx,
+        "escalation",
+        {
+          project: ctx.project,
+          escalation: { title: spec.title, whatHappened: spec.whatHappened, triedSoFar: spec.triedSoFar, decisionNeeded: spec.decisionNeeded },
+        },
+        "PM"
+      )) || {
         subject: `[Catalance AI PM] ${spec.title}`,
         body: [
           `Project: ${ctx.project.title}`,
@@ -559,7 +667,7 @@ export const createAiPmEngine = (deps = {}) => {
       { status: TASK_STATUS.COMPLETED, waitingOn: WAITING_ON.NONE, clientApprovedAt: ctx.now, completedAt: ctx.now },
       why
     );
-    ctx.moved.push(`"${task.title}" is approved and done.`);
+    ctx.moved.push(ctx.t("fact.task_approved", { task: task.title }));
   };
 
   const approvePhase = async (ctx, phase, message) => {
@@ -572,7 +680,7 @@ export const createAiPmEngine = (deps = {}) => {
       { status: PHASE_STATUS.APPROVED, clientApprovedAt: ctx.now, paymentStepStatus: PAYMENT_STEP.READY_FOR_PM },
       `client approved in chat (message ${message?.id || "-"})`
     );
-    ctx.moved.push(`"${phase.name}" is approved.`);
+    ctx.moved.push(ctx.t("fact.phase_approved", { phase: phase.name }));
     await raiseEscalation(ctx, phaseReadyEscalation({ projectTitle: ctx.project.title, phase }));
     const next = ctx.phases.find((item) => item.order > phase.order && item.status === PHASE_STATUS.PENDING);
     if (next) await updatePhase(ctx, next, { status: PHASE_STATUS.IN_PROGRESS }, "previous phase approved by the client");
@@ -588,13 +696,27 @@ export const createAiPmEngine = (deps = {}) => {
         }
       }
       if (phase.status === PHASE_STATUS.AWAITING_APPROVAL && !phase.approvalRequestedAt && !ctx.silent) {
-        const composed = await compose("approvalRequest", { project: ctx.project, client: ctx.client, item: approvalItemForPhase(ctx, phase) });
+        const dedupeKey = `approval:phase:${phase.id}:r${phase.revisionRounds || 0}`;
+        // The request for this round may already be in the outbox: a draft waiting for a person, queued
+        // for the morning, blocked, failed or discarded. Writing it again (an AI call on every 15-minute
+        // sweep) would change nothing, because the messenger returns the first row for the same key. Only
+        // a row that has been sent since (for example a queued request flushed in the morning) still
+        // starts the client-silence clock.
+        const existing = await prisma.aiPmOutbox.findFirst({ where: { aiProjectId: ctx.aiProject.id, dedupeKey } });
+        if (existing) {
+          if (existing.status === OUTBOX_STATUS.SENT || existing.status === OUTBOX_STATUS.PARTIAL) {
+            const sentAt = existing.sentAt ? new Date(existing.sentAt) : ctx.now;
+            await updatePhase(ctx, phase, { approvalRequestedAt: sentAt }, "approval request sent to the client");
+          }
+          continue;
+        }
+        const composed = await compose(ctx, "approvalRequest", { project: ctx.project, client: ctx.client, item: approvalItemForPhase(ctx, phase) }, SENDER_ROLE.CLIENT);
         const result = await sendMessage(ctx, {
           kind: OUTBOX_KIND.APPROVAL_REQUEST,
           toRole: SENDER_ROLE.CLIENT,
           toUserId: ctx.client?.id,
           composed,
-          dedupeKey: `approval:phase:${phase.id}:r${phase.revisionRounds || 0}`,
+          dedupeKey,
         });
         // The client-silence clock starts only when the request really reached the client. In DRAFT
         // mode it waits for a human to press send (the same dedupe key finds the row on later runs).
@@ -615,12 +737,12 @@ export const createAiPmEngine = (deps = {}) => {
     }
     return ctx.tasks
       .filter((task) => OPEN_TASK_STATUSES.includes(task.status))
-      .slice(0, MAX_DAILY_TASKS)
+      .slice(0, ctx.rules.maxDailyTasks)
       .map((task, i) => ({ id: task.id, index: i + 1, title: task.title }));
   };
 
   const askForLink = async (ctx, task, note) => {
-    const composed = await compose("askForLink", { project: ctx.project, freelancer: ctx.freelancer, task: { ...task, note: note || null } });
+    const composed = await compose(ctx, "askForLink", { project: ctx.project, freelancer: ctx.freelancer, task: { ...task, note: note || null } }, SENDER_ROLE.FREELANCER);
     await sendMessage(ctx, {
       kind: OUTBOX_KIND.ASK_LINK,
       toRole: SENDER_ROLE.FREELANCER,
@@ -663,7 +785,11 @@ export const createAiPmEngine = (deps = {}) => {
         }
         let check;
         try {
-          check = await verifier.verify({ url: link, task: { title: task.title, description: task.description, doneDefinition: task.doneDefinition } });
+          check = await verifier.verify({
+            url: link,
+            task: { title: task.title, description: task.description, doneDefinition: task.doneDefinition },
+            serviceNotes: serviceNotesFor(ctx.brain, ctx.aiProject.serviceKey),
+          });
         } catch (error) {
           check = { result: VERIFICATION.COULD_NOT_OPEN, note: error?.message || "check failed" };
         }
@@ -677,7 +803,7 @@ export const createAiPmEngine = (deps = {}) => {
         };
         if (result === VERIFICATION.VERIFIED) {
           await updateTask(ctx, task, { ...base, status: TASK_STATUS.VERIFIED, waitingOn: WAITING_ON.CLIENT, verifiedAt: ctx.now }, "link opened, work seen");
-          ctx.moved.push(`"${task.title}" is ready for your review.`);
+          ctx.moved.push(ctx.t("fact.task_ready", { task: task.title }));
           verifiedNow.push(task);
         } else {
           await updateTask(ctx, task, { ...base, status: TASK_STATUS.CLAIMED_DONE, waitingOn: WAITING_ON.FREELANCER }, `link check: ${result}`);
@@ -706,11 +832,16 @@ export const createAiPmEngine = (deps = {}) => {
       const phase = phaseById(ctx, task.phaseId);
       const phaseTasks = phase ? tasksOfPhase(ctx, phase) : [];
       if (phaseTasks.length && phaseTasks.every((item) => DONE_TASK_STATUSES.includes(item.status))) continue;
-      const composed = await compose("approvalRequest", {
-        project: ctx.project,
-        client: ctx.client,
-        item: { name: task.title, link: task.workLink, whatToCheck: task.doneDefinition || task.description || task.title },
-      });
+      const composed = await compose(
+        ctx,
+        "approvalRequest",
+        {
+          project: ctx.project,
+          client: ctx.client,
+          item: { name: task.title, link: task.workLink, whatToCheck: task.doneDefinition || task.description || task.title },
+        },
+        SENDER_ROLE.CLIENT
+      );
       await sendMessage(ctx, {
         kind: OUTBOX_KIND.APPROVAL_REQUEST,
         toRole: SENDER_ROLE.CLIENT,
@@ -749,13 +880,14 @@ export const createAiPmEngine = (deps = {}) => {
   };
 
   const addChangeTask = async (ctx, phase, { summary, content, messageId, round }) => {
-    const extra = round > MAX_REVISION_ROUNDS;
+    const extra = round > ctx.rules.maxRevisionRounds;
     // Client words go to the expert: amounts, money words and secrets are redacted first.
     const title = `${extra ? "Extra change (approved by Catalance)" : "Change"}: ${safeQuote(summary || content || "client change request", 140)}`;
     const fields = {
       title,
       description: safeQuote(content || summary || "", 1500) || null,
       isChangeRequest: true,
+      // An extra round approved by the human PM is stored without a round number.
       revisionRound: extra ? null : round,
       sourceMessageId: messageId || null,
       status: TASK_STATUS.TODO,
@@ -784,8 +916,9 @@ export const createAiPmEngine = (deps = {}) => {
       }
     }
     const rounds = phase.revisionRounds || 0;
-    if (rounds >= MAX_REVISION_ROUNDS) {
-      const spec = fourthRevisionEscalation({ projectTitle: ctx.project.title, message, phase, summary: tag.summary });
+    const maxRounds = ctx.rules.maxRevisionRounds;
+    if (rounds >= maxRounds) {
+      const spec = fourthRevisionEscalation({ projectTitle: ctx.project.title, message, phase, summary: tag.summary, maxRounds });
       ctx.settings.pendingChangeRequests = {
         ...(ctx.settings.pendingChangeRequests || {}),
         [spec.dedupeKey]: { phaseId: phase.id, summary: tag.summary || null, content: String(message.content || "").slice(0, 1500), messageId: message.id },
@@ -795,9 +928,9 @@ export const createAiPmEngine = (deps = {}) => {
     const round = rounds + 1;
     const patch = { revisionRounds: round };
     if (phase.status === PHASE_STATUS.AWAITING_APPROVAL) Object.assign(patch, { status: PHASE_STATUS.IN_PROGRESS, approvalRequestedAt: null });
-    await updatePhase(ctx, phase, patch, `client change request (round ${round} of ${MAX_REVISION_ROUNDS})`);
+    await updatePhase(ctx, phase, patch, `client change request (round ${round} of ${maxRounds})`);
     await addChangeTask(ctx, phase, { summary: tag.summary, content: message.content, messageId: message.id, round });
-    ctx.moved.push(`Your change request was added for the expert (change round ${round} of ${MAX_REVISION_ROUNDS}).`);
+    ctx.moved.push(ctx.t("fact.change_added", { round, max: maxRounds }));
   };
 
   const handleQuality = async (ctx, message, tag) => {
@@ -844,21 +977,29 @@ export const createAiPmEngine = (deps = {}) => {
   const handleQuestion = async (ctx, message, tagRow) => {
     if (ctx.silent) return; // a human has taken over: they answer
     const person = personFor(ctx, message.senderRole);
-    const answer = await compose("answer", {
-      project: ctx.project,
-      person,
-      question: message.content,
-      role: message.senderRole,
-      context: {
-        phases: ctx.phases.map((phase) => ({ name: phase.name, status: phase.status })),
-        tasks: ctx.tasks.filter((task) => task.status !== TASK_STATUS.CANCELLED).map((task) => ({ title: task.title, status: task.status, waitingOn: task.waitingOn })),
-        deliverables: ctx.project.featuresDeliverables || [],
-        pmInstructions: (ctx.settings.pmInstructions || []).map((item) => item.instruction),
+    const answer = await compose(
+      ctx,
+      "answer",
+      {
+        project: ctx.project,
+        person,
+        question: message.content,
         role: message.senderRole,
-        // composer.answer only answers from these plain facts (no money, no dates, no internal words).
-        sources: answerSources(ctx),
+        // Picks the team's service notes. Kept out of `project` so the client label stays as it was.
+        serviceKey: ctx.aiProject.serviceKey || null,
+        context: {
+          phases: ctx.phases.map((phase) => ({ name: phase.name, status: phase.status })),
+          tasks: ctx.tasks.filter((task) => task.status !== TASK_STATUS.CANCELLED).map((task) => ({ title: task.title, status: task.status, waitingOn: task.waitingOn })),
+          deliverables: ctx.project.featuresDeliverables || [],
+          pmInstructions: (ctx.settings.pmInstructions || []).map((item) => item.instruction),
+          role: message.senderRole,
+          // composer.answer only answers from these plain facts (no money, no dates, no internal words).
+          sources: answerSources(ctx),
+        },
       },
-    });
+      message.senderRole
+    );
+    // No answer (not in the sources, or Rules say the AI does not answer questions): a person replies.
     if (!answer) {
       return raiseEscalation(
         ctx,
@@ -923,7 +1064,7 @@ export const createAiPmEngine = (deps = {}) => {
 
     if (tag.type === TAG_TYPE.MONEY) return raiseEscalation(ctx, moneyEscalation({ projectTitle: ctx.project.title, message }));
 
-    const lowConfidence = tag.confidence !== null && tag.confidence < LOW_CONFIDENCE;
+    const lowConfidence = tag.confidence !== null && tag.confidence < ctx.rules.confidence;
     if (lowConfidence && ![TAG_TYPE.OTHER, TAG_TYPE.STATUS_REPLY].includes(tag.type)) {
       return raiseEscalation(
         ctx,
@@ -971,6 +1112,8 @@ export const createAiPmEngine = (deps = {}) => {
     ctx.run.read.since = since ? new Date(since).toISOString() : null;
     ctx.run.read.newMessages = messages.length;
     if (!messages.length) return;
+    // Before acting, so an answer in this run already uses the language the person just wrote in.
+    rememberLanguages(ctx, messages);
 
     const refs = messages.map((message) => message.id);
     const already = await prisma.aiPmMessageTag.findMany({
@@ -1054,8 +1197,9 @@ export const createAiPmEngine = (deps = {}) => {
   };
 
   // ---------------- planning ----------------
-  /** Step 5: change requests, carried over, past due, next SOP step. Max 5. */
+  /** Step 5: change requests, carried over, past due, next SOP step. At most Rules maxDailyTasks (5). */
   const planToday = (ctx) => {
+    const max = ctx.rules.maxDailyTasks;
     const dayStart = atIst(ctx.now, 0);
     const workable = (task) => [TASK_STATUS.TODO, TASK_STATUS.IN_PROGRESS, TASK_STATUS.CLAIMED_DONE].includes(task.status);
     const activePhaseIds = new Set(
@@ -1064,7 +1208,7 @@ export const createAiPmEngine = (deps = {}) => {
     const yesterday = new Set((ctx.settings.lastDailyTasks?.tasks || []).map((item) => item.id));
     const picked = [];
     const add = (task, reason) => {
-      if (picked.length >= MAX_DAILY_TASKS || picked.some((item) => item.task.id === task.id)) return;
+      if (picked.length >= max || picked.some((item) => item.task.id === task.id)) return;
       picked.push({ task, reason });
     };
     const notApprovedPhase = (task) => phaseById(ctx, task.phaseId)?.status !== PHASE_STATUS.APPROVED || task.isChangeRequest;
@@ -1093,23 +1237,29 @@ export const createAiPmEngine = (deps = {}) => {
       carriedOver: yesterday.has(task.id),
       isChangeRequest: Boolean(task.isChangeRequest),
       needsLink: task.status === TASK_STATUS.CLAIMED_DONE,
-      // Plain words the composer may show next to the task (never a deadline).
+      // Plain words the composer may show next to the task (never a deadline). Catalog texts
+      // (AI PM Control → Messages), the built-in English ones without training.
       reason: task.status === TASK_STATUS.CLAIMED_DONE
-        ? "please share the link to the work"
+        ? ctx.t("task.reason.link")
         : task.isChangeRequest
-          ? "change asked by the client"
+          ? ctx.t("task.reason.change")
           : yesterday.has(task.id)
-            ? "carried over from yesterday"
+            ? ctx.t("task.reason.carried")
             : reason === "past_due"
-              ? "this one is behind, please finish it first"
+              ? ctx.t("task.reason.behind")
               : null,
       planReason: reason,
     }));
-    const composed = await compose("dailyTasks", {
-      project: ctx.project,
-      freelancer: ctx.freelancer,
-      tasks: list.map(({ planReason, ...item }) => item),
-    });
+    const composed = await compose(
+      ctx,
+      "dailyTasks",
+      {
+        project: ctx.project,
+        freelancer: ctx.freelancer,
+        tasks: list.map(({ planReason: _planReason, ...item }) => item),
+      },
+      SENDER_ROLE.FREELANCER
+    );
     const result = await sendMessage(ctx, {
       kind: OUTBOX_KIND.DAILY_TASKS,
       toRole: SENDER_ROLE.FREELANCER,
@@ -1139,15 +1289,25 @@ export const createAiPmEngine = (deps = {}) => {
     const pending = pendingFromClient(ctx);
     const moved = ctx.moved.slice(0, 6);
     if (!moved.length && !pending.length) {
+      // Nothing moved and nothing waits for the client: Rules decide whether "work is going on" is sent.
+      if (!ctx.rules.progressWhenNoNews) {
+        ctx.run.messages.push({ at: stamp(), kind: OUTBOX_KIND.PROGRESS, toRole: SENDER_ROLE.CLIENT, toUserId: ctx.client?.id || null, skipped: "no_news" });
+        return { skipped: "no_news" };
+      }
       const inProgress = ctx.phases.find((phase) => phase.status === PHASE_STATUS.IN_PROGRESS);
-      if (inProgress) moved.push(`Work on "${inProgress.name}" is going on.`);
+      if (inProgress) moved.push(ctx.t("fact.phase_ongoing", { phase: inProgress.name }));
     }
-    const composed = await compose("progress", {
-      project: ctx.project,
-      client: ctx.client,
-      moved,
-      pendingFromClient: pending.map(({ name, link, whatToCheck, type }) => ({ name, link, whatToCheck, type })),
-    });
+    const composed = await compose(
+      ctx,
+      "progress",
+      {
+        project: ctx.project,
+        client: ctx.client,
+        moved,
+        pendingFromClient: pending.map(({ name, link, whatToCheck, type }) => ({ name, link, whatToCheck, type })),
+      },
+      SENDER_ROLE.CLIENT
+    );
     await sendMessage(ctx, {
       kind: OUTBOX_KIND.PROGRESS,
       toRole: SENDER_ROLE.CLIENT,
@@ -1165,23 +1325,35 @@ export const createAiPmEngine = (deps = {}) => {
       tasks: ctx.tasks,
       settings: ctx.settings,
       now: ctx.now,
+      rules: ctx.rules, // thresholds from AI PM Control → Rules
     });
     for (const spec of specs) await raiseEscalation(ctx, spec);
   };
 
   const checkOverdueAnswers = async (ctx) => {
     const rows = await prisma.aiPmMessageTag.findMany({ where: { aiProjectId: ctx.aiProject.id, needsAnswer: true, answeredAt: null } });
+    const hours = ctx.rules.answerSlaWorkingHours;
     for (const tag of rows || []) {
       if (![SENDER_ROLE.CLIENT, SENDER_ROLE.FREELANCER].includes(tag.senderRole)) continue;
-      if (workingHoursBetween(tag.messageAt, ctx.now) >= ANSWER_SLA_WORKING_HOURS) {
-        await raiseEscalation(ctx, overdueAnswerEscalation({ projectTitle: ctx.project.title, tag }));
+      if (workingHoursBetween(tag.messageAt, ctx.now, workHoursOf(ctx.rules)) >= hours) {
+        await raiseEscalation(ctx, overdueAnswerEscalation({ projectTitle: ctx.project.title, tag, hours }));
       }
     }
   };
 
   // ---------------- public: runs ----------------
-  const startProject = async (projectId, { userId = null, clientMessageMode = MESSAGE_MODE.DRAFT, auto = false } = {}) => {
-    if (!Object.values(MESSAGE_MODE).includes(clientMessageMode)) throw httpError("Invalid clientMessageMode", 400);
+  /**
+   * Starts the AI on a project. Without `clientMessageMode` the client messages follow Rules
+   * (newProjectClientMode, DRAFT by default). The training is read once for the whole start.
+   */
+  const startProject = (projectId, options = {}) => startProjectWith(projectId, options, undefined);
+
+  // `preloaded`: the training an operation over several projects (autoStart) already read.
+  const startProjectWith = async (projectId, { userId = null, clientMessageMode, auto = false } = {}, preloaded) => {
+    const given = clientMessageMode !== undefined && clientMessageMode !== null && clientMessageMode !== "";
+    if (given && !Object.values(MESSAGE_MODE).includes(clientMessageMode)) throw httpError("Invalid clientMessageMode", 400);
+    const brain = preloaded !== undefined ? preloaded : await readBrain();
+    const clientMode = given ? clientMessageMode : newProjectClientMode(rulesOf(brain));
     return withLock(`project:${projectId}`, async () => {
       const exists = await prisma.aiPmProject.findUnique({ where: { projectId } });
       if (exists) throw httpError("The AI project manager is already running on this project.", 409);
@@ -1230,7 +1402,7 @@ export const createAiPmEngine = (deps = {}) => {
           humanPmId,
           startDate: now,
           endDate: plan?.endDate ? new Date(plan.endDate) : null,
-          clientMessageMode,
+          clientMessageMode: clientMode,
           freelancerMessageMode: MESSAGE_MODE.AUTO,
           chatCursorAt: now,
           settings: {
@@ -1249,7 +1421,7 @@ export const createAiPmEngine = (deps = {}) => {
         throw error;
       }
 
-      const ctx = await loadContext(aiProject.id, { kind: RUN_KIND.START, trigger: userId ? `user:${userId}` : "system" });
+      const ctx = await loadContext(aiProject.id, { kind: RUN_KIND.START, trigger: userId ? `user:${userId}` : "system", brain });
       return runWithLog(ctx, async () => {
         ctx.run.read = {
           sopSource: sop?.source || null,
@@ -1276,7 +1448,7 @@ export const createAiPmEngine = (deps = {}) => {
         const openTasks = first ? tasksOfPhase(ctx, first).filter((task) => !COMPLETED_TASK_STATUSES.includes(task.status)) : [];
         const notClaimed = openTasks.filter((task) => task.status !== TASK_STATUS.CLAIMED_DONE);
         const firstTasks = (notClaimed.length ? notClaimed : openTasks)
-          .slice(0, MAX_DAILY_TASKS)
+          .slice(0, ctx.rules.maxDailyTasks)
           .map((task) => ({ id: task.id, title: task.title }));
         const phasesForMessage = ctx.phases.map((phase) => ({ name: phase.name, dueDate: phase.dueDate, order: phase.order }));
         const currentPhase = first ? { name: first.name, order: ctx.phases.indexOf(first) + 1 } : null;
@@ -1284,16 +1456,21 @@ export const createAiPmEngine = (deps = {}) => {
           [ctx.freelancer, SENDER_ROLE.FREELANCER],
           [ctx.client, SENDER_ROLE.CLIENT],
         ]) {
-          const composed = await compose("kickoff", {
-            project: ctx.project,
-            phases: phasesForMessage,
-            firstTasks,
-            person,
-            role,
-            joining,
-            currentPhase,
-            doneBefore: doneBefore > 0,
-          });
+          const composed = await compose(
+            ctx,
+            "kickoff",
+            {
+              project: ctx.project,
+              phases: phasesForMessage,
+              firstTasks,
+              person,
+              role,
+              joining,
+              currentPhase,
+              doneBefore: doneBefore > 0,
+            },
+            role
+          );
           await sendMessage(ctx, {
             kind: OUTBOX_KIND.KICKOFF,
             toRole: role,
@@ -1363,11 +1540,15 @@ export const createAiPmEngine = (deps = {}) => {
    * Starts the AI on waiting projects (listStartable), one at a time, at most `limit` tries per call.
    * Scheduled runs (no userId) skip a project that failed in the last 6 hours; a person pressing
    * "start all" (userId) tries every one. Never throws for one project.
+   * Client messages: `clientMessageMode` when given, else Rules newProjectClientMode (DRAFT by default).
+   * The training is read once for the whole call.
    * -> { started, failed, waiting, results: [{ projectId, title, started?, joining?, error? }] }
    */
-  const autoStart = async ({ limit = 5, managerId = null, userId = null, clientMessageMode = MESSAGE_MODE.DRAFT } = {}) => {
-    const mode = Object.values(MESSAGE_MODE).includes(clientMessageMode) ? clientMessageMode : MESSAGE_MODE.DRAFT;
+  const autoStart = async ({ limit = 5, managerId = null, userId = null, clientMessageMode } = {}) => {
     const candidates = await listStartable({ managerId });
+    if (!candidates.length) return { started: 0, failed: 0, waiting: 0, results: [] };
+    const brain = await readBrain();
+    const mode = Object.values(MESSAGE_MODE).includes(clientMessageMode) ? clientMessageMode : newProjectClientMode(rulesOf(brain));
     const nowMs = new Date(nowFn()).getTime();
     const max = Math.max(1, Number(limit) || 5);
     const results = [];
@@ -1376,7 +1557,7 @@ export const createAiPmEngine = (deps = {}) => {
       const failedAt = autoStartFailures.get(candidate.projectId);
       if (!userId && failedAt && nowMs - failedAt < AUTO_START_RETRY_MS) continue;
       try {
-        const result = await startProject(candidate.projectId, { userId, clientMessageMode: mode, auto: !userId });
+        const result = await startProjectWith(candidate.projectId, { userId, clientMessageMode: mode, auto: !userId }, brain);
         autoStartFailures.delete(candidate.projectId);
         results.push({ projectId: candidate.projectId, title: candidate.title, started: true, joining: Boolean(result?.joining), aiProjectId: result?.aiProjectId || null });
       } catch (error) {
@@ -1400,7 +1581,11 @@ export const createAiPmEngine = (deps = {}) => {
       // outside working hours, so nothing reaches people before the next opening).
       if (!isWorkingDay(now) && !force) return { skipped: "not_working_day" };
       const dateKey = istDateKey(now);
-      if (aiProject.lastDailyRunDate === dateKey && !force) return { skipped: "already_ran" };
+      // Once per IST day. lastDailyRunDate is saved only when the run finishes; today's task list in the
+      // settings (saved even when a later step failed) also means the day's run already happened, so a
+      // second scheduled tick never sends or counts today's tasks twice.
+      const sentToday = aiProject.settings?.lastDailyTasks?.dateKey === dateKey;
+      if ((aiProject.lastDailyRunDate === dateKey || sentToday) && !force) return { skipped: "already_ran" };
 
       const ctx = await loadContext(aiProject, { kind: RUN_KIND.DAILY, trigger });
       return runWithLog(
@@ -1447,7 +1632,7 @@ export const createAiPmEngine = (deps = {}) => {
             .filter((task) => task && OPEN_TASK_STATUSES.includes(task.status))
             .map((task) => ({ id: task.id, title: task.title }));
           if (!replied && openTasks.length) {
-            const composed = await compose("reminder", { project: ctx.project, freelancer: ctx.freelancer, openTasks });
+            const composed = await compose(ctx, "reminder", { project: ctx.project, freelancer: ctx.freelancer, openTasks }, SENDER_ROLE.FREELANCER);
             const result = await sendMessage(ctx, {
               kind: OUTBOX_KIND.REMINDER,
               toRole: SENDER_ROLE.FREELANCER,
@@ -1477,11 +1662,16 @@ export const createAiPmEngine = (deps = {}) => {
             return false;
           });
           if (pending.length) {
-            const composed = await compose("approvalRequest", {
-              project: ctx.project,
-              client: ctx.client,
-              item: { name: pending.map((item) => item.name).join(", "), link: pending[0].link || null, whatToCheck: pending.map((item) => item.whatToCheck).join("; "), reminder: true },
-            });
+            const composed = await compose(
+              ctx,
+              "approvalRequest",
+              {
+                project: ctx.project,
+                client: ctx.client,
+                item: { name: pending.map((item) => item.name).join(", "), link: pending[0].link || null, whatToCheck: pending.map((item) => item.whatToCheck).join("; "), reminder: true },
+              },
+              SENDER_ROLE.CLIENT
+            );
             await sendMessage(ctx, {
               kind: OUTBOX_KIND.REMINDER,
               toRole: SENDER_ROLE.CLIENT,
@@ -1578,7 +1768,8 @@ export const createAiPmEngine = (deps = {}) => {
   const sweep = async () => {
     const summary = { flushed: null, projects: 0, errors: 0 };
     try {
-      summary.flushed = await messenger.flushDue();
+      // Held messages go out only inside the working hours set in Rules (read once per sweep).
+      summary.flushed = await messenger.flushDue({ workHours: workHoursOf(await getRules()) });
     } catch (error) {
       logger.error?.("[AI PM] outbox flush failed:", error?.message || error);
     }
@@ -2019,6 +2210,7 @@ export const createAiPmEngine = (deps = {}) => {
     editTask,
     editPhase,
     addTask,
+    getRules,
     messenger,
   };
 };

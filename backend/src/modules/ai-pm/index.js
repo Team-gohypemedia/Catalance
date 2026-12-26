@@ -16,6 +16,7 @@ import { createComposer } from "./composer.js";
 import { createMessenger } from "./messenger.js";
 import { createAiPmEngine } from "./engine.js";
 import { isAiPmEnabled } from "./constants.js";
+import { getLiveAiPmBrain } from "./brain/store.js";
 
 export { isAiPmEnabled };
 export { createAiPmEngine };
@@ -65,6 +66,10 @@ const buildDeps = () => {
     llm,
     now,
     logger,
+    // The published training (Admin → AI PM Control), read once per run; null without training or
+    // without the table, and then the AI PM behaves exactly as before. Also gives the scheduler and the
+    // messenger's working hours their Rules (engine.getRules).
+    getBrain: getLiveAiPmBrain,
     sopLibrary: sopModule.createSopLibrary({ prisma, logger }),
     buildPlan,
     planStore: createPlanStore({ prisma, logger, now }),

@@ -205,7 +205,7 @@ const makeWorld = ({ start = day(MON, 9, 30), realPlan = false } = {}) => {
       return row;
     },
     addTask: async (aiProjectId, phaseId, fields) => {
-      if (fields.revisionRound > 3) throw Object.assign(new Error("revision limit"), { code: "AIPM_REVISION_LIMIT" });
+      if (fields.revisionRound > 10) throw Object.assign(new Error("revision limit"), { code: "AIPM_REVISION_LIMIT" });
       const last = Math.max(0, ...prisma.aiPmTask.rows.filter((t) => t.aiProjectId === aiProjectId).map((t) => t.order || 0));
       return prisma.aiPmTask.create({ data: { aiProjectId, phaseId, ...fields, order: last + 1 } }); // like the real store: appended
     },

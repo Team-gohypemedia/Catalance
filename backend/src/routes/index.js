@@ -36,6 +36,32 @@ import devRouter from "./dev.routes.js";
 
 export const apiRouter = Router();
 
+/** A router imported on its first request. A failed import answers 503 and is retried next time. */
+const lazyRouter = (load, label) => {
+  let loading = null;
+  return (req, res, next) => {
+    if (!loading) {
+      loading = Promise.resolve()
+        .then(load)
+        .then((router) => {
+          if (typeof router !== "function") throw new Error(`${label} not found`);
+          return router;
+        })
+        .catch((error) => {
+          loading = null;
+          throw error;
+        });
+    }
+    loading.then(
+      (router) => router(req, res, next),
+      (error) => {
+        console.error(`[API] ${label} unavailable:`, error?.message || error);
+        if (!res.headersSent) res.status(503).json({ message: "This service is not available right now." });
+      }
+    );
+  };
+};
+
 apiRouter.use("/health", healthRouter);
 apiRouter.use("/users", userRouter);
 apiRouter.use("/auth", authRouter);
@@ -62,6 +88,12 @@ apiRouter.use("/pm", pmRouter);
 apiRouter.use("/blogs", blogRouter);
 apiRouter.use("/webhooks/whatsapp", whatsappWebhookRouter);
 apiRouter.use("/whatsapp-agent", whatsappAgentRouter);
+// AI PM training (Admin → AI PM Control). Before "/ai-pm" so the AI PM router's AI_PM_ENABLED switch
+// does not apply: admins train the AI PM while it is off. Admins only (requireAuth + requireAdmin).
+apiRouter.use(
+  "/ai-pm/training",
+  lazyRouter(async () => (await import("../modules/ai-pm/brain/admin-router.js")).aiPmTrainingRouter, "AI PM training")
+);
 apiRouter.use("/ai-pm", aiPmRouter);
 apiRouter.use("/user-requests", userRequestRouter);
 apiRouter.use("/engagement", freelancerEngagementRouter);

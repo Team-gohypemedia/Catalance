@@ -6,6 +6,7 @@
 import { z } from "zod";
 
 import { AI_PM_SENDER_NAME, CHANNEL, SENDER_ROLE, STATUS_REPLY, TAG_TYPE } from "./constants.js";
+import { checkOutgoing } from "./guard.js";
 
 const WHATSAPP_PREFIX = "[via WhatsApp] ";
 const MESSAGE_LIMIT = 200;
@@ -381,13 +382,68 @@ const LlmTagSchema = z.object({
 });
 const LlmTagResponseSchema = z.object({ results: z.array(z.unknown()) });
 
+const MAX_SCOPE_ITEMS = 30;
+const SCOPE_SECTION_RE = /deliverable|feature|scope/i;
+const NOT_IN_SCOPE_RE = /out[\s_-]*of[\s_-]*scope|not[\s_-]*included|exclu/i;
+const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/** Deliverables from a string (one per line, bullet or ";"), an array, or { title|name|items|value }. */
+const scopeItems = (value, depth = 0) => {
+  if (value === null || value === undefined || depth > 4) return [];
+  if (Array.isArray(value)) return value.flatMap((item) => scopeItems(item, depth + 1));
+  if (typeof value === "string") {
+    return value
+      .split(/\r?\n|;|[•·▪●]/)
+      .map((line) => line.replace(/^\s*(?:[-*–]|\d{1,2}[.)])\s+/, "").trim())
+      .filter(Boolean);
+  }
+  if (isPlainObject(value)) {
+    if (Array.isArray(value.items) && value.items.length) return scopeItems(value.items, depth + 1);
+    return scopeItems(value.title || value.name || value.label || value.value || value.text || "", depth + 1);
+  }
+  return [];
+};
+
+/**
+ * The agreed deliverables given to the LLM. The engine passes { title, description, featuresDeliverables,
+ * proposal } (proposal = proposalJson without money keys). Reads featuresDeliverables, the proposal's
+ * deliverables / scope fields and sections, else a short description. Text with amounts is left out.
+ */
 const scopeList = (proposalScope) => {
   if (!proposalScope) return [];
   if (Array.isArray(proposalScope)) return proposalScope.map((d) => (typeof d === "string" ? d : d?.title || d?.name || "")).filter(Boolean);
   if (typeof proposalScope === "string") return [proposalScope];
-  if (Array.isArray(proposalScope.deliverables)) return scopeList(proposalScope.deliverables);
-  if (typeof proposalScope.summary === "string") return [proposalScope.summary];
-  return [];
+  if (!isPlainObject(proposalScope)) return [];
+  const found = [...scopeItems(proposalScope.deliverables), ...scopeItems(proposalScope.featuresDeliverables)];
+  const proposal = isPlainObject(proposalScope.proposal) ? proposalScope.proposal : null;
+  if (proposal) {
+    for (const source of [proposal, proposal.fields, proposal.contextSnapshot]) {
+      if (!isPlainObject(source)) continue;
+      found.push(...scopeItems(source.featuresDeliverables), ...scopeItems(source.deliverables), ...scopeItems(source.scope));
+    }
+    const sections = [
+      ...(Array.isArray(proposal.sections) ? proposal.sections : []),
+      ...(isPlainObject(proposal.structuredFields) ? Object.entries(proposal.structuredFields).map(([key, field]) => ({ key, ...(isPlainObject(field) ? field : { value: field }) })) : []),
+    ];
+    for (const section of sections) {
+      const name = isPlainObject(section) ? `${section.key || ""} ${section.fieldKey || ""} ${section.label || ""}` : "";
+      if (!SCOPE_SECTION_RE.test(name) || NOT_IN_SCOPE_RE.test(name)) continue;
+      found.push(...scopeItems(Array.isArray(section.items) && section.items.length ? section.items : section.value));
+    }
+  }
+  if (!found.length && typeof proposalScope.summary === "string") found.push(proposalScope.summary);
+  if (!found.length && typeof proposalScope.description === "string" && proposalScope.description.trim()) found.push(shorten(proposalScope.description, 300));
+  const seen = new Set();
+  const list = [];
+  for (const item of found) {
+    const text = shorten(item, 300);
+    const key = text.toLowerCase();
+    if (!text || seen.has(key) || !checkOutgoing(text, { role: "PM" }).ok) continue;
+    seen.add(key);
+    list.push(text);
+    if (list.length >= MAX_SCOPE_ITEMS) break;
+  }
+  return list;
 };
 
 const buildTagPrompt = ({ items, openTasks, phases, deliverables }) => {

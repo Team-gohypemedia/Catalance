@@ -12,7 +12,11 @@
 //   - tasks share their phase's window the same way; task due dates stay inside their phase window
 //   - weekly targets group each phase's tasks by IST week (Monday to Saturday)
 
-import { MAX_REVISION_ROUNDS, PAYMENT_STEP, PHASE_STATUS, TASK_STATUS, WAITING_ON } from "./constants.js";
+import { PAYMENT_STEP, PHASE_STATUS, TASK_STATUS, WAITING_ON } from "./constants.js";
+
+// The most change rounds per phase AI PM Control → Rules can include (brain/settings.js maxRevisionRounds).
+// The engine decides when a round needs a person; the store only refuses nonsense numbers.
+const REVISION_ROUND_CEILING = 10;
 import { atIst, isWorkingDay, istDateKey, istParts } from "./clock.js";
 
 export const DUE_HOUR = 18; // 6 pm IST on the due day
@@ -550,7 +554,7 @@ export const createPlanStore = ({ prisma, now = () => new Date() } = {}) => {
   /**
    * Adds a task to a phase of this project (change-request tasks and PM-added tasks). The task goes after
    * every existing task (order = highest order in the project + 1). Change requests: isChangeRequest true
-   * and revisionRound 1..MAX_REVISION_ROUNDS (the 4th round is an escalation, never a task).
+   * and revisionRound 1..REVISION_ROUND_CEILING (the round after the included ones is an escalation, never a task).
    */
   const addTask = async (aiProjectId, phaseId, fields = {}) => {
     if (!aiProjectId) throw badRequest("aiProjectId is required");
@@ -561,8 +565,8 @@ export const createPlanStore = ({ prisma, now = () => new Date() } = {}) => {
     if (fields.revisionRound !== undefined && fields.revisionRound !== null) {
       revisionRound = Number(fields.revisionRound);
       if (!Number.isInteger(revisionRound) || revisionRound < 1) throw badRequest("revisionRound must be 1 or more");
-      if (revisionRound > MAX_REVISION_ROUNDS) {
-        throw badRequest(`Only ${MAX_REVISION_ROUNDS} revision rounds per phase; escalate the next one`, "AIPM_REVISION_LIMIT");
+      if (revisionRound > REVISION_ROUND_CEILING) {
+        throw badRequest(`Only ${REVISION_ROUND_CEILING} revision rounds per phase; escalate the next one`, "AIPM_REVISION_LIMIT");
       }
     }
     const data = {

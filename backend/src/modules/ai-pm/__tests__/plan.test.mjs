@@ -483,7 +483,10 @@ test("addTask appends change-request tasks after every task, with revision limit
   assert.equal(next.order, 18);
   assert.equal(next.isChangeRequest, false);
 
-  await assert.rejects(() => store.addTask("aip_1", phase.id, { title: "x", isChangeRequest: true, revisionRound: 4 }), /revision rounds/);
+  // Rules can include up to 10 change rounds; the engine decides when a round needs a person.
+  const fourth = await store.addTask("aip_1", phase.id, { title: "Round 4", isChangeRequest: true, revisionRound: 4 });
+  assert.equal(fourth.revisionRound, 4);
+  await assert.rejects(() => store.addTask("aip_1", phase.id, { title: "x", isChangeRequest: true, revisionRound: 11 }), /revision rounds/);
   await assert.rejects(() => store.addTask("aip_1", phase.id, { title: "" }), /empty/);
   await assert.rejects(() => store.addTask("aip_2", phase.id, { title: "x" }), /not found/);
   await assert.rejects(() => store.addTask("aip_1", phase.id, { title: "x", status: "NOPE" }), /status/);

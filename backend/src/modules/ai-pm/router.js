@@ -6,9 +6,10 @@
 //   POST   /test-message                           test WhatsApp + email to the signed-in staff member
 //   GET    /projects                               AI-run projects + counts
 //   GET    /projects/:projectId/record             the project record (engine.getRecord, PM audience)
-//   POST   /projects/:projectId/start              { clientMessageMode }
+//   POST   /projects/:projectId/start              { clientMessageMode? } (default: AI PM Control → Rules)
 //   GET    /startable                              paid projects in progress with an expert, AI not running yet
-//   POST   /start-all                              { clientMessageMode? } start the AI on all of them (background)
+//   POST   /start-all                              { clientMessageMode? } start the AI on all of them (background;
+//                                                  default mode: AI PM Control → Rules)
 //   POST   /projects/:projectId/pause|resume|takeover|handback
 //   PATCH  /projects/:projectId/modes              { clientMessageMode?, freelancerMessageMode? }
 //   PATCH  /projects/:projectId/tasks/:taskId      { title?, description?, doneDefinition?, dueDate?, status?, waitingOn?, order? }
@@ -350,6 +351,19 @@ export const createAiPmRouter = ({
     const facade = await engine();
     if (typeof facade[method] !== "function") throw notReady(new Error(`engine.${method} missing`));
     return facade[method](...args);
+  };
+
+  /** Client message mode for projects started now: the request's, else AI PM Control → Rules (DRAFT by default). */
+  const startClientMode = async (requested) => {
+    if (requested) return requested;
+    try {
+      const facade = await engine();
+      const rules = typeof facade.getRules === "function" ? await facade.getRules() : null;
+      if (Object.values(MESSAGE_MODE).includes(rules?.newProjectClientMode)) return rules.newProjectClientMode;
+    } catch (error) {
+      console.warn("[AI PM] could not read the AI PM Control rules:", error?.message || error);
+    }
+    return MESSAGE_MODE.DRAFT;
   };
 
   // ---- auth ------------------------------------------------------------------------------------
@@ -718,7 +732,7 @@ export const createAiPmRouter = ({
       if (existing) throw new AppError("The AI project manager is already running on this project.", 409);
       const result = await callEngine("startProject", projectId, {
         userId: actor.id,
-        clientMessageMode: body.clientMessageMode || MESSAGE_MODE.DRAFT,
+        clientMessageMode: await startClientMode(body.clientMessageMode),
       });
       return send(res, result, 201);
     })
@@ -749,14 +763,22 @@ export const createAiPmRouter = ({
       const waiting = (await callEngine("listStartable", { managerId })) || [];
       if (!waiting.length) return send(res, { waiting: 0, starting: 0 });
       startAllRunning = true;
-      const facade = await engine();
+      let facade;
+      let clientMessageMode;
+      try {
+        facade = await engine();
+        clientMessageMode = await startClientMode(body.clientMessageMode);
+      } catch (error) {
+        startAllRunning = false;
+        throw error;
+      }
       Promise.resolve()
         .then(() =>
           facade.autoStart({
             limit: START_ALL_LIMIT,
             managerId,
             userId: actor.id,
-            clientMessageMode: body.clientMessageMode || MESSAGE_MODE.DRAFT,
+            clientMessageMode,
           })
         )
         .catch((error) => console.error("[AI PM] start-all failed:", error?.message || error))
