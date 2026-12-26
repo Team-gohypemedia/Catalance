@@ -406,3 +406,110 @@ test("AI questions: a price or time question mid-chat is answered from the price
   out = await say("kitna kharcha aayega?");
   assert.match(bodyOf(out[0]), /₹10,000 se ₹25,000 \+ 18% GST/);
 });
+
+// ------------------------------------------------------------------ after the welcome (review, Dec 26)
+test("after 'hi': the next message is helped first too (Hinglish and English), never the welcome again", async () => {
+  let run = setup();
+  await run.say("hi");
+  let out = await run.say("Cafe website, kitna kharcha aayega?");
+  assert.match(bodyOf(out[0]), /^\*Business website\*: ₹10,000 se ₹25,000 \+ 18% GST, 2 to 3 weeks\./);
+  assert.doesNotMatch(allText(out), /swagat|Welcome/);
+
+  run = setup();
+  await run.say("hi");
+  out = await run.say("I run a cafe and need a site for it, what would it cost?");
+  assert.match(bodyOf(out[0]), /^\*Business website\*: ₹10,000 to ₹25,000 \+ 18% GST/);
+  assert.doesNotMatch(allText(out), /Just tell me what work you need/, "their words are not thrown away");
+});
+
+test("after 'hi': a price question without a service keeps the words; the price follows the service pick", async () => {
+  const { say, session } = setup();
+  await say("hi");
+  let out = await say("I run a cafe, what would it cost?");
+  assert.match(allText(out), /Which service fits best/);
+  assert.match((await session()).draft.seed, /what would it cost/);
+  out = await say("", "wa_svc:website_uiux");
+  assert.match(bodyOf(out[0]), /^\*Business website\*: ₹10,000 to ₹25,000 \+ 18% GST/);
+  out = await say("A menu, photos and a contact form for my cafe");
+  assert.doesNotMatch(allText(out), /₹10,000/, "the price is not repeated");
+});
+
+test("welcome replies: 'some work done' is a client; 'I am a developer' is an expert", async () => {
+  let run = setup();
+  await run.say("hi");
+  await run.say("I need some work done for my shop");
+  assert.equal(run.platform.calls.find((c) => c[0] === "createWhatsappUser")?.[1].role, "CLIENT");
+
+  run = setup();
+  await run.say("hi");
+  const out = await run.say("I am a developer");
+  assert.match(allText(out), /name/i);
+  assert.ok(!run.platform.calls.some((c) => c[0] === "createWhatsappUser"), "an expert is asked their name first");
+});
+
+// ------------------------------------------------------------------ fixed questions in the client's language
+test("fixed questions: a Hinglish chat sees the admin's questions in Hinglish; answers stay in the admin's English", async () => {
+  const { clearTranslationCache } = await import("../question-translate.js");
+  clearTranslationCache();
+  const flows = {
+    website_uiux: {
+      id: "website_uiux",
+      name: "Web Development",
+      questions: [
+        { slug: "brand", text: "What's your company or brand name?", type: "input", required: true },
+        { slug: "kind", text: "What type of website do you need?", type: "single_option", options: ["Business website", "Online store"], required: true },
+        { slug: "timeline", text: "When do you need it?", type: "input", required: true },
+      ],
+    },
+  };
+  const translations = {
+    "What's your company or brand name?": { text: "Aapki company ya brand ka naam kya hai?", options: [] },
+    "What type of website do you need?": { text: "Aapko kis type ki website chahiye?", options: ["Business website", "Online dukaan"] },
+    "When do you need it?": { text: "Aapko yeh kab tak chahiye?", options: [] },
+  };
+  let translateCalls = 0;
+  const llm = {
+    complete: async ({ messages }) => {
+      const system = messages[0].content;
+      if (/You translate one question/.test(system)) {
+        translateCalls += 1;
+        return { content: JSON.stringify(translations[JSON.parse(messages[1].content).text]) };
+      }
+      return { content: JSON.stringify({ answers: {} }) };
+    },
+  };
+  const user = { id: "c_1", fullName: "Priya Shah", email: "priya@example.com", role: "CLIENT", roles: ["CLIENT"], phone: PHONE };
+  const { say, session, platform } = setup({ platform: makePlatform({ flows, user }), llm });
+  let out = await say("Mujhe apne cafe ke liye website chahiye");
+  assert.match(bodyOf(out.at(-1)), /Aapki company ya brand ka naam kya hai\?$/);
+  out = await say("Chai Point");
+  assert.match(bodyOf(out[0]), /Aapko kis type ki website chahiye\?/);
+  assert.deepEqual(buttonTitles(out[0]), ["Business website", "Online dukaan"]);
+  out = await say("Online dukaan"); // the translated option text, typed
+  assert.match(bodyOf(out[0]), /Aapko yeh kab tak chahiye\?/);
+  const { draft } = await session();
+  assert.equal(draft.flow.answers.kind.a, "Online store", "recorded as the admin's option");
+  assert.equal(draft.flow.answers.brand.q, "What's your company or brand name?", "the proposal gets the English question");
+
+  // A second chat gets the same translations from memory: no new model calls.
+  const calls = translateCalls;
+  const second = setup({ platform, llm });
+  await second.say("Mujhe apne cafe ke liye website chahiye");
+  assert.equal(translateCalls, calls);
+});
+
+test("fixed questions: English chats and failed translations show the English question", async () => {
+  const { clearTranslationCache } = await import("../question-translate.js");
+  clearTranslationCache();
+  const flows = { website_uiux: { id: "website_uiux", name: "Web Development", questions: [{ slug: "brand", text: "What's your company or brand name?", type: "input", required: true }] } };
+  const user = { id: "c_1", fullName: "Priya Shah", email: "priya@example.com", role: "CLIENT", roles: ["CLIENT"], phone: PHONE };
+  const broken = { complete: async ({ messages }) => ({ content: /You translate/.test(messages[0].content) ? "not json" : JSON.stringify({ answers: {} }) }) };
+  let run = setup({ platform: makePlatform({ flows, user }), llm: broken });
+  let out = await run.say("Mujhe apne cafe ke liye website chahiye");
+  assert.match(bodyOf(out.at(-1)), /What's your company or brand name\?$/);
+  const spy = { calls: 0, complete: async ({ messages }) => (/You translate/.test(messages[0].content) && (spy.calls += 1), { content: JSON.stringify({ answers: {} }) }) };
+  run = setup({ platform: makePlatform({ flows, user }), llm: spy });
+  out = await run.say("I need a website for my cafe");
+  assert.match(bodyOf(out.at(-1)), /What's your company or brand name\?$/);
+  assert.equal(spy.calls, 0, "English needs no translation");
+});

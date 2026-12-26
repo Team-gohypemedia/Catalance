@@ -32,10 +32,12 @@ import {
   looksLikeProjectRequest,
   matchOptionIndexes,
   nextOpenIndex,
+  normToken,
   normalizeQuestions,
   parseAnswer,
   renderQuestion,
 } from "./question-flow.js";
+import { translateQuestion } from "./question-translate.js";
 import {
   BUDGET_ID,
   DETAILS_ID,
@@ -77,6 +79,9 @@ const CREATE_PROJECT_RE =
 const SEND_PROPOSAL_RE = /\bsend\s+(a\s+|an\s+|my\s+|the\s+)?(new\s+)?proposals?\b/i;
 const HIRE_RE = /\b(hire|hiring)\b/i;
 const NEED_RE = /\b(i|we)\s+(need|want|require|am looking for|are looking for)\b/i;
+// Words in a reply to the welcome that say "I want to hire" (English, Hinglish, Hindi).
+const CLIENT_WORDS_RE =
+  /\b(hire|client|project|build|need|want|looking for|website|app|logo|seo|store|chahiye|chahie|banwana|banwani|banana|banwa|karwana)\b|चाहिए|बनवाना|वेबसाइट/i;
 // One-word mode switches for people who are both a client and a freelancer.
 const TO_CLIENT_RE = /^(hire|hire talent|hire someone|hire a freelancer|hire an expert|hire expert|hire experts|client|client mode|hiring mode|switch to client|switch to hiring)[\s!.]*$/i;
 const TO_FREELANCER_RE = /^(freelancer|freelancer mode|freelance mode|switch to freelancer|switch to freelancing|my invites|invites|expert|expert mode|switch to expert|get hired|find work|find projects|my work|job offers|my job offers)[\s!.]*$/i;
@@ -530,10 +535,17 @@ export const createAgent = ({
     }
     const step = turn.session.step;
     if (step === "onb_role") {
+      // "hi", then "Cafe website, kitna kharcha aayega?": the second message is helped first too,
+      // exactly like a first message (the welcome is not shown again).
+      if (await helpFirst(turn)) return null;
       const lower = turn.text.toLowerCase();
-      if (/freelanc|work|job|developer|designer/.test(lower)) onboarding.role = "FREELANCER";
-      else if (/hire|client|project|build|need/.test(lower)) onboarding.role = "CLIENT";
+      if (EXPERT_INTENT_RE.test(lower)) onboarding.role = "FREELANCER";
+      else if (CLIENT_WORDS_RE.test(lower) || isPriceQuestion(turn.text)) onboarding.role = "CLIENT";
+      else if (/freelanc|\bwork\b|\bjob\b|developer|designer/.test(lower)) onboarding.role = "FREELANCER";
       if (onboarding.role) {
+        // A client who already said what they want ("I run a cafe, what would it cost?") is not
+        // asked again: their words start the project right after sign-up.
+        if (onboarding.role === "CLIENT" && !onboarding.seed && turn.text.length >= 15 && !GREETING_RE.test(turn.text)) onboarding.seed = clamp(turn.text, 4000);
         applyLanguage(turn);
         return afterRole(turn);
       }
@@ -811,7 +823,22 @@ export const createAgent = ({
     return parseBudgetInr(text);
   };
 
-  const askFlowQuestion = (turn, flowDef, { intro = "", note = "" } = {}) => {
+  /**
+   * The question as the client sees it: the admin's English question translated for Hinglish and
+   * Hindi chats (cached; English when that fails). The tap ids stay the option's position, so the
+   * answer is still the admin's option text.
+   */
+  const questionInLanguage = async (turn, question) => {
+    const flow = turn.session.draft.flow;
+    delete flow.shown;
+    if (turn.lang === "en" || !turn.llm) return question;
+    const translation = await translateQuestion({ llm: turn.llm, question, lang: turn.lang, logger });
+    if (!translation) return question;
+    flow.shown = { slug: question.slug, labels: translation.labels };
+    return { ...question, text: translation.text, options: question.options.map((option, index) => ({ ...option, label: translation.labels[index] || option.label })) };
+  };
+
+  const askFlowQuestion = async (turn, flowDef, { intro = "", note = "" } = {}) => {
     const flow = turn.session.draft.flow;
     if (!flow.editing) {
       // The budget is never asked: the team's budget questions are passed over (an amount the client
@@ -833,8 +860,9 @@ export const createAgent = ({
     // Budget questions still ahead are passed over too, so they are not in the count.
     const budgetAhead = flowDef.questions.filter((entry) => isBudgetQuestion(entry) && !Object.prototype.hasOwnProperty.call(flow.answers || {}, entry.slug)).length;
     turn.session.step = "q_flow";
+    const shown = await questionInLanguage(turn, question);
     return turn.reply(
-      renderQuestion(question, {
+      renderQuestion(shown, {
         index: flow.index,
         number: editPosition >= 0 ? editPosition + 1 : answeredSlugs.length + 1,
         total: branching ? null : flowDef.questions.length - (answered.length - answeredSlugs.length) - budgetAhead,
@@ -912,6 +940,11 @@ export const createAgent = ({
     // Sales flow on for this number: the new flow instead of the old questionnaire (see salesTakeover).
     if (await salesTakeover(turn, turn.session.draft?.seed || service?.name || "")) return;
     const draft = (turn.session.draft = turn.session.draft || {});
+    // "What would it cost?" asked before the service was known: answered now that it is.
+    if (draft.seed && !draft.priceAnswered && !turn.priceShown && !salesOn(turn.phone) && isPriceQuestion(draft.seed)) {
+      await sendPriceAnswer(turn, { serviceId: service.id, serviceName: service.name, text: draft.seed });
+    }
+    if (turn.priceShown) draft.priceAnswered = true;
     draft.serviceKey = service.id;
     draft.serviceName = service.name;
     delete draft.flow;
@@ -1019,6 +1052,11 @@ export const createAgent = ({
       return askFlowQuestion(turn, flowDef, { note: turn.t("questions.old_button") });
     }
     const question = questions[flow.index];
+    if (optionIndex === null && text && flow.shown?.slug === question.slug) {
+      const typed = normToken(text);
+      const picked = flow.shown.labels.findIndex((label) => normToken(label) === typed);
+      if (picked !== -1) optionIndex = picked;
+    }
     let value = null;
     if (skip || isSkipText(text)) {
       if (question.required) return askFlowQuestion(turn, flowDef, { note: turn.t("questions.required") });

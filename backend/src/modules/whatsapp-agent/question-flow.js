@@ -335,7 +335,7 @@ export const composeDescription = (seed, entries = []) => {
 
 // Words people use for each Catalance service. Matched on whole words; the longest/most matches win.
 const SERVICE_ALIASES = {
-  website_uiux: ["website", "web site", "webpage", "landing page", "online store", "ecommerce", "e commerce", "shopify", "wordpress", "web design", "portfolio site", "वेबसाइट", "वेब साइट", "ऑनलाइन स्टोर", "ऑनलाइन दुकान"],
+  website_uiux: ["website", "web site", "webpage", "landing page", "online store", "ecommerce", "e commerce", "shopify", "wordpress", "web design", "portfolio site", "site", "web page", "वेबसाइट", "साइट", "वेब साइट", "ऑनलाइन स्टोर", "ऑनलाइन दुकान"],
   app_development: ["app", "mobile app", "android", "ios", "iphone app", "flutter", "react native", "play store", "ऐप", "एप", "मोबाइल ऐप", "एंड्रॉइड"],
   software_development: ["software", "saas", "web app", "web application", "dashboard", "management system", "billing system", "custom system", "portal"],
   ai_automation: ["ai", "automation", "automate", "artificial intelligence", "chatgpt", "gpt", "llm", "ai agent", "chatbot", "chat bot", "चैटबॉट", "ऑटोमेशन"],
