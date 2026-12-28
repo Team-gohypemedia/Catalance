@@ -6,6 +6,7 @@ import { createWhatsappSender } from "./whatsapp-sender.js";
 import { createLlmClient } from "./llm.js";
 import { resolveFrontendUrl, shouldAwaitWebhookWork } from "./config.js";
 import { getLiveBrain } from "./brain/store.js";
+import { liveChangeRounds } from "./change-rounds.js";
 
 export { shouldRouteToWhatsappAgent, isAgentEnabled } from "./config.js";
 
@@ -89,6 +90,8 @@ export const buildWhatsappAgent = async ({ dryRun = false, useLlm = true } = {})
     // The Sales Bot's price table (admin-editable; its built-in rows until it is changed). Price
     // answers and the recommended budget come only from it.
     getPriceTable: loadPriceTable,
+    // The AI PM's free change rounds per phase (admin-editable), quoted on the proposal.
+    getChangeRounds: () => liveChangeRounds(),
     ...(sales || {}),
   });
   return { agent, sender, store };

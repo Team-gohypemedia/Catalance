@@ -129,16 +129,17 @@ export const rowPrices = (row) => {
 
 // ------------------------------------------------------------------ smaller scopes
 // "Nearest smaller scope that fits (e.g. a landing page instead of a full site)", nearest first.
-// Rows that are not a real substitute (a redesign is not a smaller new site) are left out on purpose.
+// Only cheaper rows of the same service: an app never becomes a website, a store never a landing
+// page, a redesign never a small fix. A row without one offers its own Basic as the smaller start.
 const SUBSTITUTES = Object.freeze({
   web_business: ["web_landing"],
   web_premium: ["web_business", "web_landing"],
   web_portal: ["web_business", "web_landing"],
-  web_redesign: ["fix_small"],
-  store_custom: ["store_basic", "web_landing"],
-  store_basic: ["web_landing"],
-  app_both: ["app_one", "store_custom", "web_business", "web_landing"],
-  app_one: ["web_business", "web_landing"],
+  web_redesign: [],
+  store_custom: ["store_basic"],
+  store_basic: [],
+  app_both: ["app_one"],
+  app_one: [],
   seo_full: ["seo_local"],
   brand_kit: ["brand_logo"],
   fix_maintenance: ["fix_small"],
@@ -158,7 +159,7 @@ export const substitutesFor = (table, row) => {
   const rowLow = toAmount(row.low);
   let candidates;
   if (Object.prototype.hasOwnProperty.call(SUBSTITUTES, row.id)) {
-    candidates = SUBSTITUTES[row.id].map((id) => rows.find((r) => r && r.id === id)).filter(Boolean);
+    candidates = SUBSTITUTES[row.id].map((id) => rows.find((r) => r && r.id === id)).filter((r) => r && r.service === row.service);
   } else {
     // A row the admin added: cheaper rows of the same service and unit.
     candidates = rows
@@ -189,24 +190,28 @@ const nearestSmaller = (table, row, budget) => {
   return null;
 };
 
+/** The same row with only the must-haves, at its Basic price: the smaller start of the same service. */
+const sameRowBasic = (row) => ({ ...scopeOf(row, rowPrices(row).basic), sameRow: true });
+
 /**
  * "Can you do it for less?" at their number: the same work with only the must-haves (same row, at
- * their number, never below the row's low) or the nearest cheaper scope. Never a plain discount.
- * Without a target: the nearest cheaper scope at its Recommended price.
+ * their number, never below the row's low) or the nearest cheaper scope of the same service. Never a
+ * plain discount. Without a target: the nearest cheaper scope at its Recommended price. With no
+ * cheaper row of the same service (or none that fits): the same row's Basic as the smaller start.
  */
 export const smallerScope = (table, { row, target = null } = {}) => {
   if (!row) return null;
   const goal = toInt(target);
   if (goal === null || goal <= 0) {
     const next = substitutesFor(table, row)[0];
-    return next ? scopeOf(next, rowPrices(next).recommended) : null;
+    return next ? scopeOf(next, rowPrices(next).recommended) : sameRowBasic(row);
   }
   const low = toAmount(row.low);
   if (goal >= low) {
     const { recommended } = rowPrices(row);
     return { ...scopeOf(row, Math.max(low, Math.min(recommended, niceAtMost(goal, low)))), sameRow: true };
   }
-  return nearestSmaller(table, row, goal);
+  return nearestSmaller(table, row, goal) || sameRowBasic(row);
 };
 
 // ------------------------------------------------------------------ options (step 4)

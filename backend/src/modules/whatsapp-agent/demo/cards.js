@@ -133,7 +133,7 @@ export const freelancerList = ({ proposal, matches }, body, { withProposal = nul
     out.push(
       ...buttonsReply(withIntro(body, "No sample freelancer matched this proposal closely. Try adjusting the budget or scope."), [
         btn("cat_create", "Edit proposal"),
-        btn("cat_team", "Talk to the team"),
+        btn("cat_team", "Talk to a human"),
       ])
     );
     return out;
@@ -174,7 +174,7 @@ export const sentCard = ({ proposal, freelancer: f, entry, reply, alreadySent },
   let buttons;
   if (entry.status === "interested") buttons = [btn("cat_call", "Book kickoff call"), btn("cat_back", "Send to another"), btn("cat_mine", "My proposals")];
   else if (entry.status === "counter_offer") buttons = [btn("cat_create", "Edit proposal"), btn("cat_back", "Send to another"), btn("cat_mine", "My proposals")];
-  else buttons = [btn("cat_back", "Send to another"), btn("cat_mine", "My proposals"), btn("cat_team", "Talk to the team")];
+  else buttons = [btn("cat_back", "Send to another"), btn("cat_mine", "My proposals"), btn("cat_team", "Talk to a human")];
   return [textReply(confirmation), ...buttonsReply(replyText, buttons)];
 };
 
@@ -191,7 +191,7 @@ export const mineCard = ({ proposals, activeProposalId }, body) => {
     card = lines.join("\n");
   }
   const buttons = proposals.length
-    ? [btn("cat_find", "Find freelancers"), btn("cat_create", "New proposal"), btn("cat_team", "Talk to the team")]
+    ? [btn("cat_find", "Find freelancers"), btn("cat_create", "New proposal"), btn("cat_team", "Talk to a human")]
     : [btn("cat_create", "Create a proposal"), btn("cat_how", "How it works")];
   return buttonsReply(withIntro(body, card), buttons);
 };

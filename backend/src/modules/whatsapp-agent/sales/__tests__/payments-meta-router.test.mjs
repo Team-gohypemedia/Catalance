@@ -99,18 +99,19 @@ test("meta: LeadSubmitted sets leadEventSentAt once, records meta_lead; failures
   assert.equal(fetchImpl.calls.length, 1);
 });
 
-test("receipt: amounts, GST invoice line, company details; plain words, no refund talk; Hindi version", () => {
+test("receipt: amounts, payment receipt line (no GST invoice exists), company details; plain words, no refund talk; Hindi version", () => {
   const prepayment = { projectId: "proj_1", clientPrice: 18000, baseAmount: 3600, gstAmount: 648, totalAmount: 4248, razorpayPaymentId: "pay_ABC", paidAt: new Date("2026-12-23T10:00:00Z") };
   const company = { legalName: "Catalance Technologies Pvt Ltd", gstin: "07ABCDE1234F1Z5", address: "Okhla, New Delhi" };
   const mail = buildReceiptEmail({ prepayment, project: { id: "proj_1", title: "Website for <Brew Point>" }, company, language: "en", frontendUrl: "https://catalance.in", name: "Priya" });
   assert.equal(mail.subject, "Payment received: ₹4,248 for Website for <Brew Point>");
-  for (const part of ["₹4,248", "₹3,600 (20% of the price) + ₹648 GST (18%)", "₹18,000 + GST", "pay_ABC", "Your GST invoice will follow by email.", "Catalance Technologies Pvt Ltd", "GSTIN: 07ABCDE1234F1Z5", "Okhla, New Delhi", "https://catalance.in/client/proposal?projectId=proj_1"]) {
+  for (const part of ["₹4,248", "₹3,600 (20% of the price) + ₹648 GST (18%)", "₹18,000 + GST", "pay_ABC", "Keep this email as your payment receipt.", "40% when you approve phase 2 (the first half of the work)", "Catalance Technologies Pvt Ltd", "GSTIN: 07ABCDE1234F1Z5", "Okhla, New Delhi", "https://catalance.in/client/proposal?projectId=proj_1"]) {
     assert.ok(mail.text.includes(part), part);
   }
   assert.ok(mail.html.includes("Website for &lt;Brew Point&gt;"), "html is escaped");
   assert.doesNotMatch(`${mail.text}${mail.html}`, /freelancer|refund/i);
   const hi = buildReceiptEmail({ prepayment, project: { title: "Website" }, company: {}, language: "hi" });
-  assert.match(hi.text, /GST इनवॉइस ईमेल पर आ जाएगा/);
+  assert.match(hi.text, /भुगतान की रसीद/);
+  assert.doesNotMatch(`${mail.text}${hi.text}`, /GST invoice|GST इनवॉइस|design|डिज़ाइन/i);
   assert.match(hi.text, /Catalance/);
 });
 

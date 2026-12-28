@@ -29,6 +29,20 @@ import Activity from "lucide-react/dist/esm/icons/activity";
 import X from "lucide-react/dist/esm/icons/x";
 import { toast } from "sonner";
 
+// Same rule as normalizeIndianPhone in backend/src/lib/whatsapp.js: a bare 10-digit Indian mobile
+// (starts 6-9) gets its 91 prefix; any other number is kept as its digits.
+const normalizePhoneDigits = (value) => {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  return /^[6-9]\d{9}$/.test(digits) ? `91${digits}` : digits;
+};
+
+// Indian numbers as "+91 " + 10 digits; others as "+" + digits.
+const formatPhone = (value) => {
+  const digits = normalizePhoneDigits(value);
+  if (!digits) return "—";
+  return /^91[6-9]\d{9}$/.test(digits) ? `+91 ${digits.slice(2)}` : `+${digits}`;
+};
+
 const AdminWhatsappAnalytics = () => {
   const { authFetch } = useAuth();
   const navigate = useNavigate();
@@ -111,11 +125,13 @@ const AdminWhatsappAnalytics = () => {
 
     if (search.trim()) {
       const q = search.trim().toLowerCase();
+      // A phone-like query is matched on digits, so "+91 98765 43210", "9876543210" and "919876543210" all match.
+      const qDigits = /^[\d\s+()-]+$/.test(q) ? q.replace(/\D/g, "") : "";
       result = result.filter(
         (l) =>
           l.recipientName?.toLowerCase().includes(q) ||
           l.recipientEmail?.toLowerCase().includes(q) ||
-          l.phone?.includes(q) ||
+          (qDigits !== "" && normalizePhoneDigits(l.phone).includes(qDigits)) ||
           l.bodySnippet?.toLowerCase().includes(q)
       );
     }
@@ -199,7 +215,8 @@ const AdminWhatsappAnalytics = () => {
   // Recipient details calculations
   const recipientHistory = useMemo(() => {
     if (!selectedRecipient) return [];
-    return allLogs.filter((l) => l.phone === selectedRecipient.phone);
+    const recipientPhone = normalizePhoneDigits(selectedRecipient.phone);
+    return allLogs.filter((l) => normalizePhoneDigits(l.phone) === recipientPhone);
   }, [allLogs, selectedRecipient]);
 
   const recipientTotalCost = useMemo(() => {
@@ -408,7 +425,7 @@ const AdminWhatsappAnalytics = () => {
                         <div className="flex items-start justify-between">
                           <div>
                             <h4 className="text-xs font-bold text-foreground truncate">{freelancer.name}</h4>
-                            <p className="text-[11px] font-mono text-muted-foreground">+{freelancer.phone}</p>
+                            <p className="text-[11px] font-mono text-muted-foreground">{formatPhone(freelancer.phone)}</p>
                           </div>
                           {freelancer.isProfileUpdated ? (
                             <Badge className="bg-emerald-600 text-white text-[10px] font-semibold gap-1">
@@ -944,7 +961,7 @@ const AdminWhatsappAnalytics = () => {
                         <TableCell>
                           <div className="space-y-1">
                             <p className="text-xs font-mono font-medium text-foreground">
-                              +{log.phone}
+                              {formatPhone(log.phone)}
                             </p>
                             <span
                               className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${
@@ -1115,7 +1132,7 @@ const AdminWhatsappAnalytics = () => {
                         <p className="text-xs text-muted-foreground">{selectedRecipient.recipientEmail}</p>
                       )}
                       <p className="text-xs font-mono text-emerald-600 font-semibold mt-0.5">
-                        +{selectedRecipient.phone}
+                        {formatPhone(selectedRecipient.phone)}
                       </p>
                     </div>
                   </div>

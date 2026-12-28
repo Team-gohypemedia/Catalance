@@ -5,6 +5,8 @@
 // Knowledge is added whole while it is small; once it is large only the parts that match the
 // customer's message are added, so the prompt stays short and cheap.
 
+import * as salesTexts from "../sales/options-api.js";
+
 const INSTRUCTIONS_HEADER =
   "Instructions from the Catalance team. Follow them. They take priority over the default style above, but never over the locked rules (never invent experts, prices, ratings, project ids or statuses; use the tools as described).";
 
@@ -134,6 +136,46 @@ const LANGUAGE_NAMES = Object.freeze({
   hinglish: "Hinglish (Hindi written in Roman letters, mixed with English words)",
   hi: "Hindi (in Devanagari script)",
 });
+
+// The agreed payment plan and the only refund promise (the business documents), in the Sales Bot's
+// words (sales/options-api.js) so both engines say the same thing. Used when that module cannot be read.
+const PLAN_FALLBACK =
+  "Pay in 3 parts, each + 18% GST: 20% to start, 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over.";
+const REFUND_FALLBACK =
+  "Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.";
+
+const salesText = (name, fallback, ...args) => {
+  try {
+    const text = typeof salesTexts[name] === "function" ? salesTexts[name](...args) : "";
+    return String(text || "").trim() || fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+/** "Pay in 3 parts, each + 18% GST: …" in the client's language. */
+export const paymentPlanLine = (lang = "en") => salesText("paymentPlanText", PLAN_FALLBACK, lang);
+
+/** "Once you pay the 20% advance, … you get a full refund." in the client's language. */
+export const refund48hLine = (lang = "en") => salesText("REFUND_48H_TEXT", REFUND_FALLBACK, lang);
+
+/** The website's Refund Policy page. */
+export const refundPolicyLink = (frontendUrl = "https://catalance.in") => `${String(frontendUrl || "https://catalance.in").replace(/\/+$/, "")}/refund-policy`;
+
+/** The answer to any other refund question: the 48-hour rule, then the Refund Policy page. */
+export const refundAnswerLine = (lang = "en", frontendUrl = "https://catalance.in") =>
+  salesText("refundAnswerText", `${refund48hLine(lang)} For anything else, our Refund Policy applies: ${refundPolicyLink(frontendUrl)}`, lang, frontendUrl);
+
+/**
+ * Locked prompt lines about money: the payment plan and the refund rule are the business documents'
+ * words; nothing else may be promised (no "money back if you don't like the design", no invoices).
+ */
+export const moneyRules = ({ lang = "en", frontendUrl = "https://catalance.in" } = {}) =>
+  [
+    `How clients pay (say only this when asked): ${paymentPlanLine("en")}`,
+    `Refunds (the only refund promise there is): ${refund48hLine("en")} For any other refund question, answer: "${refundAnswerLine(lang, frontendUrl)}"`,
+    "Never promise any other refund, money back, discount or invoice.",
+  ].join("\n");
 
 /** The prompt line for the client's language (detected per message; English by default). */
 export const languageRule = (lang = "en") => {

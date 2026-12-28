@@ -267,7 +267,13 @@ test("proposal-doc: title, business, included list, price + GST, 20/40/40 table,
   assert.match(markdown, /₹18,000/);
   assert.match(markdown, /Plus 18% GST \(₹3,240\), so ₹21,240 in total\./);
   assert.match(markdown, /\| 1 \(20%\) \| To start \| ₹3,600 \| ₹648 \| ₹4,248 \|/);
-  assert.match(markdown, /you get the 20% back/);
+  assert.doesNotMatch(markdown, /20% back|don't like the design/);
+  assert.match(markdown, /Pay in 3 parts, each \+ 18% GST: 20% to start, 40% when you approve phase 2 \(the first half of the work\), and 40% when phase 4 is done and everything is handed over\./);
+  assert.match(markdown, /\| 2 \(40%\) \| When you approve phase 2 \(the first half of the work\) \|/);
+  assert.match(markdown, /If we can't assign an expert within 48 hours, you get a full refund\./);
+  assert.match(markdown, /- Up to 3 rounds of changes in each phase, free\./);
+  assert.match(markdown, /- Your own project manager keeps the work on track and sends you daily updates\./);
+  assert.match(buildProposal({ brief, options, chosenOption: "basic", amount: 12000, rounds: 5 }).markdown, /Up to 5 rounds of changes in each phase, free\./);
   assert.match(markdown, /2 to 3 weeks/);
   assert.doesNotMatch(markdown, /freelancer/i);
   assert.equal(draft.budget, 18000);

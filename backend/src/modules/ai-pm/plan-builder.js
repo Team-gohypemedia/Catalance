@@ -21,6 +21,14 @@ import { atIst, isWorkingDay, istDateKey, istParts } from "./clock.js";
 
 export const DUE_HOUR = 18; // 6 pm IST on the due day
 export const DEFAULT_TIMELINE_DAYS = 42; // 6 weeks
+// Services sold by the month (WhatsApp sells them at a monthly price): one plan covers one month.
+export const MONTHLY_SERVICE_KEYS = new Set(["social_media", "seo", "paid_ads", "lead_generation"]);
+export const MONTHLY_TIMELINE_DAYS = 30;
+
+// When the work starts is not how long it takes ("Starts in 3 days").
+const START_PHRASE_RE = /\b(?:starts?|starting|begins?|beginning|kick(?:s|ing)?[ -]?off)\s+(?:in|within|after|from)\b/i;
+// For a monthly service, "Live in 2 days" (ads) or "Results in 2 to 6 months" (SEO) is not the plan's length either.
+const MONTHLY_NOT_DURATION_RE = /\b(?:live|go(?:es)?[ -]?live|results?|ranking)\b/i;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -49,15 +57,19 @@ const unitOf = (raw) => {
  * "2 weeks" -> 14, "4-6 weeks" -> 42 (upper end of a range: the latest date the client agreed to),
  * "1 month" -> 30, "1-2 months" -> 60, "45 days" -> 45, "3+ months" -> 90 (the stated minimum),
  * "2–3 months" (en dash) -> 90, "6" (bare number) -> 6 days. Returns null when nothing usable is found.
+ * A start date is not a length: "Starts in 3 days" -> null. With { monthly: true } (a service sold by the
+ * month) "Live in 2 days" and "Results in 2 to 6 months" -> null as well.
  * -> { days, min, max, unit, text } | null
  */
-export const parseTimeline = (value) => {
+export const parseTimeline = (value, { monthly = false } = {}) => {
   if (value === null || value === undefined) return null;
   if (typeof value === "number") {
     return Number.isFinite(value) && value > 0 ? { days: Math.round(value), min: value, max: value, unit: "day", text: String(value) } : null;
   }
   let text = String(value).toLowerCase().trim();
   if (!text) return null;
+  if (START_PHRASE_RE.test(text)) return null;
+  if (monthly && MONTHLY_NOT_DURATION_RE.test(text)) return null;
   text = text
     .replace(/[\u2012\u2013\u2014\u2015\u2212]/g, "-")
     .replace(/\b(a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|couple|few)\b(\s+of)?/g, (m, word) =>
@@ -144,7 +156,8 @@ export const allocateByWeight = (weights, slots) => {
 // buildPlan
 // ---------------------------------------------------------------------------------------------
 
-const firstTimeline = (project) => {
+const firstTimeline = (project, serviceKey = null) => {
+  const monthly = MONTHLY_SERVICE_KEYS.has(String(serviceKey || ""));
   const proposal = project?.proposalJson && typeof project.proposalJson === "object" ? project.proposalJson : null;
   const candidates = [
     ["timeline", project?.timeline],
@@ -153,9 +166,10 @@ const firstTimeline = (project) => {
     ["proposal.duration", proposal?.duration],
   ];
   for (const [source, raw] of candidates) {
-    const parsed = parseTimeline(raw);
+    const parsed = parseTimeline(raw, { monthly });
     if (parsed) return { ...parsed, source };
   }
+  if (monthly) return { days: MONTHLY_TIMELINE_DAYS, min: 1, max: 1, unit: "month", text: null, source: "monthly-default" };
   return { days: DEFAULT_TIMELINE_DAYS, min: 6, max: 6, unit: "week", text: null, source: "default" };
 };
 
@@ -251,7 +265,7 @@ export const buildPlan = ({ project = {}, sop, startDate, now, progress = null }
   const anyDone = sopPhases.some((phase) => stepsOf(phase).some(isDoneStep));
 
   const startKey = istDateKey(start);
-  const timeline = firstTimeline(project);
+  const timeline = firstTimeline(project, sop?.serviceKey);
 
   // Days for the work left: the whole timeline, or its share for the steps still open.
   let planDays = timeline.days;

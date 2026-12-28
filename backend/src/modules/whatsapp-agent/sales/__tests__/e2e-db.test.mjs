@@ -764,14 +764,20 @@ test("WhatsApp sales flow end to end on a real throwaway Postgres (SPEC page 14)
     const url1 = ctaUrl(typed.out[0]);
     assert.ok(url1?.startsWith("https://wa.me/918447788703?text="), url1);
     const prefill = decodeURIComponent(url1.split("text=")[1]);
-    assert.match(prefill, /^Hi, my Catalance proposal [A-Z0-9]{6}: .+, ₹[\d,]+\. I.d like to talk to an expert\.$/);
-    assert.equal(alerts.whatsapp.length, before.wa + 1, "WhatsApp alert");
+    assert.match(prefill, /^Hi, my Catalance proposal [A-Z0-9]{6}: .+, ₹[\d,]+\. I.d like to talk to a person\.$/);
+    // One alert; the Talk to a human number then gets the recent chat in "Chat i/n" messages.
+    const isChat = (x) => /^Chat \d\/\d/.test(x.title);
+    const talkAlerts = alerts.whatsapp.slice(before.wa);
+    assert.equal(talkAlerts.filter((x) => !isChat(x)).length, 1, "WhatsApp alert");
+    assert.equal(talkAlerts[0].title, "Talk to a human");
+    assert.ok(talkAlerts.filter(isChat).every((x) => x.to === "918447788703" && x.message.length <= 500 && !/\n/.test(x.message)), "chat to the Talk number");
+    const waAfterTyped = alerts.whatsapp.length;
     assert.equal(alerts.email.length, before.email + 1, "email alert");
     assert.match(alerts.email.at(-1).text, /Number: \+91 99900 00002/);
     const hinglish = await say(PHONES.B, "insaan se baat karni hai");
     const url2 = ctaUrl(hinglish.out[0]);
     assert.ok(url2?.startsWith("https://wa.me/918447788703?text="), url2);
-    assert.equal(alerts.whatsapp.length, before.wa + 1, "deduped (10 min)");
+    assert.equal(alerts.whatsapp.length, waAfterTyped, "deduped (10 min)");
     assert.equal((await eventsOf(PHONES.B, "talk_to_expert_repeat")).length, 1);
     record(13, "PASS", `₹${b.amount} proposal → "₹30,000+ proposal" alert (WhatsApp + email) without a tap, Talk first; typed EN + Hinglish → wa.me/918447788703 with "${prefill.slice(0, 50)}…", one alert (deduped)`);
   });

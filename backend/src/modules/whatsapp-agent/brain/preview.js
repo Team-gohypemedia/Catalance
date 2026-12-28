@@ -7,8 +7,11 @@
 // database, nobody is messaged on WhatsApp, the team gets no alert, and website links are signed
 // with a throwaway key so they cannot sign anyone in.
 //
-//   runPreviewTurn({ basePlatform, llm, content, persona, state, text, buttonId, getPriceTable })
+//   runPreviewTurn({ basePlatform, llm, content, persona, state, text, buttonId, getPriceTable, getChangeRounds })
 //     → { messages: [{ message, text }], state, session: { mode, step } }
+//
+// The proposal shows its two options and the payment step exactly as on WhatsApp; picking an option
+// shows the payment message and "(Preview) The 20% payment link is sent here." instead of a real link.
 
 import crypto from "crypto";
 import { createAgent } from "../agent.js";
@@ -143,7 +146,7 @@ export const createPreviewPlatform = ({ base, sandbox }) => {
       return user;
     },
     generateProposalMarkdown: async ({ draft, clientName }) => ({ markdown: previewMarkdown(draft, clientName), aiGenerated: false }),
-    createProjectFromDraft: async ({ user, draft }) => {
+    createProjectFromDraft: async ({ user, draft, status = "OPEN" }) => {
       const project = {
         id: nextId("project"),
         ownerId: user.id,
@@ -151,7 +154,7 @@ export const createPreviewPlatform = ({ base, sandbox }) => {
         description: draft.description,
         budget: draft.budget,
         timeline: draft.timeline,
-        status: "OPEN",
+        status: status || "OPEN",
         serviceType: draft.serviceName || null,
         serviceKey: draft.serviceKey || null,
       };
@@ -162,6 +165,13 @@ export const createPreviewPlatform = ({ base, sandbox }) => {
       const project = projectById(projectId);
       if (project) Object.assign(project, { title: draft.title, description: draft.description, budget: draft.budget, timeline: draft.timeline });
       return { id: projectId };
+    },
+    // The option picked on the proposal card.
+    setProjectBudget: async ({ projectId, amount }) => {
+      const project = projectById(projectId);
+      if (!project) return null;
+      project.budget = Math.round(Number(amount)) || project.budget;
+      return { id: project.id, budget: project.budget };
     },
     getProject: async (id) => withOwner(projectById(id)),
     matchFreelancers: async ({ limit = 10 } = {}) => clone(SAMPLE_EXPERTS).slice(0, limit),
@@ -199,7 +209,18 @@ export const createPreviewPlatform = ({ base, sandbox }) => {
 };
 
 /** One preview message through the real agent. Never touches real accounts or sends anything. */
-export const runPreviewTurn = async ({ basePlatform, llm = null, content = null, persona = "client", state = null, text = "", buttonId = null, frontendUrl = "https://catalance.in", getPriceTable = null }) => {
+export const runPreviewTurn = async ({
+  basePlatform,
+  llm = null,
+  content = null,
+  persona = "client",
+  state = null,
+  text = "",
+  buttonId = null,
+  frontendUrl = "https://catalance.in",
+  getPriceTable = null,
+  getChangeRounds = null,
+}) => {
   const who = PERSONAS.includes(persona) ? persona : "client";
   const current = readState(state, who);
   const store = createSessionStore({ forceMemory: true, logger: quiet });
@@ -216,6 +237,8 @@ export const runPreviewTurn = async ({ basePlatform, llm = null, content = null,
     logger: quiet,
     brain: { getLive: async () => content },
     getPriceTable, // the real price table (read only), so price answers match the live bot
+    getChangeRounds, // the AI PM's change rounds, as promised live
+    preview: true, // the options and the payment step are shown; no payment link is made
   });
   const result = await agent.handleMessage({
     phone: PREVIEW_PHONE,

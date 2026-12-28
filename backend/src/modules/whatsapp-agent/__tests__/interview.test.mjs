@@ -299,8 +299,9 @@ test("AI questions: the AI asks in its own words and order, trained by the team;
   assert.match(text, /More sales/);
   assert.match(text, /₹40,000/);
   assert.match(text, /Timeline: 1 month/);
-  // The AI's other details come last, after the answers.
-  assert.match(text, /Your website link\n {3}_Skipped_\n• Other details\n {3}Customers are mostly in Pune\./);
+  // The AI's other details come last, after the answers; a skipped question is not in the summary.
+  assert.match(text, /More sales\n• Other details\n {3}Customers are mostly in Pune\./);
+  assert.doesNotMatch(text, /Your website link|_Skipped_/);
   assert.ok(out.some((entry) => buttonIds(entry).includes("wa_gen")));
   const s = await session();
   assert.equal(s.step, "draft_review");
@@ -355,7 +356,8 @@ test("AI questions: past the question limit (plus a few turns) the fixed questio
 test("AI questions: at the limit with everything required known, the summary comes instead of more questions", async () => {
   const llm = scriptedLlm([
     { answers: { business: "Bakery", goal: "More calls", [BUDGET_ID]: "50k", [TIMELINE_ID]: "2 weeks" }, reply: "Do you have a website?", done: false },
-    { answers: {}, reply: "Anything else?", done: false },
+    // (Not "Anything else?": a "no" to that ends the questions at once, see doc-fixes-agent.test.mjs.)
+    { answers: {}, reply: "Is there a competitor you like?", done: false },
     { answers: {}, reply: "One more thing?", done: false },
     { answers: {}, reply: "Last one?", done: false },
   ]);

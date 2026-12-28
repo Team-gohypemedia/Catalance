@@ -232,6 +232,24 @@ const ORDINALS = [
 ];
 const OVERLAP_STOP = new Set(["want", "need", "have", "with", "your", "this", "that", "mera", "meri", "mere", "chahiye", "karna", "website", "please", "should", "would", "like", "more", "some", "also", "just", "only", "want", "them", "they", "will"]);
 
+/**
+ * A count range in its own words → one key: "up to 20", "under 20", "less than 20", "20 tak", "20 se
+ * kam", "20 से कम" → "lt:20"; "more than 50", "50+", "50 se zyada" → "gt:50"; "20 to 50" → "20-50".
+ * So a typed reply still picks "Less than 20" (or an older "Up to 20" button).
+ */
+export const countKey = (value) => {
+  const s = asciiDigits(String(value ?? "")).toLowerCase().replace(/[’']/g, "").replace(/\s+/g, " ").trim();
+  let m =
+    s.match(/^(?:up ?to|upto|under|below|less than|fewer than|within|max(?:imum)?|at most)\s*(\d+)(?:\s+\w+)?$/) ||
+    s.match(/^(\d+)\s*(?:tak|se kam|or less|or fewer|तक|से कम)(?:\s+\S+)?$/u);
+  if (m) return `lt:${m[1]}`;
+  m = s.match(/^(?:more than|over|above|greater than|at least)\s*(\d+)(?:\s+\w+)?$/) || s.match(/^(\d+)\s*(?:\+|plus|se zyada|se jyada|se adhik|or more|से ज़्यादा|से ज्यादा)(?:\s+\S+)?$/u);
+  if (m) return `gt:${m[1]}`;
+  m = s.match(/^(\d+)\s*(?:to|se|-|–|से)\s*(\d+)(?:\s+\S+)?$/u);
+  if (m) return `${m[1]}-${m[2]}`;
+  return null;
+};
+
 /** Index of the option the typed text picks ("2", "second", "haan", "modern", "take orders please"), or null. */
 export const matchOption = (text, options = []) => {
   const titles = (Array.isArray(options) ? options : []).map((o) => (typeof o === "string" ? o : o?.title ?? o?.label ?? ""));
@@ -250,6 +268,11 @@ export const matchOption = (text, options = []) => {
   const keys = titles.map((t) => normText(t));
   const exact = keys.findIndex((k) => k && k === norm);
   if (exact !== -1) return exact;
+  const count = countKey(raw);
+  if (count) {
+    const index = titles.findIndex((t) => countKey(t) === count);
+    if (index !== -1) return index;
+  }
 
   const yesNo = raw.replace(/[!.\s]+$/g, "").toLowerCase();
   if (YES_RE.test(yesNo) || YES_RE.test(norm)) {

@@ -83,7 +83,12 @@ test("freelancer word, replace/pay the expert, promises, refunds, urgency, jargo
     assert.equal(r.ok, false, text);
     assert.ok(has(r.problems, re), `${text} → ${r.problems.join(" | ")}`);
   }
-  assert.equal((await rulesOnly.checkText("If you don't like the design, you get the 20% back. Shall we go on?", ai())).ok, true);
+  // The only refund the bot promises: no expert in 48 hours (when asked), else the Refund Policy.
+  assert.equal((await rulesOnly.checkText("If we can't assign an expert within 48 hours of your 20% advance, you get a full refund.", { ...ai(), kind: "answer" })).ok, true);
+  assert.equal((await rulesOnly.checkText("For anything else, our Refund Policy applies.", ai())).ok, true);
+  const oldPromise = await rulesOnly.checkText("If you don't like the design, you get the 20% back. Shall we go on?", ai());
+  assert.equal(oldPromise.ok, false, "the old design refund is not a promise any more");
+  assert.ok(has(oldPromise.problems, /48 hours/));
 });
 
 test("language mismatch, one question, length, known details", async () => {

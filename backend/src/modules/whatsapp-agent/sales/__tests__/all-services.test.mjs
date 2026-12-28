@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { setupSales, rowIds, buttonIds, bodyOf } from "./flow-fakes.helper.mjs";
+import { setupSales, startSales, rowIds, buttonIds, bodyOf } from "./flow-fakes.helper.mjs";
 import { DEFAULT_PRICE_ROWS, GST_RATE } from "../constants.js";
 import { extractFields } from "../understand.js";
 
@@ -12,7 +12,7 @@ const rowTitles = (entry) => (entry?.message?.interactive?.action?.sections || [
 
 test("the service list: 3 pages (9 + More services, 9 + More services, last 2 + Something else) with the website names", async () => {
   const s = setupSales();
-  let { out } = await s.say("hi");
+  let { out } = await startSales(s);
   const page1 = out.at(-1);
   assert.equal(rowIds(page1).length, 10);
   assert.equal(rowIds(page1).at(-1), "ws_svcp:1");
@@ -43,7 +43,7 @@ test("the service list: 3 pages (9 + More services, 9 + More services, last 2 + 
 
 test("Hindi: the pages and More services are in Hindi", async () => {
   const s = setupSales();
-  let { out } = await s.say("नमस्ते");
+  let { out } = await startSales(s, "नमस्ते");
   assert.ok(rowTitles(out.at(-1)).includes("वेबसाइट डेवलपमेंट"));
   assert.equal(rowTitles(out.at(-1)).at(-1), "और सर्विस");
   ({ out } = await s.say("", "ws_svcp:1"));

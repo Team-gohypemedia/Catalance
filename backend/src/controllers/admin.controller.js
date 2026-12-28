@@ -233,30 +233,26 @@ export const getDashboardStats = asyncHandler(async (req, res) => {
       console.error("Revenue query failed:", e);
     }
 
-    // Get recent users - simple query without ordering
+    // Get recent users: the 5 newest (ordered in the database, not 50 arbitrary rows sorted here)
     let recentUsers = [];
     try {
-      const allUsers = await prisma.user.findMany({
-        take: 50,
+      recentUsers = await prisma.user.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 5,
         select: { id: true, fullName: true, email: true, role: true, createdAt: true }
       });
-      recentUsers = allUsers
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-        .slice(0, 5);
     } catch (e) {
       console.error("Recent users query failed:", e);
     }
 
-    // Get recent projects
+    // Get recent projects: the 5 newest
     let recentProjects = [];
     try {
-      const allProjects = await prisma.project.findMany({
-        take: 50,
+      recentProjects = await prisma.project.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 5,
         include: { owner: { select: { fullName: true } } }
       });
-      recentProjects = allProjects
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-        .slice(0, 5);
     } catch (e) {
       console.error("Recent projects query failed:", e);
     }

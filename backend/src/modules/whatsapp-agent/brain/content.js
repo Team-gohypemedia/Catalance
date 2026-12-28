@@ -16,6 +16,9 @@ import crypto from "crypto";
 import { getMessageEntry, validateMessages } from "./messages.js";
 import { SETTING_SECTIONS, changedSections, resolveBotSettings, validateBotSettings } from "./settings.js";
 
+// Settings the AI helper ("Tell the bot what to change") never touches: only an admin changes them.
+const HAND_ONLY_SETTINGS = new Set(["rollout", "engine", "ai"]);
+
 export const LIMITS = Object.freeze({
   instructions: 8000,
   faqs: 300,
@@ -253,10 +256,11 @@ export const applyTeachOperations = (content, operations = {}) => {
     changes.push(`Changed message: "${entry.label}"`);
   }
 
-  // Behaviour settings. Who gets the new bot and the AI switch and model are changed by hand only.
+  // Behaviour settings. Who gets the new bot, which flow runs "Start a project" and the AI switch and
+  // model are changed by hand only.
   const patch = Object.fromEntries(
     Object.entries(isMap(ops.settings) ? ops.settings : {}).filter(
-      ([key]) => key !== "rollout" && key !== "ai" && Object.prototype.hasOwnProperty.call(SETTING_SECTIONS, key)
+      ([key]) => !HAND_ONLY_SETTINGS.has(key) && Object.prototype.hasOwnProperty.call(SETTING_SECTIONS, key)
     )
   );
   if (Object.keys(patch).length) {

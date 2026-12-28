@@ -1,6 +1,6 @@
 // Receipt email for the first 20% paid from WhatsApp (sales flow, CONTRACTS.md "D").
 // Pure: builds { subject, title, html, text } for the existing sender (lib/email-service.js sendEmail,
-// which wraps `html` in the Catalance email layout). Says the GST invoice follows by email and uses
+// which wraps `html` in the Catalance email layout). Says to keep it as the payment receipt (no GST invoice exists) and uses
 // the admin `company` setting. Never mentions refunds (the spec: only when the lead asks).
 
 import { proposalPagePath } from "./constants.js";
@@ -39,9 +39,9 @@ const TEXTS = Object.freeze({
     next: [
       "Choose the experts you'd like to send your project to, on WhatsApp or on your proposal page.",
       "When an expert accepts, your project starts.",
-      "Next payments: 40% when you approve the design, 40% when the work is done (each + 18% GST).",
+      "Next payments: 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over (each + 18% GST).",
     ],
-    invoice: "Your GST invoice will follow by email.",
+    invoice: "Keep this email as your payment receipt.",
     view: "View your proposal",
     gstin: "GSTIN",
   },
@@ -60,9 +60,9 @@ const TEXTS = Object.freeze({
     next: [
       "WhatsApp पर या अपने प्रपोज़ल पेज पर वे एक्सपर्ट चुनिए जिन्हें आप अपना प्रोजेक्ट भेजना चाहते हैं।",
       "जैसे ही कोई एक्सपर्ट स्वीकार करेगा, आपका प्रोजेक्ट शुरू हो जाएगा।",
-      "अगले भुगतान: डिज़ाइन पसंद आने पर 40%, काम पूरा होने पर 40% (हर बार + 18% GST)।",
+      "अगले भुगतान: फेज़ 2 (पहला आधा काम) मंज़ूर करने पर 40%, और फेज़ 4 पूरा होने और सब कुछ सौंपे जाने पर 40% (हर एक + 18% GST)।",
     ],
-    invoice: "आपका GST इनवॉइस ईमेल पर आ जाएगा।",
+    invoice: "इस ईमेल को अपने भुगतान की रसीद के रूप में रखें।",
     view: "अपना प्रपोज़ल देखें",
     gstin: "GSTIN",
   },
@@ -81,9 +81,9 @@ const TEXTS = Object.freeze({
     next: [
       "WhatsApp par ya apne proposal page par woh experts chuniye jinhe aap apna project bhejna chahte hain.",
       "Jaise hi koi expert accept karega, aapka project shuru ho jayega.",
-      "Agle payments: design pasand aane par 40%, kaam ke baad 40% (har baar + 18% GST).",
+      "Agle payments: 40% jab aap phase 2 (pehla aadha kaam) approve karein, aur 40% jab phase 4 poora ho aur sab kuch handover ho jaye (har ek + 18% GST).",
     ],
-    invoice: "Aapka GST invoice email par aa jayega.",
+    invoice: "Is email ko apne payment ki receipt ke roop mein rakhiye.",
     view: "Apna proposal dekhiye",
     gstin: "GSTIN",
   },

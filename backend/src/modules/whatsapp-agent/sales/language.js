@@ -23,7 +23,7 @@ const HINGLISH_WORDS = new Set(
     "bataye bata dekho dekhiye chalega chalo zyada jyada kam paisa paise rupaye sasta saste mehenga dukaan dukan kaam insaan insan " +
     "baat sakte sakta sakti milega milegi chahenge shukriya dhanyavaad dhanyawad ji namaste namaskar kal aaj parso din hafte " +
     "mahine wapas jaldi agar lekin phir fir kyunki isliye waise vaise tak andar na hum ye yeh woh wo iska uska unka kitne kidhar " +
-    "idhar udhar jab sochta sochti soch baje"
+    "idhar udhar jab sochta sochti soch baje kharcha kharch aayega aayegi ayega ayegi"
   ).split(" ")
 );
 
@@ -37,6 +37,20 @@ const ENGLISH_WORDS = new Set(
 );
 
 const latinTokens = (text) => String(text ?? "").toLowerCase().replace(/[’']/g, "").match(/[a-z]+/g) || [];
+
+/**
+ * Roman Hindi marker words, leaving out a capitalised word inside a sentence that has lowercase words:
+ * that is a name ("My cafe is called Ye Cafe"), not Hindi.
+ */
+const markerCount = (raw) => {
+  const words = String(raw ?? "").replace(/[’']/g, "").match(/[A-Za-z]+/g) || [];
+  const hasLower = words.some((w) => w === w.toLowerCase());
+  return words.filter((word, index) => {
+    if (!HINGLISH_WORDS.has(word.toLowerCase())) return false;
+    const capitalised = /^[A-Z][a-z]/.test(word);
+    return !(capitalised && index > 0 && hasLower);
+  }).length;
+};
 
 /** Share of Devanagari letters among all letters (0..1). */
 export const devanagariShare = (text) => {
@@ -52,20 +66,28 @@ export const hinglishScore = (text) => latinTokens(text).filter((t) => HINGLISH_
 /**
  * "en" | "hi" | "hinglish" for one message. Devanagari → "hi"; Roman Hindi words → "hinglish"; English
  * sentences → "en"; a number, emoji, button title or other neutral short text keeps `previous`.
+ * Switching needs a clear signal: 2+ Roman Hindi words, a longer Roman Hindi sentence or real
+ * Devanagari text. A short message with one such word ("ok ji", "Namaste", "haan", a brand like
+ * "Ye Cafe") keeps the chat's language, so an English chat stays English.
  */
 export const detectLanguage = (text, previous = "en") => {
   const prev = normalizeLanguage(previous);
   const raw = String(text ?? "").trim();
   if (!raw) return prev;
   const deva = (raw.match(DEVANAGARI_RE) || []).length;
-  if (deva >= 2) return "hi";
   const tokens = latinTokens(raw);
-  if (!tokens.length) return prev;
-  const markers = tokens.filter((t) => HINGLISH_WORDS.has(t)).length;
   const english = tokens.filter((t) => ENGLISH_WORDS.has(t)).length;
+  if (deva >= 2) {
+    // An English sentence that only quotes a Hindi name stays English.
+    return prev === "en" && english >= 3 && devanagariShare(raw) < 0.4 ? "en" : "hi";
+  }
+  if (!tokens.length) return prev;
+  const markers = markerCount(raw);
   if (markers >= 2) return markers >= english ? "hinglish" : english >= markers * 2 + 2 ? "en" : "hinglish";
   if (markers === 1) {
-    if (tokens.length <= 4) return "hinglish";
+    // A short message with one Hindi word ("ok ji", "Namaste", "haan") keeps the chat's language.
+    if (tokens.length <= 4) return prev;
+    // A longer sentence: Hinglish unless it is mostly English words ("Cafe website, kitna kharcha aayega?").
     if (english >= 3) return "en";
     return english <= 1 ? "hinglish" : prev === "en" ? "en" : "hinglish";
   }

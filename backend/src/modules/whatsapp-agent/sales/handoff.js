@@ -1,9 +1,13 @@
-// "Talk to an expert" (spec: "Talk to an expert"), high-value alerts and team alerts.
+// "Talk to a human" (the spec's "Talk to an expert"; setting key talk_to_expert), high-value alerts
+// and team alerts.
 //
 // talkLink opens a WhatsApp chat with the admin number (settings talk_to_expert.number, default
 // +91 84477 88703) with the details already typed (answers.js talk_prefill). Alerts go to every
 // talk_to_expert.alertWhatsapp number (approved template) and every alertEmails address; when there is
-// no alert email, the existing admin handoff notification (in-app) is used as well.
+// no alert email, the existing admin handoff notification (in-app) is used as well. A hand-off
+// (talkToExpert) also goes to the talk_to_expert number itself (once, even when it is an alert
+// number too) with the proposal page and the recent chat, so the person who answers knows the story.
+// Leads marked as an auto-reply bot (brief.bot) never alert the team.
 
 import {
   BUSINESS_HOURS,
@@ -26,7 +30,46 @@ const DEFAULT_TALK = Object.freeze({
   highValueThreshold: HIGH_VALUE_THRESHOLD,
 });
 
-const EN_TALK_PREFILL = "Hi, my Catalance proposal {id}: {business} {service}, ₹{amount}. I'd like to talk to an expert.";
+const EN_TALK_PREFILL = "Hi, my Catalance proposal {id}: {business} {service}, ₹{amount}. I'd like to talk to a person.";
+const EN_TALK_PREFILL_BARE = "Hi, I'd like to talk to a person at Catalance.";
+
+// The recent chat in a hand-off alert: template parameters hold 500 characters and no new lines, so
+// the last 15 messages (each cut to 120 characters) go in at most 3 extra messages of 480 characters,
+// newest kept. Links are hidden: sign-in links carry tokens.
+export const HANDOFF_CHAT = Object.freeze({ messages: 15, entryChars: 120, chunkChars: 480, chunks: 3 });
+const LINK_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
+
+/** [{ role, content }] → "Lead: …" / "Bot: …" lines (newest last), links hidden, one line each. */
+export const chatLines = (chat) =>
+  (Array.isArray(chat) ? chat : [])
+    .slice(-HANDOFF_CHAT.messages)
+    .map((entry) => {
+      const who = entry?.role === "assistant" ? "Bot" : "Lead";
+      const text = String(entry?.content ?? entry?.text ?? "").replace(LINK_RE, "[link]").replace(/\s+/g, " ").trim();
+      if (!text) return null;
+      return `${who}: ${text.length > HANDOFF_CHAT.entryChars ? `${text.slice(0, HANDOFF_CHAT.entryChars - 1).trimEnd()}…` : text}`;
+    })
+    .filter(Boolean);
+
+/** Chat lines → at most 3 one-line chunks of ≤ 480 characters; the oldest lines go first when it is too long. */
+export const chatChunks = (lines) => {
+  let list = Array.isArray(lines) ? lines.slice() : [];
+  while (list.length) {
+    const chunks = [];
+    let current = "";
+    for (const line of list) {
+      const next = current ? `${current} | ${line}` : line;
+      if (next.length > HANDOFF_CHAT.chunkChars && current) {
+        chunks.push(current);
+        current = line;
+      } else current = next.slice(0, HANDOFF_CHAT.chunkChars);
+    }
+    if (current) chunks.push(current);
+    if (chunks.length <= HANDOFF_CHAT.chunks) return chunks;
+    list = list.slice(1);
+  }
+  return [];
+};
 
 const digits = (value) => String(value || "").replace(/\D/g, "");
 const fill = (template, vars = {}) => String(template || "").replace(/\{(\w+)\}/g, (_, key) => (vars[key] ?? "") + "");
@@ -127,6 +170,8 @@ export const createHandoff = ({ settings = null, leadStore, notify = {}, fronten
   const base = String(frontendUrl || "").replace(/\/+$/, "");
   const log = logger || console;
   const nowDate = () => new Date(typeof now === "function" ? now() : Date.now());
+  // Numbers without a lead (the Bot Control flow before a plan): last hand-off alert per number, for the 10 min dedupe.
+  const talkedAt = new Map();
 
   const talkSettings = async () => {
     let stored = null;
@@ -157,13 +202,15 @@ export const createHandoff = ({ settings = null, leadStore, notify = {}, fronten
       amount: formatAmount(leadAmount(lead, amount)),
     };
     let text = null;
+    // Nothing to name yet (no lead, no plan): a plain "I'd like to talk to a person".
+    const bare = !vars.id && !vars.service && !vars.amount;
     try {
-      const value = answers?.getAnswer?.("talk_prefill", language, vars);
+      const value = answers?.getAnswer?.(bare ? "talk_prefill_bare" : "talk_prefill", language, vars);
       text = Array.isArray(value) ? value.join(" ") : value;
     } catch {
       text = null;
     }
-    if (!text || /\{\w+\}/.test(text)) text = fill(EN_TALK_PREFILL, vars);
+    if (!text || /\{\w+\}/.test(text)) text = bare ? EN_TALK_PREFILL_BARE : fill(EN_TALK_PREFILL, vars);
     if (!vars.amount) text = text.replace(/,?\s*₹\s*(?=[.।,]|$)/u, "");
     text = text.replace(/\s{2,}/g, " ").replace(/\s+([:,.])/g, "$1").trim();
     return { url: `https://wa.me/${talk.number}?text=${encodeURIComponent(text)}`, text };
@@ -198,16 +245,24 @@ export const createHandoff = ({ settings = null, leadStore, notify = {}, fronten
 
   const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-  /** Sends one alert to every recipient. Returns how many sends were attempted. */
-  const sendAlert = async ({ title, facts, extra = null, lead }) => {
+  /**
+   * Sends one alert to every recipient. Returns how many sends were attempted. receiver: the
+   * talk_to_expert number of a hand-off; it gets the alert once (also when it is an alert number) with
+   * the proposal page and the recent chat (chat: [{ role, content }]), one template message per chunk.
+   */
+  const sendAlert = async ({ title, facts, extra = null, lead, chat = null, receiver = null }) => {
+    if (lead?.brief?.bot) return 0; // another business's auto-reply bot: never a team alert
     const talk = await talkSettings();
+    const handTo = digits(receiver);
+    const lines = handTo ? chatLines(chat) : [];
     // Template parameters cannot contain new lines: one line, " · " separated.
     const line = [
       `${facts.name} (${facts.phone})`,
       `Needs: ${facts.need}`,
       `Business: ${facts.business}`,
       `Amount: ${facts.amount}`,
-      `Proposal ${facts.ref}: ${facts.adminUrl}`,
+      facts.ref ? `Proposal ${facts.ref}: ${facts.adminUrl}` : `Inbox: ${facts.adminUrl}`,
+      handTo && facts.proposalUrl ? `Proposal page: ${facts.proposalUrl}` : null,
       `Ad: ${facts.ad}`,
       extra ? String(extra).replace(/\s*\n+\s*/g, " · ") : null,
     ]
@@ -219,25 +274,40 @@ export const createHandoff = ({ settings = null, leadStore, notify = {}, fronten
       ["What they need", facts.need],
       ["Business", facts.business],
       ["Amount", facts.amount],
-      ["Proposal (admin)", facts.adminUrl],
+      [facts.ref ? "Proposal (admin)" : "Inbox (admin)", facts.adminUrl],
       ...(facts.proposalUrl ? [["Proposal (website)", facts.proposalUrl]] : []),
       ["Ad", facts.ad],
       ...(extra ? [["Details", String(extra)]] : []),
     ];
+    if (lines.length) rows.push(["Recent chat", lines.join("\n")]);
     const text = rows.map(([k, v]) => `${k}: ${v}`).join("\n");
-    const html = `<table>${rows.map(([k, v]) => `<tr><td><b>${escapeHtml(k)}</b></td><td>${escapeHtml(v)}</td></tr>`).join("")}</table>`;
+    const html = `<table>${rows.map(([k, v]) => `<tr><td><b>${escapeHtml(k)}</b></td><td>${escapeHtml(v).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
 
     const jobs = [];
-    for (const to of talk.alertWhatsapp) {
-      if (typeof notify.whatsappTemplate === "function") {
-        jobs.push(notify.whatsappTemplate({ to, title, message: line, link: facts.adminPath, userName: "Team" }));
+    const recipients = [...new Set([...talk.alertWhatsapp, ...(handTo ? [handTo] : [])])];
+    const chunks = chatChunks(lines);
+    for (const to of recipients) {
+      if (typeof notify.whatsappTemplate !== "function") continue;
+      const first = { to, title, message: line, link: facts.adminPath, userName: "Team" };
+      if (to !== handTo || !chunks.length) {
+        jobs.push(notify.whatsappTemplate(first));
+        continue;
       }
+      // The person who takes over: the alert, then the chat in order (one after the other).
+      jobs.push(
+        (async () => {
+          await notify.whatsappTemplate(first);
+          for (const [i, chunk] of chunks.entries()) {
+            await notify.whatsappTemplate({ to, title: `Chat ${i + 1}/${chunks.length}: ${facts.name}`.slice(0, 60), message: chunk, link: facts.adminPath, userName: "Team" });
+          }
+        })()
+      );
     }
     for (const to of talk.alertEmails) {
       if (typeof notify.email === "function") jobs.push(notify.email({ to, subject: `${title}: ${facts.name} (${facts.phone})`, text, html }));
     }
     if (!talk.alertEmails.length && typeof notify.adminHandoff === "function") {
-      jobs.push(notify.adminHandoff({ phone: digits(lead?.phone), name: facts.name, note: `${title}. ${line}`.slice(0, 900) }));
+      jobs.push(notify.adminHandoff({ phone: digits(lead?.phone), name: facts.name, note: [`${title}. ${line}`, lines.length ? `Chat: ${lines.join(" | ")}` : null].filter(Boolean).join(" · ").slice(0, 900) }));
     }
     const settled = await Promise.allSettled(jobs);
     settled
@@ -255,21 +325,34 @@ export const createHandoff = ({ settings = null, leadStore, notify = {}, fronten
     }
   };
 
-  /** Lead tapped/typed "Talk to an expert": returns the wa.me link; alerts the team (deduped 10 min). */
-  const talkToExpert = async ({ lead, project = null, user = null, reason = "button" } = {}) => {
+  /**
+   * Lead tapped/typed "Talk to a human": returns the wa.me link; alerts the team and the
+   * talk_to_expert number with the recent chat (deduped 10 min). chat: [{ role, content }], newest last.
+   * A number without a lead (lead = { phone, displayName?, language? }) gets the same alert, deduped in memory.
+   * note: extra words for the team (e.g. what the client asked).
+   */
+  const talkToExpert = async ({ lead, project = null, user = null, reason = "button", chat = null, note = null } = {}) => {
     const talk = await talkSettings();
-    const { url, text } = await talkLinkWith(talk, { lead, project });
+    const { url, text } = await talkLinkWith(talk, { lead: lead || {}, project });
     const at = nowDate();
     const outsideHours = !isBusinessHoursAt(at);
     const current = await freshLead(lead);
-    const last = toDate(current?.talkToExpertAt);
+    const phone = digits(current?.phone);
+    const last = current?.id ? toDate(current?.talkToExpertAt) : talkedAt.has(phone) ? new Date(talkedAt.get(phone)) : null;
     const recent = last && at.getTime() - last.getTime() < TALK_DEDUPE_MS;
+    const extra = [outsideHours ? "Asked outside Mon to Sat, 9am to 9pm" : null, note ? String(note).slice(0, 300) : null].filter(Boolean).join(" · ") || null;
     let alerted = false;
     if (!recent && current?.id) {
       await leadStore.update(current.id, { talkToExpertAt: at });
       await leadStore.addEvent(current.id, "talk_to_expert", { reason, outsideHours, text });
       const facts = await alertFacts({ lead: current, project, user });
-      await sendAlert({ title: "Talk to an expert", facts, lead: current, extra: outsideHours ? "Asked outside Mon to Sat, 9am to 9pm" : null });
+      await sendAlert({ title: "Talk to a human", facts, lead: current, extra, chat, receiver: talk.number });
+      alerted = true;
+    } else if (!recent && phone) {
+      for (const [key, ms] of talkedAt) if (at.getTime() - ms >= TALK_DEDUPE_MS) talkedAt.delete(key);
+      talkedAt.set(phone, at.getTime());
+      const facts = await alertFacts({ lead: current, project, user });
+      await sendAlert({ title: "Talk to a human", facts, lead: current, extra, chat, receiver: talk.number });
       alerted = true;
     } else if (current?.id) {
       await leadStore.addEvent(current.id, "talk_to_expert_repeat", { reason });

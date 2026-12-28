@@ -417,6 +417,20 @@ export const updateProjectFromDraft = async ({ user, projectId, draft, markdown 
   return response?.data?.project || response?.data || { id: projectId };
 };
 
+/**
+ * The price of the option the client picked on WhatsApp's proposal card becomes the budget of their
+ * own project, only while nothing is paid (DRAFT or OPEN, spent 0). → { id, budget } or null.
+ */
+export const setProjectBudget = async ({ user, projectId, amount }) => {
+  const budget = Math.round(Number(amount));
+  if (!user?.id || !projectId || !(budget > 0)) return null;
+  const result = await prisma.project.updateMany({
+    where: { id: String(projectId), ownerId: user.id, status: { in: ["DRAFT", "OPEN"] }, spent: 0 },
+    data: { budget },
+  });
+  return result?.count ? { id: String(projectId), budget } : null;
+};
+
 const pickNumber = (...values) => {
   for (const value of values) {
     const number = Number(value);

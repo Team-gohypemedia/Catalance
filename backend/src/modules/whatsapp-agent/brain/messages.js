@@ -55,11 +55,13 @@ export const MESSAGE_GROUPS = Object.freeze([
   { id: "draft", title: "Description, budget and timeline", description: "Asked only when a service has no question for them. The budget is never asked: the bot recommends one from the price table." },
   { id: "price", title: "Prices", description: "Answers to \"how much does it cost?\". The ranges come from Admin → Sales Bot → Prices." },
   { id: "review", title: "Review and proposal", description: "The summary before the proposal is written, and the proposal card." },
+  { id: "proposal", title: "Proposal options", description: "The two priced options on the proposal card (prices and what's included come from Admin → Sales Bot → Prices), the payment plan, change rounds and the 48-hour refund." },
+  { id: "pay", title: "Payment step", description: "After the client picks an option: the 20% advance and its payment link (sent by the Sales Bot), or the website when WhatsApp cannot take the payment." },
   { id: "experts", title: "Finding experts", description: "Expert matches, expert cards and sending the proposal." },
   { id: "projects", title: "My projects", description: "The client's project list and project card." },
   { id: "expert_side", title: "Expert side", description: "What experts (freelancers) see: job offers, accept and decline." },
   { id: "updates", title: "Updates to clients", description: "Sent to the client when an expert answers." },
-  { id: "team", title: "Talk to the team", description: "When someone asks for a person." },
+  { id: "team", title: "Talk to a human", description: "When someone asks for a person." },
   { id: "links", title: "Website links", description: "The sign-in link to the website." },
   { id: "other", title: "Other messages", description: "Common buttons, voice notes, errors." },
   { id: "labels", title: "Words in summaries", description: "Short words used in project, proposal and job-offer summaries." },
@@ -96,7 +98,7 @@ const CATALOG = [
   m("menu.client", "menu", "body", "Client menu", "Hi {first_name}! I'm the Catalance assistant. Just tell me what work you need done, or pick an option:", { vars: ["first_name"] }),
   m("menu.btn_new", "menu", "button", "Button: start a project", "Start a project"),
   m("menu.btn_projects", "menu", "button", "Button: my projects", "My projects"),
-  m("menu.btn_human", "menu", "button", "Button: talk to us", "Talk to us"),
+  m("menu.btn_human", "menu", "button", "Button: talk to a human", "Talk to a human"),
   m("menu.client_footer", "menu", "footer", "Client menu footer", "Catalance · Hire trusted experts", { optional: true }),
   m("menu.client_footer_expert", "menu", "footer", "Client menu footer (person is also an expert)", "Type job offers to see work sent to you", { optional: true }),
   m("menu.expert", "menu", "body", "Expert menu", "Hi {first_name}! New job offers will come to you right here. Need someone for your own work? Tap *Hire an expert*.", { vars: ["first_name"] }),
@@ -162,11 +164,10 @@ const CATALOG = [
 
   // ------------------------------------------------------------ review and proposal
   m("review.heading", "review", "line", "Above the summary", "Here's what I have:"),
-  m("review.skipped", "review", "label", "A skipped answer in the summary", "_Skipped_"),
-  m("review.confirm_create", "review", "line", "Asks to create the proposal", "Shall I create the proposal?"),
+  m("review.confirm_create", "review", "line", "Asks to create the proposal", "Shall I prepare your proposal?"),
   m("review.confirm_update", "review", "line", "Asks to update the proposal", "Shall I update the proposal?"),
   m("review.save_note", "review", "line", "What creating the proposal does", "I'll write it and save it to your Catalance account."),
-  m("review.btn_create", "review", "button", "Button: create the proposal", "Create proposal"),
+  m("review.btn_create", "review", "button", "Button: create the proposal", "Prepare my proposal"),
   m("review.btn_update", "review", "button", "Button: update the proposal", "Update proposal"),
   m("review.btn_change_answer", "review", "button", "Button: change an answer", "Change an answer"),
   m("review.btn_start_over", "review", "button", "Button: start over", "Start over"),
@@ -174,13 +175,32 @@ const CATALOG = [
   m("review.writing", "review", "text", "While the proposal is written", "Writing your proposal now. This can take up to a minute..."),
   m("review.ready_header", "review", "header", "Proposal card header (new)", "Proposal ready"),
   m("review.updated_header", "review", "header", "Proposal card header (changed)", "Proposal updated"),
-  m("review.ready_next", "review", "line", "Proposal card: next step", "It's saved in your Catalance account. Next, I can find the right experts for you."),
-  m("review.btn_find", "review", "button", "Button: find experts", "Find experts"),
+  m("review.ready_next", "review", "line", "Proposal card: next step (no payment on WhatsApp)", "It's saved in your Catalance account. You can open it on the website, change it, or talk to our team.", { hint: "Shown when the card has no options to pick (no price for this service, or WhatsApp cannot take the payment). Experts are shown only after the 20% payment." }),
+  m("review.btn_find", "review", "button", "Button: find experts", "Find experts", { hint: "Only on cards of projects that already started. Never shown before the 20% payment." }),
   m("review.btn_edit", "review", "button", "Button: edit", "Edit"),
   m("review.edit_prompt", "review", "body", "Asks what to change in a saved project", "What would you like to change in *{project}*? For example: \"budget 80000\", \"timeline 6 weeks\" or \"also add online payments\".", { vars: ["project"] }),
   m("review.budget_recommended", "review", "line", "A budget the bot recommended", "{amount} (recommended)", { vars: ["amount"], hint: "Shown in the summary when the client did not name a budget." }),
   m("review.budget_open", "review", "label", "No budget yet", "To be discussed", { hint: "The client named no budget and the price table has no price for this service." }),
   m("review.budget_note", "review", "line", "Under a recommended budget", "That's the budget we recommend for this work. Have a different budget in mind? Just type it (for example \"budget 15000\")."),
+
+  // ------------------------------------------------------------ proposal options
+  m("proposal.options_intro", "proposal", "line", "Above the two options", "*{scenario}* ({time}). Two ways to start:", { vars: ["scenario", "time"], hint: "{scenario} and {time} come from the price table, e.g. \"Business website\" and \"2 to 3 weeks\". Empty brackets are left out." }),
+  m("proposal.option_recommended", "proposal", "line", "The Recommended option", "*Recommended: {price}* + {gst}% GST\n{includes}", { vars: ["price", "gst", "includes"], hint: "{price} is the Recommended price (\"₹23,000\" or \"₹9,000 a month\"); {includes} is what it includes, one • line each." }),
+  m("proposal.option_basic", "proposal", "line", "The smaller option", "*Smaller start: {price}* + {gst}% GST\n{includes}", { vars: ["price", "gst", "includes"], hint: "{price} is the Basic price; {includes} is what it includes, one • line each." }),
+  m("proposal.plan", "proposal", "line", "The payment plan", "Pay in 3 parts, each + 18% GST: 20% to start, 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over.", { hint: "The agreed payment plan, the same words as the Sales Bot and the proposal on the website." }),
+  m("proposal.rounds", "proposal", "line", "Change rounds", "Up to {rounds} rounds of changes in each phase, free.", { vars: ["rounds"], hint: "{rounds} is \"Change rounds included in each part\" in Admin → AI PM Control → Rules, so the client is promised what the AI project manager allows." }),
+  m("proposal.pm", "proposal", "line", "Project manager", "Your own project manager keeps the work on track and sends you daily updates."),
+  m("proposal.refund", "proposal", "line", "The 48-hour refund", "Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.", { hint: "The only refund promise (the business documents). Any other refund question is answered with the website's Refund Policy page." }),
+  m("proposal.pick", "proposal", "body", "Asks to pick an option", "Pick an option to get the 20% payment link. Want to change something? Type *edit*.", { hint: "The bot understands the English word edit (it opens the change step)." }),
+  m("proposal.btn_recommended", "proposal", "button", "Button: the Recommended option", "Go with {price}", { vars: ["price"], hint: "{price} is the Recommended price, e.g. ₹23,000. WhatsApp cuts buttons to 20 characters." }),
+  m("proposal.btn_basic", "proposal", "button", "Button: the smaller option", "Smaller start"),
+  m("proposal.label_recommended", "proposal", "label", "Name of the Recommended option", "Recommended", { hint: "Used in the payment message: \"You chose Recommended\"." }),
+  m("proposal.label_basic", "proposal", "label", "Name of the smaller option", "Smaller start"),
+
+  // ------------------------------------------------------------ payment step
+  m("pay.intro", "pay", "body", "With the 20% payment link", "You chose *{option}*: {price} + {gst}% GST.\nTo start, pay the 20% advance: *{advance}* (with GST).\n\nOnce you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.", { vars: ["option", "price", "gst", "advance"], hint: "Sent above the payment link. {advance} is 20% of the price plus GST on it, the amount the link charges. Keep the 48-hour sentence: it is the written refund promise." }),
+  m("pay.preview", "pay", "line", "Preview only: where the link goes", "(Preview) The 20% payment link is sent here.", { hint: "Shown only in the admin preview, which never sends a real payment link." }),
+  m("pay.website", "pay", "body", "Payment on the website instead", "Your proposal *{project}* is saved. To pay the 20% advance and continue, open it on the website, or talk to our team.", { vars: ["project"], hint: "When WhatsApp cannot take the payment (the Sales Bot is off, or this number already has a paid project in progress)." }),
 
   // ------------------------------------------------------------ finding experts
   m("experts.none", "experts", "body", "No match found", "I couldn't find a strong match for *{project}* right now. Our team can hand-pick experts for you, or you can look on the website.", { vars: ["project"] }),
@@ -260,7 +280,7 @@ const CATALOG = [
   m("updates.accepted", "updates", "body", "Expert accepted", "{expert} accepted your proposal for *{project}*. Open the website to complete the next step.", { vars: ["expert", "project"] }),
   m("updates.btn_review_hire", "updates", "button", "Button: review and hire", "Review & hire"),
 
-  // ------------------------------------------------------------ talk to the team
+  // ------------------------------------------------------------ talk to a human
   m("team.handoff", "team", "text", "Team asked to join", "I've asked the Catalance team to join this chat. A team member will reply here shortly (Mon–Sat, 10am–7pm). You can keep typing your question meanwhile.", { hint: "Put your real working hours here." }),
 
   // ------------------------------------------------------------ website links
@@ -271,12 +291,15 @@ const CATALOG = [
   // ------------------------------------------------------------ other
   m("other.btn_menu", "other", "button", "Button: menu", "Menu"),
   m("other.btn_cancel", "other", "button", "Button: cancel", "Cancel"),
-  m("other.btn_talk_team", "other", "button", "Button: talk to the team", "Talk to team"),
+  m("other.btn_talk_team", "other", "button", "Button: talk to a human", "Talk to a human"),
   m("other.media", "other", "text", "Voice note or file received", "I can't listen to voice notes or open files here yet. Please type your answer."),
   m("other.pick_option", "other", "line", "After the voice-note message", "Or pick an option:"),
-  m("other.no_ai", "other", "body", "A question the bot cannot answer (AI off)", "I can't look that up right now, but our team can answer it. Tap *Talk to team*, or start a project:"),
+  m("other.no_ai", "other", "body", "A question the bot cannot answer (AI off)", "I can't look that up right now, but our team can answer it. Tap *Talk to a human*, or start a project:"),
   m("other.error", "other", "line", "Something went wrong", "Something went wrong on our side. Please try again in a moment."),
-  m("other.sorry", "other", "body", "Error message", "Sorry, {error} Type *menu* to start again.", { vars: ["error"] }),
+  m("other.retry", "other", "body", "Error message (with a Retry button)", "Something went wrong. Tap Retry and I'll try again.", { hint: "Retry handles their last message again, once, within 15 minutes." }),
+  m("other.btn_retry", "other", "button", "Button: retry", "Retry"),
+  m("other.retry_failed", "other", "body", "Error message after Retry failed too", "Sorry, that didn't work again. Tap *Talk to a human* and our team will help, or type *menu* to start again."),
+  m("other.opted_out", "other", "text", "They sent STOP", "Done, we won't send you any more messages. You can still message us any time. Send START to get updates again.", { hint: "Sent when someone sends STOP. Follow-ups and automatic messages stop for good; if they write to us later the bot still answers. START turns updates back on (keep the word START in English)." }),
 
   // ------------------------------------------------------------ words in summaries
   m("labels.your_project", "labels", "label", "A project without a title", "Your project"),

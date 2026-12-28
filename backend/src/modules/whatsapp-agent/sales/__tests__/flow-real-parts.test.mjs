@@ -8,7 +8,7 @@ import { createPlanner } from "../planner.js";
 import { createReplyChecker } from "../checker.js";
 import { createResponder } from "../responder.js";
 import { createMemorySettingsStore } from "../settings.js";
-import { bodyOf, buttonIds, ctaText, quiet, rowIds, setupSales } from "./flow-fakes.helper.mjs";
+import { bodyOf, buttonIds, ctaText, quiet, rowIds, setupSales, startSales } from "./flow-fakes.helper.mjs";
 
 const realBrain = () => {
   const warnings = [];
@@ -66,7 +66,7 @@ test("real brain: a full first message skips hello and business; questions from 
 test("real brain: gibberish is re-asked, 'kitna lagega' gets the range in Hinglish, Hindi hello", async () => {
   const brain = realBrain();
   const s = setupSales({ understander: brain.understander, planner: brain.planner, extraDeps: brain.extraDeps });
-  let { out } = await s.say("hi");
+  let { out } = await startSales(s);
   assert.ok(rowIds(out[0]).includes("ws_svc:website"));
   ({ out } = await s.say("asdfgh"));
   assert.ok(rowIds(out[0]).includes("ws_svc:website"));
@@ -75,7 +75,7 @@ test("real brain: gibberish is re-asked, 'kitna lagega' gets the range in Hingli
   assert.equal((await s.lead()).language, "hinglish");
 
   const t = setupSales({ understander: brain.understander, planner: brain.planner, extraDeps: brain.extraDeps });
-  ({ out } = await t.say("नमस्ते"));
+  ({ out } = await startSales(t, "नमस्ते"));
   assert.match(bodyOf(out[0]), /[\u0900-\u097F]/);
 });
 

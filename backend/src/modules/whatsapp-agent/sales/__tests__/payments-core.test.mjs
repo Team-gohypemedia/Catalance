@@ -190,7 +190,7 @@ test("paid: callback, poll and webhook all arrive → onPaid fires exactly once 
   assert.equal(s.paid[0].lead.id, s.lead.id);
   assert.equal(s.emails.length, 1);
   assert.equal(s.emails[0].to, "priya@example.com");
-  assert.match(s.emails[0].text, /GST invoice will follow by email/);
+  assert.match(s.emails[0].text, /Keep this email as your payment receipt/);
   assert.equal(s.purchases.length, 1);
   assert.equal(s.purchases[0].prepayment.razorpayPaymentId, "pay_ABC");
   assert.equal(s.prisma._db.user[0].email, "priya@example.com", "synthetic email replaced by the payer's email");

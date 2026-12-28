@@ -1,7 +1,10 @@
 // Knowledge base for the catalance.in/try demo assistant.
 //
 // Generic descriptions of how Catalance works. Deliberately no hard numbers (fees, counts, response
-// times, guarantees): anything firm-specific is confirmed by the Catalance team.
+// times), except the payment plan and the 48-hour refund rule, which are Catalance's written policy
+// (the same words the WhatsApp bot uses).
+
+import { paymentPlanLine, refund48hLine, refundPolicyLink } from "../brain/prompt.js";
 
 const text = (...parts) => parts.join("\n");
 
@@ -69,11 +72,11 @@ export const KNOWLEDGE = [
     title: "Payments and milestones",
     tags: ["payment", "payments", "pay", "how do payments work", "milestone", "escrow", "advance", "refund", "safe", "money", "paisa"],
     content: text(
-      "Projects are split into milestones. Payment for a milestone is linked to the work being delivered and approved, so you pay as the project progresses rather than all up front.",
-      "• Each milestone has a clear deliverable and amount.",
-      "• You review the work before approving the milestone.",
-      "• If something goes wrong, the Catalance team can help resolve it.",
-      "Exact payment terms, fees and refund rules are confirmed by the Catalance team for your project."
+      "Every project runs in 4 phases (milestones), and you pay as the work moves, not all up front.",
+      `• ${paymentPlanLine("en")}`,
+      "• You review the work before approving each phase.",
+      `• ${refund48hLine("en")}`,
+      `• For any other refund question, our Refund Policy applies: ${refundPolicyLink()}`
     ),
   },
   {

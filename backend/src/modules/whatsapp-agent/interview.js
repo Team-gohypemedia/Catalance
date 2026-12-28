@@ -265,7 +265,7 @@ export const buildInterviewMessages = ({
     `- ${EXTRA_ID}: whenever the client mentions a useful fact that no other item covers (for example the city the team's notes ask about), write the complete updated text for it: what is already there plus the new fact.`,
     `- skipped: open items that are not required and that the client does not want to answer or that clearly do not apply (never ${EXTRA_ID}).`,
     "- done: true only when no required item is open after your answers. Then reply with one short sentence and no question: the summary follows.",
-    "- Otherwise reply is your next message. Never leave it empty.",
+    "- Otherwise reply is your next message: a question that ends with a question mark. Never leave it empty. While a required item is open, never close the conversation or say you will prepare the proposal: ask for that item.",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -328,8 +328,40 @@ export const readDecision = (json, { items = [], questions = [], quickReplies = 
       if (options.length === 3) break;
     }
   }
-  return { answers, skipped, reply, options, done: json.done === true };
+  // Some models send the flag as a string ("true").
+  const done = json.done === true || (typeof json.done === "string" && json.done.trim().toLowerCase() === "true");
+  return { answers, skipped, reply, options, done };
 };
+
+// "Great, I'll prepare your proposal now." asks nothing. A reply without a question mark and without
+// words that ask for something ("Tell me…", "Bataiye…", "बताइए…") is a closing line, not a question.
+const ASK_WORD_RE = new RegExp(
+  [
+    // English: a sentence that starts with a question word or an instruction ("Share your timeline.")
+    String.raw`(^|[.!।\n:]\s*)(tell|share|describe|explain|send|type|write|pick|choose|select|could you|can you|would you|will you|do you|did you|are you|is there|what|which|when|where|who|how)\b`,
+    String.raw`\b(let me know|please (tell|share|send|type|describe|pick|choose|select|confirm|write))\b`,
+    // Hinglish / Hindi question words and instructions anywhere in the reply
+    String.raw`\b(kya|kab|kaun\w*|kitn[aei]|kaise|kahan|bataiye|batayein|bataen|batao|bata dijiye|likhiye|likhein|likho|bhejiye|bhejein|bhejo|chuniye|chunein)\b`,
+    "बता|लिखें|लिखिए|भेजें|भेजिए|चुनें|क्या|कौन|कब|कहाँ|कितन|कैसे",
+  ].join("|"),
+  "i"
+);
+
+/** True when the model's reply asks nothing (a closing line such as "I'll prepare your proposal now."). */
+export const isClosingReply = (reply) => {
+  const text = String(reply || "").trim();
+  return Boolean(text) && !/[?？]/.test(text) && !ASK_WORD_RE.test(text);
+};
+
+// The team's last prompt asked "Anything else?" ("If not, reply No and I'll prepare your proposal").
+const ANYTHING_ELSE_RE =
+  /\b(anything|something)\s+(else|more)\b|\banything\s+(you('d| would)?\s+like|you\s+want|to)\s+(to\s+)?add\b|\b(reply|say|type|send)\s+(a\s+|with\s+)?["'*_]?no\b|\b(kuch|koi)\s+aur\b|\baur\s+kuch\b|और कुछ|कुछ और|कोई और/i;
+// The client has nothing more to add.
+const NOTHING_MORE_RE =
+  /^(no|nope|nah|no thanks|no thank you|no more|nothing|nothing else|nothing more|that'?s all|that is all|that'?s it|thats it|all good|bas|bas itna|bas itna hi|bas yahi|nahi|nahin|nhi|kuch nahi|kuch nahin|aur kuch nahi|aur kuch nahin|nahi bas|नहीं|बस|कुछ नहीं|और कुछ नहीं|बस इतना ही)[\s!.,]*(thanks|thank you|shukriya|dhanyavaad)?[\s!.]*$/i;
+
+/** The client's "No" to the closing "Anything else?" prompt: the questions are over. */
+export const isNothingMoreReply = (lastPrompt, text) => ANYTHING_ELSE_RE.test(String(lastPrompt || "")) && NOTHING_MORE_RE.test(String(text || "").trim());
 
 /** Keeps the questions conversation short enough for the session and the prompt. */
 export const trimTranscript = (transcript = []) =>

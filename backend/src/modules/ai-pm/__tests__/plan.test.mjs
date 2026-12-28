@@ -592,3 +592,21 @@ test("savePlan keeps work done before the AI joined (approved phase confirmed, t
   assert.equal(byKey.get(p2[1]).status, TASK_STATUS.CLAIMED_DONE);
   assert.equal(byKey.get(p2[2]).status, TASK_STATUS.TODO);
 });
+test("a start date is not a length; monthly services plan one month", () => {
+  assert.equal(parseTimeline("Starts in 3 days"), null);
+  assert.equal(parseTimeline("starting in 2 days"), null);
+  assert.equal(parseTimeline("Live in 2 days")?.days, 2); // a one-time job that goes live in 2 days
+  assert.equal(parseTimeline("Live in 2 days", { monthly: true }), null);
+  assert.equal(parseTimeline("Results 2 to 6 months", { monthly: true }), null);
+  assert.equal(parseTimeline("3 months", { monthly: true })?.days, 90);
+  assert.equal(parseTimeline("within 10 days", { monthly: true })?.days, 10);
+  for (const [title, timeline] of [["Social media management for my gym", "Starts in 3 days"], ["Meta ads for my clothing brand", "Live in 2 days"], ["SEO for my dental clinic", "Results 2 to 6 months"]]) {
+    const sop = resolveSop({ title }, []);
+    const plan = buildPlan({ project: { title, timeline }, sop, startDate: MONDAY });
+    assert.equal(plan.timeline.source, "monthly-default", title);
+    assert.equal(plan.timeline.days, 30, title);
+    assert.equal(istDateKey(plan.endDate), "2027-01-20", title); // Mon 21 Dec + 30 days, moved back to a working day
+  }
+  const website = buildPlan({ project: { title: "Website", timeline: "2 weeks" }, sop: resolveSop({ title: "Website" }, []), startDate: MONDAY });
+  assert.equal(website.timeline.days, 14);
+});

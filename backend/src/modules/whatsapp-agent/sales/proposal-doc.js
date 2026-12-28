@@ -4,8 +4,12 @@
 // buildProposal(input) → { title, markdown, draft }
 //   draft is what platform.createProjectFromDraft expects (title, description, serviceKey, ...).
 // Prices only come from the options built from the admin price table (plus GST / 20-40-40 parts).
+// The payment plan, change rounds and 48 h refund lines are the same words the bot says (answers.js).
 
 import { ALL_SERVICES, BUSINESSES, GST_RATE, INSTALLMENTS } from "./constants.js";
+import { getAnswer } from "./answers.js";
+
+const DEFAULT_ROUNDS = 3;
 
 const clean = (value, max = 300) => {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
@@ -83,6 +87,16 @@ export const buildProposalTitle = ({ brief = {}, serviceTitle = "Project" }) => 
   return clean(name ? `${name} – ${serviceTitle}` : `${serviceTitle} for your ${businessWords(brief)}`, 120);
 };
 
+/**
+ * The 2b answers that belong to this project's services: an answer saved for another service (the
+ * service changed, e.g. from the ad's service to the one they typed) is left out. Answers saved before
+ * answers were tagged (no svc) are kept.
+ */
+export const currentTopics = (brief = {}) => {
+  const services = Array.isArray(brief.services) ? brief.services : [];
+  return Object.entries(brief.topics || {}).filter(([, entry]) => !entry?.svc || !services.length || services.includes(entry.svc));
+};
+
 /** What's included: the chosen option's list, the accepted recommendation, the 2b answers, notes. */
 export const includedLines = ({ brief = {}, includes = null, chosenOption = null, options = null }) => {
   const lines = [];
@@ -94,7 +108,7 @@ export const includedLines = ({ brief = {}, includes = null, chosenOption = null
   const rec = brief.recommendation;
   if (rec?.accepted && Array.isArray(rec.items) && rec.items.length) lines.push(`Recommended parts: ${rec.items.map((item) => clean(item, 60)).join(", ")}`);
   const recItems = rec?.accepted && Array.isArray(rec.items) ? rec.items.map((item) => clean(item, 60)).join(", ") : null;
-  for (const [topic, entry] of Object.entries(brief.topics || {})) {
+  for (const [topic, entry] of currentTopics(brief)) {
     const answer = clean(entry?.a, 200);
     if (answer && answer !== recItems) lines.push(`${topicLabel(topic)}: ${answer}`);
   }
@@ -111,10 +125,11 @@ export const includedLines = ({ brief = {}, includes = null, chosenOption = null
 /**
  * input = {
  *   brief, options (pricing.buildOptions result), chosenOption, amount (rupees, before GST),
- *   clientName, includes: { basic, recommended } (responder.describeOptions), installments (pricing.installments, optional)
+ *   clientName, includes: { basic, recommended } (responder.describeOptions), installments (pricing.installments, optional),
+ *   rounds: change rounds in each phase (the AI PM's setting, change-rounds.js; default 3)
  * }
  */
-export const buildProposal = ({ brief = {}, options = null, chosenOption = null, amount = 0, clientName = null, includes = null, installments = null } = {}) => {
+export const buildProposal = ({ brief = {}, options = null, chosenOption = null, amount = 0, clientName = null, includes = null, installments = null, rounds = DEFAULT_ROUNDS } = {}) => {
   const services = (brief.services || []).map(serviceDef).filter(Boolean);
   const primary = services[0] || serviceDef("other");
   const serviceTitle = services.length > 1 ? services.map((s) => s.title).join(" + ") : primary.key === "other" && brief.serviceText ? titleCase(brief.serviceText) : primary.title;
@@ -132,7 +147,9 @@ export const buildProposal = ({ brief = {}, options = null, chosenOption = null,
   );
   const included = includedLines({ brief, includes, chosenOption, options });
   const parts = installmentRows(price, { gstRate, installments });
-  const partWhen = ["To start", "When you approve the design", "When the work is done"];
+  // Every service runs in 4 phases: project-payment-plan.js V1 (20% / 40% after phase 2 / 40% after phase 4).
+  const partWhen = ["To start", "When you approve phase 2 (the first half of the work)", "When phase 4 is done and everything is handed over"];
+  const changeRounds = Number.isInteger(Number(rounds)) && Number(rounds) > 0 ? Number(rounds) : DEFAULT_ROUNDS;
   const combo = chosenOption === "combo" && Array.isArray(options?.parts) ? options.parts : null;
 
   const markdown = [
@@ -156,11 +173,17 @@ export const buildProposal = ({ brief = {}, options = null, chosenOption = null,
     `Plus 18% GST (${rupees(gst)}), so ${rupees(price + gst)} in total.`,
     "",
     "## Payment in 3 Parts",
+    getAnswer("payment_plan", "en"),
+    "",
     "| Part | When | Amount | GST | Total |",
     "| --- | --- | --- | --- | --- |",
     ...parts.map((row, index) => `| ${row.part} (${row.pct}%) | ${partWhen[index]} | ${rupees(row.base)} | ${rupees(row.gst)} | ${rupees(row.total)} |`),
     "",
-    "If you don't like the design, you get the 20% back.",
+    getAnswer("refund_48h", "en"),
+    "",
+    "## How We Work",
+    `- ${getAnswer("change_rounds_free", "en", { rounds: String(changeRounds) })}`,
+    `- ${getAnswer("pm_updates", "en")}`,
     "",
     "## Usual Time",
     clean(time, 80) || "To be confirmed by your expert",

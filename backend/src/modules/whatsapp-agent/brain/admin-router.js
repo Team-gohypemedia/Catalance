@@ -10,7 +10,8 @@
 //                     find out for a service: its Service Questions plus the bot's own budget/timeline items)
 //   POST /teach       { request, content }                → { data: { content, changes, summary, errors } }
 //   POST /starter     { content }                         → { data: { content, changes, skipped } }   (adds
-//                     Catalance's real refund, payment, fee, process and contact facts that are missing)
+//                     Catalance's real payment, fee, process and contact facts that are missing; refunds:
+//                     only the written 48-hour rule and a link to the website's Refund Policy page)
 //   POST /test        { messages, content? | useLive }    → { data: { reply } }   (AI answer only)
 //   POST /simulate    { content? | useLive, persona, state, text?, buttonId? }
 //                     → { data: { messages, state, session, errors } }  (the whole bot, sandboxed: preview.js)
@@ -30,6 +31,7 @@ import { previewReply, teachBrain } from "./teach.js";
 import { PERSONAS, initialPreviewState, runPreviewTurn } from "./preview.js";
 import { withStarterContent } from "./starter-content.js";
 import { isAgentEnabled, parseAllowlist, resolveAgentModel, resolveFrontendUrl } from "../config.js";
+import { liveChangeRounds } from "../change-rounds.js";
 
 let authPromise = null;
 const loadAuth = () => {
@@ -67,11 +69,15 @@ const defaultGetPlatform = async () => import("../platform.js");
 /** The Sales Bot's price table (read only; falls back to the built-in rows). */
 const defaultGetPriceTable = async () => (await import("../sales/settings.js")).getSettingsStore().get("price_table");
 
-/** How the server routes numbers when Settings → Who gets the new bot says "as the server is set up". */
+/**
+ * How the server routes numbers when Settings → Who gets the new bot says "as the server is set up",
+ * and whether the Sales Bot (payment links) is on (Settings → Start a project runs on).
+ */
 const serverRollout = (env = process.env) => ({
   agentEnabled: isAgentEnabled(env),
   allowlistSize: parseAllowlist(env.WHATSAPP_AI_AGENT_ALLOWLIST).length,
   model: resolveAgentModel(env),
+  salesFlowEnabled: String(env.WHATSAPP_SALES_FLOW_ENABLED || "").trim().toLowerCase() === "true",
 });
 
 export const createBrainAdminRouter = ({
@@ -82,6 +88,8 @@ export const createBrainAdminRouter = ({
   auth = defaultAuth,
   trainingModel = String(process.env.WHATSAPP_BOT_TRAINING_MODEL || "").trim() || null,
   frontendUrl = null,
+  // The AI PM's "Change rounds included in each part", promised on the preview's proposal card.
+  getChangeRounds = () => liveChangeRounds(),
 } = {}) => {
   const router = Router();
   router.use(express.json({ limit: "2mb" }));
@@ -196,7 +204,7 @@ export const createBrainAdminRouter = ({
   router.post(
     "/starter",
     asyncRoute(async (req, res) => {
-      res.json({ data: withStarterContent(req.body?.content ?? emptyContent()) });
+      res.json({ data: withStarterContent(req.body?.content ?? emptyContent(), { frontendUrl: frontendUrl || resolveFrontendUrl() }) });
     })
   );
 
@@ -214,6 +222,7 @@ export const createBrainAdminRouter = ({
         messages: req.body?.messages,
         mode: req.body?.mode === "freelancer" ? "freelancer" : "client",
         priceTable: await Promise.resolve(getPriceTable?.()).catch(() => null),
+        frontendUrl: frontendUrl || resolveFrontendUrl(),
       });
       res.json({ data: result });
     })
@@ -249,6 +258,7 @@ export const createBrainAdminRouter = ({
         buttonId,
         frontendUrl: frontendUrl || resolveFrontendUrl(),
         getPriceTable,
+        getChangeRounds,
       });
       res.json({ data: { ...result, errors: res.locals.previewErrors || [] } });
     })

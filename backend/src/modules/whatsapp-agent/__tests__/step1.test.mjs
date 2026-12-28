@@ -334,9 +334,11 @@ test("starter content: Catalance's real facts are added once; the admin's own en
   assert.equal(first.content.faqs.find((f) => f.id === "faq_own").answer, "Our own answer.");
   assert.ok(first.skipped.some((s) => /Can I get a refund/.test(s)));
   const all = withStarterContent({}).content.faqs.map((f) => f.answer).join("\n");
-  assert.match(all, /180 days/);
-  assert.match(all, /3 to 5 business days/);
-  assert.match(all, /20% to start.*40% after phases 1 and 2.*final 40%/);
+  // Refunds: only the written 48-hour rule, then the website's Refund Policy page (not repeated).
+  assert.match(all, /within 48 hours.*full refund.*https:\/\/catalance\.in\/refund-policy/);
+  assert.doesNotMatch(all, /180 days|3 to 5 business days|don't like the design|invoice/i);
+  assert.match(withStarterContent({}, { frontendUrl: "https://catalance.test/" }).content.faqs[0].answer, /https:\/\/catalance\.test\/refund-policy/);
+  assert.match(all, /Pay in 3 parts, each \+ 18% GST: 20% to start, 40% when you approve phase 2 \(the first half of the work\), and 40% when phase 4 is done/);
   assert.match(all, /18% GST/);
   assert.match(all, /support@catalance\.in/);
   assert.equal(first.content.notes.length, 1);

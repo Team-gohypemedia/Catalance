@@ -122,14 +122,14 @@ const SERVICE_PATTERNS = [
   ["influencer", /\b(?:influencers?|influencer marketing|creator collab\w*)\b|इन्फ्लुएंसर|इन्फ़्लुएंसर/i],
   ["cgi_video", /\b(?:cgi|vfx|3d animation|3d video|animated video|animation)\b/i],
   ["modeling_3d", /\b(?:3d model\w*|3d design|3d render\w*|product render\w*|blender|3d printing)\b|3D मॉडल/i],
-  ["video", /\b(?:video|videos|video editing|videography|video shoot)\b|वीडियो/i],
+  ["video", /\b(?:video|videos|video editing|videography|video shoot|reels?|reel editing|shorts|youtube shorts)\b|वीडियो|रील्स?/i],
   ["writing", /\b(?:content writ\w*|copywrit\w*|blogs?|blog posts?|articles?|website (?:content|text|copy)|product descriptions?|script writ\w*|captions?)\b|कंटेंट राइटिंग|ब्लॉग/i],
   ["creative_design", /\b(?:graphic design\w*|posters?|flyers?|banners?|brochures?|creatives|menu card|packaging design|thumbnails?|infographics?)\b|पोस्टर|ब्रोशर/i],
   ["website", /\b(?:website|web site|webpage|web page|landing page|site|portal|web app|wordpress)\b|वेबसाइट|साइट/i],
   ["app", /\b(?:app|apps|android|ios|iphone app|mobile app|application|play ?store)\b|ऐप|एप/i],
   ["seo", /\b(?:seo|google ranking|rank (?:on|in) google|google (?:pe|par|me|mein) (?:upar|top|aana|aaye)|search ranking|google my business|google business profile|gmb)\b|गूगल पर ऊपर/i],
-  ["social", /\b(?:social media|instagram|insta|facebook page|fb page|posts|reels|youtube channel|linkedin page|content calendar)\b|सोशल मीडिया|इंस्टाग्राम/i],
-  ["ads", /\b(?:ads|advertis\w*|meta ads|google ads|facebook ads|instagram ads|ppc|paid promotion|promotion|campaigns?|marketing campaign)\b|विज्ञापन|एड्स/i],
+  ["social", /\b(?:social media|instagram|insta|facebook page|fb page|posts|youtube channel|linkedin page|content calendar)\b|सोशल मीडिया|इंस्टाग्राम/i],
+  ["ads", /\b(?:ads|advertis\w*|meta ads|google ads|facebook ads|instagram ads|ppc|adwords|paid promotion|promotion|campaigns?|marketing campaign|performance marketing|paid marketing)\b|विज्ञापन|एड्स/i],
   ["logo", /\b(?:logo|logos|branding|brand kit|brand identity|visiting card|business card)\b|लोगो|ब्रांडिंग/i],
 ];
 
@@ -165,16 +165,30 @@ const NAME_STOP = new Set(
 
 const titleCaseIfLower = (s) => (s === s.toLowerCase() ? s.replace(/\b\p{L}/gu, (c) => c.toUpperCase()) : s);
 
+// Time and quantity words are never a business name ("Reels for my gym every month").
+const TIME_START_RE =
+  /^(?:(?:every|per|a|an|each|this|next|one|1|twice a|har|is|agle)\s+(?:day|days|week|weeks|month|months|year|years|din|hafte|hafta|mahine|mahina|saal)\b|(?:monthly|daily|weekly|yearly|annually|asap|soon|today|tomorrow|tonight|now|urgent|urgently|immediately|quickly|abhi|jaldi|jald|turant|aaj|kal|roz|rozana)\b|right\s+(?:now|away)\b)/i;
+export const isTimePhrase = (value) => TIME_START_RE.test(String(value ?? "").trim());
+// Lowercase words after "my shop" that describe it rather than name it ("my shop selling sarees").
+const NOT_NAME_WORDS = new Set("online offline business services products items near nearby new old small big local".split(" "));
+// Platforms and the things posted there end a name ("posts for my cafe Instagram", "my cafe page").
+const NAME_END_WORDS = new Set(
+  "instagram insta facebook fb meta google youtube linkedin whatsapp shopify woocommerce wordpress wix amazon flipkart zomato swiggy page pages account profile handle channel feed post posts reel reels ad ads video videos marketing promotion content".split(" ")
+);
+
 const extractBusinessName = (text) => {
   const raw = String(text ?? "");
   const quoted = raw.match(/["“'‘]([^"”'’]{2,40})["”'’]/);
-  if (quoted && /[\p{L}]/u.test(quoted[1])) return quoted[1].trim();
+  if (quoted && /[\p{L}]/u.test(quoted[1]) && !isTimePhrase(quoted[1])) return quoted[1].trim();
   const named = raw.match(/\b(?:called|named|name is|naam hai|brand(?: name)? is|business name is|company name is|shop name is)\s+([A-Za-z0-9][\w&'.-]*(?:\s+[A-Za-z0-9][\w&'.-]*){0,3})/i);
   const pickTokens = (chunk) => {
     const out = [];
-    for (const token of chunk.split(/\s+/)) {
+    const tokens = chunk.split(/\s+/);
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
       const clean = token.replace(/[,.!?;:]+$/, "");
-      if (!clean || NAME_STOP.has(clean.toLowerCase()) || CITIES.some((c) => c.toLowerCase() === clean.toLowerCase())) break;
+      if (!clean || NAME_STOP.has(clean.toLowerCase()) || NAME_END_WORDS.has(clean.toLowerCase()) || CITIES.some((c) => c.toLowerCase() === clean.toLowerCase())) break;
+      if (isTimePhrase(tokens.slice(i).join(" "))) break;
       out.push(clean);
       if (/[,.!?;:]$/.test(token) || out.length >= 4) break;
     }
@@ -190,7 +204,11 @@ const extractBusinessName = (text) => {
   if (after) {
     const name = pickTokens(after[1]);
     const capitalised = /^[A-Z0-9]/.test(name);
-    if (name && (capitalised || /\b(?:in|at|from)\b|[,.]|$/.test(after[1].slice(name.length, name.length + 6)))) {
+    // A lowercase name counts only when the name ends there: end of text, a comma/full stop or "in/at/from".
+    const rest = after[1].slice(name.length);
+    const endsThere = /^\s*(?:$|[,.!?;:]|(?:in|at|from|near)\b)/i.test(rest);
+    const describes = name.split(" ").some((word) => NOT_NAME_WORDS.has(word.toLowerCase()) || /ing$/i.test(word));
+    if (name && (capitalised || (endsThere && !describes))) {
       if (name.replace(/[^\p{L}\p{N}]/gu, "").length >= 3 && (capitalised || name.split(" ").length <= 3)) return titleCaseIfLower(name);
     }
   }
@@ -217,16 +235,69 @@ const findBusiness = (text) => {
   return best;
 };
 
+// Paid promotion on a platform is ads, not page management: "Instagram ads", "ads on Facebook",
+// "promote my new collection on Instagram", "boost posts", "run ads", "performance marketing".
+const AD_PLATFORMS = "instagram|insta|facebook|fb|meta|google|youtube|linkedin|whatsapp|social media";
+const ADS_PHRASE_RE = new RegExp(
+  [
+    `\\b(?:${AD_PLATFORMS})\\s+(?:ads?|advertis\\w*|ad campaigns?|campaigns?|promotions?|marketing ads?)\\b`,
+    `\\b(?:ads?|advertis\\w*|campaigns?)\\s+(?:on|in|par|pe|for|via|through)\\s+(?:${AD_PLATFORMS})\\b`,
+    `\\b(?:promote|promoting|advertise|advertising)\\b[^.?!\\n]{0,40}?\\b(?:on|via|through|par|pe|using)\\s+(?:${AD_PLATFORMS})\\b`,
+    `\\bboost(?:ing|ed)?\\s+(?:my\\s+|our\\s+|the\\s+)?(?:instagram\\s+|insta\\s+|facebook\\s+|fb\\s+)?(?:posts?|reels?|page|videos?)\\b`,
+    `\\brun(?:ning)?\\s+(?:some\\s+|paid\\s+)?(?:ads?|ad campaigns?|campaigns?)\\b`,
+    `\\b(?:performance marketing|paid marketing|paid ads|paid promotion|lead ads|ppc|adwords|google ads|meta ads)\\b`,
+  ].join("|"),
+  "gi"
+);
+// What the lead already has is context, not a request: "SEO for my website", "Meta ads for my
+// Shopify store", "a logo for my online store", "reels for my Instagram".
+// ("manage my Instagram" asks for the work, so it is not context.)
+const CONTEXT_RE =
+  /(?<!\b(?:manage|handle|run|grow|maintain)\s+)\b(?:my|our|mera|meri|mere|hamara|hamari|hamare|apna|apni|apne|existing|current)\s+(?:(?!and\b|aur\b)[\w-]+\s+){0,2}?(?:online store|online shop|store|shop|dukaan|dukan|website|web site|site|webpage|app|page|channel|instagram|insta|profile|account|brand|business)\b|\balready have (?:a |an )?(?:website|site|app|store|logo|page)\b/gi;
+// Asking for a second service needs a word that adds it ("website and logo", "also need SEO", "a logo too").
+const ALSO_RE = /\b(?:and|also|plus|too|as well|along with|in addition|aur|bhi|saath|sath)\b|[+&,]|और|भी|साथ/i;
+// Says the message adds to what was asked before ("also need a website", "and a logo too").
+const ADD_ON_RE = /\b(?:also|too|as well|along with|in addition|additionally|bhi|saath|sath)\b|^\s*(?:and|aur|plus)\b|भी|साथ|^\s*और/i;
+// The social media cue that makes reels part of managing a page ("posts and reels", "manage my Instagram").
+const SOCIAL_CUE_RE =
+  /\b(?:social media|content calendar|facebook page|fb page|instagram page|insta page|posts?|(?:manage|handle|run|grow|maintain)\s+(?:my |our )?(?:instagram|insta|social|page|facebook|fb|accounts?))\b|सोशल मीडिया/i;
+const REELS_ONLY_RE = /\b(?:reels?|reel editing|shorts|youtube shorts)\b|रील्स?/i;
+const VIDEO_WORD_RE = /\b(?:video|videos|video editing|videography|video shoot)\b|वीडियो/i;
+
+const spansOf = (re, raw) => [...raw.matchAll(re)].map((m) => [m.index, m.index + m[0].length]);
+const inSpans = (index, spans) => spans.some(([start, end]) => index >= start && index < end);
+
 const findServices = (text) => {
   const raw = String(text ?? "");
+  const adSpans = spansOf(ADS_PHRASE_RE, raw);
+  const contextSpans = spansOf(CONTEXT_RE, raw);
+  // Text without the ad phrases, for the cues below ("promote on social media" is not social media work).
+  let scan = raw;
+  for (const [start, end] of [...adSpans].reverse()) scan = `${scan.slice(0, start)} ads ${scan.slice(end)}`;
   const hits = [];
   for (const [key, re] of SERVICE_PATTERNS) {
-    const m = raw.match(re);
-    if (m) hits.push({ key, index: m.index });
+    let first = null;
+    let firstRequest = null;
+    for (const m of raw.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`))) {
+      // Inside an ad phrase only "ads" counts (the platform and "posts"/"reels" are what is promoted).
+      if (key !== "ads" && inSpans(m.index, adSpans)) continue;
+      if (first === null) first = m.index;
+      if (firstRequest === null && !inSpans(m.index, contextSpans)) firstRequest = m.index;
+    }
+    if (key === "ads" && adSpans.length) {
+      first = Math.min(first ?? Infinity, adSpans[0][0]);
+      firstRequest = Math.min(firstRequest ?? Infinity, adSpans[0][0]);
+    }
+    if (first !== null) hits.push({ key, index: firstRequest ?? first, context: firstRequest === null });
   }
-  let keys = hits.sort((a, b) => a.index - b.index).map((h) => h.key);
-  // A bare "store" only names the business when another service was asked for ("website for my clothing store").
+  hits.sort((a, b) => a.index - b.index);
+  const requested = hits.filter((h) => !h.context);
   const sellsOnline = /\b(?:shopify|woo ?commerce|online (?:store|shop|dukaan|dukan)|e-?commerce|ecommerce|sell\w*|bech\w*)\b|ऑनलाइन/i.test(raw);
+  // What they already have only counts when nothing else is asked ("redesign my website" = website).
+  // A website for an online store they have is a store ("a website for my Shopify store").
+  let keys = (requested.length ? requested : hits).map((h) => h.key);
+  if (requested.length && sellsOnline && keys[0] === "website" && hits.some((h) => h.key === "store" && h.context)) keys = ["store", ...keys.slice(1)];
+  // A bare "store" only names the business when another service was asked for ("website for my clothing store").
   if (keys.includes("store") && keys.length > 1 && !sellsOnline) keys = keys.filter((k) => k !== "store");
   // "Shopify website" = store; "fix my website" = fix; "redesign my website" = website.
   if (keys.includes("store")) keys = keys.filter((k) => k !== "website");
@@ -246,10 +317,22 @@ const findServices = (text) => {
   if (has("writing") && /\bwebsite (?:content|text|copy)\b/i.test(raw)) drop("website"); // text for a site, not a site
   const explicitAds = /\b(?:ads|advertis\w*|ppc|meta ads|google ads)\b|विज्ञापन/i.test(raw);
   if ((has("influencer") || has("lead_generation") || has("ugc")) && !explicitAds) drop("ads"); // "influencer campaign"
-  const explicitSocial = /\b(?:social media|content calendar|facebook page|fb page|instagram page|manage (?:my )?(?:instagram|insta|social))\b|सोशल मीडिया/i.test(raw);
+  // Reels: video editing, unless the message is about running a page ("posts and reels", "manage my
+  // Instagram"); one phrase never gives both.
+  if (has("video") && REELS_ONLY_RE.test(scan) && !VIDEO_WORD_RE.test(scan)) {
+    if (has("social") && SOCIAL_CUE_RE.test(scan)) drop("video");
+    else drop("social");
+  }
+  const explicitSocial = /\b(?:social media|content calendar|facebook page|fb page|instagram page|(?:manage|handle|run|grow) (?:my |our )?(?:instagram|insta|social|page))\b|सोशल मीडिया/i.test(scan);
   if (["ugc", "influencer", "video", "cgi_video", "creative_design", "writing"].some(has) && !explicitSocial) drop("social"); // "reels", "blog posts"
-  return [...new Set(keys)];
+  keys = [...new Set(keys)];
+  // A second service only when the message adds it ("website and logo", "Instagram ads and posts").
+  if (keys.length > 1 && !ALSO_RE.test(scan)) keys = keys.slice(0, 1);
+  return keys;
 };
+
+/** True when the message adds a service to what was asked before ("also need a website", "and a logo too"). */
+export const addsService = (text) => ADD_ON_RE.test(String(text ?? ""));
 
 const TOPIC_RULES = [
   ["look", /\b(modern|classic|bold|minimal|minimalist|simple|elegant|premium|colou?rful)\b/i, ["website", "store"]],
@@ -268,6 +351,7 @@ export const extractFields = (text, { brief = {}, pending = null } = {}) => {
   const fields = {};
   const services = findServices(raw);
   if (services.length) fields.services = services.slice(0, 2);
+  if (services.length && addsService(raw)) fields.alsoWants = true;
   const business = findBusiness(raw);
   if (business) {
     fields.business = business.key;
@@ -291,7 +375,9 @@ export const extractFields = (text, { brief = {}, pending = null } = {}) => {
     const looksIntroduced = /^\p{Lu}/u.test(candidate) && !/^(?:a|an|the|not|very|so|just|looking|interested|busy|fine|ok|okay|good|great|here|from)\b/i.test(candidate) && looksLikeRealName(candidate);
     if (explicit ? !isGibberish(candidate) && candidate.length >= 2 : looksIntroduced) fields.name = candidate;
   }
-  const service = (fields.services || brief.services || [])[0] || null;
+  // A tapped service stays the main one, so its questions are the ones answered.
+  const tapped = brief.serviceBy === "tap" && Array.isArray(brief.services) && brief.services.length;
+  const service = ((tapped ? brief.services : fields.services || brief.services) || [])[0] || null;
   const topics = {};
   for (const [topic, re, forServices] of TOPIC_RULES) {
     if (service && !forServices.includes(service)) continue;
@@ -351,14 +437,15 @@ const sanitizeAiFields = (input, raw, service) => {
   const f = input && typeof input === "object" ? input : {};
   const out = {};
   const services = (Array.isArray(f.services) ? f.services : typeof f.services === "string" ? [f.services] : []).filter((s) => SERVICE_KEYS.includes(s));
-  if (services.length) out.services = [...new Set(services)].slice(0, 2);
+  // One service unless the message adds a second ("website and logo"); "Instagram ads" is ads only.
+  if (services.length) out.services = [...new Set(services)].slice(0, ALSO_RE.test(String(raw ?? "")) ? 2 : 1);
   const serviceText = cleanString(f.serviceText, 80);
   if (serviceText) out.serviceText = serviceText;
   if (BUSINESS_KEYS.includes(f.business)) out.business = f.business;
   const businessText = cleanString(f.businessText, 40);
   if (businessText) out.businessText = businessText.toLowerCase() === businessText ? businessText : businessText;
   const bn = cleanString(f.businessName, 60);
-  if (bn && appearsIn(bn, raw)) out.businessName = bn;
+  if (bn && appearsIn(bn, raw) && !isTimePhrase(bn)) out.businessName = bn;
   const city = cleanString(f.city, 40);
   if (city && (appearsIn(city, raw) || Object.entries(CITY_HI).some(([hi, en]) => en === city && raw.includes(hi)))) out.city = city;
   const name = cleanString(f.name, 40);
@@ -386,7 +473,7 @@ const mergeFields = (rules, ai, raw) => {
   const out = { ...ai, ...rules };
   // Rules win for services (spec fix 5: "Shopify" = store), business and link; the AI wins for names and
   // cities it found in the text, and fills whatever the rules missed.
-  if (ai.businessName && appearsIn(ai.businessName, raw)) out.businessName = ai.businessName;
+  if (ai.businessName && appearsIn(ai.businessName, raw) && !isTimePhrase(ai.businessName)) out.businessName = ai.businessName;
   if (ai.city) out.city = ai.city;
   if (!rules.businessText && ai.businessText) out.businessText = ai.businessText;
   if (rules.budget) out.budget = rules.budget;
@@ -407,10 +494,16 @@ const UNDERSTAND_SYSTEM = [
   "You read one WhatsApp message a lead sent to Catalance (businesses hire experts here for websites, online stores, website fixes, apps, software, SEO, social media, ads, logos and branding, chatbots, AI automation, voice agents, design, videos, CGI videos, 3D models, influencer and UGC marketing, writing, lead generation, customer support and CRM/ERP).",
   'Return JSON: {"intent": string, "answer": {"valid": boolean, "value": string|null, "optionIndex": number|null, "reason": string|null} | null, "fields": {...}, "question": string|null}',
   "answer (only when PENDING is given): valid=true only if the message really answers the pending question, even briefly or in its own words, in any language. Never valid: gibberish, \"not sure\"/\"don't know\"/\"you decide\"/\"nothing else\", a question back, a price question or unrelated text. value = the answer in a few plain English words. optionIndex = 0-based index of the option it picks, else null. reason when not valid: gibberish | not_sure | question | price_question | unrelated.",
-  "fields: only what the message itself says, never guess. services: keys from SERVICES (max 2, main first; Shopify, store or selling products = store). business: a key from BUSINESSES; businessText: their own word for it (\"cafe\", \"dental clinic\"); businessName: the proper name of their business; city; websiteUrl; budget (rupees, only if they gave one); wantsByDays (only if they gave a deadline); name (their own name, only if they say it); topics: {topic: short answer} for any TOPICS the message answers; notes: other useful project details (short).",
+  "fields: only what the message itself says, never guess. services: keys from SERVICES (main first; a second one only when the message clearly asks for it too, e.g. \"website and logo\"; Shopify, store or selling products = store; ads on Instagram/Facebook/Google, boosting posts or performance marketing = ads, not social; reels or shorts alone = video; what they already have, e.g. \"my Shopify store\" or \"for my website\", is not a service). business: a key from BUSINESSES; businessText: their own word for it (\"cafe\", \"dental clinic\"); businessName: the proper name of their business; city; websiteUrl; budget (rupees, only if they gave one); wantsByDays (only if they gave a deadline); name (their own name, only if they say it); topics: {topic: short answer} for any TOPICS the message answers; notes: other useful project details (short).",
   "intent: answer (answers the question or gives project details) | price (asks the price) | discount (wants it cheaper) | side_question (asks something else) | trust (doubts: scam, safety, refund, payment) | about (what is Catalance) | talk_to_human | later | think | busy | stop | not_interested | greeting | freelancer (wants work as an expert) | proposal_link | unclear.",
   "question: the lead's own question, if they asked one.",
 ].join("\n");
+
+/** The service the questions are about: a tapped one stays main, else the message's, else the brief's. */
+const mainServiceOf = (fields, brief = {}) => {
+  const tapped = brief.serviceBy === "tap" && Array.isArray(brief.services) && brief.services.length;
+  return ((tapped ? brief.services : fields?.services || brief.services) || [])[0] || null;
+};
 
 const recentHistory = (history) =>
   (Array.isArray(history) ? history : [])
@@ -504,7 +597,7 @@ export const createUnderstander = ({ llm = null, logger = console, model = null,
       const wantAi = llm && (pending || words >= 3 || questionLike);
       let ai = null;
       if (wantAi) {
-        const service = (ruleFields.services || brief.services || [])[0] || null;
+        const service = mainServiceOf(ruleFields, brief);
         const coverage = (COVERAGE[service] || COVERAGE.other).filter((t) => !FORBIDDEN_TOPICS.includes(t));
         const known = Object.fromEntries(
           Object.entries({
@@ -538,7 +631,7 @@ export const createUnderstander = ({ llm = null, logger = console, model = null,
         );
       }
 
-      const primary = (ruleFields.services || brief.services || [])[0] || null;
+      const primary = mainServiceOf(ruleFields, brief);
       const aiFields = ai ? sanitizeAiFields(ai.fields, raw, primary) : {};
       const fields = mergeFields(ruleFields, aiFields, raw);
       const hasDetails = ["services", "business", "businessName", "city", "websiteUrl", "topics", "budget"].some((k) => fields[k] !== undefined);

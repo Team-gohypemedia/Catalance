@@ -1,6 +1,10 @@
 import { prisma } from "../lib/prisma.js";
 import { env } from "../config/env.js";
 import { AppError } from "../utils/app-error.js";
+import { normalizeIndianPhone } from "../lib/whatsapp.js";
+
+// Last 10 digits: matches a user's number whether it was stored with or without 91.
+const last10Digits = (value) => String(value ?? "").replace(/\D/g, "").slice(-10);
 
 
 export const getWhatsappConversations = async (req, res, next) => {
@@ -9,12 +13,13 @@ export const getWhatsappConversations = async (req, res, next) => {
       orderBy: { createdAt: "desc" }
     });
 
-    const businessPhone = String(env.WHATSAPP_BUSINESS_NUMBER || "918882855425").replace(/\D/g, "");
+    const businessPhone = normalizeIndianPhone(env.WHATSAPP_BUSINESS_NUMBER || "918882855425");
     const conversationMap = new Map();
 
     for (const msg of allMessages) {
-      let phone = msg.fromPhone ? String(msg.fromPhone).replace(/\D/g, "") : "";
-      const toPhoneClean = msg.toPhone ? String(msg.toPhone).replace(/\D/g, "") : "";
+      // Normalised, so a contact saved as 10 digits and as 91 + 10 digits is one conversation.
+      let phone = msg.fromPhone ? normalizeIndianPhone(msg.fromPhone) : "";
+      const toPhoneClean = msg.toPhone ? normalizeIndianPhone(msg.toPhone) : "";
 
       if (msg.direction === "OUTBOUND" && (phone === businessPhone || !phone || toPhoneClean !== businessPhone)) {
         if (toPhoneClean && toPhoneClean !== businessPhone) {
@@ -164,7 +169,7 @@ export const sendWhatsappReply = async (req, res, next) => {
     const savedMessage = await prisma.whatsAppMessage.create({
       data: {
         fromPhone: businessPhone,
-        toPhone: cleanPhone,
+        toPhone: normalizeIndianPhone(cleanPhone),
         wamid,
         messageType: "text",
         body: messageText,
@@ -333,7 +338,9 @@ export const getWhatsappAnalytics = async (req, res, next) => {
         dayData.inboundCount++;
       }
 
-      const phoneDigits = String(msg.fromPhone || msg.toPhone || "").replace(/\D/g, "");
+      // The other party: the recipient of an OUTBOUND row (fromPhone is our own business number),
+      // the sender of an INBOUND one. Normalised so 10-digit and 91-prefixed rows group together.
+      const phoneDigits = normalizeIndianPhone(isOutbound ? msg.toPhone : msg.fromPhone);
       const matchedUser = userPhoneMap.get(phoneDigits.slice(-10));
 
       const recipientName = matchedUser?.fullName || msg.senderName || `Contact +${phoneDigits}`;
@@ -374,12 +381,14 @@ export const getWhatsappAnalytics = async (req, res, next) => {
     const reminderDetailsMap = new Map();
 
     reminderLogs.forEach((m) => {
-      const p = String(m.toPhone || m.fromPhone || "").replace(/\D/g, "").slice(-10);
+      // OUTBOUND rows: the freelancer is toPhone. Keyed by the last 10 digits so a number saved with
+      // or without 91 counts once and matches the user lookup below; `phone` is the one to display.
+      const p = last10Digits(m.toPhone);
       if (p) {
         remindedPhones.add(p);
         if (!reminderDetailsMap.has(p)) {
           reminderDetailsMap.set(p, {
-            phone: p,
+            phone: normalizeIndianPhone(m.toPhone),
             sentAt: m.createdAt,
             body: m.body
           });
@@ -409,8 +418,8 @@ export const getWhatsappAnalytics = async (req, res, next) => {
       const { calculateFreelancerProfileCompletion } = await import("../utils/freelancer-profile-completion.js").catch(() => ({ calculateFreelancerProfileCompletion: () => ({ percent: 0, missingCriteria: [] }) }));
 
       for (const u of remindedUsers) {
-        const pDigits = String(u.phone || u.phoneNumber || "").replace(/\D/g, "").slice(-10);
-        const remInfo = reminderDetailsMap.get(pDigits);
+        const remKey = [u.phone, u.phoneNumber].map(last10Digits).find((key) => key && reminderDetailsMap.has(key));
+        const remInfo = remKey ? reminderDetailsMap.get(remKey) : undefined;
         const sentDate = remInfo?.sentAt ? new Date(remInfo.sentAt) : null;
         const profileUpdatedDate = u.freelancerProfile?.updatedAt ? new Date(u.freelancerProfile.updatedAt) : null;
 
@@ -428,7 +437,7 @@ export const getWhatsappAnalytics = async (req, res, next) => {
           userId: u.id,
           name: u.fullName || "Freelancer",
           email: u.email,
-          phone: pDigits,
+          phone: remInfo?.phone || normalizeIndianPhone(u.phone || u.phoneNumber),
           sentAt: remInfo?.sentAt || null,
           currentCompletionPercent: percent,
           missingCriteria: missingCriteria || [],

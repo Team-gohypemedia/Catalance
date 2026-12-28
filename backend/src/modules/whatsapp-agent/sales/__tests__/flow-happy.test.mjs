@@ -20,23 +20,25 @@ import {
   makeUnderstander,
   rowIds,
   setupSales,
+  startSales,
 } from "./flow-fakes.helper.mjs";
 
-test("happy path: hi → hello list → business → AI questions → inspiration → options → proposal → paid → experts → requests", async () => {
+test("happy path: hi → welcome → Hire an expert → hello list → business → AI questions → inspiration → options → proposal → paid → experts → requests", async () => {
   const s = setupSales();
-  // 1. hello (unknown number: the sales flow, not onboarding)
-  let { out, result } = await s.say("hi", null, { messageId: "wamid.1" });
-  assert.equal(result.sales, true);
+  // 1. a new number's "hi": the Catalance welcome; "Hire an expert" opens the sales hello
+  let { out } = await s.say("hi");
+  assert.deepEqual(buttonIds(out[0]), ["wa_role:client", "wa_role:freelancer"]);
+  ({ out } = await s.say("Hire an expert", "wa_role:client"));
+  assert.equal((await s.lead()).stage, "hello", "the sales flow answered");
   assert.equal(out.length, 1);
   assert.equal(bodyOf(out[0]), getAnswer("hello", "en"));
   assert.ok(rowIds(out[0]).includes("ws_svc:website"));
   assert.ok(!JSON.stringify(out).includes("wa_role"));
-  assert.deepEqual(s.sender.typings, ["wamid.1"], "typing indicator before the understand() call");
 
   // 2. service → business list
   ({ out } = await s.say("Website", "ws_svc:website", { messageId: "wamid.2" }));
   assert.ok(rowIds(out[0]).includes("ws_biz:restaurant"));
-  assert.equal(s.understander.calls.length, 1, "a button tap never calls understand()");
+  assert.equal(s.understander.calls.length, 0, "a button tap never calls understand()");
 
   // 2b. business → first AI question (buttons), inspiration prefetched with the find() input
   ({ out } = await s.say("Restaurant / Cafe", "ws_biz:restaurant"));
@@ -48,7 +50,8 @@ test("happy path: hi → hello list → business → AI questions → inspiratio
   assert.equal(lead.brief.questionCount, 1);
 
   // invalid answer → short "didn't get that" + the same question again
-  ({ out } = await s.say("asdfgh"));
+  ({ out } = await s.say("asdfgh", null, { messageId: "wamid.3" }));
+  assert.deepEqual(s.sender.typings, ["wamid.3"], "typing indicator before the understand() call");
   assert.match(bodyOf(out[0]), /didn.t get that/i);
   assert.deepEqual(buttonIds(out[0]), ["ws_ans:goal:0", "ws_ans:goal:1", "ws_ans:goal:2"]);
   lead = await s.lead();
@@ -94,7 +97,8 @@ test("happy path: hi → hello list → business → AI questions → inspiratio
   assert.equal(created.draft.budget, 23000);
   assert.equal(created.draft.serviceKey, "website_uiux");
   assert.match(created.markdown, /20%/);
-  assert.match(created.markdown, /you get the 20% back/);
+  assert.match(created.markdown, /If we can't assign an expert within 48 hours, you get a full refund/);
+  assert.doesNotMatch(created.markdown, /20% back/);
   const account = s.platform.calls.find((c) => c[0] === "createWhatsappUser")[1];
   assert.equal(account.role, "CLIENT");
   assert.equal(account.fullName, "Ravi Kumar", "a real-looking WhatsApp name is used");
@@ -125,7 +129,7 @@ test("happy path: hi → hello list → business → AI questions → inspiratio
   assert.deepEqual(paid, { sent: true, via: "session" });
   const paidMsg = s.sender.outbox[before];
   assert.match(bodyOf(paidMsg), /Payment received/);
-  assert.match(bodyOf(paidMsg), /GST invoice/);
+  assert.match(bodyOf(paidMsg), /payment receipt/);
   assert.deepEqual(buttonIds(paidMsg), ["ws_experts"]);
   assert.equal((await s.lead()).stage, "paid");
   assert.equal((await s.salesFlow.onPaid({ prepayment: s.payments.rows[0] })).duplicate, true, "onPaid is idempotent");
@@ -167,7 +171,7 @@ test("happy path: hi → hello list → business → AI questions → inspiratio
 
 test("Hindi greeting gets the Hindi hello", async () => {
   const s = setupSales();
-  const { out } = await s.say("नमस्ते");
+  const { out } = await startSales(s, "नमस्ते");
   assert.equal(bodyOf(out[0]), getAnswer("hello", "hi"));
   assert.match(bodyOf(out[0]), /[\u0900-\u097F]/);
   assert.equal((await s.lead()).language, "hi");
@@ -222,7 +226,7 @@ test("a full first message skips the steps it answers; a budget gives options wi
 
 test("discount: a smaller scope at their number (never a plain discount); without a number the nearest cheaper scope", async () => {
   const s = setupSales();
-  await s.say("hi");
+  await startSales(s);
   await s.say("", "ws_svc:website");
   await s.say("", "ws_biz:restaurant");
   await s.say("", "ws_ans:goal:0");
@@ -236,7 +240,7 @@ test("discount: a smaller scope at their number (never a plain discount); withou
   assert.equal((await s.lead()).amount, 15000);
 
   const t = setupSales();
-  await t.say("hi");
+  await startSales(t);
   await t.say("", "ws_svc:website");
   await t.say("", "ws_biz:restaurant");
   await t.say("", "ws_ans:goal:0");
@@ -263,7 +267,7 @@ test("₹30,000+: Talk to an expert comes first, and the proposal alerts the tea
 test("name rule: a WhatsApp name that isn't a real name → name_q once before the proposal", async () => {
   const s = setupSales();
   const opts = { senderName: "~ ✨" };
-  await s.say("hi", null, opts);
+  await startSales(s, "hi", opts);
   await s.say("", "ws_svc:website", opts);
   await s.say("", "ws_biz:restaurant", opts);
   await s.say("", "ws_ans:goal:0", opts);
@@ -304,7 +308,7 @@ test("payment failed → one friendly retry with a fresh link + Talk; never a se
 
 test("later / think stop follow-ups (stage kept); a later hi gets welcome back; busy sets a reminder; stop", async () => {
   const s = setupSales();
-  await s.say("hi");
+  await startSales(s);
   await s.say("", "ws_svc:website");
   let { out } = await s.say("later");
   assert.equal(bodyOf(out[0]), getAnswer("later", "en"));
@@ -313,7 +317,9 @@ test("later / think stop follow-ups (stage kept); a later hi gets welcome back; 
   assert.equal(lead.stage, "business");
   ({ out } = await s.say("hi"));
   assert.equal(bodyOf(out[0]), getAnswer("welcome_back", "en", { service: "website" }));
-  assert.deepEqual(buttonIds(out[0]), ["ws_cont", "ws_talk"]);
+  assert.deepEqual(buttonIds(out[0]), ["ws_cont", "ws_new", "ws_talk"]);
+  assert.deepEqual(buttonTitles(out[0]), ["Continue", "New project", "Talk to a human"]);
+  assert.equal((await s.lead()).followUpsStopped, false, "after later, a hi may resume follow-ups");
   ({ out } = await s.say("Continue", "ws_cont"));
   assert.ok(rowIds(out[0]).includes("ws_biz:restaurant"));
 
@@ -324,21 +330,24 @@ test("later / think stop follow-ups (stage kept); a later hi gets welcome back; 
   assert.equal(new Date(lead.remindAt).toISOString(), "2026-12-23T13:30:00.000Z", "7 pm IST");
 
   ({ out } = await s.say("stop"));
-  assert.equal((await s.lead()).followUpsStopped, true);
+  lead = await s.lead();
+  assert.equal(lead.followUpsStopped, true);
+  assert.ok(lead.brief.optOut, "STOP is permanent");
 });
 
 test("'I want to talk to a person' → wa.me link (and after-hours note outside hours)", async () => {
   const s = setupSales({ handoff: makeHandoff({ outsideHours: true }) });
-  await s.say("hi");
+  await startSales(s);
   const { out } = await s.say("I want to talk to a person");
   assert.match(ctaUrl(out[0]), /^https:\/\/wa\.me\/918447788703/);
-  assert.equal(ctaText(out[0]), "Talk to an expert");
+  assert.equal(ctaText(out[0]), "Talk to a human");
   assert.match(bodyOf(out[0]), new RegExp(getAnswer("after_hours", "en").slice(0, 20)));
   assert.deepEqual(s.handoff.calls.find((c) => c[0] === "talkToExpert")[1].reason, "typed");
 });
 
 test("a freelancer gets the absolute expert signup link and leaves the sales flow", async () => {
   const s = setupSales();
+  await startSales(s);
   let { out } = await s.say("I'm a freelancer");
   assert.match(bodyOf(out[0]), /https:\/\/catalance\.test\/signin\/phone\?role=freelancer&redirect=\/freelancer\/onboarding/);
   assert.equal((await s.lead()).stage, "stopped");
@@ -346,9 +355,9 @@ test("a freelancer gets the absolute expert signup link and leaves the sales flo
   assert.deepEqual(buttonIds(out[0]), ["wa_role:client", "wa_role:freelancer"], "the old onboarding takes over");
 });
 
-test("side questions are answered from facts, then the step is asked again; unknown → Talk to an expert", async () => {
+test("side questions are answered from facts, then the step is asked again; unknown → Talk to a human", async () => {
   const s = setupSales();
-  await s.say("hi");
+  await startSales(s);
   let { out } = await s.say("how long does it take?");
   assert.equal(bodyOf(out[0]), "Most websites take 2 to 3 weeks.");
   assert.ok(rowIds(out[1]).includes("ws_svc:website"));
@@ -360,7 +369,7 @@ test("side questions are answered from facts, then the step is asked again; unkn
 
 test("voice notes get the voice_note reply and the current step again", async () => {
   const s = setupSales();
-  await s.say("hi");
+  await startSales(s);
   const { out } = await s.say("[AUDIO message]");
   assert.equal(bodyOf(out[0]), getAnswer("voice_note", "en"));
   assert.ok(rowIds(out[1]).includes("ws_svc:website"));
@@ -421,7 +430,7 @@ test("switch off → exactly the old agent (onboarding); allowlist off for this 
   const notListed = setupSales({ isSalesFlowEnabled: (phone) => phone.endsWith("1111111111") });
   ({ out } = await notListed.say("hi"));
   assert.deepEqual(buttonIds(out[0]), ["wa_role:client", "wa_role:freelancer"]);
-  ({ out } = await notListed.say("hi", null, { phone: "911111111111" }));
+  ({ out } = await startSales(notListed, "hi", { phone: "911111111111" }));
   assert.ok(rowIds(out[0]).includes("ws_svc:website"));
 });
 

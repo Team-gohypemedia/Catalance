@@ -48,10 +48,10 @@ test("talkLink: wa.me to the default +91 84477 88703 with the details typed, URL
   assert.match(text, /ABC123/);
   assert.match(text, /Brew Point/);
   assert.match(text, /₹18,000/);
-  assert.match(normalize(text), /talk to an expert/i);
+  assert.match(normalize(text), /talk to a person/i);
   if ((await loadAnswers()) === null) {
-    // Part B's answers.js not present: the spec's English text word for word.
-    assert.equal(text, "Hi, my Catalance proposal ABC123: Brew Point website, ₹18,000. I'd like to talk to an expert.");
+    // Part B's answers.js not present: the English fallback word for word.
+    assert.equal(text, "Hi, my Catalance proposal ABC123: Brew Point website, ₹18,000. I'd like to talk to a person.");
   }
 });
 

@@ -185,7 +185,7 @@ test("without the model, a question does not start a project", async () => {
   const { out } = await say(CLIENT_PHONE, "how long does a website take to build?");
   assert.notEqual((await store.load(CLIENT_PHONE)).step, "q_flow");
   assert.deepEqual(buttonIds(out[0]), ["wa_new", "wa_projects", "wa_human"]);
-  assert.match(out[0].text, /Talk to team/);
+  assert.match(out[0].text, /Talk to a human/);
 });
 
 test("a question while choosing a service is answered, then the service list comes back", async () => {

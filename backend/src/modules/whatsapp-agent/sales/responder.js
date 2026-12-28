@@ -65,10 +65,26 @@ const ANSWER_SYSTEM = [
 
 const OPTIONS_SYSTEM = [
   "You write the two short \"what you get\" lists for a Catalance proposal on WhatsApp.",
-  "basic: 2 or 3 most useful parts for this lead (e.g. \"menu, WhatsApp, Google Maps\"). recommended: starts with ALL_THAT and adds 1 or 2 more parts (e.g. \"all that + table booking, online orders\").",
+  "basic: 2 or 3 most useful parts of SERVICE for this lead (like EXAMPLE.basic). recommended: starts with ALL_THAT and adds 1 or 2 more parts of the same service (like EXAMPLE.recommended).",
+  "Only parts of SERVICE, never parts of another service (no menu or Google Maps for a logo, no website pages for ads). Both lists name what the lead asked for (a logo request has \"logo\" in both).",
   "Each max 70 characters, lowercase plain words, comma separated, in LANGUAGE, no prices, no numbers unless they are in SCENARIO, no promises, no jargon. Fit the SCENARIO and what the lead said.",
   'Return {"basic": "...", "recommended": "..."}.',
 ].join("\n");
+
+// Price-table services → the "what you get" list they use (OPTION_INCLUDES keys).
+const INCLUDES_ALIAS = Object.freeze({ branding: "logo", automation: "chatbot" });
+// What each list must name, so a "logo" plan always says logo in both options.
+const MUST_NAME = Object.freeze({ logo: /logo|लोगो/i });
+// Website parts that must never show up in another service's lists.
+const WEBSITE_PARTS_RE = /\bmenu\b|google maps|table booking|मेन्यू|टेबल बुकिंग/i;
+
+/** The OPTION_INCLUDES key for the options ("website" uses the business's MUST_HAVES). */
+export const includesKeyFor = (options, brief) => {
+  const raw = options?.salesService || options?.service || brief?.services?.[0] || "other";
+  const key = INCLUDES_ALIAS[raw] || raw;
+  if (key === "website") return "website";
+  return OPTION_INCLUDES[key] ? key : INCLUDES_ALIAS[options?.service] || (OPTION_INCLUDES[options?.service] ? options.service : "other");
+};
 
 export const createResponder = ({ llm = null, checker = null, logger = console, model = null, timeoutMs = 6000 } = {}) => {
   const log = logger || console;
@@ -94,6 +110,8 @@ export const createResponder = ({ llm = null, checker = null, logger = console, 
         v.link = link;
       }
       if (key === "trust.freelancer") v.link = vars?.link || links.expertSignupPath || EXPERT_SIGNUP_PATH;
+      // The website's Refund Policy page (F passes the live site's link; answers.js has a default).
+      if (key === "fixed.refund" && vars?.refundLink) v.link = vars.refundLink;
       if ((key === "trust.details_pdf" || key === "trust.partner") && !vars?.link) return { text: getAnswer("think", language), handoff: false, key: "think" };
       if (key === "trust.improve_site") {
         const row = table.rows.find((r) => r.id === "web_redesign") || table.rows.find((r) => /redesign/i.test(r.scenario || ""));
@@ -194,21 +212,24 @@ export const createResponder = ({ llm = null, checker = null, logger = console, 
 
   const fallbackIncludes = (brief, options, language) => {
     const lang = normalizeLanguage(language);
-    const service = options?.service || brief?.services?.[0] || "other";
+    const key = includesKeyFor(options, brief);
     const strip = (items) => items.map((i) => String(i).replace(/^(?:a|an)\s+/i, ""));
     const accepted = brief?.recommendation?.accepted !== false && Array.isArray(brief?.recommendation?.items) && brief.recommendation.items.length ? brief.recommendation.items : null;
-    let core;
-    let extra;
-    if (service === "website" || !OPTION_INCLUDES[service]) {
-      const set = MUST_HAVES[brief?.business] || MUST_HAVES.other;
-      core = strip(accepted || (set[lang] || set.en).core);
-      extra = strip((set[lang] || set.en).extra);
-    } else {
-      const set = OPTION_INCLUDES[service][lang] || OPTION_INCLUDES[service].en;
-      core = strip(accepted || set.core);
-      extra = strip(set.extra);
-    }
+    // The website's must-haves (menu, Google Maps, ...) only ever describe a website.
+    const set = key === "website" ? MUST_HAVES[brief?.business] || MUST_HAVES.other : OPTION_INCLUDES[key] || OPTION_INCLUDES.other;
+    const lists = set[lang] || set.en;
+    let core = strip(accepted || lists.core);
+    const extra = strip(lists.extra);
+    // What was asked stays in Basic even when an accepted recommendation replaced the list.
+    if (MUST_NAME[key] && !core.some((item) => MUST_NAME[key].test(item))) core = [strip(lists.core)[0], ...core];
     return { basic: core.slice(0, 3).join(", "), recommended: `${ALL_THAT[lang]}${extra.slice(0, 2).join(", ")}` };
+  };
+
+  /** AI lists that name a part of another service, or leave out what was asked, are not used. */
+  const fitsService = (key, basic, recommended) => {
+    if (key !== "website" && WEBSITE_PARTS_RE.test(`${basic} ${recommended}`)) return false;
+    if (MUST_NAME[key] && !(MUST_NAME[key].test(basic) && MUST_NAME[key].test(recommended))) return false;
+    return true;
   };
 
   const describeOptions = async ({ brief = {}, options = null, language = "en" } = {}) => {
@@ -217,6 +238,7 @@ export const createResponder = ({ llm = null, checker = null, logger = console, 
     try {
       if (!llm || typeof llm.complete !== "function") return fallback;
       const scenario = String(options?.scenario || "");
+      const key = includesKeyFor(options, brief);
       const out = await askJsonWithin(
         llm,
         {
@@ -225,6 +247,8 @@ export const createResponder = ({ llm = null, checker = null, logger = console, 
             LANGUAGE: LANGUAGE_NAMES[lang],
             ALL_THAT: ALL_THAT[lang].trim(),
             service: options?.service || brief.services?.[0] || null,
+            SERVICE: key === "other" ? options?.service || brief.services?.[0] || null : key,
+            EXAMPLE: fallbackIncludes(brief, options, "en"),
             SCENARIO: scenario,
             business: brief.businessText || brief.business || null,
             known: Object.fromEntries(Object.entries(brief.topics || {}).map(([k, v]) => [k, v?.a ?? v])),
@@ -250,7 +274,9 @@ export const createResponder = ({ llm = null, checker = null, logger = console, 
       let recommended = clampText(out.recommended, 90);
       const prefix = ALL_THAT[lang].trim().toLowerCase();
       if (!recommended.toLowerCase().startsWith(prefix.split(" ")[0])) recommended = `${ALL_THAT[lang]}${recommended}`;
-      return { basic: clampText(out.basic, 90), recommended };
+      const basic = clampText(out.basic, 90);
+      if (!fitsService(key, basic, recommended)) return fallback;
+      return { basic, recommended };
     } catch (error) {
       log?.warn?.("[WhatsApp Sales] describeOptions failed:", error?.message || error);
       return fallback;

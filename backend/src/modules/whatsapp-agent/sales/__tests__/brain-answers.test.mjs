@@ -45,14 +45,25 @@ test("spec words: English fixed texts are word for word", () => {
   assert.equal(getAnswer("hello"), "Hi! I'm from Catalance. How can I help you today?");
   assert.equal(getAnswer("hello", "hinglish"), "Namaste! Main Catalance se hoon. Bataiye, kis cheez mein madad karun?");
   assert.equal(getAnswer("hello_service", "en", { service: "website" }), "Hi! Looking for a website? What's your business?");
-  assert.equal(getAnswer("fixed.refund"), "If you don't like the design, you get the 20% back.");
+  // The business doc's 48 h promise only; the website's Refund Policy covers the rest.
+  assert.equal(
+    getAnswer("fixed.refund", "en", { link: "https://catalance.in/refund-policy" }),
+    "If we can't assign an expert within 48 hours of your 20% advance, you get a full refund. For anything else, our Refund Policy applies: https://catalance.in/refund-policy"
+  );
+  assert.equal(getAnswer("fixed.refund"), getAnswer("fixed.refund", "en", { link: "https://catalance.in/refund-policy" }), "a default link");
+  for (const lang of LANGS) {
+    assert.doesNotMatch(getAnswer("proposal", lang, { total: "₹18,000" }), /design|डिज़ाइन/i, `proposal.${lang}: no design refund`);
+    assert.match(getAnswer("proposal", lang, { total: "₹18,000" }), /48/, `proposal.${lang}: the 48 h line`);
+  }
+  assert.equal(getAnswer("trust.changes", "en", { rounds: "4" }), "4 rounds of changes in each phase, and 7 days of free bug fixes after launch.");
+  assert.match(getAnswer("trust.changes"), /^3 rounds of changes in each phase/);
   assert.equal(getAnswer("fixed.hours"), "Our team is available Mon to Sat, 9am to 9pm.");
   assert.equal(getAnswer("trust.improve_site"), "Yes. A redesign usually costs ₹8,000 to ₹30,000 depending on how much changes. Share the link and I'll suggest the best option.");
   assert.equal(getAnswer("price_range", "en", { services: "website", low: 5000, high: "₹1 lakh+" }), "Websites start at ₹5,000 and go up to ₹1 lakh+, depending on features and requirements.");
   assert.equal(getAnswer("price_from", "en", { services: "logo", low: 2000 }), "Logos start at ₹2,000.");
   assert.equal(
     getAnswer("talk_prefill", "en", { id: "AB12", business: "Brew Point", service: "website", amount: "18,000" }),
-    "Hi, my Catalance proposal AB12: Brew Point website, ₹18,000. I'd like to talk to an expert."
+    "Hi, my Catalance proposal AB12: Brew Point website, ₹18,000. I'd like to talk to a person."
   );
   assert.equal(getAnswer("pay_button", "en", { amount: 4248 }), "Start for ₹4,248");
   assert.deepEqual(getAnswer("about", "en").length, 3);
@@ -84,7 +95,10 @@ test("button labels are ≤ 20 characters in all 3 languages (with long prices a
     }
   }
   assert.equal(label("recommended", "en", { price: "₹18,000" }), "Recommended ₹18,000");
-  assert.equal(label("recommended", "en", { price: "₹1,00,000" }), "Recommended");
+  // Too long for "Recommended ₹1,42,000" (21): the price stays on the button.
+  assert.equal(label("recommended", "en", { price: "₹1,00,000" }), "Go with ₹1,00,000");
+  assert.equal(label("recommended", "en", { price: "₹1,42,000" }), "Go with ₹1,42,000");
+  assert.equal(label("talk", "en"), "Talk to a human");
   assert.equal(label("hire", "en", { name: "Rohit Sharma" }), "Hire Rohit Sharma");
   for (const lang of LANGS) {
     for (const amount of ["₹4,248", "₹1,23,456"]) assert.ok(getAnswer("pay_button", lang, { amount }).length <= 20, `pay_button.${lang}`);

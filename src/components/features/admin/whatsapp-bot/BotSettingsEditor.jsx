@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { AlertTriangle, ArrowDown, ArrowUp, Bot, ExternalLink, Eye, EyeOff, Plus, Trash2, Users } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Bot, ExternalLink, Eye, EyeOff, Plus, Trash2, Users, Workflow } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -31,6 +31,20 @@ const ROLLOUT_OPTIONS = [
   { value: "off", title: "Off: everyone gets the old bot", description: () => "The old button-menu bot answers every number. Use this to stop the new bot quickly." },
   { value: "numbers", title: "Only test numbers", description: () => "The numbers below get the new bot; everyone else keeps the old one. Best for trying it out." },
   { value: "everyone", title: "Everyone", description: () => "Every WhatsApp customer gets the new bot." },
+];
+
+// What runs when a client starts a project (brain/settings.js → engine).
+const ENGINE_OPTIONS = [
+  {
+    value: "bot_control",
+    title: "Bot Control flow (same as the preview)",
+    description: "Your questions, messages and settings from this page: the proposal with its two options, then the 20% payment link. What you see in the preview is what clients get.",
+  },
+  {
+    value: "sales_bot",
+    title: "Sales Bot (old flow)",
+    description: "The Sales Bot's own fixed conversation takes over once the client picks a service, as before.",
+  },
 ];
 
 export default function BotSettingsEditor({ settings, defaults, services = [], server = null, onChange }) {
@@ -65,6 +79,7 @@ export default function BotSettingsEditor({ settings, defaults, services = [], s
   const visibleCount = ordered.filter((s) => !hidden.has(s.id)).length;
 
   const numbersText = (settings.rollout.numbers || []).join("\n");
+  const engine = settings.engine === "sales_bot" ? "sales_bot" : "bot_control";
   const budget = settings.budgetOptions || [];
   const timeline = settings.timelineOptions || [];
 
@@ -115,6 +130,43 @@ export default function BotSettingsEditor({ settings, defaults, services = [], s
             <div className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
               <span>All customers switch to the new bot when you publish. Try it with test numbers first if you have not yet.</span>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {/* ------------------------------------------------ what runs "Start a project" */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Workflow className="h-5 w-5 text-primary" />
+            Start a project runs on
+          </CardTitle>
+          <CardDescription>Choose which flow talks to a client from the first service tap to the payment link. Payments, experts and the AI PM work the same either way.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <RadioGroup value={engine} onValueChange={(value) => setValue("engine", value)} className="gap-3">
+            {ENGINE_OPTIONS.map((option) => (
+              <label
+                key={option.value}
+                htmlFor={`engine-${option.value}`}
+                className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${engine === option.value ? "border-primary bg-primary/5" : ""}`}
+              >
+                <RadioGroupItem id={`engine-${option.value}`} value={option.value} className="mt-0.5" />
+                <span className="space-y-0.5">
+                  <span className="block font-medium">{option.title}</span>
+                  <span className="block text-sm text-muted-foreground">{option.description}</span>
+                </span>
+              </label>
+            ))}
+          </RadioGroup>
+          {server && server.salesFlowEnabled === false ? (
+            <div className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                The Sales Bot is off on this server (WHATSAPP_SALES_FLOW_ENABLED), so no payment link can be sent: the bot saves the proposal and clients open it on the
+                website to pay.
+              </span>
             </div>
           ) : null}
         </CardContent>

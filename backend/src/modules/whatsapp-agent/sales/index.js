@@ -199,6 +199,16 @@ export const createSalesRuntime = async ({
     jwtSecret,
     now,
     logger,
+    // The AI PM's live training: "Change rounds included in each part" (lazy, so tests never load Prisma).
+    getAiPmBrain: async () => (await import("../../ai-pm/brain/store.js")).getLiveAiPmBrain(),
+    // startFromProposal: a DRAFT/OPEN, unpaid project gets the chosen price as its budget (as saveProposal makes it).
+    patchProject: prisma?.project?.updateMany
+      ? ({ projectId, data }) =>
+          prisma.project.updateMany({
+            where: { id: projectId, spent: 0, status: { in: ["DRAFT", "OPEN"] } },
+            data: { ...(Number(data?.budget) > 0 ? { budget: Math.round(Number(data.budget)) } : {}) },
+          })
+      : null,
   };
   const createFlow = (overrides = {}) => parts.flow.createSalesFlow({ ...deps, sender: outSender, ...overrides });
   const flow = createFlow();

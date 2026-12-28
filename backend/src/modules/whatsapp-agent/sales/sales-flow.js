@@ -36,7 +36,9 @@ import {
   parseSalesButtonId,
   proposalPagePath,
 } from "./constants.js";
-import { buildProposal, installmentRows, serviceDef } from "./proposal-doc.js";
+import { buildProposal, currentTopics, installmentRows, serviceDef } from "./proposal-doc.js";
+import { REFUND_POLICY_PATH } from "./options-api.js";
+import { DEFAULT_CHANGE_ROUNDS, liveChangeRounds } from "../change-rounds.js";
 
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
@@ -51,6 +53,49 @@ const KNOWN_INTENTS = new Set([
 ]);
 const PAID_STATUSES = new Set(["PAID", "APPLIED", "REFUND_PENDING", "REFUNDED"]);
 const RETRYABLE_STATUSES = new Set(["FAILED", "EXPIRED", "CANCELLED"]);
+// A paid project keeps the lead: "New project" is not offered there (the agent's own flow starts one).
+const LATE_STAGES = new Set([STAGES.PAID, STAGES.EXPERTS, STAGES.SENT, STAGES.ACCEPTED]);
+// brief.origin of a lead whose questions and plan came from the admin-trainable "Bot Control" flow
+// (agent.js): this flow only does the money parts for it (pay link, receipt, experts, refunds).
+export const BOT_CONTROL_ORIGIN = "bot_control";
+const PAY_READY_PROJECT_STATUSES = new Set(["DRAFT", "OPEN"]);
+// Pay link errors that a second try may fix (a timeout, Razorpay being down); the others need the team.
+const RETRYABLE_LINK_ERRORS = new Set(["TIMEOUT", "RAZORPAY_ERROR", "ERROR"]);
+export const STEP_TIMEOUT_MS = 45000; // saving the proposal / creating the pay link: never longer
+const HANDOFF_TIMEOUT_MS = 15000;
+const HISTORY_KEEP = 20; // chat lines kept in the session (the hand-off alert sends the last 15)
+const HANDOFF_CHAT = 15;
+
+/** Rejects with code TIMEOUT after `ms`, so a hung call never holds the phone's queue. */
+export const withDeadline = (work, ms, label = "step") =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const error = new Error(`${label} took longer than ${ms} ms`);
+      error.code = "TIMEOUT";
+      reject(error);
+    }, Math.max(1, Number(ms) || STEP_TIMEOUT_MS));
+    timer.unref?.();
+    Promise.resolve()
+      .then(typeof work === "function" ? work : () => work)
+      .then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        }
+      );
+  });
+
+// Proposal saves still running after a timeout, per lead store (the flow is built again for every
+// message): a Try again reuses the one that finished late instead of making a second project.
+const PROPOSAL_JOBS = new WeakMap();
+const proposalJobsFor = (store) => {
+  if (!PROPOSAL_JOBS.has(store)) PROPOSAL_JOBS.set(store, new Map());
+  return PROPOSAL_JOBS.get(store);
+};
 
 export const isActiveLeadStage = (stage) => Boolean(stage) && stage !== STAGES.HIRED && stage !== STAGES.STOPPED;
 const stageIndex = (stage) => Math.max(0, STAGE_ORDER.indexOf(stage));
@@ -82,10 +127,10 @@ export const FALLBACK_TEXT = Object.freeze({
   price_from: "{services} start at {low}.",
   name_q: "Whose name should the proposal be in?",
   proposal:
-    "Your proposal is ready: {total} + GST in total. Pay in 3 parts: 20% to start, 40% when you approve the design, 40% when the work is done. If you don't like the design, you get the 20% back. Right after paying, you choose your expert from profiles with ratings and past work.",
+    "Your proposal is ready: {total} + GST in total. Pay in 3 parts, each + 18% GST: 20% to start, 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over. Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.",
   pay_button: "Start for {amount}",
   paid: "Payment received, thank you {name}! Now choose the experts you'd like to send your project to.",
-  invoice_note: "Your GST invoice will come by email.",
+  invoice_note: "Your payment receipt will come to your email.",
   experts_intro: "Tap Send request on the experts you like, or send it to the top 3.",
   experts_sent: "Sent to {count} experts. You'll hear back here within 24 hours, usually much sooner.",
   still_finding: "Still finding the best fit, I'll update you by tomorrow.",
@@ -93,9 +138,9 @@ export const FALLBACK_TEXT = Object.freeze({
   later: "Sure, message me any time.",
   think: "Sure, take your time. Your plan is saved, just message me whenever you're ready.",
   busy_q: "No problem! When should I remind you?",
-  talk_reply: "Sure! Tap below and our expert will chat or call you.",
+  talk_reply: "Sure! Tap below and our team will chat or call you.",
   after_hours: "Our team replies after 9am.",
-  talk_prefill: "Hi, my Catalance proposal {id}: {business} {service}, {amount}. I'd like to talk to an expert.",
+  talk_prefill: "Hi, my Catalance proposal {id}: {business} {service}, {amount}. I'd like to talk to a person.",
   addon: "Many businesses also add {service} from {price}. Want me to add it?",
   smaller_scope: "Sure, we can keep the must haves and drop the extras. For {amount} you'd get {scope}.",
   fast_delivery: "For good quality a {service} needs about {time}. A simpler version can be faster.",
@@ -110,24 +155,24 @@ export const FALLBACK_TEXT = Object.freeze({
     "We started it because many small businesses lose money to people and agencies who don't deliver. So everything here is transparent: you see the price up front, pay in 3 parts, and only move ahead when you're happy.",
     "It's safe for both sides: you pay Catalance, not a stranger, and the work moves ahead one approved stage at a time.",
   ],
-  "fixed.refund": "If you don't like the design, you get the 20% back.",
-  "fixed.gst": "Yes, a GST invoice is sent to your email for every payment.",
+  "fixed.refund": "If we can't assign an expert within 48 hours of your 20% advance, you get a full refund. For anything else, our Refund Policy applies: {link}",
+  "fixed.gst": "Yes, prices are + 18% GST. You get a payment receipt for every payment.",
   "fixed.who": "Catalance is a registered company with its office in Okhla, New Delhi.",
   "fixed.login": "No signup needed. This WhatsApp number is your Catalance account.",
   "fixed.hours": "Our team is available Mon to Sat, 9am to 9pm.",
   "fixed.no_expert": "If no expert accepts within 48 hours, your 20% is refunded in full.",
-  "trust.scam": "Fair question. You pay a registered company, not a stranger, only 20% to start, and if you don't like the design you get it back. You get a GST invoice for every payment.",
-  "trust.pay_before": "Only 20%, so the expert can start. The next 40% comes only after you approve the design, and the last 40% when the work is done.",
+  "trust.scam": "Fair question. You pay a registered company, not a stranger, and only 20% to start. If we can't assign an expert within 48 hours, you get a full refund. You get a payment receipt for every payment.",
+  "trust.pay_before": "Only 20%, so the expert can start. The next 40% comes only after you approve phase 2 (the first half of the work), and the last 40% when phase 4 is done and everything is handed over.",
   "trust.pay_after": "We split it so neither side takes a risk: 20% to start, the rest as you see the work.",
   "trust.cash_emi": "Payments are by UPI, card or net banking. The 3 part payment works like an easy plan, so you never pay a big amount at once.",
   "trust.expert_disappears": "That's exactly why you have a project manager. Making sure the work is delivered on time is their job, not yours.",
   "trust.direct_deal": "All work stays on Catalance so your payment and the work are both protected. You can chat with your expert and project manager any time.",
-  "trust.cheaper_elsewhere": "They can be. Here you get an agreed price, a project manager, payment in parts and your 20% back if the design isn't right, so your money is safe.",
+  "trust.cheaper_elsewhere": "They can be. Here you get an agreed price, a project manager and payment in parts, and if we can't assign an expert within 48 hours you get a full refund, so your money is safe.",
   "trust.cheaper": "Sure, we can keep the must haves and drop the extras. For {amount} you'd get {scope}.",
   "trust.past_work": "Every expert's profile shows their past work and ratings, and you choose who you like.",
   "trust.ownership": "You do. After the final payment, the website, files and logins are handed over to you.",
   "trust.domain_hosting": "They are usually separate. Your proposal shows the exact cost, with no hidden charges.",
-  "trust.changes": "3 rounds of changes on the design, and 7 days of free bug fixes after launch.",
+  "trust.changes": "{rounds} rounds of changes in each phase, and 7 days of free bug fixes after launch.",
   "trust.deadline": "Your project manager tracks every date and updates you here on WhatsApp.",
   "trust.fast": "For good quality a {service} needs about {time}. A simpler version can be faster.",
   "trust.privacy": "No. Your proposal and details are private and only seen by the experts you choose.",
@@ -138,9 +183,9 @@ export const FALLBACK_TEXT = Object.freeze({
   "trust.freelancer": "Welcome! You can join as an expert here: {link}.",
   "trust.think": "Sure, take your time. Your plan is saved, just message me whenever you're ready.",
   "trust.experts_before_pay": "You'll see full profiles with ratings and past work right after the 20%, and you choose.",
-  "trust.quality": "You see the design before paying anything more. If you don't like it after 3 rounds of changes, your 20% comes back.",
-  "trust.gst": "Yes, prices are + 18% GST, and you get a GST invoice by email for every payment.",
-  "trust.call_first": "Sure! Tap below and our expert will chat or call you.",
+  "trust.quality": "You approve the work phase by phase, with {rounds} rounds of changes in each phase, and you pay the next 40% only after you approve phase 2.",
+  "trust.gst": "Yes, prices are + 18% GST. You get a payment receipt for every payment.",
+  "trust.call_first": "Sure! Tap below and our team will chat or call you.",
   "trust.why_cheap": "Simple work starts at {low} so small businesses can begin easily. You see the work and approve it before paying more.",
   "trust.no_expert": "That rarely happens, but if no expert accepts within 48 hours, your 20% is refunded in full.",
   "trust.reviews": "Sure, here's what our clients say: {link}. You'll also see each expert's ratings before you choose.",
@@ -152,7 +197,8 @@ export const FALLBACK_TEXT = Object.freeze({
 export const FALLBACK_LABELS = Object.freeze({
   continue: "Continue",
   more_services: "More services",
-  talk: "Talk to an expert",
+  talk: "Talk to a human",
+  new_project: "New project",
   view_proposal: "View proposal",
   see_experts: "See experts",
   send_request: "Send request",
@@ -168,6 +214,7 @@ export const FALLBACK_LABELS = Object.freeze({
   try_again: "Try again",
   basic: "Basic {price}",
   recommended: "Recommended {price}",
+  smaller_start: "Smaller start",
   style: "Style {n}",
   menu: "Menu",
   choose_service: "Choose service",
@@ -224,11 +271,22 @@ const LOCAL = Object.freeze({
     hi: "हमारी टीम जल्द ही यहीं पेमेंट लिंक भेजेगी।",
     hinglish: "Hamari team jaldi hi yahin payment link bhejegi.",
   },
-  cant_answer: { en: "Good question. Our expert can answer that best.", hi: "अच्छा सवाल है। इसका सही जवाब हमारे एक्सपर्ट देंगे।", hinglish: "Achha sawaal hai. Iska sahi jawab hamare expert denge." },
+  cant_answer: { en: "Good question. Our team can answer that best.", hi: "अच्छा सवाल है। इसका सही जवाब हमारी टीम देगी।", hinglish: "Achha sawaal hai. Iska sahi jawab hamari team degi." },
   error: {
-    en: "Sorry, something went wrong on our side. Please try again in a moment, or talk to our expert.",
-    hi: "माफ़ कीजिए, हमारी तरफ़ कुछ गड़बड़ हो गई। थोड़ी देर में फिर कोशिश करें, या हमारे एक्सपर्ट से बात करें।",
-    hinglish: "Sorry, hamari taraf kuch gadbad ho gayi. Thodi der mein phir try karein, ya hamare expert se baat karein.",
+    en: "Sorry, something went wrong on our side. Please try again in a moment, or talk to our team.",
+    hi: "माफ़ कीजिए, हमारी तरफ़ कुछ गड़बड़ हो गई। थोड़ी देर में फिर कोशिश करें, या हमारी टीम से बात करें।",
+    hinglish: "Sorry, hamari taraf kuch gadbad ho gayi. Thodi der mein phir try karein, ya hamari team se baat karein.",
+  },
+  pay_link_retry: {
+    en: "I couldn't create your payment link just now. Tap Try again in a moment, or talk to our team.",
+    hi: "अभी आपका पेमेंट लिंक नहीं बन पाया। थोड़ी देर में फिर कोशिश करें पर टैप करें, या हमारी टीम से बात करें।",
+    hinglish: "Abhi aapka payment link nahi ban paaya. Thodi der mein Dobara try karein par tap karein, ya hamari team se baat karein.",
+  },
+  pay_link_ready: { en: "Here's your payment link.", hi: "यह रहा आपका पेमेंट लिंक।", hinglish: "Ye raha aapka payment link." },
+  service_added: {
+    en: "Noted, I'll add {service} to your plan.",
+    hi: "नोट कर लिया, आपके प्लान में {service} भी जोड़ दूँगा।",
+    hinglish: "Note kar liya, aapke plan mein {service} bhi add kar dunga.",
   },
   request_failed: {
     en: "I couldn't send it right now. Our team will help you choose.",
@@ -237,9 +295,9 @@ const LOCAL = Object.freeze({
   },
   hire_failed: { en: "I couldn't complete that right now. Our team will help you.", hi: "अभी यह पूरा नहीं हो पाया। हमारी टीम आपकी मदद करेगी।", hinglish: "Abhi yeh poora nahi ho paaya. Hamari team aapki madad karegi." },
   no_price: {
-    en: "For this kind of work our expert will give you the exact price. Tap below to talk to them.",
-    hi: "इस तरह के काम की सही कीमत हमारे एक्सपर्ट बताएँगे। बात करने के लिए नीचे टैप करें।",
-    hinglish: "Is tarah ke kaam ki sahi price hamare expert batayenge. Baat karne ke liye neeche tap karein.",
+    en: "For this kind of work our team will give you the exact price. Tap below to talk to them.",
+    hi: "इस तरह के काम की सही कीमत हमारी टीम बताएगी। बात करने के लिए नीचे टैप करें।",
+    hinglish: "Is tarah ke kaam ki sahi price hamari team batayegi. Baat karne ke liye neeche tap karein.",
   },
   new: { en: "New", hi: "नया", hinglish: "New" },
   reviews: { en: "reviews", hi: "रिव्यू", hinglish: "reviews" },
@@ -290,8 +348,9 @@ const REFERRAL_SERVICE_RULES = [
   ["chatbot", /chat ?bot|whatsapp bot/],
   ["app", /\bapps?\b|android|\bios\b|iphone/],
   ["seo", /\bseo\b|google ranking|rank on google|top of google/],
+  // Ads first: an "Instagram ads" ad is for ads, not page management.
+  ["ads", /\bads\b|advertis|meta ads|google ads|performance marketing|paid marketing|boost (your |my )?posts/],
   ["social", /social media|instagram|reels/],
-  ["ads", /\bads\b|advertis|meta ads|google ads/],
   ["logo", /\blogos?\b|branding|brand kit/],
   ["website", /website|web site|landing page|web design/],
 ];
@@ -376,6 +435,11 @@ const fallbackExtractBudget = (text) => {
 const PRICE_ASK_RE = /\b(how much|kitna|kitne|kitni)\b|\b(price|pricing|cost|charges?|rate)\b.*\?\s*$/i;
 const NOT_SURE_RE = /^(not sure|no idea|don'?t know|dont know|pata nahi|pata nahin|maloom nahi|nahi pata|koi idea nahi)\b/i;
 const NO_RE = /^(no|nope|nah|nahi|nahin|na|don'?t have|dont have|not yet|abhi nahi|koi nahi|none|नहीं)\b/i;
+// "I need SEO for my dental clinic" once a plan is priced: a clear request, saying who it is for.
+const NEW_REQUEST_RE = /\b(?:i|we)\s+(?:really\s+|now\s+)?(?:need|want|require)\b|\b(?:i'?m|i am|we are|we'?re)\s+looking for\b|^\s*(?:need|want|looking for)\b|\bchahiye\b|\bchahie\b|चाहिए/i;
+const FOR_WHOM_RE = /\bfor\s+(?:my|our|a|an|the)\b|\b(?:ke|ki)\s+liye\b|के लिए/i;
+const ADDS_RE = /\b(?:also|too|as well|along with|in addition|bhi|saath)\b|भी|साथ/i;
+const NEW_REQUEST_STAGES = new Set([STAGES.OPTIONS, STAGES.NAME]); // no project or pay link yet
 
 // Minimal rules used only when understand.js is not available (the runtime normally has it).
 const FALLBACK_INTENT_RULES = [
@@ -418,8 +482,12 @@ export const createSalesFlow = ({
   jwtSecret = null,
   now = () => Date.now(),
   logger = console,
+  stepTimeoutMs = STEP_TIMEOUT_MS, // saving the proposal / creating a pay link
+  getAiPmBrain = null, // () → the AI PM's live training (change rounds per phase); none = the default 3
+  patchProject = null, // ({ projectId, data: { budget } }) → sets a DRAFT/OPEN unpaid project's budget (startFromProposal)
 } = {}) => {
   if (!leadStore) throw new Error("createSalesFlow needs a leadStore");
+  const proposalJobs = proposalJobsFor(leadStore);
   const siteUrl = String(frontendUrl || "https://catalance.in").replace(/\/+$/, "");
   const absolute = (path) => (/^https?:\/\//i.test(path) ? path : `${siteUrl}${String(path).startsWith("/") ? "" : "/"}${path}`);
 
@@ -436,6 +504,10 @@ export const createSalesFlow = ({
   const priceTable = () => getSetting("price_table", { gstRate: GST_RATE, rows: DEFAULT_PRICE_ROWS });
   const flowSettings = () => getSetting("flow", { marketplacePublic: false, minQuestions: MIN_QUESTIONS, maxQuestions: MAX_QUESTIONS, aiJudge: true });
   const talkSettings = () => getSetting("talk_to_expert", { number: DEFAULT_TALK_TO_EXPERT_NUMBER, highValueThreshold: HIGH_VALUE_THRESHOLD });
+  /** Change rounds in each phase: the AI PM's "Change rounds included in each part" (never throws). */
+  const changeRounds = async () => (typeof getAiPmBrain === "function" ? liveChangeRounds({ getBrain: getAiPmBrain }) : DEFAULT_CHANGE_ROUNDS);
+  const refundPolicyLink = () => absolute(REFUND_POLICY_PATH);
+  const fromBotControl = (ctx) => ctx.brief.origin === BOT_CONTROL_ORIGIN;
 
   // ---------------------------------------------------------------- texts
   const t = (key, language = "en", vars = {}) => {
@@ -552,7 +624,7 @@ export const createSalesFlow = ({
       // fallback below
     }
     const value = String(text || "").trim().toLowerCase();
-    return !/[aeiouy\u0900-\u097F]/i.test(value) || /^(.)\1{3,}$/.test(value) || /^(asdf|qwer|zxcv|hjkl)/.test(value);
+    return !(/[aeiouy]/i.test(value) || /\p{Script=Devanagari}/u.test(value)) || /^(.)\1{3,}$/.test(value) || /^(asdf|qwer|zxcv|hjkl)/.test(value);
   };
   const isNotSure = (text) => {
     try {
@@ -631,9 +703,17 @@ export const createSalesFlow = ({
     session.state = session.state || {};
     const list = Array.isArray(session.state.salesHistory) ? session.state.salesHistory : [];
     list.push({ role, content: clamp(content, 400) });
-    session.state.salesHistory = list.slice(-10);
+    session.state.salesHistory = list.slice(-HISTORY_KEEP);
   };
   const history = (ctx) => (Array.isArray(ctx.turn?.session?.state?.salesHistory) ? ctx.turn.session.state.salesHistory.slice(-8) : []);
+  /** The last 15 chat lines for the person who takes over (Talk to a human). */
+  const recentChat = (ctx) => (Array.isArray(ctx.turn?.session?.state?.salesHistory) ? ctx.turn.session.state.salesHistory.slice(-HANDOFF_CHAT) : []);
+  // STOP (permanent until the agent's START) and auto-reply bots: no follow-ups, reminders or templates.
+  const blockedLead = (ctx) => Boolean(ctx.brief.optOut || ctx.brief.bot);
+  /** Follow-ups may run again ("later" then "hi"), never after STOP or for a bot. */
+  const resumeFollowUps = (ctx) => {
+    if (ctx.lead.followUpsStopped && ctx.lead.stage !== STAGES.STOPPED && !blockedLead(ctx)) setLead(ctx, { followUpsStopped: false });
+  };
 
   /** Typing indicator once per turn, right before an AI call. Never blocks or throws. */
   const typing = (ctx) => {
@@ -743,7 +823,7 @@ export const createSalesFlow = ({
   };
 
   const alertTeam = async (ctx, subject, details = "") => {
-    if (typeof handoff?.alertTeam !== "function") return;
+    if (typeof handoff?.alertTeam !== "function" || ctx.brief.bot) return; // never for an auto-reply bot
     try {
       const project = await getProject(ctx.lead.projectId);
       await handoff.alertTeam({ lead: leadView(ctx), project, subject, details });
@@ -764,12 +844,16 @@ export const createSalesFlow = ({
   };
 
   // ---------------------------------------------------------------- brief updates
-  const setServices = (ctx, keys) => {
+  /** by: "tap" (a list or button pick), "text" (typed) or "ad" (the ad's service): who chose the main one. */
+  const setServices = (ctx, keys, by = null) => {
     const list = uniq(keys.filter((key) => SERVICE_KEYS.includes(key))).slice(0, 2);
     if (!list.length) return;
     const current = ctx.brief.services || [];
-    if (list.join(",") === current.join(",")) return;
-    const changes = { services: list };
+    if (list.join(",") === current.join(",")) {
+      if (by && by !== ctx.brief.serviceBy && current[0] === list[0]) setBrief(ctx, { serviceBy: by });
+      return;
+    }
+    const changes = { services: list, ...(by ? { serviceBy: by } : {}) };
     if (current[0] && current[0] !== list[0]) {
       // Another main service: plan again (answers given so far stay, nothing is asked twice).
       Object.assign(changes, { understandDone: false, pending: null, inspiration: null, questionCount: 0, optionTexts: null, scenarioId: null, prefetched: false });
@@ -780,12 +864,28 @@ export const createSalesFlow = ({
     setBrief(ctx, changes);
   };
 
+  /**
+   * Services named in a typed message. The service the lead chose (tapped or typed first) stays the main
+   * one: a later mention of another service is context ("ads for my Instagram") and only becomes a second
+   * service when the message clearly adds it ("also need a website", "website and logo"). The ad's
+   * service is only a guess: what they type replaces it.
+   */
+  const applyTypedServices = (ctx, keys, adds = false) => {
+    const typed = uniq((keys || []).filter((key) => SERVICE_KEYS.includes(key)));
+    if (!typed.length) return;
+    const current = ctx.brief.services || [];
+    if (!current.length || ctx.brief.serviceBy === "ad") return setServices(ctx, typed, "text");
+    const extra = typed.find((key) => !current.includes(key));
+    const both = typed.length > 1 && typed.includes(current[0]);
+    if (extra && current.length < 2 && (adds || both)) setServices(ctx, [current[0], extra], ctx.brief.serviceBy || "text");
+  };
+
   /** B's extracted fields → brief, every turn (so steps the lead already answered are skipped). */
   const mergeFields = (ctx, fields = {}, pending = null, answer = null) => {
     if (!fields || typeof fields !== "object") return;
     const brief = ctx.brief;
     const beforeOptions = stageIndex(ctx.lead.stage) < stageIndex(STAGES.OPTIONS);
-    if (Array.isArray(fields.services) && fields.services.length && beforeOptions) setServices(ctx, fields.services);
+    if (Array.isArray(fields.services) && fields.services.length && beforeOptions) applyTypedServices(ctx, fields.services, fields.alsoWants === true);
     const changes = {};
     if (typeof fields.serviceText === "string" && fields.serviceText.trim()) changes.serviceText = clamp(fields.serviceText, 200);
     if (fields.business && BUSINESS_KEYS.includes(fields.business) && beforeOptions) {
@@ -793,6 +893,8 @@ export const createSalesFlow = ({
       if (fields.business !== "other") changes.awaitingBusinessOther = false;
     }
     for (const key of ["businessText", "businessName", "city"]) {
+      // Once the plan is priced, a later message never renames the business of that plan.
+      if (!beforeOptions && (brief[key] || (key === "businessText" && brief.business))) continue;
       if (typeof fields[key] === "string" && fields[key].trim()) changes[key] = clamp(fields[key], 120);
     }
     if (changes.businessText && brief.awaitingBusinessOther) changes.awaitingBusinessOther = false;
@@ -804,12 +906,12 @@ export const createSalesFlow = ({
     const asked = [...(brief.asked || [])];
     let topicsChanged = false;
     for (const [topic, value] of Object.entries(fields.topics && typeof fields.topics === "object" ? fields.topics : {})) {
-      if (!/^[a-z_]{2,40}$/.test(topic) || FORBIDDEN_TOPICS.includes(topic) || value === null || value === undefined) continue;
+      if (!/^[a-z_]{2,40}$/.test(topic) || FORBIDDEN_TOPICS.includes(topic) || STEP_TOPICS.has(topic) || value === null || value === undefined) continue;
       const text = clamp(Array.isArray(value) ? value.join(", ") : String(value), 300);
       if (!text) continue;
       // A typed reply that is not really an answer ("asdfgh", "not sure") is never saved.
       if (pending?.topic === topic && answer && answer.valid === false) continue;
-      topics[topic] = { q: pending?.topic === topic ? pending.text : null, a: text, at: new Date(now()).toISOString() };
+      topics[topic] = { q: pending?.topic === topic ? pending.text : null, a: text, at: new Date(now()).toISOString(), svc: primaryKey(ctx) };
       if (!asked.includes(topic)) asked.push(topic);
       topicsChanged = true;
     }
@@ -830,19 +932,38 @@ export const createSalesFlow = ({
     if (ctx.brief.services?.length || ctx.lead.stage !== STAGES.HELLO) return;
     const key = serviceFromReferral(ctx.lead.referral);
     if (key) {
-      setServices(ctx, [key]);
+      setServices(ctx, [key], "ad");
       setBrief(ctx, { fromAd: true });
     }
   };
 
-  const resetForNewProject = (ctx) => {
+  // The flow's own steps (option pick, style, site link): never saved as a project answer.
+  const STEP_TOPICS = new Set(["option", "style", "website_url", "business_other", "service", "business", "name"]);
+  // Kept on a new project: who the lead is, not what the last project was.
+  const IDENTITY_KEYS = ["nameConfirmed", "optOut", "bot"];
+
+  /**
+   * A fresh project for the same person: every per-project detail goes (plan, options, answers,
+   * services, business, city, inspiration, proposal); name, number, account and STOP/bot marks stay.
+   * The ad that brought them shaped only their first project. text: the new request, whose language
+   * the new project uses.
+   */
+  const resetForNewProject = (ctx, { text = "", language = null } = {}) => {
+    const keep = Object.fromEntries(IDENTITY_KEYS.filter((key) => ctx.brief[key] !== undefined).map((key) => [key, ctx.brief[key]]));
     for (const key of Object.keys(ctx.brief)) delete ctx.brief[key];
+    Object.assign(ctx.brief, keep, ctx.lead.referral ? { refChecked: true } : {});
     ctx.briefDirty = true;
     setLead(ctx, {
       stage: STAGES.HELLO, projectId: null, options: null, chosenOption: null, amount: null, followUpStage: null, followUpCount: 0,
-      nextFollowUpAt: null, followUpsStopped: false, remindAt: null, remindSentAt: null, highValueAlertAt: null,
+      nextFollowUpAt: null, followUpsStopped: blockedLead(ctx), remindAt: null, remindSentAt: null, highValueAlertAt: null,
       leadEventSentAt: null, addOnOfferedAt: null, requestsSentAt: null, noAcceptNotifiedAt: null,
     });
+    proposalJobs.delete(ctx.lead.id);
+    // The old project's chat would only confuse the new one (and the hand-off alert).
+    if (ctx.turn?.session?.state) ctx.turn.session.state.salesHistory = [];
+    const typed = String(text || "").trim();
+    if (typed && !MEDIA_PLACEHOLDER_RE.test(typed)) setLanguage(ctx, detectLanguage(typed, language || "en"));
+    else if (language) setLanguage(ctx, language);
     ctx.isNew = false;
   };
 
@@ -856,7 +977,7 @@ export const createSalesFlow = ({
     let list;
     if (Array.isArray(o.parts) && o.parts.length && Number(o.total) > 0) list = [option("combo", o.total, "go_ahead"), talk];
     else if ((o.budgetTooLow || o.smallerOffered) && o.smaller?.price) {
-      list = [option("smaller", o.smaller.price, "go_ahead")];
+      list = [option("smaller", o.smaller.price, "smaller_start")];
       if (Number(o.basic?.price) > Number(o.smaller.price)) list.push(option("basic", o.basic.price, "basic"));
       list.push(talk);
     } else if (Number(o.basic?.price) > 0 && Number(o.basic.price) === Number(o.recommended?.price)) {
@@ -866,7 +987,7 @@ export const createSalesFlow = ({
     list = list.filter((entry) => entry.id === talk.id || Number(entry.price) > 0);
     const top = Math.max(0, ...list.map((entry) => Number(entry.price) || 0));
     const { highValueThreshold = HIGH_VALUE_THRESHOLD } = await talkSettings();
-    // ₹30,000 or more: Talk to an expert comes first (spec "Talk to an expert").
+    // ₹30,000 or more: Talk to a human comes first (spec "Talk to an expert").
     if (top >= Number(highValueThreshold || HIGH_VALUE_THRESHOLD)) list = [talk, ...list.filter((entry) => entry.id !== talk.id)];
     return list.slice(0, 3).map(({ id, title }) => ({ id, title }));
   };
@@ -1156,7 +1277,7 @@ export const createSalesFlow = ({
     const acceptedItems = pending.kind === "recommendation" && optionIndex === 0 && Array.isArray(pending.items) && pending.items.length ? pending.items.join(", ") : null;
     const answerText = clamp(acceptedItems || option?.title || value || "", 300);
     const changes = {
-      topics: { ...(ctx.brief.topics || {}), [pending.topic]: { q: pending.text, a: answerText, at: new Date(now()).toISOString() } },
+      topics: { ...(ctx.brief.topics || {}), [pending.topic]: { q: pending.text, a: answerText, at: new Date(now()).toISOString(), svc: primaryKey(ctx) } },
       asked: uniq([...(ctx.brief.asked || []), pending.topic]),
       pending: null,
       invalidCount: 0,
@@ -1210,7 +1331,11 @@ export const createSalesFlow = ({
   };
 
   const briefText = (b) =>
-    [b.serviceText, b.businessText, ...(b.notes || []), ...Object.values(b.topics || {}).map((entry) => entry?.a), b.recommendation?.accepted ? (b.recommendation.items || []).join(", ") : null]
+    [
+      b.serviceText, b.businessText, ...(b.notes || []), ...Object.values(b.topics || {}).map((entry) => entry?.a),
+      b.recommendation?.accepted ? (b.recommendation.items || []).join(", ") : null,
+      ...(Array.isArray(b.answers) ? b.answers.map((entry) => entry?.a) : []), // a Bot Control lead's answers
+    ]
       .filter(Boolean)
       .join(". ");
 
@@ -1284,7 +1409,7 @@ export const createSalesFlow = ({
     const amount = Number(ctx.lead.amount) || 0;
     const service = (b.services || []).map((key) => (key === "other" && b.serviceText ? clamp(b.serviceText, 60) : svcName(key, language))).join(" + ");
     const who = uniq([clamp(b.businessName, 60), businessWord(ctx), clamp(b.city, 40)]).join(", ");
-    const answered = Object.values(b.topics || {}).map((entry) => clamp(entry?.a, 60)).filter(Boolean).slice(0, 5);
+    const answered = currentTopics(b).map(([, entry]) => clamp(entry?.a, 60)).filter(Boolean).slice(0, 5);
     const style = b.inspiration?.chosen ? lbl("style", language, { n: b.inspiration.chosen }) : null;
     const chosen = ctx.lead.chosenOption;
     const choice =
@@ -1303,79 +1428,135 @@ export const createSalesFlow = ({
       .join("\n");
   };
 
+  /** The account and the DRAFT project with the template proposal (no messages: the caller sends them). */
+  const saveProposal = async (ctx, { amount, clientName }) => {
+    const lead = ctx.lead;
+    const b = ctx.brief;
+    let user = await resolveUser(ctx);
+    if (!user) {
+      const created = await platform.createWhatsappUser({ phone: lead.phone, fullName: clientName || clamp(b.businessName, 120) || undefined, role: "CLIENT" });
+      user = created?.user || null;
+    }
+    if (!user?.id) throw new Error("account not created");
+    const flow = await flowSettings();
+    const { markdown, draft } = buildProposal({
+      brief: b,
+      options: lead.options,
+      chosenOption: lead.chosenOption,
+      amount,
+      clientName: clientName || (looksReal(user.fullName) ? user.fullName : null),
+      includes: b.optionTexts,
+      installments: pricing?.installments,
+      rounds: await changeRounds(),
+    });
+    const project = await platform.createProjectFromDraft({ user, draft, markdown, status: flow.marketplacePublic ? "OPEN" : "DRAFT" });
+    if (!project?.id) throw new Error("project not created");
+    return { user, project };
+  };
+
+  /** The error message with [Try again] (ws_retry: the same step again) [Talk to a human], and a team alert. */
+  const failedStep = async (ctx, subject, error) => {
+    const language = L(ctx);
+    const code = String(error?.code || "");
+    logger.error?.(`[WhatsApp Sales] ${subject}${code ? ` (${code})` : ""}:`, error?.message || error);
+    await say(ctx, buildButtons({ body: local("error", language), buttons: [{ id: buttonId(BTN.RETRY), title: lbl("try_again", language) }, talkButton(language)] }));
+    await alertTeam(ctx, subject, code === "TIMEOUT" ? `Took longer than ${Math.round(stepTimeoutMs / 1000)} s` : String(error?.message || error));
+  };
+
   /** Step 5: summary, silent account, DRAFT project with the template proposal, 20% pay link. */
   const proposalStep = async (ctx) => {
     const lead = ctx.lead;
-    const b = ctx.brief;
-    const language = L(ctx);
     if (lead.projectId && stageIndex(lead.stage) >= stageIndex(STAGES.PROPOSAL)) return askStep(ctx);
     const amount = Math.round(Number(lead.amount) || 0);
     if (!amount || !lead.chosenOption) return optionsStep(ctx);
-    await say(ctx, buildText(summaryText(ctx)), { kind: "free" });
+    const jobKey = `${lead.chosenOption}:${amount}`;
+    if (ctx.brief.summaryFor !== jobKey) {
+      await say(ctx, buildText(summaryText(ctx)), { kind: "free" });
+      setBrief(ctx, { summaryFor: jobKey });
+    }
     typing(ctx);
     let project = null;
     let user = null;
     try {
       const clientName = proposalName(ctx);
-      user = await resolveUser(ctx);
-      if (!user) {
-        const created = await platform.createWhatsappUser({ phone: lead.phone, fullName: clientName || clamp(b.businessName, 120) || undefined, role: "CLIENT" });
-        user = created?.user || null;
+      // A save that timed out but finished later is used again (never a second project).
+      let job = proposalJobs.get(lead.id);
+      if (!job || job.key !== jobKey || job.failed) {
+        job = { key: jobKey, promise: saveProposal(ctx, { amount, clientName }) };
+        job.promise.catch(() => {
+          job.failed = true;
+        });
+        proposalJobs.set(lead.id, job);
       }
-      if (!user?.id) throw new Error("account not created");
+      ({ user, project } = await withDeadline(job.promise, stepTimeoutMs, "saving the proposal"));
+      proposalJobs.delete(lead.id);
       attachUser(ctx, user);
-      const flow = await flowSettings();
-      const { markdown, draft } = buildProposal({
-        brief: b,
-        options: lead.options,
-        chosenOption: lead.chosenOption,
-        amount,
-        clientName: clientName || (looksReal(user.fullName) ? user.fullName : null),
-        includes: b.optionTexts,
-        installments: pricing?.installments,
-      });
-      project = await platform.createProjectFromDraft({ user, draft, markdown, status: flow.marketplacePublic ? "OPEN" : "DRAFT" });
-      if (!project?.id) throw new Error("project not created");
       setLead(ctx, { projectId: project.id, userId: user.id, ...(clientName ? { displayName: clamp(clientName, 120) } : {}) });
       setStage(ctx, STAGES.PROPOSAL);
       if (ctx.turn?.session) ctx.turn.session.lastProjectId = project.id;
       await persist(ctx);
     } catch (error) {
-      logger.error?.("[WhatsApp Sales] proposal not saved:", error?.message || error);
-      await say(ctx, buildButtons({ body: local("error", language), buttons: [talkButton(language)] }));
-      await alertTeam(ctx, "WhatsApp proposal could not be saved", String(error?.message || error));
+      if (error?.code !== "TIMEOUT") proposalJobs.delete(lead.id);
+      await failedStep(ctx, "WhatsApp proposal could not be saved", error);
       return;
     }
 
-    let link = null;
-    let linkError = null;
-    if (typeof payments?.createLink === "function") {
-      try {
-        link = await payments.createLink({ lead: leadView(ctx), user, project, clientPrice: amount });
-      } catch (error) {
-        // RAZORPAY_NOT_CONFIGURED / RAZORPAY_ERROR / ...: no pay link this time.
-        linkError = String(error?.code || "ERROR");
-        logger.warn?.(`[WhatsApp Sales] pay link failed (${linkError}):`, error?.message || error);
-      }
-    } else {
-      linkError = "NO_PAYMENTS";
+    const { link, linkError } = await createPayLink(ctx, { user, project, amount });
+    await sendPayStep(ctx, { amount, project, link, linkError });
+  };
+
+  /** The 20% pay link for a saved proposal; never throws (a failure gives linkError: TIMEOUT, RAZORPAY_ERROR, ...). */
+  const createPayLink = async (ctx, { user, project, amount }) => {
+    if (typeof payments?.createLink !== "function") return { link: null, linkError: "NO_PAYMENTS" };
+    try {
+      const link = await withDeadline(() => payments.createLink({ lead: leadView(ctx), user, project, clientPrice: amount }), stepTimeoutMs, "creating the pay link");
+      return { link, linkError: null };
+    } catch (error) {
+      // RAZORPAY_NOT_CONFIGURED / RAZORPAY_ERROR / TIMEOUT / ...: no pay link this time.
+      const linkError = String(error?.code || "ERROR");
+      logger.warn?.(`[WhatsApp Sales] pay link failed (${linkError}):`, error?.message || error);
+      return { link: null, linkError };
     }
-    const rate = Number(lead.options?.gstRate) || GST_RATE;
+  };
+
+  /**
+   * The proposal message with the pay button (body: the other engine's own words, else "proposal"), or
+   * Try again / "our team will send it" + a team alert; then the proposal buttons, Meta LeadSubmitted and
+   * the ₹30,000+ alert.
+   */
+  const sendPayStep = async (ctx, { amount, project, link, linkError, body = null }) => {
+    const language = L(ctx);
+    const rate = Number(ctx.lead.options?.gstRate) || GST_RATE;
     const rows = installmentRows(amount, { gstRate: rate, installments: pricing?.installments });
     const payTotal = Number(link?.amounts?.total) || rows[0].total;
     const allowedPrices = [amount, payTotal, ...rows.flatMap((row) => [row.base, row.gst, row.total])];
-    const proposalText = t("proposal", language, { total: rupees(amount, language) });
+    const proposalText = typeof body === "string" && body.trim() ? body.trim() : t("proposal", language, { total: rupees(amount, language) });
     if (link?.shortUrl) {
       await say(ctx, buildCtaUrl({ body: proposalText, displayText: t("pay_button", language, { amount: rupees(payTotal, language) }), url: link.shortUrl }), {
         kind: "free",
         allowedPrices,
       });
+    } else if (RETRYABLE_LINK_ERRORS.has(linkError || "ERROR")) {
+      // It may work in a moment (a timeout, Razorpay down): Try again makes the link (ws_retrypay).
+      await say(ctx, buildText(proposalText), { kind: "free", allowedPrices });
+      await say(
+        ctx,
+        buildButtons({
+          body: local("pay_link_retry", language),
+          buttons: [
+            { id: buttonId(BTN.RETRY_PAY), title: lbl("try_again", language) },
+            { id: buttonId(BTN.VIEW_PROPOSAL), title: lbl("view_proposal", language) },
+            talkButton(language),
+          ],
+        })
+      );
+      await alertTeam(ctx, "WhatsApp pay link could not be created", `Project ${project.id}, amount ${amount}, reason ${linkError || "no_link"}`);
     } else {
-      // No pay link: tell the lead kindly, offer Talk to an expert (buttons below), alert the team.
+      // No pay link (Razorpay not set up, ...): tell the lead kindly, offer Talk to a human, alert the team.
       await say(ctx, buildText(join(proposalText, local("pay_link_later", language))), { kind: "free", allowedPrices });
       await alertTeam(ctx, "WhatsApp pay link could not be created", `Project ${project.id}, amount ${amount}, reason ${linkError || "no_link"}`);
     }
-    await sendProposalButtons(ctx);
+    if (link?.shortUrl || !RETRYABLE_LINK_ERRORS.has(linkError || "ERROR")) await sendProposalButtons(ctx);
     // After the replies: Meta LeadSubmitted and the ₹30,000+ alert (both never throw by contract).
     await Promise.allSettled([
       Promise.resolve().then(() => metaEvents?.sendLeadSubmitted?.({ lead: leadView(ctx), project })),
@@ -1550,35 +1731,63 @@ export const createSalesFlow = ({
     if (fresh?.stage && !ctx.patch.stage) ctx.lead.stage = fresh.stage;
   };
 
-  const retryPayment = async (ctx) => {
+  /**
+   * The pay link again: the open one (createLink gives back a fresh open link of the same amount), or a
+   * new one after a failed/expired payment (one retry per chain). false when there is nothing to send
+   * (no project, no payments, already paid); true when a message went out (the link, or Try again).
+   */
+  const sendPayLinkAgain = async (ctx) => {
     const language = L(ctx);
-    if (!ctx.lead.projectId || typeof payments?.createLink !== "function") return askStep(ctx);
-    if (stageIndex(ctx.lead.stage) >= stageIndex(STAGES.PAID)) return askStep(ctx);
+    if (!ctx.lead.projectId || typeof payments?.createLink !== "function") return false;
+    if (stageIndex(ctx.lead.stage) >= stageIndex(STAGES.PAID)) return false;
     try {
       const latest = typeof payments.latestForProject === "function" ? await payments.latestForProject(ctx.lead.projectId) : null;
-      if (latest && PAID_STATUSES.has(String(latest.status))) return askStep(ctx);
-      const retryOf = latest && RETRYABLE_STATUSES.has(String(latest.status)) ? latest.id : null;
+      if (latest && PAID_STATUSES.has(String(latest.status))) return false;
+      const failedBefore = Boolean(latest && RETRYABLE_STATUSES.has(String(latest.status)));
+      const retryOf = failedBefore ? latest.id : null;
       const user = await resolveUser(ctx);
       const project = await getProject(ctx.lead.projectId);
-      const link = await payments.createLink({ lead: leadView(ctx), user, project, clientPrice: ctx.lead.amount, retryOf });
+      const link = await withDeadline(() => payments.createLink({ lead: leadView(ctx), user, project, clientPrice: ctx.lead.amount, retryOf }), stepTimeoutMs, "creating the pay link");
       if (!link?.shortUrl) throw new Error("no link");
-      return say(ctx, buildCtaUrl({ body: t("pay_failed", language), displayText: lbl("try_again", language), url: link.shortUrl }), { allowedPrices: [Number(link.amounts?.total) || 0] });
+      const total = Number(link.amounts?.total) || 0;
+      // "Didn't go through" only after a payment really failed; a link that was never made is just ready now.
+      const message = failedBefore
+        ? buildCtaUrl({ body: t("pay_failed", language), displayText: lbl("try_again", language), url: link.shortUrl })
+        : buildCtaUrl({ body: local("pay_link_ready", language), displayText: t("pay_button", language, { amount: rupees(total || ctx.lead.amount, language) }), url: link.shortUrl });
+      await say(ctx, message, { allowedPrices: [total] });
+      return true;
     } catch (error) {
-      logger.warn?.("[WhatsApp Sales] retry link failed:", error?.code || error?.message || error);
-      await say(ctx, buildButtons({ body: local("hire_failed", language), buttons: [talkButton(language)] }));
-      if (error?.code !== "RETRY_LIMIT") await alertTeam(ctx, "WhatsApp pay link could not be created", `Project ${ctx.lead.projectId}: ${error?.code || error?.message || error}`);
+      const code = String(error?.code || "ERROR");
+      logger.warn?.("[WhatsApp Sales] retry link failed:", code, error?.message || "");
+      if (RETRYABLE_LINK_ERRORS.has(code)) {
+        await say(ctx, buildButtons({ body: local("pay_link_retry", language), buttons: [{ id: buttonId(BTN.RETRY_PAY), title: lbl("try_again", language) }, talkButton(language)] }));
+      } else {
+        await say(ctx, buildButtons({ body: local("hire_failed", language), buttons: [talkButton(language)] }));
+      }
+      if (code !== "RETRY_LIMIT") await alertTeam(ctx, "WhatsApp pay link could not be created", `Project ${ctx.lead.projectId}: ${error?.code || error?.message || error}`);
+      return true;
     }
   };
 
+  /** ws_retrypay: the pay link again, else the current step. */
+  const retryPayment = async (ctx) => ((await sendPayLinkAgain(ctx)) ? undefined : askStep(ctx));
+
   // ---------------------------------------------------------------- "any time" intents
-  const talkToExpert = async (ctx, reason) => {
+  /** chat: the chat to hand over instead of this flow's own (the Bot Control flow's); note: extra words for the team. */
+  const talkToExpert = async (ctx, reason, { chat = null, note = null } = {}) => {
     const language = L(ctx);
     const project = await getProject(ctx.lead.projectId);
+    const handOver = Array.isArray(chat) && chat.length ? chat : recentChat(ctx);
     let url = null;
     let outsideHours = null;
     if (typeof handoff?.talkToExpert === "function") {
       try {
-        const result = await handoff.talkToExpert({ lead: leadView(ctx), project, user: ctx.turn?.user || null, reason });
+        // The person who takes over gets the recent chat; a slow alert never holds the reply.
+        const result = await withDeadline(
+          () => handoff.talkToExpert({ lead: leadView(ctx), project, user: ctx.turn?.user || null, reason, chat: handOver, ...(note ? { note } : {}) }),
+          Math.min(HANDOFF_TIMEOUT_MS, stepTimeoutMs),
+          "talk to a human"
+        );
         url = result?.url || null;
         outsideHours = typeof result?.outsideHours === "boolean" ? result.outsideHours : null;
       } catch (error) {
@@ -1595,7 +1804,7 @@ export const createSalesFlow = ({
         amount: ctx.lead.amount ? rupees(ctx.lead.amount, language) : "",
       });
       url = `https://wa.me/${digits(talk.number || DEFAULT_TALK_TO_EXPERT_NUMBER)}?text=${encodeURIComponent(prefill)}`;
-      setLead(ctx, { talkToExpertAt: new Date(now()) });
+      if (ctx.lead.id) setLead(ctx, { talkToExpertAt: new Date(now()) });
     }
     if (outsideHours === null) outsideHours = typeof handoff?.isBusinessHours === "function" ? !handoff.isBusinessHours(new Date(now())) : !fallbackBusinessHours(now());
     const body = [t("talk_reply", language), outsideHours ? t("after_hours", language) : null].filter(Boolean).join("\n");
@@ -1710,8 +1919,13 @@ export const createSalesFlow = ({
     return say(ctx, buildText(local("remind_set", language, { when: local(`when_${choice}`, language) })));
   };
 
-  const stopFollowUps = async (ctx) => {
+  /** "not interested": no follow-ups for now. STOP (permanent: true): never again, until the agent's START. */
+  const stopFollowUps = async (ctx, { permanent = false } = {}) => {
     setLead(ctx, { followUpsStopped: true, nextFollowUpAt: null, remindAt: null });
+    if (permanent && !ctx.brief.optOut) {
+      setBrief(ctx, { optOut: { at: new Date(now()).toISOString(), source: "sales" } });
+      await Promise.resolve(leadStore.addEvent(ctx.lead.id, "opt_out", { source: "sales" })).catch(() => null);
+    }
     return say(ctx, buildText(t("later", L(ctx))), { kind: "answer" });
   };
 
@@ -1748,7 +1962,9 @@ export const createSalesFlow = ({
     if (typeof responder?.answerQuestion === "function") {
       typing(ctx);
       try {
-        reply = await responder.answerQuestion({ question: result?.question || text, lead: leadView(ctx), language, settings });
+        // Fixed answers with live values: the AI PM's change rounds, the Refund Policy page.
+        const vars = { rounds: String(await changeRounds()), refundLink: refundPolicyLink() };
+        reply = await responder.answerQuestion({ question: result?.question || text, lead: leadView(ctx), language, settings, vars });
       } catch (error) {
         logger.warn?.("[WhatsApp Sales] answerQuestion failed:", error?.message || error);
       }
@@ -1796,6 +2012,8 @@ export const createSalesFlow = ({
       const lows = (table.rows || []).map((row) => Number(row.low)).filter((n) => n > 0);
       if (lows.length) vars.low = rupees(Math.min(...lows), language);
     }
+    if (name === "changes" || name === "quality") vars.rounds = String(await changeRounds());
+    if (key === "fixed.refund") vars.link = refundPolicyLink();
     const answer = key ? t(key, language, vars) : "";
     const flat = Array.isArray(answer) ? answer.join("\n") : String(answer || "");
     if (!flat.trim() || /\{\w+\}/.test(flat)) return sideQuestion(ctx, result, text);
@@ -1811,8 +2029,12 @@ export const createSalesFlow = ({
     const progressed = !ctx.isNew && (Boolean(b.services?.length) || stageIndex(ctx.lead.stage) > 0);
     if (!progressed) return advance(ctx);
     const language = L(ctx);
-    if (ctx.lead.followUpsStopped && ctx.lead.stage !== STAGES.STOPPED) setLead(ctx, { followUpsStopped: false });
-    return say(ctx, buildButtons({ body: t("welcome_back", language, { service: svcName(primaryKey(ctx), language) }), buttons: [continueButton(language), talkButton(language)] }), {
+    resumeFollowUps(ctx);
+    // [Continue] [New project] [Talk to a human]; a paid project keeps going, so no New project there.
+    // A Bot Control lead starts a new project in the agent's own flow, never in this one.
+    const offerNew = !LATE_STAGES.has(ctx.lead.stage) && !fromBotControl(ctx);
+    const buttons = [continueButton(language), ...(offerNew ? [{ id: buttonId(BTN.NEW_PROJECT), title: lbl("new_project", language) }] : []), talkButton(language)];
+    return say(ctx, buildButtons({ body: t("welcome_back", language, { service: svcName(primaryKey(ctx), language) }), buttons }), {
       kind: "question",
     });
   };
@@ -1844,7 +2066,7 @@ export const createSalesFlow = ({
     const answer = result.answer || null;
     const index = Number.isInteger(answer?.optionIndex) ? answer.optionIndex : null;
     if (stage === STAGES.HELLO) {
-      if (!b.services?.length && index !== null && SERVICES[index]) setServices(ctx, [SERVICES[index].key]);
+      if (!b.services?.length && index !== null && SERVICES[index]) setServices(ctx, [SERVICES[index].key], "tap");
       return b.services?.length ? advance(ctx) : invalid(ctx);
     }
     if (stage === STAGES.BUSINESS) {
@@ -1929,7 +2151,7 @@ export const createSalesFlow = ({
     const beforeOptions = stageIndex(stage) < stageIndex(STAGES.OPTIONS) && PRE_PROPOSAL.has(stage);
     switch (btn.action) {
       case BTN.SERVICE:
-        if (beforeOptions && SERVICE_KEYS.includes(arg0)) setServices(ctx, [arg0]);
+        if (beforeOptions && SERVICE_KEYS.includes(arg0)) setServices(ctx, [arg0], "tap");
         return advance(ctx);
       case BTN.SERVICE_PAGE:
         // "More services": the next page of the list while the service is still open; later, the current step.
@@ -1989,8 +2211,17 @@ export const createSalesFlow = ({
       case BTN.HIRE:
         return hire(ctx, arg0);
       case BTN.CONTINUE:
-        if (ctx.lead.followUpsStopped && stage !== STAGES.STOPPED) setLead(ctx, { followUpsStopped: false });
+        resumeFollowUps(ctx);
         return askStep(ctx);
+      case BTN.NEW_PROJECT:
+        // Welcome back → New project: a full fresh start (a paid project keeps going instead). A Bot
+        // Control lead never restarts this flow's questions: the agent's own flow starts its projects.
+        if (LATE_STAGES.has(stage) || fromBotControl(ctx)) return askStep(ctx);
+        resetForNewProject(ctx);
+        return sendHello(ctx);
+      case BTN.RETRY:
+        // Saving the proposal failed or took too long: the same step again (nothing is lost).
+        return PRE_PROPOSAL.has(stage) ? advance(ctx) : askStep(ctx);
       case BTN.REMIND:
         return remind(ctx, arg0);
       case BTN.ADD_ON:
@@ -2027,6 +2258,8 @@ export const createSalesFlow = ({
 
   const route = async (ctx) => {
     const turn = ctx.turn;
+    // A Bot Control lead before its proposal belongs to the agent's flow: never this flow's questions.
+    if (fromBotControl(ctx) && PRE_PROPOSAL.has(ctx.lead.stage)) return false;
     applyReferralService(ctx);
     const btn = parseSalesButtonId(turn.buttonId);
     if (btn) {
@@ -2048,7 +2281,35 @@ export const createSalesFlow = ({
     if (LANGS.has(result.language)) setLanguage(ctx, result.language);
     let intent = KNOWN_INTENTS.has(result.intent) ? result.intent : "answer";
     if (intent === "answer" && PRICE_ASK_RE.test(text)) intent = "price"; // the fields (e.g. the service) are still kept
+    const typedMain = Array.isArray(result.fields?.services) ? result.fields.services[0] : null;
+    const currentMain = primaryKey(ctx);
+    if (
+      intent === "answer" && typedMain && currentMain && !(ctx.brief.services || []).includes(typedMain) && NEW_REQUEST_STAGES.has(ctx.lead.stage) &&
+      NEW_REQUEST_RE.test(text) && FOR_WHOM_RE.test(text) && !ADDS_RE.test(text) && result.fields?.alsoWants !== true
+    ) {
+      // A priced plan, then a clear request for another service: a fresh project from this message
+      // (the agent does this for leads with an account; this covers the rest).
+      const fresh = { ...result.fields, topics: { ...(result.fields.topics || {}) } };
+      if (pending?.topic) delete fresh.topics[pending.topic];
+      resetForNewProject(ctx, { text, language: ctx.language });
+      remember(ctx, "user", text);
+      mergeFields(ctx, fresh, null, null);
+      return advance(ctx);
+    }
+    const servicesBefore = [...(ctx.brief.services || [])];
+    const topicBefore = pending?.topic ? ctx.brief.topics?.[pending.topic] : undefined;
     if (intent !== "freelancer") mergeFields(ctx, result.fields, pending, result.answer);
+    const added = (ctx.brief.services || []).find((key) => !servicesBefore.includes(key));
+    if (intent === "answer" && servicesBefore.length && added && PRE_PROPOSAL.has(ctx.lead.stage)) {
+      // "also need a logo": a second service, not an answer to the open question (asked again).
+      if (pending?.topic && ctx.brief.topics?.[pending.topic] !== topicBefore) {
+        const topics = { ...ctx.brief.topics };
+        if (topicBefore === undefined) delete topics[pending.topic];
+        else topics[pending.topic] = topicBefore;
+        setBrief(ctx, { topics });
+      }
+      return askStep(ctx, { prefix: local("service_added", L(ctx), { service: svcName(added, L(ctx)) }) });
+    }
     switch (intent) {
       case "price":
         return priceAnswer(ctx, result);
@@ -2060,6 +2321,7 @@ export const createSalesFlow = ({
       case "busy":
         return busy(ctx);
       case "stop":
+        return stopFollowUps(ctx, { permanent: true });
       case "not_interested":
         return stopFollowUps(ctx);
       case "talk_to_human":
@@ -2120,14 +2382,34 @@ export const createSalesFlow = ({
     }
     const ctx = makeCtx(turn, lead, { messageId });
     setLead(ctx, { lastInboundAt: new Date(now()) });
-    if (ref && !lead.referral) setLead(ctx, { referral: ref });
-    if (ref?.ctwa_clid && !lead.ctwaClid) setLead(ctx, { ctwaClid: ref.ctwa_clid });
+    // A new ad click (another ad, or the same ad again later) shapes the next project; an old one never does.
+    const freshRef = Boolean(ref) && JSON.stringify(ref) !== JSON.stringify(cleanReferral(lead.referral));
+    if (freshRef) setLead(ctx, { referral: ref, ...(ref.ctwa_clid ? { ctwaClid: ref.ctwa_clid } : {}) });
+    else if (ref?.ctwa_clid && !lead.ctwaClid) setLead(ctx, { ctwaClid: ref.ctwa_clid });
     if (turn.user?.id && !lead.userId) setLead(ctx, { userId: turn.user.id });
-    if (start) resetForNewProject(ctx);
+    // The chat's language (the agent's welcome may have been in Hindi) when nothing is typed yet.
+    const chatLanguage = [turn.lang, turn.session?.state?.lang].find((value) => LANGS.has(value)) || null;
+    const typed = String(turn.text || "").trim();
+    if (start) resetForNewProject(ctx, { text: salesButton || turn.buttonId === "wa_new" ? "" : typed, language: chatLanguage || ctx.language });
+    else if (chatLanguage && !lead.lastOutboundAt) setLanguage(ctx, chatLanguage);
+    if (freshRef && ctx.lead.stage === STAGES.HELLO && !ctx.brief.services?.length) setBrief(ctx, { refChecked: false });
+    // A tap is a person, not another business's auto-reply bot.
+    if (salesButton && ctx.brief.bot) {
+      delete ctx.brief.bot;
+      ctx.briefDirty = true;
+      resumeFollowUps(ctx);
+      await Promise.resolve(leadStore.addEvent(ctx.lead.id, "bot_cleared", { by: "button" })).catch(() => null);
+    }
     if (turn.session) turn.session.step = null; // an old questionnaire step never catches the next message
     let handled = true;
     try {
       handled = (await route(ctx)) !== false;
+      // The sales flow answered: the agent's welcome/sign-up (onboarding) is over for this number, so
+      // the next typed message comes here too (a sales button from an older message, e.g.).
+      if (handled && turn.session?.mode === "onboarding") {
+        turn.session.mode = "unknown";
+        if (turn.session.state) delete turn.session.state.onboarding;
+      }
     } catch (error) {
       logger.error?.("[WhatsApp Sales] turn failed:", error?.stack || error?.message || error);
       if (!ctx.sent) {
@@ -2227,6 +2509,12 @@ export const createSalesFlow = ({
     if (!(await onceEvent(current.id, eventKey, { prepaymentId: prepayment?.id || null }))) return { sent: false, via: "none", duplicate: true };
     const language = LANGS.has(current.language) ? current.language : "en";
     const paidText = t("paid", language, { name: paidName(current) });
+    if (prepayment?.projectId && current.projectId !== prepayment.projectId) {
+      // The link of a project the lead left for "New project": thanks, but the new project's chat stays as it is.
+      return sendToLead(current, [buildText(join(paidText, t("invoice_note", language)))], {
+        template: { title: "Payment received", message: paidText, link: proposalPagePath(prepayment.projectId) },
+      });
+    }
     const patch = stageIndex(current.stage) < stageIndex(STAGES.PAID) || current.stage === STAGES.STOPPED ? { stage: STAGES.PAID } : {};
     if (Object.keys(patch).length) await leadStore.update(current.id, patch);
     const message = buildButtons({ body: join(paidText, t("invoice_note", language)), buttons: [{ id: buttonId(BTN.SEE_EXPERTS), title: lbl("see_experts", language) }] });
@@ -2235,10 +2523,11 @@ export const createSalesFlow = ({
     });
   };
 
-  /** Payment failed or cancelled: one friendly retry with a fresh link + [Talk to an expert]. Never twice. */
+  /** Payment failed or cancelled: one friendly retry with a fresh link + [Talk to a human]. Never twice. */
   const onFailed = async ({ prepayment = null, lead = null } = {}) => {
     const current = await findLead(lead, prepayment);
     if (!current) return { sent: false, via: "none" };
+    if (current.brief?.optOut || current.brief?.bot) return { sent: false, via: "none", reason: "opted_out" }; // a nudge: never after STOP
     if (prepayment?.retryOfId) return { sent: false, via: "none", reason: "retry_used" };
     if (stageIndex(current.stage) >= stageIndex(STAGES.PAID)) return { sent: false, via: "none", reason: "already_paid" };
     if (!(await onceEvent(current.id, `pay_retry:${prepayment?.id || current.projectId || "x"}`))) return { sent: false, via: "none", duplicate: true };
@@ -2262,6 +2551,7 @@ export const createSalesFlow = ({
     return sendToLead(current, messages, { template: { title: "Payment not completed", message: text, link: current.projectId ? proposalPagePath(current.projectId) : null } });
   };
 
+  /** The lead of a number (with its brief: brief.origin "bot_control" = a Bot Control lead), or null. */
   const getLead = (phone) => leadStore.get(digits(phone));
   /** A message the agent handled itself (menu, My projects...): still counts as "the lead replied" for follow-ups. */
   const noteInbound = async (phone) => {
@@ -2274,5 +2564,269 @@ export const createSalesFlow = ({
   };
   const hasLeadForProject = async (projectId) => Boolean(projectId && (await leadStore.getByProjectId(projectId)));
 
-  return { handle, onPaid, onFailed, sendToLead, getLead, hasLeadForProject, noteInbound };
+  /**
+   * STOP / START from the agent (it handles the words; this keeps the lead in step). on = true: opted
+   * out for good: no follow-ups, reminders or templates, also after a later "hi". on = false: allowed
+   * again. A number without a lead has nothing to stop. Never throws; true when a lead changed.
+   */
+  const setOptOut = async (phone, on = true) => {
+    try {
+      const lead = await leadStore.get(digits(phone));
+      if (!lead?.id) return false;
+      const brief = { ...(lead.brief && typeof lead.brief === "object" ? lead.brief : {}) };
+      if (on) {
+        if (!brief.optOut) brief.optOut = { at: new Date(now()).toISOString(), source: "agent" };
+        await leadStore.replaceBrief(lead.id, brief);
+        await leadStore.update(lead.id, { followUpsStopped: true, nextFollowUpAt: null, remindAt: null });
+      } else {
+        delete brief.optOut;
+        await leadStore.replaceBrief(lead.id, brief);
+        if (!brief.bot && lead.stage !== STAGES.STOPPED) await leadStore.update(lead.id, { followUpsStopped: false });
+      }
+      await leadStore.addEvent(lead.id, on ? "opt_out" : "opt_in", { source: "agent" });
+      return true;
+    } catch (error) {
+      logger.warn?.("[WhatsApp Sales] opt-out not saved:", error?.message || error);
+      return false;
+    }
+  };
+
+  /** The agent spotted another business's auto-reply bot on this number: no follow-ups, no team alerts. */
+  const markBot = async (phone) => {
+    try {
+      const lead = await leadStore.get(digits(phone));
+      if (!lead?.id) return false;
+      const brief = { ...(lead.brief && typeof lead.brief === "object" ? lead.brief : {}), bot: { at: new Date(now()).toISOString() } };
+      await leadStore.replaceBrief(lead.id, brief);
+      await leadStore.update(lead.id, { followUpsStopped: true, nextFollowUpAt: null, remindAt: null });
+      await leadStore.addEvent(lead.id, "bot", {});
+      return true;
+    } catch (error) {
+      logger.warn?.("[WhatsApp Sales] bot mark not saved:", error?.message || error);
+      return false;
+    }
+  };
+
+  // ---------------------------------------------------------------- the Bot Control engine's money parts
+  // agent.js runs the admin-trainable "Bot Control" conversation up to the chosen plan and its DRAFT
+  // project; from there this flow does the money parts it does for its own leads: the 20% pay link,
+  // follow-ups at the proposal, the receipt, experts after payment, the 48 h refund, Talk to a human.
+  // Such a lead has brief.origin "bot_control" and none of this flow's question fields.
+
+  const PLAN_CHOICES = new Set(["basic", "recommended"]);
+
+  /** buildPlanOptions() (options-api.js) → the lead.options shape this flow reads (pricing.buildOptions). */
+  const optionsFromPlan = (plan, { amount, chosenOption, salesKey }) => {
+    const p = plan && typeof plan === "object" ? plan : {};
+    const price = (entry) => Math.round(Number(entry?.amount ?? entry?.price) || 0);
+    const items = (entry) => (Array.isArray(entry?.includes) ? entry.includes.map((item) => clamp(String(item ?? ""), 80)).filter(Boolean).slice(0, 5) : []);
+    const basic = price(p.basic) || (chosenOption === "basic" ? amount : 0);
+    const recommended = price(p.recommended) || (chosenOption === "recommended" ? amount : 0);
+    return {
+      origin: BOT_CONTROL_ORIGIN,
+      rowId: p.rowId || null,
+      service: p.priceService || serviceDef(salesKey)?.priceService || null,
+      salesService: salesKey,
+      scenario: clamp(String(p.scenario || ""), 200),
+      unit: p.unit === "month" ? "month" : "one_time",
+      time: clamp(String(p.time || ""), 80),
+      range: null,
+      recommendedBudget: basic > 0 && recommended > 0 ? { low: Math.min(basic, recommended), high: Math.max(basic, recommended) } : null,
+      basic: { price: basic, includes: items(p.basic) },
+      recommended: { price: recommended, includes: items(p.recommended) },
+      budgetTooLow: false,
+      smaller: null,
+      parts: null,
+      total: null,
+      gstRate: Number(p.gstRate) > 0 ? Number(p.gstRate) : GST_RATE,
+      openEnded: Boolean(p.openEnded),
+    };
+  };
+
+  /** [{ question, answer }] → [{ q, a }] for the brief (max 15, short). */
+  const cleanAnswers = (list) =>
+    (Array.isArray(list) ? list : [])
+      .map((entry) => ({ q: clamp(String(entry?.question ?? entry?.q ?? ""), 200), a: clamp(String(entry?.answer ?? entry?.a ?? ""), 300) }))
+      .filter((entry) => entry.a)
+      .slice(0, 15);
+
+  /** A business key ("restaurant") or the client's words ("dental clinic") → brief fields. */
+  const businessFields = (business) => {
+    const value = String(business ?? "").trim();
+    if (!value) return {};
+    if (BUSINESS_KEYS.includes(value)) return { business: value };
+    const text = clamp(words(value), 60);
+    return text ? { business: "other", businessText: text } : {};
+  };
+
+  const chatLinesFrom = (chat) =>
+    (Array.isArray(chat) ? chat : [])
+      .map((entry) => ({ role: entry?.role === "bot" || entry?.role === "assistant" ? "assistant" : "user", content: String(entry?.text ?? entry?.content ?? "").trim() }))
+      .filter((entry) => entry.content);
+
+  /**
+   * The Bot Control flow reached its proposal: the lead (one per phone) gets this project, its plan and
+   * the 20% pay link, exactly like this flow's own proposal step. A paid project in progress (stage paid /
+   * experts / sent / accepted, or a PAID 20% not processed yet) is never replaced: LATE_STAGE, nothing changes.
+   * Returns { ok, linkSent, error? }: ok = the lead is at the proposal and the messages went out (linkSent
+   * false + error = the pay link failed: Try again / team alert as usual).
+   */
+  const startFromProposal = async ({
+    turn,
+    user = null,
+    project = null,
+    amount,
+    chosenOption = "recommended",
+    options = null,
+    salesKey = null,
+    serviceName = null,
+    answers: given = [],
+    referral = null,
+    payBody = "",
+    language = null,
+    business = null,
+  } = {}) => {
+    const fail = (error) => ({ ok: false, linkSent: false, error });
+    const phone = digits(turn?.phone);
+    if (!phone) return fail("NO_PHONE");
+    const projectId = String((project && typeof project === "object" ? project.id : project) || "").trim();
+    if (!projectId) return fail("NO_PROJECT");
+    const choice = PLAN_CHOICES.has(chosenOption) ? chosenOption : "recommended";
+    const price = Math.round(Number(amount) || Number(options?.[choice]?.amount) || 0);
+    if (!(price > 0)) return fail("NO_AMOUNT");
+    let ctx = null;
+    try {
+      let lead = await leadStore.get(phone);
+      if (lead && LATE_STAGES.has(lead.stage)) return fail("LATE_STAGE");
+      if (lead?.projectId && typeof payments?.latestForProject === "function") {
+        // Paid a moment ago, before onPaid moved the lead on: still a paid project in progress.
+        const latest = await Promise.resolve(payments.latestForProject(lead.projectId)).catch(() => null);
+        if (String(latest?.status || "").toUpperCase() === "PAID") return fail("LATE_STAGE");
+      }
+      // Ready for the pay link the way saveProposal makes it: DRAFT (or OPEN), budget = the chosen price.
+      const projectRow = { ...((await getProject(projectId)) || (project && typeof project === "object" ? project : null) || { id: projectId }), id: projectId };
+      const status = String(projectRow.status || "DRAFT").toUpperCase();
+      if (!PAY_READY_PROJECT_STATUSES.has(status)) return fail("PROJECT_NOT_READY");
+      if (projectRow.budget !== undefined && Number(projectRow.budget) !== price) {
+        if (typeof patchProject === "function") {
+          try {
+            await patchProject({ projectId, data: { budget: price } });
+            projectRow.budget = price;
+          } catch (error) {
+            logger.warn?.(`[WhatsApp Sales] project ${projectId} budget not set:`, error?.message || error);
+          }
+        } else logger.warn?.(`[WhatsApp Sales] project ${projectId}: budget differs from the chosen price`);
+      }
+
+      const ref = cleanReferral(referral);
+      if (!lead) {
+        const init = {
+          displayName: clamp(user?.fullName || turn.user?.fullName || turn.senderName || "", 120) || null,
+          referral: ref,
+          ctwaClid: ref?.ctwa_clid || null,
+          userId: user?.id || turn.user?.id || null,
+        };
+        lead = await leadStore.ensure(phone, Object.fromEntries(Object.entries(init).filter(([, value]) => value !== null && value !== undefined)));
+      }
+      ctx = makeCtx(turn, lead);
+      setLead(ctx, { lastInboundAt: new Date(now()) });
+      const chatLanguage = [language, turn.lang, turn.session?.state?.lang].find((value) => LANGS.has(value)) || null;
+      // The same proposal again (a double tap): no reset, the link is sent again.
+      const again = fromBotControl(ctx) && ctx.lead.projectId === projectId && ctx.lead.stage === STAGES.PROPOSAL;
+      if (!again) resetForNewProject(ctx, { language: chatLanguage || ctx.language });
+      else if (chatLanguage) setLanguage(ctx, chatLanguage);
+      // The ad that brought them (ctwa_clid for Meta) is only added when the lead has none.
+      if (ref && !cleanReferral(ctx.lead.referral)) setLead(ctx, { referral: ref, ...(ref.ctwa_clid && !ctx.lead.ctwaClid ? { ctwaClid: ref.ctwa_clid } : {}) });
+
+      const key = SERVICE_KEYS.includes(salesKey) ? salesKey : "other";
+      const plan = optionsFromPlan(options, { amount: price, chosenOption: choice, salesKey: key });
+      const title = serviceName ? clamp(String(serviceName), 120) : null;
+      setBrief(ctx, {
+        origin: BOT_CONTROL_ORIGIN,
+        services: [key],
+        ...(title ? { serviceTitle: title } : {}),
+        ...(key === "other" && title ? { serviceText: title } : {}),
+        ...businessFields(business),
+        answers: cleanAnswers(given),
+        understandDone: true,
+        pending: null,
+        inspiration: { links: [], chosen: null, skipped: true, source: BOT_CONTROL_ORIGIN },
+        scenarioId: plan.rowId,
+        optionTexts: { basic: plan.basic.includes.join(", ") || null, recommended: plan.recommended.includes.join(", ") || null },
+        summaryFor: `${choice}:${price}`,
+        startedAt: new Date(now()).toISOString(),
+      });
+      const account = user?.id ? user : await resolveUser(ctx);
+      if (account?.id) attachUser(ctx, account);
+      const userId = account?.id || projectRow.ownerId || ctx.lead.userId || null;
+      const name = !ctx.lead.displayName && looksReal(account?.fullName) ? { displayName: clamp(account.fullName, 120) } : {};
+      setLead(ctx, { projectId, amount: price, chosenOption: choice, options: plan, ...(userId ? { userId } : {}), ...name });
+      setStage(ctx, STAGES.PROPOSAL);
+      if (ctx.turn?.session) ctx.turn.session.lastProjectId = projectId;
+      await persist(ctx);
+
+      const { link, linkError } = await createPayLink(ctx, { user: account, project: projectRow, amount: price });
+      await sendPayStep(ctx, { amount: price, project: projectRow, link, linkError, body: payBody });
+      await finishTurn(ctx);
+      return link?.shortUrl ? { ok: true, linkSent: true } : { ok: true, linkSent: false, error: linkError || "NO_LINK" };
+    } catch (error) {
+      logger.error?.("[WhatsApp Sales] startFromProposal failed:", error?.stack || error?.message || error);
+      if (ctx) await persist(ctx).catch(() => null);
+      return fail(String(error?.code || "ERROR"));
+    }
+  };
+
+  /** "Send the link again" for a lead at the proposal: the open link, or a fresh one after a failed/expired payment. */
+  const resendPayLink = async (turn) => {
+    const phone = digits(turn?.phone);
+    if (!phone) return false;
+    try {
+      const lead = await leadStore.get(phone);
+      if (!lead?.id || lead.stage !== STAGES.PROPOSAL || !lead.projectId || !(Number(lead.amount) > 0)) return false;
+      const ctx = makeCtx(turn, lead);
+      setLead(ctx, { lastInboundAt: new Date(now()) });
+      const sent = await sendPayLinkAgain(ctx);
+      if (sent) await finishTurn(ctx);
+      else await persist(ctx);
+      return sent;
+    } catch (error) {
+      logger.warn?.("[WhatsApp Sales] resendPayLink failed:", error?.message || error);
+      return false;
+    }
+  };
+
+  /**
+   * "Talk to a human" for any number, also one without a lead: the wa.me button to the client, the alert
+   * (with the proposal link when there is one and the recent chat) to the Talk number, alert numbers once.
+   * chat: [{ role: "client" | "bot", text }] from the other engine (used instead of this flow's own chat).
+   */
+  const talkToHuman = async (turn, { chat = [], note = "", reason = "button" } = {}) => {
+    const phone = digits(turn?.phone);
+    if (!phone) return false;
+    try {
+      const handOver = chatLinesFrom(chat);
+      const extra = clamp(String(note || "").trim(), 300) || null;
+      const lead = await leadStore.get(phone);
+      if (lead?.id) {
+        const ctx = makeCtx(turn, lead);
+        setLead(ctx, { lastInboundAt: new Date(now()) });
+        await talkToExpert(ctx, reason, { chat: handOver, note: extra });
+        await finishTurn(ctx);
+        return true;
+      }
+      // No lead yet (no plan reached): the same hand-off, nothing saved.
+      const language = [turn.lang, turn.session?.state?.lang].find((value) => LANGS.has(value)) || "en";
+      const ctx = makeCtx(turn, { id: null, phone, stage: null, language, displayName: clamp(turn.user?.fullName || turn.senderName || "", 120) || null, brief: {}, options: null });
+      await talkToExpert(ctx, reason, { chat: handOver, note: extra });
+      return true;
+    } catch (error) {
+      logger.warn?.("[WhatsApp Sales] talkToHuman failed:", error?.message || error);
+      return false;
+    }
+  };
+
+  return {
+    handle, onPaid, onFailed, sendToLead, getLead, hasLeadForProject, noteInbound, setOptOut, markBot,
+    startFromProposal, resendPayLink, talkToHuman,
+  };
 };

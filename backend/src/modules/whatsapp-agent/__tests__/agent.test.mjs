@@ -180,8 +180,16 @@ test("guided flow without LLM: draft → proposal → match → send → freelan
   assert.equal(created.draft.serviceKey, "website_uiux");
   assert.equal(created.draft.budget, 60000);
   assert.equal(created.draft.timeline, "1 month");
-  assert.deepEqual(buttonIds(out[1]), ["wa_find:proj_1", "wa_edit:proj_1", "wa_site:project:proj_1"]);
+  // The proposal's two options (price table), saved for the website too; no payment step without the
+  // sales flow, so the card offers the website, Edit and the team. No experts before the 20% payment.
+  assert.match(created.markdown, /## Options[\s\S]*### Recommended: ₹36,000 \+ 18% GST[\s\S]*### Smaller start: ₹18,500 \+ 18% GST/);
+  assert.match(created.markdown, /20% to start, 40% when you approve phase 2[\s\S]*within 48 hours, you get a full refund/);
+  assert.match(out.map((entry) => entry.text).join("\n"), /\*Recommended: ₹36,000\* \+ 18% GST[\s\S]*\*Smaller start: ₹18,500\* \+ 18% GST/);
+  const card = out.find((entry) => buttonIds(entry).length);
+  assert.deepEqual(buttonIds(card), ["wa_site:project:proj_1", "wa_edit:proj_1", "wa_human"]);
+  assert.ok(!out.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_find"))));
 
+  // A "Find experts" tap from an older card still works.
   ({ out } = await say(CLIENT_PHONE, "", "wa_find:proj_1"));
   assert.deepEqual(rowIds(out[0]), ["wa_fl:fl_1", "wa_fl:fl_2"]);
 
@@ -329,7 +337,7 @@ test("admin questionnaire: asked one by one with branching, review, change an an
   const created = platform.calls.find((c) => c[0] === "createProjectFromDraft")[1];
   assert.equal(created.draft.title, "Online cake store for Ravi's bakery", "project title comes from the proposal");
   assert.match(created.draft.description, /How many products will you sell\?: about 40 cakes/);
-  assert.deepEqual(buttonIds(out[1]), ["wa_find:proj_1", "wa_edit:proj_1", "wa_site:project:proj_1"]);
+  assert.deepEqual(buttonIds(out.find((entry) => buttonIds(entry).length)), ["wa_site:project:proj_1", "wa_edit:proj_1", "wa_human"]);
 
   // And the rest of the journey: match → send.
   ({ out } = await say(CLIENT_PHONE, "", "wa_find:proj_1"));

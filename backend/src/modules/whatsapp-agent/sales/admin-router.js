@@ -8,6 +8,7 @@
 //   POST /settings/:key/reset   → { data: { key, value } }
 //   GET  /leads?stage=&q=&limit= → { data: { leads, total, limit } }
 //   GET  /leads/:id             → { data: { lead, events, prepayments } } (last 100 events)
+// Each lead also carries adClick and ad ({ headline, body, sourceUrl, sourceId, sourceType } or null).
 
 import express, { Router } from "express";
 import { SETTING_KEYS } from "./constants.js";
@@ -54,6 +55,32 @@ const asyncRoute = (handler) => (req, res, next) => {
 
 const digitsOf = (value) => String(value || "").replace(/\D/g, "");
 
+const AD_BODY_MAX = 120;
+const textOrNull = (value) => {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim();
+  return text || null;
+};
+// lead.referral is what sales-flow.js cleanReferral kept from Meta's Click-to-WhatsApp referral
+// (snake_case keys). A cleared referral is stored as {}, so an empty object means "no referral".
+const usableReferral = (referral) =>
+  referral && typeof referral === "object" && !Array.isArray(referral) && Object.keys(referral).length ? referral : null;
+
+/** The ad a lead came from: { headline, body (first 120 chars), sourceUrl, sourceId, sourceType }, or null. */
+export const adFromReferral = (rawReferral) => {
+  const referral = usableReferral(rawReferral);
+  if (!referral) return null;
+  const body = textOrNull(referral.body);
+  const ad = {
+    headline: textOrNull(referral.headline),
+    body: body ? Array.from(body).slice(0, AD_BODY_MAX).join("") : null,
+    sourceUrl: textOrNull(referral.source_url),
+    sourceId: textOrNull(referral.source_id),
+    sourceType: textOrNull(referral.source_type),
+  };
+  return Object.values(ad).some(Boolean) ? ad : null;
+};
+
 const summarizeLead = (lead) => {
   const brief = lead?.brief && typeof lead.brief === "object" ? lead.brief : {};
   const lastMessageAt = [lead?.lastInboundAt, lead?.lastOutboundAt]
@@ -66,7 +93,8 @@ const summarizeLead = (lead) => {
     business: brief.business || null,
     businessText: brief.businessText || null,
     businessName: brief.businessName || null,
-    adClick: Boolean(lead?.ctwaClid || lead?.referral),
+    adClick: Boolean(lead?.ctwaClid || usableReferral(lead?.referral)),
+    ad: adFromReferral(lead?.referral),
     lastMessageAt,
   };
 };

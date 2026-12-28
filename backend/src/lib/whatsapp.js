@@ -10,6 +10,14 @@ const maskPhone = (value = "") => {
   return digits ? `***${digits.slice(-4)}` : "unknown";
 };
 
+// Digits of a phone number, with a bare 10-digit Indian mobile (starts 6-9) given its 91 prefix.
+// Any other format is returned as its digits, unchanged. Used for the numbers saved in
+// whatsapp_messages and for grouping them; the number sent to Meta is not changed by this.
+export const normalizeIndianPhone = (value) => {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  return /^[6-9]\d{9}$/.test(digits) ? `91${digits}` : digits;
+};
+
 const getWhatsAppConfig = () => {
   const graphVersion = String(env.WHATSAPP_GRAPH_VERSION || "").trim().replace(/^\/+|\/+$/g, "");
   const phoneNumberId = String(env.WHATSAPP_PHONE_NUMBER_ID || "").trim();
@@ -212,7 +220,7 @@ export const sendWhatsappOtp = async ({
           await prisma.whatsAppMessage.create({
             data: {
               fromPhone: String(env.WHATSAPP_BUSINESS_NUMBER || "918882855425").replace(/\D/g, ""),
-              toPhone: cleanPhone,
+              toPhone: normalizeIndianPhone(cleanPhone),
               wamid: messageId,
               messageType: "otp",
               body: `[Authentication OTP] Verification passcode sent to user`,
@@ -395,7 +403,9 @@ export const sendWhatsappNotification = async ({
       await prisma.whatsAppMessage.create({
         data: {
           fromPhone: String(env.WHATSAPP_BUSINESS_NUMBER || "918882855425").replace(/\D/g, ""),
-          toPhone: cleanPhone,
+          // Saved normalised (10-digit Indian → 91 + digits) so analytics groups one person once;
+          // `to` in the Meta payload above stays cleanPhone, as before.
+          toPhone: normalizeIndianPhone(cleanPhone),
           wamid: msgId,
           messageType: "notification",
           body: `[${title}]: ${message}`,

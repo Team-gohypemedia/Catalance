@@ -275,6 +275,15 @@ export const makeScheduler = () => {
  * The agent with the sales flow wired like ../index.js does, everything faked except the pure
  * parts (pricing, answers, language, validate) and the memory lead/settings stores.
  */
+/**
+ * A new number's way into the sales flow since the Bot Control welcome: "hi" (or any greeting) gets
+ * the Catalance welcome, "Hire an expert" opens the sales hello. Returns the tap's turn.
+ */
+export const startSales = async (s, text = "hi", options = {}) => {
+  await s.say(text, null, options);
+  return s.say("Hire an expert", "wa_role:client", options);
+};
+
 export const setupSales = ({
   enabled = true,
   isSalesFlowEnabled = null,

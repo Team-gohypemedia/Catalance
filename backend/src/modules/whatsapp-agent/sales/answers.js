@@ -192,9 +192,9 @@ export const ANSWERS = Object.freeze({
   ),
   name_q: t("Whose name should the proposal be in?", "प्रपोज़ल किसके नाम पर बनाना है?", "Proposal kiske naam par banana hai?"),
   proposal: t(
-    "Your proposal is ready: {total} + GST in total. Pay in 3 parts: 20% to start, 40% when you approve the design, 40% when the work is done. If you don't like the design, you get the 20% back. Right after paying, you choose your expert from profiles with ratings and past work.",
-    "आपका प्रपोज़ल तैयार है: कुल {total} + GST। पेमेंट 3 हिस्सों में: 20% शुरू में, 40% डिज़ाइन पसंद आने पर, 40% काम पूरा होने पर। डिज़ाइन पसंद नहीं आया तो 20% वापस। पेमेंट के तुरंत बाद आप रेटिंग और पिछले काम वाली प्रोफ़ाइल देखकर खुद अपना एक्सपर्ट चुनेंगे।",
-    "Aapka proposal ready hai: total {total} + GST. Payment 3 parts mein: 20% shuru mein, 40% design pasand aane par, 40% kaam ke baad. Design pasand nahi aaya to 20% wapas. Payment ke baad aap khud expert chunenge."
+    "Your proposal is ready: {total} + GST in total. Pay in 3 parts, each + 18% GST: 20% to start, 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over. Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.",
+    "आपका प्रपोज़ल तैयार है: कुल {total} + GST। भुगतान 3 हिस्सों में, हर एक + 18% GST: शुरू करने के लिए 20%, फेज़ 2 (पहला आधा काम) मंज़ूर करने पर 40%, और फेज़ 4 पूरा होने और सब कुछ सौंपे जाने पर 40%। 20% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
+    "Aapka proposal ready hai: total {total} + GST. 3 hisson mein payment, har ek + 18% GST: 20% shuru karne ke liye, 40% jab aap phase 2 (pehla aadha kaam) approve karein, aur 40% jab phase 4 poora ho aur sab kuch handover ho jaye. 20% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega."
   ),
   pay_button: t("Start for {amount}", "शुरू करें {amount}", "Start for {amount}"),
   paid: t(
@@ -202,7 +202,8 @@ export const ANSWERS = Object.freeze({
     "पेमेंट मिल गया, शुक्रिया {name} जी! अब एक्सपर्ट चुनिए।",
     "Payment mil gaya, shukriya {name} ji! Ab experts chuniye."
   ),
-  invoice_note: t("The GST invoice will come to your email.", "GST इनवॉइस आपके ईमेल पर आ जाएगा।", "GST invoice aapke email par aa jayega."),
+  // No GST invoice exists in Catalance: the lead gets a payment receipt (receipt.js).
+  invoice_note: t("Your payment receipt will come to your email.", "पेमेंट की रसीद आपके ईमेल पर आ जाएगी।", "Payment ki receipt aapke email par aa jayegi."),
   experts_intro: t(
     "Here are the experts who fit your project best, with ratings and past work. Send a request to the ones you like, or tap Send to top 3.",
     "ये एक्सपर्ट आपके प्रोजेक्ट के लिए सबसे सही हैं, रेटिंग और पिछले काम के साथ। जो पसंद आएँ उन्हें रिक्वेस्ट भेजिए, या \"टॉप 3 को भेजें\" दबाइए।",
@@ -261,15 +262,21 @@ export const ANSWERS = Object.freeze({
     "Namaste! Aapka {service} plan save hai. Koi sawaal ho to yahin reply kar dijiye, madad karke khushi hogi."
   ),
   talk_reply: t(
-    "Sure! Tap below to chat with our expert. Your details are already typed in.",
-    "ज़रूर! नीचे टैप करके हमारे एक्सपर्ट से बात कीजिए। आपकी डिटेल पहले से लिखी हुई है।",
-    "Zaroor! Neeche tap karke hamare expert se baat kijiye. Aapki details pehle se likhi hui hain."
+    "Sure! Tap below to chat with our team. Your details are already typed in.",
+    "ज़रूर! नीचे टैप करके हमारी टीम से बात कीजिए। आपकी डिटेल पहले से लिखी हुई है।",
+    "Zaroor! Neeche tap karke hamari team se baat kijiye. Aapki details pehle se likhi hui hain."
   ),
   after_hours: t("Our team replies after 9am.", "हमारी टीम सुबह 9 बजे के बाद जवाब देगी।", "Hamari team subah 9 baje ke baad reply karegi."),
   talk_prefill: t(
-    "Hi, my Catalance proposal {id}: {business} {service}, {amount}. I'd like to talk to an expert.",
-    "नमस्ते, मेरा Catalance प्रपोज़ल {id}: {business} {service}, {amount}। मुझे एक्सपर्ट से बात करनी है।",
-    "Hi, mera Catalance proposal {id}: {business} {service}, {amount}. Mujhe expert se baat karni hai."
+    "Hi, my Catalance proposal {id}: {business} {service}, {amount}. I'd like to talk to a person.",
+    "नमस्ते, मेरा Catalance प्रपोज़ल {id}: {business} {service}, {amount}। मुझे किसी इंसान से बात करनी है।",
+    "Hi, mera Catalance proposal {id}: {business} {service}, {amount}. Mujhe kisi insaan se baat karni hai."
+  ),
+  // Talk to a human before there is a plan (nothing to name yet).
+  talk_prefill_bare: t(
+    "Hi, I'd like to talk to a person at Catalance.",
+    "नमस्ते, मुझे Catalance में किसी इंसान से बात करनी है।",
+    "Hi, mujhe Catalance mein kisi insaan se baat karni hai."
   ),
   addon: t(
     "Many businesses also add {service} from {price}. Want me to add it?",
@@ -318,9 +325,45 @@ export const ANSWERS = Object.freeze({
     "Sorry, samajh nahi aaya. Aap thode words mein bata sakte hain, ya koi option tap kar sakte hain."
   ),
   ask_expert: t(
-    "Good question! Our expert can answer that best. Tap below to talk to them.",
-    "अच्छा सवाल है! इसका सही जवाब हमारे एक्सपर्ट देंगे। नीचे टैप करके बात कीजिए।",
-    "Achha sawaal hai! Iska sahi jawab hamare expert denge. Neeche tap karke baat kijiye."
+    "Good question! Our team can answer that best. Tap below to talk to them.",
+    "अच्छा सवाल है! इसका सही जवाब हमारी टीम देगी। नीचे टैप करके बात कीजिए।",
+    "Achha sawaal hai! Iska sahi jawab hamari team degi. Neeche tap karke baat kijiye."
+  ),
+
+  // ------------------------------------------------ payment plan, refund, changes (the same words in both engines: options-api.js)
+  // Every service runs in 4 phases (SOP); the parts follow project-payment-plan.js V1 (20 / 40 / 40).
+  payment_plan: t(
+    "Pay in 3 parts, each + 18% GST: 20% to start, 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over.",
+    "भुगतान 3 हिस्सों में, हर एक + 18% GST: शुरू करने के लिए 20%, फेज़ 2 (पहला आधा काम) मंज़ूर करने पर 40%, और फेज़ 4 पूरा होने और सब कुछ सौंपे जाने पर 40%।",
+    "3 hisson mein payment, har ek + 18% GST: 20% shuru karne ke liye, 40% jab aap phase 2 (pehla aadha kaam) approve karein, aur 40% jab phase 4 poora ho aur sab kuch handover ho jaye."
+  ),
+  payment_plan_short: t(
+    "20% to start, 40% after phase 2, 40% after phase 4 (each + 18% GST)",
+    "शुरू में 20%, फेज़ 2 के बाद 40%, फेज़ 4 के बाद 40% (हर एक + 18% GST)",
+    "20% shuru mein, 40% phase 2 ke baad, 40% phase 4 ke baad (har ek + 18% GST)"
+  ),
+  // The business doc's words: the only refund the bot promises (the website Refund Policy covers the rest).
+  refund_48h: t(
+    "Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.",
+    "20% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
+    "20% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega."
+  ),
+  // {rounds} = the AI PM's "Change rounds included in each part" (change-rounds.js).
+  change_rounds: t("{rounds} rounds of changes in each phase", "हर फेज़ में {rounds} राउंड तक बदलाव", "Har phase mein {rounds} rounds tak changes"),
+  change_rounds_free: t(
+    "Up to {rounds} rounds of changes in each phase, free.",
+    "हर फेज़ में {rounds} राउंड तक बदलाव, मुफ़्त।",
+    "Har phase mein {rounds} rounds tak changes, free."
+  ),
+  pm_updates: t(
+    "Your own project manager keeps the work on track and sends you daily updates.",
+    "आपका अपना प्रोजेक्ट मैनेजर काम को सही रास्ते पर रखता है और आपको रोज़ अपडेट भेजता है।",
+    "Aapka apna project manager kaam ko track par rakhta hai aur aapko roz updates bhejta hai."
+  ),
+  receipt_note: t(
+    "You get a payment receipt for every payment.",
+    "हर पेमेंट की रसीद आपको मिलती है।",
+    "Har payment ki receipt aapko milti hai."
   ),
 
   // ------------------------------------------------ About Catalance (3 messages) and differentiators
@@ -345,39 +388,40 @@ export const ANSWERS = Object.freeze({
     [
       "A project manager on every project, so you never have to chase anyone.",
       "Price agreed before you pay; no surprise charges.",
-      "Pay in 3 parts: 20% to start, 40% after the design, 40% at the end.",
-      "Don't like the design? Your 20% comes back.",
+      "Pay in 3 parts: 20% to start, 40% after phase 2, 40% after phase 4 (each + 18% GST).",
+      "If we can't assign an expert within 48 hours of your 20% advance, you get a full refund.",
       "You choose your expert after seeing their rating and past work.",
-      "GST invoice for every payment, from a registered company in Okhla, New Delhi.",
+      "A payment receipt for every payment, from a registered company in Okhla, New Delhi.",
     ],
     [
       "हर प्रोजेक्ट पर एक प्रोजेक्ट मैनेजर, ताकि आपको किसी के पीछे भागना न पड़े।",
       "पेमेंट से पहले कीमत तय; कोई अचानक चार्ज नहीं।",
-      "पेमेंट 3 हिस्सों में: 20% शुरू में, 40% डिज़ाइन के बाद, 40% आख़िर में।",
-      "डिज़ाइन पसंद नहीं आया? आपका 20% वापस।",
+      "पेमेंट 3 हिस्सों में: शुरू में 20%, फेज़ 2 के बाद 40%, फेज़ 4 के बाद 40% (हर एक + 18% GST)।",
+      "अगर आपके 20% एडवांस के 48 घंटे में हम एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
       "रेटिंग और पिछला काम देखकर आप खुद अपना एक्सपर्ट चुनते हैं।",
-      "हर पेमेंट का GST इनवॉइस, ओखला, नई दिल्ली की एक रजिस्टर्ड कंपनी से।",
+      "हर पेमेंट की रसीद, ओखला, नई दिल्ली की एक रजिस्टर्ड कंपनी से।",
     ],
     [
       "Har project par ek project manager, taaki aapko kisi ke peeche bhaagna na pade.",
       "Payment se pehle price tay; koi surprise charge nahi.",
-      "Payment 3 parts mein: 20% shuru mein, 40% design ke baad, 40% end mein.",
-      "Design pasand nahi aaya? Aapka 20% wapas.",
+      "Payment 3 parts mein: 20% shuru mein, 40% phase 2 ke baad, 40% phase 4 ke baad (har ek + 18% GST).",
+      "Agar aapke 20% advance ke 48 ghante mein hum expert assign nahi kar paaye, to aapko poora refund milega.",
       "Rating aur past work dekh kar aap khud apna expert chunte hain.",
-      "Har payment ka GST invoice, Okhla, New Delhi ki ek registered company se.",
+      "Har payment ki receipt, Okhla, New Delhi ki ek registered company se.",
     ]
   ),
 
   // ------------------------------------------------ fixed answers (same words every time)
+  // {link} = the website's Refund Policy page (options-api.js refundPolicyUrl; DEFAULT_VARS has the live site).
   "fixed.refund": t(
-    "If you don't like the design, you get the 20% back.",
-    "अगर डिज़ाइन पसंद नहीं आया, तो आपको 20% वापस मिल जाएगा।",
-    "Agar design pasand nahi aaya, to aapko 20% wapas mil jayega."
+    "If we can't assign an expert within 48 hours of your 20% advance, you get a full refund. For anything else, our Refund Policy applies: {link}",
+    "अगर आपके 20% एडवांस के 48 घंटे में हम एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा। बाकी सब के लिए हमारी Refund Policy लागू होती है: {link}",
+    "Agar aapke 20% advance ke 48 ghante mein hum expert assign nahi kar paaye, to aapko poora refund milega. Baaki sab ke liye hamari Refund Policy lagu hoti hai: {link}"
   ),
   "fixed.gst": t(
-    "Yes, a GST invoice is sent to your email for every payment.",
-    "हाँ, हर पेमेंट का GST इनवॉइस आपके ईमेल पर भेजा जाता है।",
-    "Haan, har payment ka GST invoice aapke email par bheja jaata hai."
+    "Yes, prices are + 18% GST. You get a payment receipt for every payment.",
+    "हाँ, कीमतें + 18% GST हैं। हर पेमेंट की रसीद आपको मिलती है।",
+    "Haan, prices + 18% GST hain. Har payment ki receipt aapko milti hai."
   ),
   "fixed.who": t(
     "Catalance is a registered company with its office in Okhla, New Delhi.",
@@ -402,14 +446,14 @@ export const ANSWERS = Object.freeze({
 
   // ------------------------------------------------ tricky questions (spec words, then back to the step)
   "trust.scam": t(
-    "Fair question. You pay a registered company, not a stranger, only 20% to start, and if you don't like the design you get it back. You get a GST invoice for every payment.",
-    "सही सवाल है। आप एक रजिस्टर्ड कंपनी को पेमेंट करते हैं, किसी अजनबी को नहीं, शुरू में सिर्फ़ 20%, और डिज़ाइन पसंद नहीं आया तो वह वापस। हर पेमेंट का GST इनवॉइस मिलता है।",
-    "Sahi sawaal hai. Aap ek registered company ko pay karte hain, kisi anjaan ko nahi, shuru mein sirf 20%, aur design pasand nahi aaya to wo wapas. Har payment ka GST invoice milta hai."
+    "Fair question. You pay a registered company, not a stranger, and only 20% to start. If we can't assign an expert within 48 hours, you get a full refund. You get a payment receipt for every payment.",
+    "सही सवाल है। आप एक रजिस्टर्ड कंपनी को पेमेंट करते हैं, किसी अजनबी को नहीं, और शुरू में सिर्फ़ 20%। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा। हर पेमेंट की रसीद आपको मिलती है।",
+    "Sahi sawaal hai. Aap ek registered company ko pay karte hain, kisi anjaan ko nahi, aur shuru mein sirf 20%. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega. Har payment ki receipt aapko milti hai."
   ),
   "trust.pay_before": t(
-    "Only 20%, so the expert can start. The next 40% comes only after you approve the design, and the last 40% when the work is done.",
-    "सिर्फ़ 20%, ताकि एक्सपर्ट काम शुरू कर सके। अगला 40% तभी जब आप डिज़ाइन मंज़ूर करें, और आख़िरी 40% काम पूरा होने पर।",
-    "Sirf 20%, taaki expert kaam shuru kar sake. Agla 40% tabhi jab aap design approve karein, aur aakhri 40% kaam poora hone par."
+    "Only 20%, so the expert can start. The next 40% comes only after you approve phase 2 (the first half of the work), and the last 40% when phase 4 is done and everything is handed over.",
+    "सिर्फ़ 20%, ताकि एक्सपर्ट काम शुरू कर सके। अगला 40% तभी जब आप फेज़ 2 (पहला आधा काम) मंज़ूर करें, और आख़िरी 40% फेज़ 4 पूरा होने और सब कुछ सौंपे जाने पर।",
+    "Sirf 20%, taaki expert kaam shuru kar sake. Agla 40% tabhi jab aap phase 2 (pehla aadha kaam) approve karein, aur aakhri 40% jab phase 4 poora ho aur sab kuch handover ho jaye."
   ),
   "trust.pay_after": t(
     "We split it so neither side takes a risk: 20% to start, the rest as you see the work.",
@@ -432,9 +476,9 @@ export const ANSWERS = Object.freeze({
     "Saara kaam Catalance par hi rehta hai taaki aapka payment aur kaam dono safe rahein. Aap apne expert aur project manager se kabhi bhi chat kar sakte hain."
   ),
   "trust.cheaper_elsewhere": t(
-    "They can be. Here you get an agreed price, a project manager, payment in parts and your 20% back if the design isn't right, so your money is safe.",
-    "हो सकते हैं। यहाँ आपको पहले से तय कीमत, प्रोजेक्ट मैनेजर, हिस्सों में पेमेंट, और डिज़ाइन सही न हो तो 20% वापस मिलता है, इसलिए आपका पैसा सुरक्षित है।",
-    "Ho sakte hain. Yahan aapko pehle se tay price, project manager, parts mein payment aur design sahi na ho to 20% wapas milta hai, isliye aapka paisa safe hai."
+    "They can be. Here you get an agreed price, a project manager and payment in parts, and if we can't assign an expert within 48 hours you get a full refund, so your money is safe.",
+    "हो सकते हैं। यहाँ आपको पहले से तय कीमत, प्रोजेक्ट मैनेजर और हिस्सों में पेमेंट मिलता है, और अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए तो पूरा रिफ़ंड, इसलिए आपका पैसा सुरक्षित है।",
+    "Ho sakte hain. Yahan aapko pehle se tay price, project manager aur parts mein payment milta hai, aur agar hum 48 ghante mein expert assign nahi kar paaye to poora refund, isliye aapka paisa safe hai."
   ),
   "trust.cheaper": t(
     "Sure, we can keep the must haves and drop the extras. For {amount} you'd get {scope}.",
@@ -462,9 +506,9 @@ export const ANSWERS = Object.freeze({
     "Ye aam taur par alag hote hain. Aapke proposal mein exact cost dikhti hai, koi hidden charge nahi."
   ),
   "trust.changes": t(
-    "3 rounds of changes on the design, and 7 days of free bug fixes after launch.",
-    "डिज़ाइन पर 3 राउंड तक बदलाव, और लॉन्च के बाद 7 दिन तक मुफ़्त bug fixes।",
-    "Design par 3 rounds tak changes, aur launch ke baad 7 din tak free bug fixes."
+    "{rounds} rounds of changes in each phase, and 7 days of free bug fixes after launch.",
+    "हर फेज़ में {rounds} राउंड तक बदलाव, और लॉन्च के बाद 7 दिन तक मुफ़्त bug fixes।",
+    "Har phase mein {rounds} rounds tak changes, aur launch ke baad 7 din tak free bug fixes."
   ),
   "trust.deadline": t(
     "Your project manager tracks every date and updates you here on WhatsApp.",
@@ -517,19 +561,19 @@ export const ANSWERS = Object.freeze({
     "20% ke turant baad aapko ratings aur past work ke saath poori profiles dikhengi, aur aap khud chunenge."
   ),
   "trust.quality": t(
-    "You see the design before paying anything more. If you don't like it after 3 rounds of changes, your 20% comes back.",
-    "आगे कुछ भी पेमेंट करने से पहले आप डिज़ाइन देखते हैं। 3 राउंड के बदलाव के बाद भी पसंद नहीं आया, तो आपका 20% वापस।",
-    "Aage kuch bhi pay karne se pehle aap design dekhte hain. 3 rounds ke changes ke baad bhi pasand nahi aaya, to aapka 20% wapas."
+    "You approve the work phase by phase, with {rounds} rounds of changes in each phase, and you pay the next 40% only after you approve phase 2.",
+    "आप हर फेज़ का काम देखकर मंज़ूर करते हैं, हर फेज़ में {rounds} राउंड तक बदलाव के साथ, और अगला 40% सिर्फ़ फेज़ 2 मंज़ूर करने के बाद देते हैं।",
+    "Aap har phase ka kaam dekh kar approve karte hain, har phase mein {rounds} rounds tak changes ke saath, aur agla 40% sirf phase 2 approve karne ke baad dete hain."
   ),
   "trust.gst": t(
-    "Yes, prices are + 18% GST, and you get a GST invoice by email for every payment.",
-    "हाँ, कीमतें + 18% GST हैं, और हर पेमेंट का GST इनवॉइस ईमेल पर मिलता है।",
-    "Haan, prices + 18% GST hain, aur har payment ka GST invoice email par milta hai."
+    "Yes, prices are + 18% GST. You get a payment receipt for every payment.",
+    "हाँ, कीमतें + 18% GST हैं। हर पेमेंट की रसीद आपको मिलती है।",
+    "Haan, prices + 18% GST hain. Har payment ki receipt aapko milti hai."
   ),
   "trust.call_first": t(
-    "Sure! Tap below and our expert will chat or call you.",
-    "ज़रूर! नीचे टैप कीजिए, हमारे एक्सपर्ट आपसे चैट या कॉल करेंगे।",
-    "Zaroor! Neeche tap kijiye, hamare expert aapse chat ya call karenge."
+    "Sure! Tap below and our team will chat or call you.",
+    "ज़रूर! नीचे टैप कीजिए, हमारी टीम आपसे चैट या कॉल करेगी।",
+    "Zaroor! Neeche tap kijiye, hamari team aapse chat ya call karegi."
   ),
   "trust.why_cheap": t(
     "Simple work starts at {low} so small businesses can begin easily. You see the work and approve it before paying more.",
@@ -564,6 +608,12 @@ export const ANSWERS = Object.freeze({
 const DEFAULT_VARS = Object.freeze({
   "trust.improve_site": { low: 8000, high: 30000 },
   "trust.why_cheap": { low: 2000 },
+  "fixed.refund": { link: "https://catalance.in/refund-policy" },
+  // {rounds}: callers pass the AI PM's live number (change-rounds.js); 3 is its default.
+  change_rounds: { rounds: "3" },
+  change_rounds_free: { rounds: "3" },
+  "trust.changes": { rounds: "3" },
+  "trust.quality": { rounds: "3" },
 });
 
 export const REQUIRED_ANSWER_KEYS = Object.freeze([
@@ -581,14 +631,19 @@ export const REQUIRED_ANSWER_KEYS = Object.freeze([
   "trust.no_expert", "trust.reviews", "trust.details_pdf", "trust.busy", "trust.partner",
 ]);
 /** Keys added beyond the contract. */
-export const EXTRA_ANSWER_KEYS = Object.freeze(["price_any", "ask_expert", "trust.cheaper_short", "more_services_q"]);
+export const EXTRA_ANSWER_KEYS = Object.freeze([
+  "price_any", "ask_expert", "trust.cheaper_short", "more_services_q",
+  "payment_plan", "payment_plan_short", "refund_48h", "change_rounds", "change_rounds_free", "pm_updates", "receipt_note",
+  "talk_prefill_bare",
+]);
 
 // ---------------------------------------------------------------- button labels (≤ 20 characters)
 
 // A label may list variants: the first that fits 20 characters is used ({first} = first word of {name}).
 export const LABELS = Object.freeze({
   continue: t("Continue", "आगे बढ़ें", "Aage badhein"),
-  talk: t("Talk to an expert", "एक्सपर्ट से बात", "Expert se baat"),
+  talk: t("Talk to a human", "इंसान से बात करें", "Insaan se baat karo"),
+  new_project: t("New project", "नया प्रोजेक्ट", "Naya project"),
   view_proposal: t("View proposal", "प्रपोज़ल देखें", "Proposal dekhein"),
   see_experts: t("See experts", "एक्सपर्ट देखें", "Experts dekhein"),
   send_request: t("Send request", "रिक्वेस्ट भेजें", "Request bhejein"),
@@ -605,7 +660,9 @@ export const LABELS = Object.freeze({
   no_need: t("No need", "ज़रूरत नहीं", "Zaroorat nahi"),
   try_again: t("Try again", "फिर कोशिश करें", "Dobara try karein"),
   basic: t(["Basic {price}", "Basic"], ["बेसिक {price}", "बेसिक"], ["Basic {price}", "Basic"]),
-  recommended: t(["Recommended {price}", "Recommended"], ["सुझाया गया {price}", "सुझाया गया"], ["Recommended {price}", "Recommended"]),
+  // A price too long for "Recommended ₹1,42,000" (21) keeps the price: "Go with ₹1,42,000".
+  recommended: t(["Recommended {price}", "Go with {price}", "Recommended"], ["सुझाया गया {price}", "{price} ठीक है", "सुझाया गया"], ["Recommended {price}", "{price} theek hai", "Recommended"]),
+  smaller_start: t("Smaller start", "छोटी शुरुआत", "Chhoti shuruaat"),
   style: t("Style {n}", "स्टाइल {n}", "Style {n}"),
   menu: t("Menu", "मेन्यू", "Menu"),
   choose_service: t("Choose service", "सर्विस चुनें", "Service chunein"),
@@ -619,7 +676,7 @@ export const LABELS = Object.freeze({
 export const REQUIRED_LABEL_KEYS = Object.freeze([
   "continue", "talk", "view_proposal", "see_experts", "send_request", "send_top3", "view_project", "yes_add", "something_else",
   "yes", "no", "this_evening", "tomorrow", "no_need", "try_again", "basic", "recommended", "style", "menu", "choose_service",
-  "choose_business", "hire", "add_it", "no_thanks", "go_ahead",
+  "choose_business", "hire", "add_it", "no_thanks", "go_ahead", "new_project", "smaller_start",
 ]);
 
 // ---------------------------------------------------------------- step 2b fallback questions (planner.js)
@@ -659,9 +716,9 @@ export const QUESTION_BANK = Object.freeze({
     q("Aap kya bechte hain?", ["Kapde", "Khane ka saamaan", "Kuch aur"])
   ),
   product_count: t(
-    q("Roughly how many products?", ["Up to 20", "20 to 50", "More than 50"]),
-    q("लगभग कितने प्रोडक्ट होंगे?", ["20 तक", "20 से 50", "50 से ज़्यादा"]),
-    q("Lagbhag kitne products honge?", ["20 tak", "20 se 50", "50 se zyada"])
+    q("Roughly how many products?", ["Less than 20", "20 to 50", "More than 50"]),
+    q("लगभग कितने प्रोडक्ट होंगे?", ["20 से कम", "20 से 50", "50 से ज़्यादा"]),
+    q("Lagbhag kitne products honge?", ["20 se kam", "20 se 50", "50 se zyada"])
   ),
   payment_delivery: t(
     q("How should payment and delivery work?", ["Online payment", "Cash on delivery", "Both"]),
@@ -952,10 +1009,11 @@ export const OPTION_INCLUDES = Object.freeze({
     mh(["एक प्लेटफ़ॉर्म पर विज्ञापन", "सेटअप और मैनेजमेंट"], ["Google और Meta दोनों पर विज्ञापन"]),
     mh(["ek platform par ads", "setup aur management"], ["Google aur Meta dono par ads"])
   ),
+  // Both options name the logo (what was asked), never website parts.
   logo: t(
-    mh(["a simple logo"], ["more design options", "colours"]),
-    mh(["सिंपल लोगो"], ["ज़्यादा डिज़ाइन विकल्प", "रंग"]),
-    mh(["simple logo"], ["zyada design options", "colours"])
+    mh(["a logo in your style", "colour choices"], ["more logo options", "visiting card design"]),
+    mh(["आपके स्टाइल में लोगो", "रंगों के विकल्प"], ["लोगो के ज़्यादा विकल्प", "विज़िटिंग कार्ड डिज़ाइन"]),
+    mh(["aapke style mein logo", "colour options"], ["zyada logo options", "visiting card design"])
   ),
   fix: t(
     mh(["the fix you need"], ["a full check of your website"]),
@@ -963,9 +1021,9 @@ export const OPTION_INCLUDES = Object.freeze({
     mh(["jo theek karna hai wo"], ["poori website ka check"])
   ),
   chatbot: t(
-    mh(["answers to common questions"], ["orders or bookings on chat"]),
-    mh(["आम सवालों के जवाब"], ["चैट पर ऑर्डर या बुकिंग"]),
-    mh(["aam sawaalon ke jawab"], ["chat par orders ya booking"])
+    mh(["a chatbot for common questions", "replies on WhatsApp"], ["chatbot orders or bookings", "handover to your team"]),
+    mh(["आम सवालों के लिए चैटबॉट", "WhatsApp पर जवाब"], ["चैटबॉट से ऑर्डर या बुकिंग", "आपकी टीम को हैंडओवर"]),
+    mh(["common sawaalon ke liye chatbot", "WhatsApp par reply"], ["chatbot se orders ya booking", "aapki team ko handover"])
   ),
   other: t(mh(["the must haves"], ["the extras"]), mh(["ज़रूरी चीज़ें"], ["extras"]), mh(["zaroori cheezein"], ["extras"])),
 });
@@ -1088,7 +1146,7 @@ export const factLines = () => {
   lines.push(
     "An existing website can be redesigned or improved (see the redesign row of the price table).",
     "Simple work starts at the lowest price of that service in the price table.",
-    "Talk to an expert: one tap opens a WhatsApp chat with our team (Mon to Sat, 9am to 9pm).",
+    "Talk to a human: one tap opens a WhatsApp chat with our team (Mon to Sat, 9am to 9pm).",
     "Inspiration links are examples from the internet, never our own work; no free mock-ups."
   );
   return [...new Set(lines)];

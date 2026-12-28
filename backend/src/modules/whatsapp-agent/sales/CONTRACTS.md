@@ -78,6 +78,11 @@ change another part's contract).
   scenarioId: null,             // price-table row id picked for the primary service
   notes: [],                    // other useful details from free text (max 10 short strings)
   resume: null,                 // internal to F: { stage, pending } to return to after a side question
+  serviceBy: "tap",             // internal to F: how the main service was chosen ("tap" | "ad" | "text"); a tap is never swapped by typed text
+  optOut: null,                 // { at, source: "agent" | "sales" } after STOP: no follow-ups ever (kept on a new project)
+  bot: null,                    // { at } another business's auto-reply bot: no follow-ups, no team alerts (a tap clears it)
+  // A Bot Control lead (section G) has only: origin: "bot_control", services, serviceTitle, serviceText (other), business /
+  // businessText, answers: [{ q, a }] (≤ 15), understandDone, inspiration { skipped }, scenarioId, optionTexts, summaryFor, startedAt.
 }
 ```
 
@@ -97,6 +102,8 @@ change another part's contract).
 }
 ```
 `lead.chosenOption` is `"basic" | "recommended" | "smaller" | "combo"`; `lead.amount` the chosen price (rupees, before GST).
+A Bot Control lead's options come from `options-api.buildPlanOptions()` (section G): same shape plus `origin: "bot_control"`,
+`basic/recommended.includes: [...]`, `range: null`, `openEnded`.
 
 ## A. settings + pricing + admin
 
@@ -213,7 +220,12 @@ English; `{var}` placeholders). `serviceName(serviceKey, language, { plural })`,
   `smaller_scope` {amount} {scope}, `fast_delivery` {service} {time}, `continue_q` {service}, `freelancer` {link}, `proposal_link` {link},
   `partner` {link}, `voice_note`, `not_understood`
 - `about` (array of 3), `differentiators` (array)
-- `fixed.refund`, `fixed.gst`, `fixed.who`, `fixed.login`, `fixed.hours`, `fixed.no_expert`
+- `fixed.refund` {link} (the 48 h no-expert refund + the website Refund Policy link, `/refund-policy`), `fixed.gst`, `fixed.who`, `fixed.login`, `fixed.hours`, `fixed.no_expert`
+- money words shared with the Bot Control engine: `payment_plan`, `payment_plan_short` (20% to start, 40% after phase 2, 40% after
+  phase 4: every service has 4 SOP phases, plan V1 of `project-payment-plan.js`), `refund_48h`, `change_rounds` {rounds},
+  `change_rounds_free` {rounds}, `pm_updates`, `receipt_note`, `talk_prefill_bare` (Talk to a human before any plan).
+  The only refund the bot promises is the 48 h no-expert one; no "design not liked" refund anywhere. `{rounds}` = the AI PM's
+  "Change rounds included in each part" (`../change-rounds.js`, default 3); `trust.changes` / `trust.quality` use it too.
 - `trust.*` — one per "Tricky questions" row: `scam`, `pay_before`, `pay_after`, `cash_emi`, `expert_disappears`, `direct_deal`,
   `cheaper_elsewhere`, `cheaper` {amount} {scope}, `past_work`, `ownership`, `domain_hosting`, `changes`, `deadline`, `fast` {service} {time},
   `privacy`, `location`, `bot`, `improve_site`, `multi_service`, `freelancer` {link}, `think`, `experts_before_pay`, `quality`, `gst`,
@@ -278,7 +290,7 @@ export const getPrepaymentService = () => singleton (real prisma, Razorpay from 
 - `onPaid` fires within seconds: from the callback redirect, the webhook (if configured) and `pollOpen` (F's scheduler runs it every
   ~20 s while links are open). Marking PAID is atomic (`updateMany where status: "CREATED"`), so listeners fire once.
 - On paid: save the payer's email from the Razorpay payment to the user when the user only has the synthetic
-  `phone-…@` email and the email is free; send the receipt email (`sales/receipt.js`, says the GST invoice follows by email,
+  `phone-…@` email and the email is free; send the receipt email (`sales/receipt.js`, "Keep this email as your payment receipt", next parts after phase 2 / phase 4,
   uses settings `company`); `meta-events.sendPurchase`.
 - One retry only: `createLink({ retryOf })` refuses a second retry of the same chain.
 - `sales/meta-events.js`: `sendLeadSubmitted({ lead, project })`, `sendPurchase({ lead, prepayment })` → Meta Conversions API with
@@ -324,7 +336,7 @@ sendRequests({ user, projectId, freelancerIds }) → Promise<{ sent: [{ freelanc
 ```js
 export const createHandoff = ({ settings, leadStore, notify, frontendUrl, now, logger }) => ({ talkLink, talkToExpert, alertHighValue, alertTeam, isBusinessHours });
 talkLink({ lead, project, amount }) → { url, text }  // https://wa.me/<settings number>?text=<answers talk_prefill>
-talkToExpert({ lead, project, user, reason: "button" | "typed" }) → Promise<{ url, outsideHours }> // alert: WhatsApp template + email to settings recipients: name, number, need, business, amount, proposal link, ad (referral); dedupe 10 min; sets talkToExpertAt
+talkToExpert({ lead, project, user, reason: "button" | "typed", chat = null }) → Promise<{ url, outsideHours }> // chat: [{ role, content }], the Talk number also gets it // alert: WhatsApp template + email to settings recipients: name, number, need, business, amount, proposal link, ad (referral); dedupe 10 min; sets talkToExpertAt
 alertHighValue({ lead, project, amount }) → Promise<boolean>   // once per lead (highValueAlertAt) when amount ≥ threshold
 alertTeam({ lead, project, subject, details }) → Promise<void>
 isBusinessHours(date = now()) → boolean                         // Mon–Sat 9–21 IST
@@ -370,9 +382,28 @@ export const startSalesScheduler = () => void;  // registers proposal-event hook
 ```
 `sales/sales-flow.js`
 ```js
-export const createSalesFlow = (deps) => ({ handle, onPaid, onFailed });
-handle(turn, { referral = null, messageId = null } = {}) → Promise<boolean>  // true = the sales flow answered this turn
+export const createSalesFlow = (deps) => ({ handle, onPaid, onFailed, sendToLead, getLead, hasLeadForProject, noteInbound, setOptOut, markBot,
+  startFromProposal, resendPayLink, talkToHuman });   // the last three: section G
+handle(turn, { referral = null, messageId = null, start = false } = {}) → Promise<boolean>  // true = the sales flow answered this turn
+setOptOut(phone, on = true) → Promise<boolean>  // the agent's STOP (true) / START (false); brief.optOut; false when there is no lead; never throws
+markBot(phone) → Promise<boolean>               // the agent saw another business's auto-reply bot; brief.bot; never throws
+// deps.stepTimeoutMs (default 45000): saving the proposal and making a pay link never take longer (then [Try again] + team alert)
+// deps.getAiPmBrain (index.js: the live AI PM training): the change rounds per phase; none → 3
+// deps.patchProject({ projectId, data: { budget } }) (index.js: DRAFT/OPEN, spent 0 only): a Bot Control project's budget = the chosen price
 ```
+- `start: true` (a new request mid-chat, "New project"): every per-project detail is cleared (plan, options, answers, services,
+  business, city, proposal, chat history); name, number, account, `optOut`/`bot` stay; the old ad referral is not applied again
+  (`refChecked`). The new project's language comes from `turn.text` (none typed: `turn.lang` / `session.state.lang`). At options /
+  name, a typed clear request for another service ("I need SEO for my dental clinic") does the same in the flow itself.
+- STOP: `setOptOut(phone, true)` stops follow-ups, reminders and the payment-failed nudge for good; a later "hi" or a [Continue]
+  never turns them back on, only `setOptOut(phone, false)`. A bot-marked lead gets no follow-ups and no team alerts; a button tap
+  clears the mark.
+- Buttons added: `ws_new` (welcome back → New project; not offered once paid), `ws_retry` (the step that failed or timed out
+  again; a proposal save that finished late is used, never a second project). A pay link that failed for a reason that may pass
+  (timeout, `RAZORPAY_ERROR`) gets [Try again] (`ws_retrypay`) [View proposal] [Talk to a human].
+- Talk to a human (client-facing name; setting key stays `talk_to_expert`): `handoff.talkToExpert({ ..., chat })` gets the last
+  15 chat lines; the Talk number receives the alert, the proposal page link and the chat in up to 3 "Chat i/n" messages (links
+  hidden); a number that is both the Talk number and an alert number gets the alert once.
 `turn` is the agent's turn (`phone, text, buttonId, senderName, session, user, reply, defer, flush`). Routing in `agent.js`
 (only when `isSalesFlowEnabled(phone)`): after the AI-PM claim, unknown numbers go to the sales flow instead of onboarding (a
 freelancer intent gets the expert signup link and leaves the flow); for clients, `ws_*` buttons, a lead with an active stage,
@@ -383,3 +414,44 @@ name rule). Project: created as `DRAFT` (marketplace off unless `flow.marketplac
 "View proposal" = magic link to `proposalPagePath(projectId)` (verify the tab that shows a DRAFT proposal). Every outgoing message
 goes through `checker` (rules; AI-written text also the judge). The webhook passes `referral` (with `ctwa_clid`) and the message id
 (typing indicator when a reply will take > 1 s). `plain-words.js` must not rewrite URLs.
+
+## G. Bot Control engine hand-off (live "Start a project")
+
+The live "Start a project" conversation is the admin-trainable Bot Control flow in `agent.js` (questions, plan, DRAFT project).
+From the chosen plan on, the sales flow does the money parts exactly as for its own leads. Owner of this section: the sales flow.
+
+`sales/options-api.js` (pure, no I/O): the plan and the money words both engines use
+```js
+buildPlanOptions({ row, language = "en", business = null, text = "", table = null })
+  → null | { rowId, priceService, scenario, unit: "one_time" | "month", time, gstRate, openEnded,
+             basic: { amount, includes: [3–5 items] }, recommended: { amount, includes: [3–5 items] } }
+// amounts = pricing.rowPrices(row) (admin overrides included); includes in the language (business from the key or the words;
+// padded with "your own project manager" / "daily updates on your work"); gstRate: row, then table, then 0.18; null when an amount is 0
+PAYMENT_PLAN_TEXT                       // { en, hi, hinglish }
+paymentPlanText(language = "en", { short = false } = {})
+REFUND_48H_TEXT(language = "en")        // the 48 h line, said before the pay link
+REFUND_POLICY_PATH = "/refund-policy"; refundPolicyUrl(frontendUrl); refundAnswerText(language, frontendUrl)
+changeRoundsText(language, rounds = 3, { free = false }); receiptNoteText(language); pmUpdatesText(language)
+```
+`salesFlow` (sales-flow.js; `BOT_CONTROL_ORIGIN = "bot_control"` exported)
+```js
+startFromProposal({ turn, user = null, project, amount, chosenOption = "recommended", options = null /* buildPlanOptions() */,
+  salesKey = null, serviceName = null, answers = [] /* [{ question, answer }] */, referral = null, payBody = "", language = null,
+  business = null }) → Promise<{ ok, linkSent, error? }>
+// errors (ok false, nothing changed): NO_PHONE, NO_PROJECT, NO_AMOUNT, PROJECT_NOT_READY (not DRAFT/OPEN), LATE_STAGE (stage
+// paid/experts/sent/accepted, or the lead's project has a PAID 20% not processed yet), ERROR. Otherwise: one lead per phone,
+// reset unless it is the same Bot Control project at the proposal (a double tap sends the link again); brief.origin "bot_control";
+// the project's budget patched to the price; stage proposal; the 20% link (same timeout, reuse, retry rules); payBody (else the
+// "proposal" text) + pay button, then [Talk to a human] [View proposal]; Meta LeadSubmitted; ₹30,000+ alert; follow-up planned.
+// The link failed: { ok: true, linkSent: false, error } after [Try again] / "our team will send it" + team alert, as in F.
+resendPayLink(turn) → Promise<boolean>   // at the proposal only: the open link, or one retry after a failed/expired payment
+talkToHuman(turn, { chat = [] /* [{ role: "client" | "bot", text }] */, note = "", reason = "button" }) → Promise<boolean>
+// any number, also without a lead (nothing saved; handoff dedupes per number in memory, 10 min): wa.me button with the plain
+// prefill, alert + this chat to the Talk number ("Inbox" link when there is no proposal); note goes into the alert
+getLead(phone) → lead | null             // with brief (brief.origin tells a Bot Control lead)
+```
+- A Bot Control lead before the proposal is never answered by this flow (`handle` returns false); at the welcome back it gets no
+  New project, and `ws_new` shows its current step. From the proposal on, buttons, questions, follow-ups, `onPaid`, the receipt,
+  experts, requests, the 24 h next matches, the 48 h refund and `applyOnHire` work as for the flow's own leads (they read
+  `services[0]` / `business` at most; tests: `__tests__/engine-handoff.test.mjs`).
+- `handoff.talkToExpert({ ..., note })`: `note` is added to the alert; a lead object without an id = a number without a lead.

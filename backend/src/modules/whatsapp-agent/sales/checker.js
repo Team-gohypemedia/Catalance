@@ -142,6 +142,7 @@ const PROMISE_RE =
   /\bguarantee(?:d|s)?\b|\bwarranty\b|\bassured\b|100\s?%|money[- ]back|गारंटी|पक्का|\bpakka\b|first page (?:of|on) google|rank (?:#?1|first|number one|on top)|double your (?:sales|customers|business)|unlimited (?:changes|revisions|edits)|free (?:mock[- ]?ups?|samples?|demo|design|logo|hosting|domain|trial)|\blifetime\b/iu;
 const REFUND_RE = /refund|money back|\bwapas\b|वापस|रिफ़ंड|रिफंड|comes back|get (?:it|your money|the money) back|\bback\b.*20\s?%|20\s?%.*\bback\b/iu;
 const NO_EXPERT_REFUND_RE = /48\s*(?:hours|hrs|ghante|घंटे)/iu;
+const REFUND_POLICY_RE = /refund policy|\/refund-policy/iu;
 const URGENCY_RE =
   /\b(?:only today|today only|just today|hurry|limited (?:time|offer|period|slots?|seats?|spots?|stock)|last chance|offer ends|ends (?:today|tonight|soon)|expir(?:es|ing) (?:today|soon|tonight|in)|act (?:now|fast)|don'?t miss|before it'?s too late|few (?:slots|spots|seats) left|grab (?:it|now)|jaldi karo|jaldi kijiye|sirf aaj|offer khatam)\b|\d+\s*(?:hours?|hrs?|minutes?|mins?|ghante)\s*(?:left|remaining|baaki)|जल्दी करें|जल्दी कीजिए|सिर्फ़? आज|ऑफ़र खत्म/iu;
 const PAY_PUSH_RE = /\b(?:pay now|complete (?:the |your )?payment|make (?:the |your )?payment|abhi pay|payment kar (?:do|dijiye|dein))\b|पेमेंट कर दीजिए/iu;
@@ -222,8 +223,11 @@ export const ruleProblems = (text, { language = "en", ai = true, kind = null, br
     if (PAY_PUSH_RE.test(source)) problems.push("Pushes the lead to pay. Never ask for payment in a free reply; the pay link is sent separately.");
     for (const s of sentencesOf(source)) {
       if (!REFUND_RE.test(s)) continue;
-      if (!/20\s?%/.test(s)) problems.push(`Mentions a refund in words that are not Catalance's (${quote(s)}). Only say: "If you don't like the design, you get the 20% back."`);
-      else if (NO_EXPERT_REFUND_RE.test(s) && kind !== "answer") problems.push("Mentions the 48-hour no-expert refund without being asked. Only mention it when the lead asks.");
+      // The only refund the bot promises is the 48 h one; anything else is the website's Refund Policy.
+      const policy = REFUND_POLICY_RE.test(s);
+      const noExpert = NO_EXPERT_REFUND_RE.test(s);
+      if (!policy && !noExpert) problems.push(`Mentions a refund in words that are not Catalance's (${quote(s)}). Only say: "If we can't assign an expert within 48 hours of your 20% advance, you get a full refund." For anything else, point to the Refund Policy.`);
+      else if (noExpert && !policy && kind !== "answer") problems.push("Mentions the 48-hour no-expert refund without being asked. Only mention it when the lead asks.");
     }
     const b = brief || {};
     for (const s of questions) {
@@ -404,7 +408,7 @@ export const createReplyChecker = ({ llm = null, settings = null, logger = conso
           leadSaid: ctx.leadText ? String(ctx.leadText).slice(0, 400) : null,
           KNOWN: known,
           FACTS: factLines(),
-          PRICES: `${priceLines(loaded.table)}\nAll prices + 18% GST. Pay 20% to start, 40% after design approval, 40% at the end.`,
+          PRICES: `${priceLines(loaded.table)}\nAll prices + 18% GST. Pay 20% to start, 40% after phase 2, 40% after phase 4 (each + 18% GST).`,
           message: text,
         },
         maxTokens: 220,

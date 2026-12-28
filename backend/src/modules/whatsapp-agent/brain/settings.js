@@ -5,6 +5,11 @@
 //
 //   validateBotSettings(input) → { value (complete), stored (changed sections only), errors }
 //   rolloutDecision(phone, settings, env) → does this number get the new bot (not the old one)?
+//
+// engine: who runs "Start a project" when the WhatsApp Sales Bot is on (agent.js). "bot_control"
+// (default): this flow, the same one the admin preview runs, so every change made here is live; the
+// Sales Bot keeps only the money parts (the 20% payment link, the receipt, follow-ups, the 48-hour
+// refund, the experts after payment). "sales_bot": the Sales Bot's own fixed conversation (old flow).
 
 import { lastTenDigits, shouldRouteToWhatsappAgent } from "../config.js";
 
@@ -24,11 +29,15 @@ const deepFreeze = (value) => {
 
 export const ROLLOUT_MODES = Object.freeze(["server", "off", "numbers", "everyone"]);
 export const QUESTION_MODES = Object.freeze(["fixed", "ai"]);
+export const ENGINES = Object.freeze(["bot_control", "sales_bot"]);
+export const ENGINE_LABELS = Object.freeze({ bot_control: "Bot Control flow (same as the preview)", sales_bot: "Sales Bot (old flow)" });
 
 export const DEFAULT_BOT_SETTINGS = deepFreeze({
   // server: as the server is set up (WHATSAPP_AI_AGENT_ENABLED / _ALLOWLIST); off: everyone gets the
   // old bot; numbers: only the listed numbers get the new bot; everyone: every number does.
   rollout: { mode: "server", numbers: [] },
+  // Who runs "Start a project" when the Sales Bot is on (see the top of this file).
+  engine: "bot_control",
   ai: { enabled: true, model: "" },
   signup: { askEmail: true },
   // mode fixed: the service questions one by one, as written. ai: the AI asks them in a
@@ -48,6 +57,7 @@ export const DEFAULT_BOT_SETTINGS = deepFreeze({
 
 export const SETTING_SECTIONS = Object.freeze({
   rollout: "Who gets the new bot",
+  engine: "Start a project runs on",
   ai: "AI",
   signup: "Sign-up",
   questions: "Project questions",
@@ -110,6 +120,13 @@ export const validateBotSettings = (input) => {
     if (numbers.length > LIMITS.numbers) errors.push(`Add at most ${LIMITS.numbers} test numbers.`);
     value.rollout.numbers = numbers.slice(0, LIMITS.numbers);
     if (value.rollout.mode === "numbers" && !value.rollout.numbers.length) errors.push("Who gets the new bot: add at least one test number.");
+  }
+
+  // which flow runs "Start a project"
+  if (source.engine !== undefined) {
+    const engine = String(isObject(source.engine) ? source.engine.mode : source.engine).trim();
+    if (ENGINES.includes(engine)) value.engine = engine;
+    else errors.push(`Start a project runs on: choose "${ENGINE_LABELS.bot_control}" or "${ENGINE_LABELS.sales_bot}".`);
   }
 
   // AI

@@ -115,11 +115,10 @@ test("budget below the row: budgetTooLow + nearest smaller scope at their number
     { rowId: o.smaller.rowId, price: o.smaller.price, scenario: o.smaller.scenario, time: o.smaller.time },
     { rowId: "web_landing", price: 8000, scenario: "Landing page or 1 page site", time: "5 to 7 days" },
   );
-  // Spec fix 6: a food ordering system for ₹5,000 → a landing page, not a discount.
+  // A food ordering system for ₹5,000: no store fits, and a store never becomes a landing page.
   const food = buildOptions(table, { row: row("store_custom"), budget: 5000 });
   assert.equal(food.budgetTooLow, true);
-  assert.equal(food.smaller.rowId, "web_landing");
-  assert.equal(food.smaller.price, 5000);
+  assert.equal(food.smaller, null);
   // Store with ₹20,000: the Shopify row fits.
   const store = buildOptions(table, { row: row("store_custom"), budget: 20000 });
   assert.equal(store.smaller.rowId, "store_basic");
@@ -173,12 +172,16 @@ test("smallerScope: their number buys the must-haves of the same row or a cheape
   const landing = smallerScope(table, { row: r, target: 9000 });
   assert.equal(landing.rowId, "web_landing");
   assert.equal(landing.price, 9000);
-  assert.equal(smallerScope(table, { row: r, target: 3000 }), null);
+  // Nothing of the same service fits ₹3,000: the same row's Basic is the smaller start.
+  const start = smallerScope(table, { row: r, target: 3000 });
+  assert.deepEqual([start.rowId, start.price, start.sameRow], ["web_business", 12000, true]);
   // No number: the next cheaper scope at its Recommended price.
   const next = smallerScope(table, { row: r });
   assert.equal(next.rowId, "web_landing");
   assert.equal(next.price, 9000);
-  assert.equal(smallerScope(table, { row: row("web_landing") }), null);
+  // No cheaper row of the same service: the same row's Basic (never another service).
+  const landingStart = smallerScope(table, { row: row("web_landing") });
+  assert.deepEqual([landingStart.rowId, landingStart.sameRow], ["web_landing", true]);
   // Logo kit → logo; asking for more than Recommended returns Recommended (never more).
   assert.equal(smallerScope(table, { row: row("brand_kit"), target: 5000 }).rowId, "brand_logo");
   assert.equal(smallerScope(table, { row: r, target: 40000 }).price, 23000);

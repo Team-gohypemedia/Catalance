@@ -5,6 +5,7 @@ import {
   Bot,
   Building2,
   CreditCard,
+  ExternalLink,
   Link2,
   Loader2,
   MessageCircle,
@@ -186,6 +187,12 @@ const formatDateTime = (value) => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
   return date.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
+};
+
+// Only http(s) links from an ad's source_url are rendered as links.
+const safeHttpUrl = (value) => {
+  const url = String(value || "").trim();
+  return /^https?:\/\//i.test(url) ? url : null;
 };
 
 const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
@@ -720,7 +727,7 @@ export default function AdminWhatsappSalesBot() {
             <div>
               <h1 className="text-3xl font-bold tracking-tight">WhatsApp sales bot</h1>
               <p className="mt-2 max-w-3xl text-muted-foreground">
-                Prices, Talk to an expert, links, follow-ups, refunds and switches of the WhatsApp sales flow. Every price the
+                Prices, Talk to a human, links, follow-ups, refunds and switches of the WhatsApp sales flow. Every price the
                 bot shows comes from the price table below (+ 18% GST). Each section saves on its own and applies within 30 seconds.
               </p>
             </div>
@@ -843,15 +850,15 @@ export default function AdminWhatsappSalesBot() {
                 ) : null}
               </SectionCard>
 
-              {/* ---------------------------------------------------- talk to an expert */}
+              {/* ---------------------------------------------------- talk to a human (setting key: talk_to_expert) */}
               <SectionCard
-                title="Talk to an expert"
+                title="Talk to a human"
                 icon={MessageCircle}
-                description="The WhatsApp number the lead's Talk to an expert button opens, who gets the alert, and the ₹ amount from which every proposal alerts the team."
-                {...sectionProps("talk_to_expert", "Talk to an expert")}
+                description="The WhatsApp number the lead's Talk to a human button opens, who gets the alert, and the ₹ amount from which every proposal alerts the team."
+                {...sectionProps("talk_to_expert", "Talk to a human")}
               >
                 <div className="grid gap-4 md:grid-cols-2">
-                  <Field label="Expert WhatsApp number" htmlFor="tte-number" hint="Digits with country code, e.g. 918447788703.">
+                  <Field label="Who receives Talk to a human (WhatsApp number)" htmlFor="tte-number" hint="Digits with country code, e.g. 918447788703.">
                     <Input
                       id="tte-number"
                       value={talk.number || ""}
@@ -862,7 +869,7 @@ export default function AdminWhatsappSalesBot() {
                   <Field
                     label="High-value threshold (₹, before GST)"
                     htmlFor="tte-threshold"
-                    hint="Proposals at or above this amount alert the team even without a tap, and show Talk to an expert first."
+                    hint="Proposals at or above this amount alert the team even without a tap, and show Talk to a human first."
                   >
                     <Input
                       id="tte-threshold"
@@ -1307,7 +1314,7 @@ export default function AdminWhatsappSalesBot() {
                       <TableHead>Service</TableHead>
                       <TableHead>Business</TableHead>
                       <TableHead className="text-right">Amount</TableHead>
-                      <TableHead className="text-center">Ad click</TableHead>
+                      <TableHead className="text-center">Ad</TableHead>
                       <TableHead>Last message</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -1343,7 +1350,25 @@ export default function AdminWhatsappSalesBot() {
                           </TableCell>
                           <TableCell className="text-right">{formatInr(lead.amount)}</TableCell>
                           <TableCell className="text-center">
-                            {lead.adClick ? (
+                            {lead.ad?.headline ? (
+                              <div className="mx-auto max-w-56 space-y-1 text-left">
+                                <div className="line-clamp-2 text-sm font-medium" title={lead.ad.headline}>
+                                  {lead.ad.headline}
+                                </div>
+                                {safeHttpUrl(lead.ad.sourceUrl) ? (
+                                  <a
+                                    href={safeHttpUrl(lead.ad.sourceUrl)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(event) => event.stopPropagation()}
+                                    className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                    Open ad
+                                  </a>
+                                ) : null}
+                              </div>
+                            ) : lead.adClick ? (
                               <Badge className="border-0 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">Yes</Badge>
                             ) : (
                               <span className="text-sm text-muted-foreground">No</span>
@@ -1644,10 +1669,33 @@ export default function AdminWhatsappSalesBot() {
                     {leadDetail.lead.chosenOption ? ` (${leadDetail.lead.chosenOption})` : ""}
                   </p>
                 </div>
-                <div>
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">Ad click</p>
-                  <p className="font-medium">{leadDetail.lead.adClick ? "Yes" : "No"}</p>
-                </div>
+                {leadDetail.lead.ad?.headline ? (
+                  <div className="col-span-2 space-y-1">
+                    <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                      Ad{leadDetail.lead.ad.sourceType ? ` (${leadDetail.lead.ad.sourceType})` : ""}
+                    </p>
+                    <p className="font-medium">{leadDetail.lead.ad.headline}</p>
+                    {leadDetail.lead.ad.body ? (
+                      <p className="text-xs text-muted-foreground">{leadDetail.lead.ad.body}</p>
+                    ) : null}
+                    {safeHttpUrl(leadDetail.lead.ad.sourceUrl) ? (
+                      <a
+                        href={safeHttpUrl(leadDetail.lead.ad.sourceUrl)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Open ad
+                      </a>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div>
+                    <p className="text-xs uppercase tracking-wide text-muted-foreground">Ad click</p>
+                    <p className="font-medium">{leadDetail.lead.adClick ? "Yes" : "No"}</p>
+                  </div>
+                )}
                 <div>
                   <p className="text-xs uppercase tracking-wide text-muted-foreground">Project</p>
                   <p className="break-all font-mono text-xs">{leadDetail.lead.projectId || "—"}</p>

@@ -40,7 +40,9 @@ const EN = {
   still_finding: "Still finding the best fit, I'll update you by tomorrow.",
   no_accept_refund: "No expert accepted your project within 48 hours, so your 20% is being refunded in full.",
 };
-const EN_LABELS = { continue: "Continue", talk: "Talk to an expert" };
+const EN_LABELS = { continue: "Continue", talk: "Talk to a human" };
+// STOP (brief.optOut) and another business's auto-reply bot (brief.bot) never get follow-ups or reminders.
+const blocked = (lead) => Boolean(lead?.brief?.optOut || lead?.brief?.bot);
 const TITLES = {
   followup: { en: "Your Catalance plan", hi: "आपका Catalance प्लान", hinglish: "Aapka Catalance plan" },
   reminder: { en: "Reminder", hi: "रिमाइंडर", hinglish: "Reminder" },
@@ -99,7 +101,7 @@ export const createSalesScheduler = ({
     const stage = lead.stage || STAGES.HELLO;
     const count = lead.followUpStage === stage ? Math.max(0, Number(lead.followUpCount) || 0) : 0;
     const patch = { followUpStage: stage, followUpCount: count, nextFollowUpAt: null };
-    if (followupCfg.enabled === false || lead.followUpsStopped || !FOLLOW_UP_STAGES.includes(stage) || count >= maxPerStage()) return patch;
+    if (followupCfg.enabled === false || lead.followUpsStopped || blocked(lead) || !FOLLOW_UP_STAGES.includes(stage) || count >= maxPerStage()) return patch;
     patch.nextFollowUpAt = outOfQuietHours(toMs(at) + delayFor(count), random);
     return patch;
   };
@@ -177,6 +179,10 @@ export const createSalesScheduler = ({
     });
     let sent = 0;
     for (const lead of rows) {
+      if (blocked(lead)) {
+        await claim({ id: lead.id, nextFollowUpAt: lead.nextFollowUpAt }, { nextFollowUpAt: null, followUpsStopped: true });
+        continue;
+      }
       // The lead wrote after our last message and the flow has not answered/planned yet: stop here.
       const repliedSince = Boolean(toMs(lead.lastInboundAt) && toMs(lead.lastOutboundAt) && toMs(lead.lastInboundAt) > toMs(lead.lastOutboundAt));
       if (lead.followUpStage !== lead.stage) {
@@ -226,6 +232,7 @@ export const createSalesScheduler = ({
     let sent = 0;
     for (const lead of rows) {
       if (!(await claim({ id: lead.id, remindAt: lead.remindAt, remindSentAt: null }, { remindSentAt: new Date(at) }))) continue;
+      if (blocked(lead)) continue; // claimed above, so it is never sent
       const language = lead.language || "en";
       const body = await say("reminder", language, { service: await serviceOf(lead) });
       const result = await send(lead, [await continueMessage(lead, body)], {

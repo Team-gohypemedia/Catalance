@@ -203,7 +203,7 @@ export const DEFAULT_PRICE_ROWS = Object.freeze([
 ]);
 
 // ------------------------------------------------------------------ payment
-export const INSTALLMENTS = Object.freeze([0.2, 0.4, 0.4]); // 20% to start, 40% after design, 40% at the end
+export const INSTALLMENTS = Object.freeze([0.2, 0.4, 0.4]); // 20% to start, 40% after phase 2 is approved, 40% after phase 4 (project-payment-plan.js V1)
 export const HIGH_VALUE_THRESHOLD = 30000; // ₹30,000+: Talk to an expert first + automatic alert
 
 // ------------------------------------------------------------------ Talk to an expert / hours
@@ -240,7 +240,7 @@ export const BTN = Object.freeze({
   STYLE: "style", // ws_style:<1|2|3>
   OPTION: "opt", // ws_opt:<basic|recommended|smaller|combo>
   NAME_OK: "nameok", // ws_nameok  (use the WhatsApp name)
-  TALK: "talk", // ws_talk  (Talk to an expert)
+  TALK: "talk", // ws_talk  (Talk to a human; the spec's "Talk to an expert")
   VIEW_PROPOSAL: "view", // ws_view  (View proposal → magic link to this proposal)
   RETRY_PAY: "retrypay", // ws_retrypay
   SEE_EXPERTS: "experts", // ws_experts
@@ -252,6 +252,8 @@ export const BTN = Object.freeze({
   REMIND: "remind", // ws_remind:<evening|tomorrow|no>
   ADD_ON: "addon", // ws_addon:<yes|no>
   MENU: "menu", // ws_menu
+  NEW_PROJECT: "new", // ws_new  (welcome back: a fresh project, the old plan is cleared)
+  RETRY: "retry", // ws_retry  (saving the proposal failed or took too long: try that step again)
 });
 export const buttonId = (action, ...args) => [`${BUTTON_PREFIX}${action}`, ...args.map((a) => String(a))].join(":");
 export const parseSalesButtonId = (id) => {

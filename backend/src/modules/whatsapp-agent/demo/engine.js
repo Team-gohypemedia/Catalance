@@ -192,7 +192,7 @@ const nextStep = (ctx, draft, intro = "") => {
   const out = createProposal(ctx, draft);
   if (!out.ok) {
     ctx.state.flow = null;
-    return reply("Sorry, I couldn't create the proposal just now. Want to try again?", [btn("cat_create", "Try again"), btn("cat_team", "Talk to the team")]);
+    return reply("Sorry, I couldn't create the proposal just now. Want to try again?", [btn("cat_create", "Try again"), btn("cat_team", "Talk to a human")]);
   }
   return reply("Here's your proposal ✨");
 };
@@ -252,7 +252,7 @@ const howItWorks = () => {
   return reply(`${knowledgeText(doc)}\n\nWant to try it with your project?`, [
     btn("cat_create", "Create a proposal"),
     btn("cat_mine", "My proposals"),
-    btn("cat_team", "Talk to the team"),
+    btn("cat_team", "Talk to a human"),
   ]);
 };
 
@@ -284,7 +284,7 @@ const tap = (ctx, id) => {
   }
   if (id === "cat_call") {
     return reply("Great choice! Once a freelancer is interested, the Catalance team sets up a kickoff call with you, the freelancer and a project manager. _(Demo — no call is booked.)_", [
-      btn("cat_team", "Talk to the team"),
+      btn("cat_team", "Talk to a human"),
       btn("cat_mine", "My proposals"),
       btn("cat_create", "New proposal"),
     ]);

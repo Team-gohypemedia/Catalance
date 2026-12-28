@@ -10,8 +10,13 @@ test("detectLanguage: English by default, Devanagari = hi, Roman Hindi = hinglis
   assert.equal(detectLanguage("How much for a website?"), "en");
   assert.equal(detectLanguage("मुझे वेबसाइट चाहिए"), "hi");
   assert.equal(detectLanguage("मुझे website चाहिए"), "hi");
-  for (const text of ["kitna lagega", "mujhe website chahiye", "haan", "nahi", "bhai", "website kitne ka hai", "kya aap logo bana sakte ho"]) {
+  for (const text of ["kitna lagega", "mujhe website chahiye", "website kitne ka hai", "kya aap logo bana sakte ho", "Cafe website, kitna kharcha aayega?"]) {
     assert.equal(detectLanguage(text), "hinglish", text);
+  }
+  // One short Hindi word never switches an English chat; in a Hinglish chat it keeps Hinglish.
+  for (const text of ["haan", "nahi", "bhai", "ok ji", "Namaste"]) {
+    assert.equal(detectLanguage(text), "en", text);
+    assert.equal(detectLanguage(text, "hinglish"), "hinglish", text);
   }
 });
 
