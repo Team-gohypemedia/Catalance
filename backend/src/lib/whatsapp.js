@@ -1,6 +1,8 @@
 import { env } from "../config/env.js";
 import { AppError } from "../utils/app-error.js";
 import { prisma } from "./prisma.js";
+import { toClientText } from "../modules/whatsapp-agent/plain-words.js";
+import { DEFAULT_GRAPH_VERSION, fetchApprovedTemplates, templateComponents } from "../modules/whatsapp-agent/sales/wa-templates.js";
 
 const WHATSAPP_PROVIDER = "whatsapp";
 
@@ -292,13 +294,35 @@ export const sendWhatsappOtp = async ({
   );
 };
 
+/**
+ * The approved message templates of the WhatsApp Business Account (WHATSAPP_WABA_ID), for Admin →
+ * Sales Bot → Templates. Never throws: { ok: true, templates } or { ok: false, reason, error } where
+ * error is a plain sentence (no id, no token, no permission, Meta down).
+ */
+export const listApprovedTemplates = async ({ fetchImpl = globalThis.fetch, maxPages = 10 } = {}) =>
+  fetchApprovedTemplates({
+    wabaId: env.WHATSAPP_WABA_ID,
+    accessToken: env.WHATSAPP_ACCESS_TOKEN,
+    graphVersion: String(env.WHATSAPP_GRAPH_VERSION || "").trim() || DEFAULT_GRAPH_VERSION,
+    fetchImpl,
+    maxPages
+  });
+
+/**
+ * templateLanguage + templateShape (sales/wa-templates.js pickedTemplate): an admin-picked template, sent
+ * in its own language with as many values as it has. If Meta refuses it, the message goes out once more
+ * with fallbackTemplateName (or the default template), the way it went before a template was picked.
+ */
 export const sendWhatsappNotification = async ({
   to,
   userName = "User",
   title = "Notification",
   message = "You have a new update.",
   link = null,
-  overrideTemplateName = null
+  overrideTemplateName = null,
+  templateLanguage = null,
+  templateShape = null,
+  fallbackTemplateName = null
 }) => {
   const config = getWhatsAppConfig();
 
@@ -318,13 +342,83 @@ export const sendWhatsappNotification = async ({
     .trim()
     .split(" ")[0] || "User";
 
+  // Template texts skip the chat sender's clean-up, so they get it here: no dashes, no emojis.
+  const plain = (value, fallback) => {
+    const text = toClientText(String(value || fallback)).trim();
+    return text || fallback;
+  };
+
+  if (overrideTemplateName && templateShape && typeof templateShape === "object") {
+    // An admin-picked template: its language, its number of values (Meta refuses new lines in values).
+    const oneLine = (value, fallback) => plain(value, fallback).replace(/\s*\n+\s*/g, " ").replace(/\s{4,}/g, "   ");
+    const pickedLanguage = String(templateLanguage || "").trim() || config.templateLanguage || "en";
+    const pickedPayload = {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: cleanPhone,
+      type: "template",
+      template: {
+        name: overrideTemplateName,
+        language: { code: pickedLanguage },
+        components: templateComponents({
+          shape: templateShape,
+          firstName: cleanFirstName,
+          title: oneLine(title, "Update"),
+          message: oneLine(message, "New update available"),
+          link
+        })
+      }
+    };
+    try {
+      const response = await fetch(`https://graph.facebook.com/${config.graphVersion}/${config.phoneNumberId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${config.accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(pickedPayload)
+      });
+      const data = await response.json().catch(() => null);
+      if (response.ok) {
+        const msgId = data?.messages?.[0]?.id || null;
+        await prisma.whatsAppMessage.create({
+          data: {
+            fromPhone: String(env.WHATSAPP_BUSINESS_NUMBER || "918882855425").replace(/\D/g, ""),
+            toPhone: normalizeIndianPhone(cleanPhone),
+            wamid: msgId,
+            messageType: "notification",
+            body: `[${title}]: ${message}`,
+            direction: "OUTBOUND",
+            status: "DELIVERED",
+            rawPayload: data || {}
+          }
+        }).catch((dbErr) => console.error("[WhatsApp Notification] DB Save Error:", dbErr));
+        console.log(`[WhatsApp Notification] Delivered via ${overrideTemplateName}/${pickedLanguage} to ${maskPhone(cleanPhone)} for "${title}"`);
+        return { delivered: true, id: msgId, template: overrideTemplateName };
+      }
+      console.warn(
+        `[WhatsApp Notification] Template ${overrideTemplateName}/${pickedLanguage} was refused (${data?.error?.code ?? response.status}): sending the default template instead.`
+      );
+    } catch (error) {
+      console.warn(`[WhatsApp Notification] Template ${overrideTemplateName} failed (${error?.message || error}): sending the default template instead.`);
+    }
+    return sendWhatsappNotification({
+      to,
+      userName,
+      title,
+      message,
+      link,
+      overrideTemplateName: fallbackTemplateName && fallbackTemplateName !== overrideTemplateName ? fallbackTemplateName : null
+    });
+  }
+
   const components = [
     {
       type: "body",
       parameters: [
         { type: "text", text: cleanFirstName.slice(0, 60) },
-        { type: "text", text: String(title || "Update").slice(0, 60) },
-        { type: "text", text: String(message || "New update available").slice(0, 500) }
+        { type: "text", text: plain(title, "Update").slice(0, 60) },
+        { type: "text", text: plain(message, "New update available").slice(0, 500) }
       ]
     }
   ];

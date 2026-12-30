@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { serverRolloutText } from "./bot-control-utils";
+import { engineSetting, normalizeTestNumber, serverRolloutText } from "./bot-control-utils";
 
 // How the WhatsApp question bot behaves (backend/src/modules/whatsapp-agent/brain/settings.js).
 // `settings` is always complete here; the server stores only what differs from the defaults.
@@ -39,6 +39,11 @@ const ENGINE_OPTIONS = [
     value: "bot_control",
     title: "Bot Control flow (same as the preview)",
     description: "Your questions, messages and settings from this page: the proposal with its two options, then the 20% payment link. What you see in the preview is what clients get.",
+  },
+  {
+    value: "test_numbers",
+    title: "Bot Control flow for test numbers only",
+    description: "The numbers below get the Bot Control flow; every other client keeps the Sales Bot. Best for trying the new flow on real chats first.",
   },
   {
     value: "sales_bot",
@@ -79,7 +84,10 @@ export default function BotSettingsEditor({ settings, defaults, services = [], s
   const visibleCount = ordered.filter((s) => !hidden.has(s.id)).length;
 
   const numbersText = (settings.rollout.numbers || []).join("\n");
-  const engine = settings.engine === "sales_bot" ? "sales_bot" : "bot_control";
+  const engine = engineSetting(settings.engine);
+  const engineNumbersText = engine.numbers.join("\n");
+  const badEngineNumbers = engine.numbers.filter((n) => String(n).trim() && !normalizeTestNumber(n));
+  const setEngine = (patch) => setValue("engine", { ...engine, ...patch });
   const budget = settings.budgetOptions || [];
   const timeline = settings.timelineOptions || [];
 
@@ -145,12 +153,12 @@ export default function BotSettingsEditor({ settings, defaults, services = [], s
           <CardDescription>Choose which flow talks to a client from the first service tap to the payment link. Payments, experts and the AI PM work the same either way.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <RadioGroup value={engine} onValueChange={(value) => setValue("engine", value)} className="gap-3">
+          <RadioGroup value={engine.mode} onValueChange={(mode) => setEngine({ mode })} className="gap-3">
             {ENGINE_OPTIONS.map((option) => (
               <label
                 key={option.value}
                 htmlFor={`engine-${option.value}`}
-                className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${engine === option.value ? "border-primary bg-primary/5" : ""}`}
+                className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 ${engine.mode === option.value ? "border-primary bg-primary/5" : ""}`}
               >
                 <RadioGroupItem id={`engine-${option.value}`} value={option.value} className="mt-0.5" />
                 <span className="space-y-0.5">
@@ -160,6 +168,35 @@ export default function BotSettingsEditor({ settings, defaults, services = [], s
               </label>
             ))}
           </RadioGroup>
+          {engine.mode === "test_numbers" ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="engine-numbers">Test numbers for the Bot Control flow (one per line)</Label>
+              <Textarea
+                id="engine-numbers"
+                value={engineNumbersText}
+                onChange={(event) => setEngine({ numbers: event.target.value.split(/\n/) })}
+                placeholder={"9876543210\n919888888888"}
+                rows={4}
+                className="font-mono text-sm"
+              />
+              <p className="text-xs text-muted-foreground">
+                A 10-digit Indian mobile number gets 91 in front when saved. Other countries: the number with its country code. A client already at the
+                payment link or later stays with the Sales Bot for payment and experts.
+              </p>
+              {badEngineNumbers.length ? (
+                <p className="text-xs text-destructive">Not a phone number: {badEngineNumbers.slice(0, 3).join(", ")}</p>
+              ) : null}
+            </div>
+          ) : null}
+          {server?.salesAllowlistOn ? (
+            <div className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                The Sales Bot is limited to its own list of numbers on this server (WHATSAPP_SALES_FLOW_ALLOWLIST). This choice applies only to the numbers on
+                that list; every other number gets the Bot Control flow, and its proposal is paid on the website (no payment link in WhatsApp).
+              </span>
+            </div>
+          ) : null}
           {server && server.salesFlowEnabled === false ? (
             <div className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />

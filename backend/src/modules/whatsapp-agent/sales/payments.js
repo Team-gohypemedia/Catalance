@@ -177,6 +177,7 @@ export const createPrepaymentService = ({
   pollWindowMs = DEFAULT_POLL_WINDOW_MS,
   failGraceMs = DEFAULT_FAIL_GRACE_MS,
   random = crypto.randomBytes,
+  getBotTexts = null, // (lang) → Bot Control t (bot-texts.js): the receipt's words and payment plan; none = built in
 } = {}) => {
   if (!prisma?.whatsAppPrepayment) throw new Error("createPrepaymentService needs a Prisma client with the whatsAppPrepayment model");
   const table = prisma.whatsAppPrepayment;
@@ -301,20 +302,35 @@ export const createPrepaymentService = ({
         await addLeadEvent(lead, "receipt_skipped", { prepaymentId: prepayment.id, reason: to ? "no_sender" : "no_email", savedEmail });
         return;
       }
-      const [company, project] = await Promise.all([
+      const language = lead?.language || "en";
+      // The project with the plan it is billed by (its copy, or none for an older project: the V1 plan).
+      // A Prisma client without the paymentPlan column reads id and title only: billing then follows V1 too.
+      const where = { id: prepayment.projectId };
+      const [company, project, botT] = await Promise.all([
         getSetting(SETTING_KEYS.COMPANY, {}),
-        prisma.project.findUnique({ where: { id: prepayment.projectId }, select: { id: true, title: true } }).catch(() => null),
+        Promise.resolve()
+          .then(() => prisma.project.findUnique({ where, select: { id: true, title: true, paymentPlan: true, paymentPlanVersion: true } }))
+          .catch(() => prisma.project.findUnique({ where, select: { id: true, title: true } }))
+          .catch(() => null),
+        Promise.resolve()
+          .then(() => (typeof getBotTexts === "function" ? getBotTexts(language) : null))
+          .catch(() => null),
       ]);
       const mail = buildReceiptEmail({
         prepayment,
         project,
         company,
-        language: lead?.language || "en",
+        language,
         frontendUrl,
         name: lead?.displayName || user?.fullName || "",
         now,
+        t: typeof botT === "function" ? botT : null,
+        adSpendNote: Boolean(lead?.options?.adSpendNote),
+        serviceKey: lead?.brief?.services?.[0] || null,
       });
-      const sent = await sendEmail({ to, subject: mail.subject, title: mail.title, html: mail.html, text: mail.text });
+      // Replies go to the admin's invoice email (Admin → Sales Bot → Company) when it is set.
+      const replyTo = String(company?.invoiceFromEmail || "").trim();
+      const sent = await sendEmail({ to, subject: mail.subject, title: mail.title, html: mail.html, text: mail.text, ...(replyTo ? { replyTo } : {}) });
       await addLeadEvent(lead, "receipt_sent", { prepaymentId: prepayment.id, sent: Boolean(sent), savedEmail });
     } catch (error) {
       log.warn?.("[sales/pay] receipt failed:", error?.message || error);
@@ -441,21 +457,30 @@ export const createPrepaymentService = ({
   };
 
   // ---------------------------------------------------------------- createLink
+  // paymentPlan: the plan copied onto the project from its service, so the 20% link charges its first part
+  // (computeFirstInstallment → project-payment-plan.js). A Prisma client made before that column existed
+  // refuses the field: the project is read again without it (the V1 plan, as before).
+  const LINK_PROJECT_SELECT = Object.freeze({
+    id: true,
+    title: true,
+    status: true,
+    spent: true,
+    ownerId: true,
+    paymentPlanVersion: true,
+    proposals: { select: { id: true, status: true } },
+  });
   const loadProjectForLink = async (projectId) => {
     try {
-      return await prisma.project.findUnique({
-        where: { id: projectId },
-        select: {
-          id: true,
-          title: true,
-          status: true,
-          spent: true,
-          ownerId: true,
-          paymentPlanVersion: true,
-          proposals: { select: { id: true, status: true } },
-        },
-      });
+      return await prisma.project.findUnique({ where: { id: projectId }, select: { ...LINK_PROJECT_SELECT, paymentPlan: true } });
     } catch (error) {
+      if (/paymentPlan/i.test(String(error?.message || ""))) {
+        try {
+          return await prisma.project.findUnique({ where: { id: projectId }, select: LINK_PROJECT_SELECT });
+        } catch (retryError) {
+          log.warn?.("[sales/pay] project lookup failed:", retryError?.message || retryError);
+          return null;
+        }
+      }
       log.warn?.("[sales/pay] project lookup failed:", error?.message || error);
       return null;
     }
@@ -524,6 +549,8 @@ export const createPrepaymentService = ({
       log.warn?.(`[sales/pay] 20% + GST differs from the payment plan for project ${projectId}; using the plan's numbers`, { simple: check.simple, plan: check.plan });
     }
     const amounts = check.amounts;
+    // The admin's legal name (Admin → Sales Bot → Company) on the Razorpay page, else the brand.
+    const legalName = String((await getSetting(SETTING_KEYS.COMPANY, {}))?.legalName || "").replace(/\s+/g, " ").trim().slice(0, 120);
 
     const existing = await table.findMany({ where: { projectId }, orderBy: { createdAt: "desc" } });
     if (existing.some((row) => MONEY_HELD_STATUSES.includes(row.status))) {
@@ -570,7 +597,7 @@ export const createPrepaymentService = ({
       currency: "INR",
       accept_partial: false,
       reference_id: referenceId,
-      description: `Catalance: ${amounts.percentage || 20}% to start ${title}`.slice(0, 2048),
+      description: `${legalName || "Catalance"}: ${amounts.percentage || 20}% to start ${title}`.slice(0, 2048),
       ...(Object.keys(customer).length ? { customer } : {}),
       notify: { sms: false, email: false }, // the chat sends the link
       reminder_enable: false,
@@ -1194,6 +1221,7 @@ const loadRealService = async (listeners, state) => {
   // The website registers its Meta "Purchase" payment-success hook on import (idempotent); make sure it is there.
   await import("../../../services/meta-purchase-tracking.service.js").catch(() => null);
   const leadStore = createPrismaLeadStore({ prisma });
+  const { createLiveBotReaders } = await import("./bot-texts.js");
   const service = createPrepaymentService({
     prisma,
     razorpay: getRazorpayClient(),
@@ -1211,6 +1239,7 @@ const loadRealService = async (listeners, state) => {
     },
     alertTeam: state.teamAlert || defaultTeamAlert,
     listeners,
+    getBotTexts: createLiveBotReaders().getBotTexts,
   });
   return service;
 };

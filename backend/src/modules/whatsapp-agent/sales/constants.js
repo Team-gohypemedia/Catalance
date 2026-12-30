@@ -203,7 +203,7 @@ export const DEFAULT_PRICE_ROWS = Object.freeze([
 ]);
 
 // ------------------------------------------------------------------ payment
-export const INSTALLMENTS = Object.freeze([0.2, 0.4, 0.4]); // 20% to start, 40% after phase 2 is approved, 40% after phase 4 (project-payment-plan.js V1)
+export const INSTALLMENTS = Object.freeze([0.2, 0.4, 0.4]); // the default plan's shares: 20% to start, 40% after phase 2, 40% after phase 3 (service-payment-plan.js DEFAULT_PAYMENT_PLAN)
 export const HIGH_VALUE_THRESHOLD = 30000; // ₹30,000+: Talk to an expert first + automatic alert
 
 // ------------------------------------------------------------------ Talk to an expert / hours

@@ -11,7 +11,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 
 // How the WhatsApp bot asks a client about their project (backend: whatsapp-agent/interview.js).
-// settings.questions: { mode: "fixed" | "ai", maxQuestions, quickReplies } (complete settings here).
+// settings.questions: { mode: "fixed" | "ai", maxQuestions, quickReplies, noTimeline } (complete settings here).
 // interview: { guide, services: { serviceId: notes } }: the admins' question training.
 
 const GUIDE_MAX = 6000;
@@ -106,6 +106,14 @@ export default function QuestionFlowEditor({ api, settings, interview, services 
   const setQuestions = (patch) => onSettingsChange({ ...settings, questions: { ...questions, ...patch } });
   const setGuide = (value) => onInterviewChange({ ...interview, guide: value });
   const setNotes = (id, value) => onInterviewChange({ ...interview, services: { ...notes, [id]: value } });
+  // Services whose summary comes without a timeline (Settings → questions.noTimeline).
+  const noTimeline = new Set(questions.noTimeline || []);
+  const setTimelineNeeded = (id, needed) => {
+    const next = new Set(noTimeline);
+    if (needed) next.delete(id);
+    else next.add(id);
+    setQuestions({ noTimeline: [...next] });
+  };
 
   const addIdea = (idea) => {
     const line = `- ${idea}`;
@@ -115,7 +123,7 @@ export default function QuestionFlowEditor({ api, settings, interview, services 
 
   // What the AI must find out per service, loaded when the service is opened. The timeline options
   // follow the editor's (unsaved) buttons; the budget is never asked, so it has none.
-  const optionsKey = JSON.stringify({ timelineOptions: settings.timelineOptions });
+  const optionsKey = JSON.stringify({ timelineOptions: settings.timelineOptions, questions: { noTimeline: questions.noTimeline || [] } });
   const loadChecklist = async (serviceId) => {
     const cached = checklists[serviceId];
     if (cached && cached.key === optionsKey && !cached.error) return;
@@ -177,24 +185,24 @@ export default function QuestionFlowEditor({ api, settings, interview, services 
               </span>
             </div>
           ) : null}
-          {aiOn ? (
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="max-questions">Most questions the AI asks</Label>
-                <Input
-                  id="max-questions"
-                  type="number"
-                  min={3}
-                  max={20}
-                  value={questions.maxQuestions}
-                  onChange={(event) => setQuestions({ maxQuestions: event.target.value === "" ? "" : Number(event.target.value) })}
-                  className="w-28"
-                />
-                <p className="text-xs text-muted-foreground">
-                  3 to 20. At this number it wraps up once everything needed is known. Needed questions are always covered; if the chat goes on too
-                  long, the fixed questions finish it.
-                </p>
-              </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="max-questions">Most questions the bot asks</Label>
+              <Input
+                id="max-questions"
+                type="number"
+                min={3}
+                max={20}
+                value={questions.maxQuestions}
+                onChange={(event) => setQuestions({ maxQuestions: event.target.value === "" ? "" : Number(event.target.value) })}
+                className="w-28"
+              />
+              <p className="text-xs text-muted-foreground">
+                3 to 20 (default 4), in both modes. Every question counts: service questions, the AI&apos;s questions, the description and the
+                timeline buttons. At this number only the questions ticked Required are still asked, then the summary.
+              </p>
+            </div>
+            {aiOn ? (
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-0.5">
                   <Label htmlFor="quick-replies">Tap options</Label>
@@ -202,8 +210,8 @@ export default function QuestionFlowEditor({ api, settings, interview, services 
                 </div>
                 <Switch id="quick-replies" checked={Boolean(questions.quickReplies)} onCheckedChange={(quickReplies) => setQuestions({ quickReplies })} />
               </div>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
         </CardContent>
       </Card>
 
@@ -247,11 +255,12 @@ export default function QuestionFlowEditor({ api, settings, interview, services 
         </CardContent>
       </Card>
 
-      <Card className={aiOn ? "" : "opacity-80"}>
+      <Card>
         <CardHeader>
-          <CardTitle className="text-lg">Notes per service</CardTitle>
+          <CardTitle className="text-lg">Per service: timeline and notes</CardTitle>
           <CardDescription>
-            Open a service to see what the AI must find out for it, and add notes for that service only, e.g. &quot;Always ask for a website they
+            Open a service to choose whether its summary needs a timeline (both modes), see what the AI must find out for it, and add notes for that
+            service only, e.g. &quot;Always ask for a website they
             like&quot; or &quot;For SEO, ask which city their customers are in&quot;. To add, remove or reword a question, use{" "}
             <Link to="/admin/service-questions" className="inline-flex items-center gap-1 text-primary hover:underline">
               Service Questions <ExternalLink className="h-3 w-3" />
@@ -272,9 +281,28 @@ export default function QuestionFlowEditor({ api, settings, interview, services 
                       <span className="flex items-center gap-2">
                         {service.name}
                         {value.trim() ? <Badge className="h-5 px-1.5 text-[10px]">Notes</Badge> : null}
+                        {noTimeline.has(service.id) ? (
+                          <Badge variant="outline" className="h-5 px-1.5 text-[10px]">
+                            No timeline
+                          </Badge>
+                        ) : null}
                       </span>
                     </AccordionTrigger>
                     <AccordionContent className="space-y-4 pb-4">
+                      <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+                        <div className="space-y-0.5">
+                          <Label htmlFor={`timeline-${service.id}`}>Timeline needed</Label>
+                          <p className="text-xs text-muted-foreground">
+                            On: the summary waits for a timeline (asked with the timeline buttons if the client has not said one). Off: the timeline is
+                            not asked for {service.name}; one the client mentions is still noted. Both question modes.
+                          </p>
+                        </div>
+                        <Switch
+                          id={`timeline-${service.id}`}
+                          checked={!noTimeline.has(service.id)}
+                          onCheckedChange={(needed) => setTimelineNeeded(service.id, needed)}
+                        />
+                      </div>
                       <div className="space-y-1.5">
                         <p className="text-xs font-medium uppercase text-muted-foreground">What the AI must find out</p>
                         <Checklist state={checklists[service.id]} />

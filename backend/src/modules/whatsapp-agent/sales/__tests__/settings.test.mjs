@@ -49,11 +49,20 @@ test("defaults: shapes from CONTRACTS.md built from constants.js", () => {
   assert.deepEqual(Object.keys(DEFAULT_SETTINGS).sort(), Object.values(SETTING_KEYS).sort());
   assert.equal(DEFAULT_SETTINGS.price_table.gstRate, 0.18);
   assert.equal(DEFAULT_SETTINGS.price_table.rows.length, DEFAULT_PRICE_ROWS.length);
-  assert.deepEqual(DEFAULT_SETTINGS.talk_to_expert, { number: "918447788703", alertWhatsapp: ["918447788703"], alertEmails: [], highValueThreshold: 30000 });
-  assert.deepEqual(DEFAULT_SETTINGS.links, { reviewsUrl: "", expertSignupPath: EXPERT_SIGNUP_PATH });
-  assert.deepEqual(DEFAULT_SETTINGS.followups, { enabled: true, firstAfterHours: [3, 6], secondAfterDays: [3, 4], maxPerStage: 2, templateName: "" });
+  const emptyRoute = { whatsapp: [], emails: [] };
+  assert.deepEqual(DEFAULT_SETTINGS.talk_to_expert, {
+    number: "918447788703", alertWhatsapp: ["918447788703"], alertEmails: [], highValueThreshold: 30000,
+    routes: { talk: emptyRoute, high_value: emptyRoute, payment_failed: emptyRoute, new_lead: emptyRoute },
+  });
+  assert.deepEqual(DEFAULT_SETTINGS.links, { reviewsUrl: "", expertSignupPath: EXPERT_SIGNUP_PATH, samples: {} });
+  const noTemplate = { name: "", language: "" };
+  assert.deepEqual(DEFAULT_SETTINGS.followups, {
+    enabled: true, firstAfterHours: [3, 6], secondAfterDays: [3, 4], maxPerStage: 2, templateName: "",
+    templates: { quiet_price: noTemplate, quiet_proposal: noTemplate, payment_reminder: noTemplate, expert_accepted: noTemplate },
+    paymentReminderHours: 24,
+  });
   assert.deepEqual(DEFAULT_SETTINGS.refunds, { autoRefundNoAccept: false, noAcceptUpdateHours: 24, noAcceptRefundHours: 48 });
-  assert.deepEqual(DEFAULT_SETTINGS.company, { legalName: "", gstin: "", address: "Okhla, New Delhi", invoiceFromEmail: "" });
+  assert.deepEqual(DEFAULT_SETTINGS.company, { legalName: "", gstin: "", address: "", invoiceFromEmail: "" });
   assert.equal(DEFAULT_SETTINGS.add_ons.offers.website.service, "seo");
   assert.equal(DEFAULT_SETTINGS.add_ons.offers.social.fromPrice, 2000);
   assert.deepEqual(DEFAULT_SETTINGS.inspiration, { enabled: true, searchModel: "", fallback: {}, blockedDomains: [] });

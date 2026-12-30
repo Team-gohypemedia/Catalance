@@ -209,5 +209,5 @@ export const createFakeRazorpay = ({ now = () => Date.now() } = {}) => {
 export const silentLogger = { info() {}, warn() {}, error() {}, log() {} };
 
 export const createFakeSettings = (values = {}) => ({
-  get: async (key) => clone(values[key] ?? (key === "refunds" ? { autoRefundNoAccept: false } : key === "company" ? { legalName: "", gstin: "", address: "Okhla, New Delhi" } : {})),
+  get: async (key) => clone(values[key] ?? (key === "refunds" ? { autoRefundNoAccept: false } : key === "company" ? { legalName: "", gstin: "", address: "" } : {})),
 });

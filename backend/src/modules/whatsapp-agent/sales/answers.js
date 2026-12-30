@@ -16,6 +16,7 @@
 // "experts", which would invert the meaning), so they say "people" / "anyone" instead.
 
 import { ALL_SERVICES, BUSINESSES, SERVICE_KEYS, BUSINESS_KEYS } from "./constants.js";
+import { DEFAULT_PAYMENT_PLAN, describePaymentPlan, planOrDefault } from "../../projects/service-payment-plan.js";
 
 export const MAX_BUTTON_TITLE = 20;
 export const MAX_ROW_TITLE = 24;
@@ -115,6 +116,58 @@ export const formatMoney = (amount) => {
 
 const t = (en, hi, hinglish) => ({ en, hi, hinglish });
 
+// ---------------------------------------------------------------- the payment plan in words
+// Built from the plan itself (../../projects/service-payment-plan.js), so the words can never drift
+// from what a project charges. The built-in answers use DEFAULT_PAYMENT_PLAN: 20% to start, 40% after
+// phase 2, 40% after phase 3 (before the final handover). options-api.js planText uses the same lines
+// for the project's or the service's own plan.
+const PLAN_LINE = Object.freeze({
+  en: (n, words) => (n > 1 ? `Pay in ${n} parts, each + 18% GST: ${words}.` : `Payment: ${words} (+ 18% GST).`),
+  hi: (n, words) => (n > 1 ? `भुगतान ${n} हिस्सों में, हर एक + 18% GST: ${words}।` : `भुगतान: ${words} (+ 18% GST)।`),
+  hinglish: (n, words) => (n > 1 ? `${n} hisson mein payment, har ek + 18% GST: ${words}.` : `Payment: ${words} (+ 18% GST).`),
+});
+const SHORT_PART = Object.freeze({
+  en: (pct, phase) => (phase ? `${pct}% after phase ${phase}` : `${pct}% to start`),
+  hi: (pct, phase) => (phase ? `फेज़ ${phase} के बाद ${pct}%` : `शुरू में ${pct}%`),
+  hinglish: (pct, phase) => (phase ? `${pct}% phase ${phase} ke baad` : `${pct}% shuru mein`),
+});
+const SHORT_GST = Object.freeze({
+  en: (n) => (n > 1 ? "(each + 18% GST)" : "(+ 18% GST)"),
+  hi: (n) => (n > 1 ? "(हर एक + 18% GST)" : "(+ 18% GST)"),
+  hinglish: (n) => (n > 1 ? "(har ek + 18% GST)" : "(+ 18% GST)"),
+});
+const planLanguage = (language) => (PLAN_LINE[language] ? language : "en");
+
+/**
+ * The payment line of a plan ({ parts }; not valid = DEFAULT_PAYMENT_PLAN): "Pay in 3 parts, each + 18%
+ * GST: 20% to start, 40% after phase 2 (the first half of the work) is approved and 40% after phase 3,
+ * before the final handover."
+ */
+export const paymentPlanLine = (plan, language = "en") => {
+  const lang = planLanguage(language);
+  const chosen = planOrDefault(plan);
+  return PLAN_LINE[lang](chosen.parts.length, describePaymentPlan(chosen, { language: lang }));
+};
+
+/** The plan by phase, where space is tight: "20% to start, 40% after phase 2, 40% after phase 3 (each + 18% GST)". */
+export const paymentPlanShortLine = (plan, language = "en") => {
+  const lang = planLanguage(language);
+  const parts = planOrDefault(plan).parts;
+  return `${parts.map((entry) => SHORT_PART[lang](entry.percentage, entry.dueAfterCompletedPhases)).join(", ")} ${SHORT_GST[lang](parts.length)}`;
+};
+
+const DEFAULT_PLAN_PARTS = DEFAULT_PAYMENT_PLAN.parts.length;
+const DEFAULT_PLAN_LINE = t(
+  paymentPlanLine(DEFAULT_PAYMENT_PLAN, "en"),
+  paymentPlanLine(DEFAULT_PAYMENT_PLAN, "hi"),
+  paymentPlanLine(DEFAULT_PAYMENT_PLAN, "hinglish")
+);
+const DEFAULT_PLAN_SHORT = t(
+  paymentPlanShortLine(DEFAULT_PAYMENT_PLAN, "en"),
+  paymentPlanShortLine(DEFAULT_PAYMENT_PLAN, "hi"),
+  paymentPlanShortLine(DEFAULT_PAYMENT_PLAN, "hinglish")
+);
+
 export const ANSWERS = Object.freeze({
   // ------------------------------------------------ flow
   hello: t(
@@ -141,7 +194,7 @@ export const ANSWERS = Object.freeze({
   business_other_q: t(
     "Sure! What kind of business is it? Just type it in a few words.",
     "ठीक है! आपका बिज़नेस किस चीज़ का है? बस कुछ शब्दों में लिख दीजिए।",
-    "Theek hai! Aapka business kis cheez ka hai? Bas 2-3 words mein likh dijiye."
+    "Theek hai! Aapka business kis cheez ka hai? Bas 2 to 3 words mein likh dijiye."
   ),
   inspiration_intro: t(
     "Based on what you need, here's some inspiration for your {business}:",
@@ -192,9 +245,9 @@ export const ANSWERS = Object.freeze({
   ),
   name_q: t("Whose name should the proposal be in?", "प्रपोज़ल किसके नाम पर बनाना है?", "Proposal kiske naam par banana hai?"),
   proposal: t(
-    "Your proposal is ready: {total} + GST in total. Pay in 3 parts, each + 18% GST: 20% to start, 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over. Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.",
-    "आपका प्रपोज़ल तैयार है: कुल {total} + GST। भुगतान 3 हिस्सों में, हर एक + 18% GST: शुरू करने के लिए 20%, फेज़ 2 (पहला आधा काम) मंज़ूर करने पर 40%, और फेज़ 4 पूरा होने और सब कुछ सौंपे जाने पर 40%। 20% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
-    "Aapka proposal ready hai: total {total} + GST. 3 hisson mein payment, har ek + 18% GST: 20% shuru karne ke liye, 40% jab aap phase 2 (pehla aadha kaam) approve karein, aur 40% jab phase 4 poora ho aur sab kuch handover ho jaye. 20% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega."
+    "Your proposal is ready: {total} + GST in total. {plan} Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.",
+    "आपका प्रपोज़ल तैयार है: कुल {total} + GST। {plan} 20% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
+    "Aapka proposal ready hai: total {total} + GST. {plan} 20% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega."
   ),
   pay_button: t("Start for {amount}", "शुरू करें {amount}", "Start for {amount}"),
   paid: t(
@@ -316,7 +369,7 @@ export const ANSWERS = Object.freeze({
   voice_note: t(
     "Sorry, I can't listen to voice notes here. Could you type it in a few words?",
     "माफ़ कीजिए, यहाँ वॉइस नोट सुनना संभव नहीं है। क्या आप कुछ शब्दों में लिख देंगे?",
-    "Sorry, yahan voice note sunna possible nahi hai. Kya aap 2-3 words mein type kar denge?"
+    "Sorry, yahan voice note sunna possible nahi hai. Kya aap 2 to 3 words mein type kar denge?"
   ),
   // A prefix to the re-asked question, so it must not be a question itself (one question per message).
   not_understood: t(
@@ -331,17 +384,9 @@ export const ANSWERS = Object.freeze({
   ),
 
   // ------------------------------------------------ payment plan, refund, changes (the same words in both engines: options-api.js)
-  // Every service runs in 4 phases (SOP); the parts follow project-payment-plan.js V1 (20 / 40 / 40).
-  payment_plan: t(
-    "Pay in 3 parts, each + 18% GST: 20% to start, 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over.",
-    "भुगतान 3 हिस्सों में, हर एक + 18% GST: शुरू करने के लिए 20%, फेज़ 2 (पहला आधा काम) मंज़ूर करने पर 40%, और फेज़ 4 पूरा होने और सब कुछ सौंपे जाने पर 40%।",
-    "3 hisson mein payment, har ek + 18% GST: 20% shuru karne ke liye, 40% jab aap phase 2 (pehla aadha kaam) approve karein, aur 40% jab phase 4 poora ho aur sab kuch handover ho jaye."
-  ),
-  payment_plan_short: t(
-    "20% to start, 40% after phase 2, 40% after phase 4 (each + 18% GST)",
-    "शुरू में 20%, फेज़ 2 के बाद 40%, फेज़ 4 के बाद 40% (हर एक + 18% GST)",
-    "20% shuru mein, 40% phase 2 ke baad, 40% phase 4 ke baad (har ek + 18% GST)"
-  ),
+  // Built from DEFAULT_PAYMENT_PLAN (see paymentPlanLine above): 20% to start, 40% after phase 2, 40% after phase 3.
+  payment_plan: DEFAULT_PLAN_LINE,
+  payment_plan_short: DEFAULT_PLAN_SHORT,
   // The business doc's words: the only refund the bot promises (the website Refund Policy covers the rest).
   refund_48h: t(
     "Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.",
@@ -388,26 +433,26 @@ export const ANSWERS = Object.freeze({
     [
       "A project manager on every project, so you never have to chase anyone.",
       "Price agreed before you pay; no surprise charges.",
-      "Pay in 3 parts: 20% to start, 40% after phase 2, 40% after phase 4 (each + 18% GST).",
+      `Pay in ${DEFAULT_PLAN_PARTS} parts: ${DEFAULT_PLAN_SHORT.en}.`,
       "If we can't assign an expert within 48 hours of your 20% advance, you get a full refund.",
       "You choose your expert after seeing their rating and past work.",
-      "A payment receipt for every payment, from a registered company in Okhla, New Delhi.",
+      "A payment receipt for every payment, from a registered company{office_in}.",
     ],
     [
       "हर प्रोजेक्ट पर एक प्रोजेक्ट मैनेजर, ताकि आपको किसी के पीछे भागना न पड़े।",
       "पेमेंट से पहले कीमत तय; कोई अचानक चार्ज नहीं।",
-      "पेमेंट 3 हिस्सों में: शुरू में 20%, फेज़ 2 के बाद 40%, फेज़ 4 के बाद 40% (हर एक + 18% GST)।",
+      `पेमेंट ${DEFAULT_PLAN_PARTS} हिस्सों में: ${DEFAULT_PLAN_SHORT.hi}।`,
       "अगर आपके 20% एडवांस के 48 घंटे में हम एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
       "रेटिंग और पिछला काम देखकर आप खुद अपना एक्सपर्ट चुनते हैं।",
-      "हर पेमेंट की रसीद, ओखला, नई दिल्ली की एक रजिस्टर्ड कंपनी से।",
+      "हर पेमेंट की रसीद, {office_of}एक रजिस्टर्ड कंपनी से।",
     ],
     [
       "Har project par ek project manager, taaki aapko kisi ke peeche bhaagna na pade.",
       "Payment se pehle price tay; koi surprise charge nahi.",
-      "Payment 3 parts mein: 20% shuru mein, 40% phase 2 ke baad, 40% phase 4 ke baad (har ek + 18% GST).",
+      `Payment ${DEFAULT_PLAN_PARTS} parts mein: ${DEFAULT_PLAN_SHORT.hinglish}.`,
       "Agar aapke 20% advance ke 48 ghante mein hum expert assign nahi kar paaye, to aapko poora refund milega.",
       "Rating aur past work dekh kar aap khud apna expert chunte hain.",
-      "Har payment ki receipt, Okhla, New Delhi ki ek registered company se.",
+      "Har payment ki receipt, {office_of}ek registered company se.",
     ]
   ),
 
@@ -424,9 +469,9 @@ export const ANSWERS = Object.freeze({
     "Haan, prices + 18% GST hain. Har payment ki receipt aapko milti hai."
   ),
   "fixed.who": t(
-    "Catalance is a registered company with its office in Okhla, New Delhi.",
-    "Catalance एक रजिस्टर्ड कंपनी है, जिसका ऑफ़िस ओखला, नई दिल्ली में है।",
-    "Catalance ek registered company hai, jiska office Okhla, New Delhi mein hai."
+    "Catalance is a registered company{office}.",
+    "Catalance एक रजिस्टर्ड कंपनी है{office}।",
+    "Catalance ek registered company hai{office}."
   ),
   "fixed.login": t(
     "No signup needed. This WhatsApp number is your Catalance account.",
@@ -451,9 +496,9 @@ export const ANSWERS = Object.freeze({
     "Sahi sawaal hai. Aap ek registered company ko pay karte hain, kisi anjaan ko nahi, aur shuru mein sirf 20%. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega. Har payment ki receipt aapko milti hai."
   ),
   "trust.pay_before": t(
-    "Only 20%, so the expert can start. The next 40% comes only after you approve phase 2 (the first half of the work), and the last 40% when phase 4 is done and everything is handed over.",
-    "सिर्फ़ 20%, ताकि एक्सपर्ट काम शुरू कर सके। अगला 40% तभी जब आप फेज़ 2 (पहला आधा काम) मंज़ूर करें, और आख़िरी 40% फेज़ 4 पूरा होने और सब कुछ सौंपे जाने पर।",
-    "Sirf 20%, taaki expert kaam shuru kar sake. Agla 40% tabhi jab aap phase 2 (pehla aadha kaam) approve karein, aur aakhri 40% jab phase 4 poora ho aur sab kuch handover ho jaye."
+    "Only 20%, so the expert can start. {plan}",
+    "सिर्फ़ 20%, ताकि एक्सपर्ट काम शुरू कर सके। {plan}",
+    "Sirf 20%, taaki expert kaam shuru kar sake. {plan}"
   ),
   "trust.pay_after": t(
     "We split it so neither side takes a risk: 20% to start, the rest as you see the work.",
@@ -526,9 +571,9 @@ export const ANSWERS = Object.freeze({
     "Nahi. Aapka proposal aur details private hain, sirf wahi experts dekhte hain jinhe aap chunte hain."
   ),
   "trust.location": t(
-    "Catalance is a registered company with its office in Okhla, New Delhi. Most work is done online, and you can talk to our team any time.",
-    "Catalance एक रजिस्टर्ड कंपनी है, जिसका ऑफ़िस ओखला, नई दिल्ली में है। ज़्यादातर काम ऑनलाइन होता है, और आप कभी भी हमारी टीम से बात कर सकते हैं।",
-    "Catalance ek registered company hai, jiska office Okhla, New Delhi mein hai. Zyada tar kaam online hota hai, aur aap kabhi bhi hamari team se baat kar sakte hain."
+    "Catalance is a registered company{office}. Most work is done online, and you can talk to our team any time.",
+    "Catalance एक रजिस्टर्ड कंपनी है{office}। ज़्यादातर काम ऑनलाइन होता है, और आप कभी भी हमारी टीम से बात कर सकते हैं।",
+    "Catalance ek registered company hai{office}. Zyada tar kaam online hota hai, aur aap kabhi bhi hamari team se baat kar sakte hain."
   ),
   "trust.bot": t(
     "I'm Catalance's assistant. If you'd like to talk to a person, it's one tap away.",
@@ -813,7 +858,7 @@ export const QUESTION_BANK = Object.freeze({
   need: t(
     q("What work do you need? Just tell me in a few words.", []),
     q("आपको क्या काम करवाना है? बस कुछ शब्दों में बताइए।", []),
-    q("Aapko kya kaam karwana hai? Bas 2-3 words mein bataiye.", [])
+    q("Aapko kya kaam karwana hai? Bas 2 to 3 words mein bataiye.", [])
   ),
   automate_what: t(
     q("Which work would you like to automate?", ["Replies to customers", "Follow-ups", "Data entry"]),
@@ -1034,6 +1079,17 @@ const MONEY_VARS = new Set(["amount", "low", "high", "basic", "recommended", "to
 
 const articleFor = (word) => (/^(?:[aeio]|u(?![ns]i)|hour|honest)/i.test(String(word).trim()) ? "an" : "a");
 
+// {office} (fixed.who, trust.location), {office_in} (English differentiator), {office_of} (Hindi and Hinglish differentiator).
+const OFFICE_WORDS = Object.freeze({
+  office: {
+    en: (a) => ` with its office in ${a}`,
+    hi: (a) => `, जिसका ऑफ़िस ${a} में है`,
+    hinglish: (a) => `, jiska office ${a} mein hai`,
+  },
+  office_in: { en: (a) => ` in ${a}`, hi: (a) => ` ${a} में`, hinglish: (a) => ` ${a} mein` },
+  office_of: { en: (a) => `in ${a}, `, hi: (a) => `${a} की `, hinglish: (a) => `${a} ki ` },
+});
+
 const resolveVar = (name, vars, language) => {
   const lang = langOf(language);
   if (name === "a_service") {
@@ -1048,6 +1104,12 @@ const resolveVar = (name, vars, language) => {
     return lang === "en" ? `${articleFor(word)} ${word}` : word;
   }
   if (name === "first") return String(vars.name ?? "").trim().split(/\s+/)[0] || "";
+  // The office address comes from the admin's company details ({address}); no address leaves the words out.
+  if (name === "office" || name === "office_in" || name === "office_of") {
+    const address = String(vars.address ?? "").replace(/\s+/g, " ").trim().replace(/[.।]+$/, "");
+    if (!address) return "";
+    return OFFICE_WORDS[name][lang](address);
+  }
   const value = vars[name];
   if (value === undefined || value === null) return undefined;
   if (name === "service" || name === "services") {
@@ -1091,9 +1153,18 @@ export const getAnswer = (key, language = "en", vars = {}) => {
   if (!entry) return "";
   const lang = langOf(language);
   const template = entry[lang] ?? entry.en;
-  const defaults = DEFAULT_VARS[key] || {};
+  const defaults = { plan: ANSWERS.payment_plan[lang], ...(DEFAULT_VARS[key] || {}) };
   if (Array.isArray(template)) return template.map((line) => fill(line, vars, lang, defaults));
   return fill(template, vars, lang, defaults);
+};
+
+/**
+ * Fills any template the same way getAnswer does (an admin's Bot Control text for a "sales.*" key).
+ * {plan} defaults to the built-in payment plan in the language.
+ */
+export const fillAnswerTemplate = (template, language = "en", vars = {}) => {
+  const lang = langOf(language);
+  return fill(String(template ?? ""), vars, lang, { plan: ANSWERS.payment_plan[lang] });
 };
 
 /** Button title by key in the language, always ≤ 20 characters (shorter variant, then clamped). Unknown key → the key. */
@@ -1123,25 +1194,33 @@ export const bankQuestion = (topic, language = "en", vars = {}) => {
 /** Every fixed template string (all languages): the checker uses it to recognise pre-approved texts. */
 export const allTemplates = () => {
   const out = [];
-  const push = (value) => {
-    if (Array.isArray(value)) value.forEach(push);
-    else if (typeof value === "string" && value.trim()) out.push(value);
+  const push = (value, lang) => {
+    if (Array.isArray(value)) value.forEach((v) => push(v, lang));
+    else if (typeof value === "string" && value.trim()) {
+      out.push(value);
+      // {plan} is a long sentence: also keep the text with the built-in plan in place.
+      if (lang && value.includes("{plan}")) out.push(value.replaceAll("{plan}", ANSWERS.payment_plan[lang]));
+    }
   };
-  for (const entry of Object.values(ANSWERS)) for (const lang of ["en", "hi", "hinglish"]) push(entry[lang]);
+  for (const entry of Object.values(ANSWERS)) for (const lang of ["en", "hi", "hinglish"]) push(entry[lang], lang);
   for (const entry of Object.values(QUESTION_BANK)) for (const lang of ["en", "hi", "hinglish"]) push(entry[lang]?.text);
   return out;
 };
 
 /** Short English fact sheet for AI prompts (what the bot may say). The caller adds the price table. */
-export const factLines = () => {
+export const factLines = ({ address = "", plan = "" } = {}) => {
   const skip = new Set([
     "trust.cheaper", "trust.cheaper_short", "trust.fast", "trust.freelancer", "trust.reviews", "trust.details_pdf", "trust.partner",
     "trust.busy", "trust.think", "trust.improve_site", "trust.why_cheap",
   ]);
-  const lines = [...ANSWERS.about.en, ...ANSWERS.differentiators.en];
+  // Only the company words are filled here ({office}: the admin's address; {plan}: the payment line); price
+  // placeholders stay for the AI to read.
+  const vars = { address, plan: String(plan || "").trim() || ANSWERS.payment_plan.en };
+  const company = (line) => line.replace(/\{(office|office_in|office_of|plan)\}/g, (_, name) => resolveVar(name, vars, "en") ?? "");
+  const lines = [...ANSWERS.about.en, ...ANSWERS.differentiators.en].map(company);
   for (const key of Object.keys(ANSWERS)) {
     if (!(key.startsWith("fixed.") || key.startsWith("trust.")) || skip.has(key)) continue;
-    lines.push(ANSWERS[key].en);
+    lines.push(company(ANSWERS[key].en));
   }
   lines.push(
     "An existing website can be redesigned or improved (see the redesign row of the price table).",

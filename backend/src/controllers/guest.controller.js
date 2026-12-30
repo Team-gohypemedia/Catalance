@@ -549,7 +549,8 @@ const isClientBudgetChipQuestion = (question = {}) =>
 
 const hasQuestionRouting = (question = {}) =>
     Boolean(question?.nextQuestionSlug)
-    || (Array.isArray(question?.logic) && question.logic.length > 0);
+    // Only jump rules count: "show_when" and "prefill" rules (WhatsApp bot) have no target.
+    || (Array.isArray(question?.logic) && question.logic.some((rule) => Boolean(rule?.nextQuestionSlug)));
 
 const prepareClientFacingQuestions = (questions = []) => {
     if (!Array.isArray(questions) || questions.length === 0) return [];
@@ -6276,7 +6277,7 @@ const getChangedAnswerDetails = (questions = [], previousAnswersBySlug = {}, nex
             previousValue,
             nextValue,
             hasFlowLogic:
-                (Array.isArray(question.logic) && question.logic.length > 0) ||
+                (Array.isArray(question.logic) && question.logic.some((rule) => Boolean(rule?.nextQuestionSlug))) ||
                 Boolean(question.nextQuestionSlug)
         });
     }

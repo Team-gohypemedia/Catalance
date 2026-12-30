@@ -174,6 +174,10 @@ whatsappWebhookRouter.post("/", async (req, res) => {
               continue;
             }
 
+            // A chat the team took over from the Inbox: the message is saved above, the bot stays quiet.
+            const { isTakenOver } = await import("../modules/whatsapp-agent/takeover.js");
+            if (await isTakenOver(fromPhone)) continue;
+
             // Old bot. Same rule as the agent: on Vercel an un-awaited reply is frozen with the
             // function after the 200, and only goes out when a later webhook wakes the instance (or never).
             const botTurn = processIncomingWhatsappBotMessage({

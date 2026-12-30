@@ -338,7 +338,9 @@ test("starter content: Catalance's real facts are added once; the admin's own en
   assert.match(all, /within 48 hours.*full refund.*https:\/\/catalance\.in\/refund-policy/);
   assert.doesNotMatch(all, /180 days|3 to 5 business days|don't like the design|invoice/i);
   assert.match(withStarterContent({}, { frontendUrl: "https://catalance.test/" }).content.faqs[0].answer, /https:\/\/catalance\.test\/refund-policy/);
-  assert.match(all, /Pay in 3 parts, each \+ 18% GST: 20% to start, 40% when you approve phase 2 \(the first half of the work\), and 40% when phase 4 is done/);
+  assert.match(all, /Pay in parts, each \+ 18% GST: 20% to start, 40% after phase 2 \(the first half of the work\) is approved and 40% after phase 3, before the final handover/);
+  assert.match(all, /Websites: 20% to start, 40% after the design is approved and 40% before going live/);
+  assert.doesNotMatch(all, /phase 4 is done/);
   assert.match(all, /18% GST/);
   assert.match(all, /support@catalance\.in/);
   assert.equal(first.content.notes.length, 1);

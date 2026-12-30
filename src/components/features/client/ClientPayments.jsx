@@ -437,7 +437,7 @@ const ActiveProjectPaymentsPanel = ({
   const duePaymentId = dueInstallment ? `${project.id}-${dueInstallment.sequence}` : null;
   const isProcessingDuePayment = Boolean(duePaymentId && processingInvoiceId === duePaymentId);
   const scheduleItems = Array.isArray(project.installments)
-    ? project.installments.slice(0, 4)
+    ? project.installments.slice(0, 5) // a service plan has at most 5 parts
     : [];
   const projectHeadline =
     (project?.businessName ? toDisplayTitleCase(project.businessName) : "") ||
@@ -1298,16 +1298,31 @@ const ClientPaymentsContent = () => {
     async (invoice) => {
       if (!invoice) return;
 
+      // Company details for the invoice come from the Sales Bot "company" setting. If they cannot be
+      // loaded the PDF still downloads with the brand only.
+      let company = null;
+      try {
+        const response = await authFetch("/whatsapp-agent/sales/pay/company", {
+          skipLogoutOn401: true,
+          suppressToast: true,
+        });
+        const payload = response?.ok ? await response.json().catch(() => null) : null;
+        company = payload?.data || null;
+      } catch {
+        company = null;
+      }
+
       try {
         await downloadInvoicePdf(invoice, {
           clientName: headerDisplayName,
+          company,
         });
       } catch (error) {
         console.error("Failed to download invoice PDF", error);
         toast.error("Failed to download invoice PDF.");
       }
     },
-    [headerDisplayName],
+    [authFetch, headerDisplayName],
   );
 
   const handleMethodAction = async (action) => {

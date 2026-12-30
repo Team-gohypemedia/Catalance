@@ -468,7 +468,8 @@ const ClientProjectDetailMainColumn = ({
                   Initial Payment Confirmed
                 </p>
                 <p className="mt-1 text-sm text-foreground">
-                  {initialInstallment?.label || "Initial 20% payment"} is
+                  {initialInstallment?.label ||
+                    `Initial ${initialInstallment?.percentage || 20}% payment`} is
                   completed. Phase 1 is unlocked.
                 </p>
               </div>

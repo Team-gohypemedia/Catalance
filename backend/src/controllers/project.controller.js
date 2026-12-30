@@ -1,7 +1,14 @@
 import { asyncHandler } from "../utils/async-handler.js";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/app-error.js";
-import { attachProjectPaymentPlan, resolveProjectPaymentPlan } from "../modules/projects/project-payment-plan.js";
+import {
+  GST_RATE,
+  attachProjectPaymentPlan,
+  gstFor,
+  readProjectPlanSnapshot,
+  resolveProjectPaymentPlan,
+} from "../modules/projects/project-payment-plan.js";
+import { paymentPlanSnapshotFor } from "../modules/projects/service-plan-lookup.js";
 import {
   QUOTE_PRICING_PLAN_VERSION,
   presentProjectPricingForViewer,
@@ -1116,6 +1123,15 @@ export const createProject = asyncHandler(async (req, res) => {
     ])
     : [{}, null];
 
+  // The service's payment plan (Admin → Services) is copied onto the new project, so later admin
+  // edits never change its payments. Null only on a Prisma client without the column.
+  const paymentPlanSnapshot = await paymentPlanSnapshotFor({
+    prisma,
+    serviceId: req.body?.proposalContext?.serviceId || req.body?.proposalContext?.selectedServiceIds?.[0] || null,
+    serviceSlug: structuredProposalData.serviceKey || req.body?.serviceKey || null,
+    serviceName: structuredProposalData.serviceType || req.body?.serviceType || req.body?.proposalContext?.serviceName || null,
+  });
+
   const project = await prisma.project.create({
     data: {
       title,
@@ -1132,6 +1148,7 @@ export const createProject = asyncHandler(async (req, res) => {
       // New client projects use quote pricing (client price = 2x quote).
       // Staff direct assignments keep the legacy amounts they set.
       ...(hasInlineProposal ? {} : { paymentPlanVersion: QUOTE_PRICING_PLAN_VERSION }),
+      ...(paymentPlanSnapshot ? { paymentPlan: paymentPlanSnapshot } : {}),
     },
   });
 
@@ -1754,6 +1771,26 @@ export const updateProject = asyncHandler(async (req, res) => {
       }
     }
 
+    // A new project (one that carries a copied payment plan) whose service changes before anything
+    // is paid or any expert is hired takes the new service's plan. Projects without a copy (made
+    // before service plans) and paid or hired projects never change.
+    const serviceChanged =
+      (hasOwnField(sanitizedUpdates, "serviceKey") && String(sanitizedUpdates.serviceKey || "") !== String(existing.serviceKey || ""))
+      || (hasOwnField(sanitizedUpdates, "serviceType") && String(sanitizedUpdates.serviceType || "") !== String(existing.serviceType || ""));
+    if (
+      serviceChanged
+      && readProjectPlanSnapshot(existing)
+      && normalizeAmount(existing.spent) === 0
+      && !acceptedProposal
+    ) {
+      const nextSnapshot = await paymentPlanSnapshotFor({
+        prisma,
+        serviceSlug: hasOwnField(sanitizedUpdates, "serviceKey") ? sanitizedUpdates.serviceKey : existing.serviceKey,
+        serviceName: hasOwnField(sanitizedUpdates, "serviceType") ? sanitizedUpdates.serviceType : existing.serviceType,
+      });
+      if (nextSnapshot) sanitizedUpdates.paymentPlan = nextSnapshot;
+    }
+
     console.log("DEBUG: Attempting to update project", id, "with sanitized data:", JSON.stringify(sanitizedUpdates));
     const project = await prisma.project.update({
       where: { id },
@@ -2193,6 +2230,23 @@ const assertProjectOwnerCanPay = (project, userId) => {
   }
 };
 
+// "Initial 20% payment (₹11,800 incl. 18% GST) completed. "X" is now active.": the words follow
+// the installment that was paid, so a project on its service's plan (any split) reads right.
+const buildInstallmentPaidMessage = ({ installment, paymentPlan, totalWithGst, projectTitle, verb }) => {
+  const amountText = `₹${Number(totalWithGst || 0).toLocaleString()} incl. ${Math.round(GST_RATE * 100)}% GST`;
+  const percentage = Number(installment?.percentage) || 0;
+  const installments = Array.isArray(paymentPlan?.installments) ? paymentPlan.installments : [];
+  const isFinal = installments.length > 1 && Number(installment?.sequence) === installments.length;
+  if (Number(installment?.sequence) === 1) {
+    return `Initial ${percentage}% payment (${amountText}) ${verb}. "${projectTitle}" is now active.`;
+  }
+  if (isFinal) {
+    return `Final ${percentage}% payment (${amountText}) ${verb} for "${projectTitle}".`;
+  }
+  const phase = Number(installment?.dueAfterCompletedPhases) || 0;
+  return `${percentage}% payment (${amountText}) ${verb}${phase > 0 ? ` after phase ${phase}` : ""} for "${projectTitle}".`;
+};
+
 const resolveDueInstallmentForPayment = (project) => {
   const paymentPlan = resolveProjectPaymentPlan(project, {
     requireAcceptedProposal: true,
@@ -2242,8 +2296,8 @@ export const createUpfrontPaymentOrder = asyncHandler(async (req, res) => {
     resolveDueInstallmentForPayment(project);
 
   const baseAmount = installment.amount;
-  const gstRate = 0.18;
-  const gstAmount = Math.round(baseAmount * gstRate);
+  const gstRate = GST_RATE;
+  const gstAmount = gstFor(baseAmount);
   const totalPayableAmount = baseAmount + gstAmount;
 
   const receipt = `payment_${installment.sequence}_${id.slice(-8)}_${Date.now()}`.slice(0, 40);
@@ -2259,7 +2313,7 @@ export const createUpfrontPaymentOrder = asyncHandler(async (req, res) => {
       paymentSequence: String(installment.sequence),
       baseAmount: String(baseAmount),
       gstAmount: String(gstAmount),
-      gstRate: "0.18",
+      gstRate: String(GST_RATE),
       totalPayableAmount: String(totalPayableAmount),
     },
   });
@@ -2348,14 +2402,14 @@ export const verifyUpfrontPayment = asyncHandler(async (req, res) => {
   }
 
   const baseAmount = installment.amount;
-  const gstRate = 0.18;
-  const gstAmount = Math.round(baseAmount * gstRate);
+  const gstRate = GST_RATE;
+  const gstAmount = gstFor(baseAmount);
   const expectedTotalPaise = (baseAmount + gstAmount) * 100;
   const fallbackBasePaise = baseAmount * 100;
 
   const orderAmount = Number(orderDetails.amount || 0);
   if (orderAmount !== expectedTotalPaise && orderAmount !== fallbackBasePaise) {
-    throw new AppError("Paid amount does not match the required installment + 18% GST", 400);
+    throw new AppError(`Paid amount does not match the required installment + ${Math.round(GST_RATE * 100)}% GST`, 400);
   }
 
   if (!["authorized", "captured"].includes(String(paymentDetails.status || ""))) {
@@ -2392,12 +2446,13 @@ export const verifyUpfrontPayment = asyncHandler(async (req, res) => {
     status: nextStatus,
   }), { viewerId: userId });
 
-  const paymentMessage =
-    installment.sequence === 1
-      ? `Initial 20% payment (₹${(baseAmount + gstAmount).toLocaleString()} incl. 18% GST) completed. "${project.title}" is now active.`
-      : installment.sequence === 2
-        ? `40% payment (₹${(baseAmount + gstAmount).toLocaleString()} incl. 18% GST) completed after phase 2 for "${project.title}".`
-        : `Final 40% payment (₹${(baseAmount + gstAmount).toLocaleString()} incl. 18% GST) completed for "${project.title}".`;
+  const paymentMessage = buildInstallmentPaidMessage({
+    installment,
+    paymentPlan,
+    totalWithGst: baseAmount + gstAmount,
+    projectTitle: project.title,
+    verb: "completed",
+  });
 
   // Freelancers see only their own share (never the client price or GST),
   // so the client/freelancer price split is not revealed.
@@ -2492,8 +2547,8 @@ export const payUpfront = asyncHandler(async (req, res) => {
   const { acceptedProposal, paymentPlan, installment } = resolveDueInstallmentForPayment(project);
 
   const baseAmount = installment.amount;
-  const gstRate = 0.18;
-  const gstAmount = Math.round(baseAmount * gstRate);
+  const gstRate = GST_RATE;
+  const gstAmount = gstFor(baseAmount);
   const totalPayableAmount = baseAmount + gstAmount;
 
   const nextSpentAmount = Math.min(
@@ -2526,12 +2581,13 @@ export const payUpfront = asyncHandler(async (req, res) => {
     status: nextStatus,
   }), { viewerId: userId });
 
-  const message =
-    installment.sequence === 1
-      ? `Initial 20% payment (₹${totalPayableAmount.toLocaleString()} incl. 18% GST) processed. "${project.title}" is now active.`
-      : installment.sequence === 2
-        ? `40% payment (₹${totalPayableAmount.toLocaleString()} incl. 18% GST) processed after phase 2 for "${project.title}".`
-        : `Final 40% payment (₹${totalPayableAmount.toLocaleString()} incl. 18% GST) processed for "${project.title}".`;
+  const message = buildInstallmentPaidMessage({
+    installment,
+    paymentPlan,
+    totalWithGst: totalPayableAmount,
+    projectTitle: project.title,
+    verb: "processed",
+  });
 
   // Payment-success side effects (see verifyUpfrontPayment). Never throws.
   const projectManagerAssignment = await handleProjectPaymentSucceeded({
@@ -2640,8 +2696,8 @@ export const recordProjectPaymentWithoutRazorpay = asyncHandler(async (req, res)
   }
 
   const baseAmount = installment.amount;
-  const gstRate = 0.18;
-  const gstAmount = Math.round(baseAmount * gstRate);
+  const gstRate = GST_RATE;
+  const gstAmount = gstFor(baseAmount);
   const totalPayableAmount = baseAmount + gstAmount;
   const { nextSpentAmount, nextStatus } = resolveInstallmentPaymentUpdate({
     project,

@@ -101,6 +101,38 @@ const make = (logger, label, build) => {
 };
 
 /**
+ * The payment plan for {plan} and "20% advance" (never throws):
+ *   a project → the plan it is billed by (projects/project-payment-plan.js projectPlanForWords): its
+ *     own copy (Project.paymentPlan, made from its service), or the V1 plan for a project made before
+ *     plans were copied; null when this server's Prisma client has no such column yet (run prisma generate);
+ *   no project yet → the service's plan (Admin → Services → Payment plan), else the default for it
+ *     (projects/service-plan-lookup.js resolveServicePaymentPlan).
+ */
+export const createPlanResolver = ({ prisma, logger = console } = {}) => async ({ projectId = null, salesKey = null, serviceName = null } = {}) => {
+  if (projectId) {
+    try {
+      const row = await prisma.project.findUnique({ where: { id: String(projectId) }, select: { paymentPlan: true, paymentPlanVersion: true } });
+      if (row) {
+        // The project code's own reading (projects/project-payment-plan.js), else the plain shape.
+        const plans = await import("../../projects/project-payment-plan.js").catch(() => null);
+        if (typeof plans?.projectPlanForWords === "function") return plans.projectPlanForWords(row) || null;
+        return row.paymentPlan && Array.isArray(row.paymentPlan.parts) ? row.paymentPlan : null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const lookup = await import("../../projects/service-plan-lookup.js");
+    if (typeof lookup.resolveServicePaymentPlan !== "function") return null;
+    return (await lookup.resolveServicePaymentPlan({ prisma, salesKey: salesKey || null, serviceName: serviceName || null })) || null;
+  } catch (error) {
+    logger.warn?.("[WhatsApp Sales] service payment plan unavailable:", error?.message || error);
+    return null;
+  }
+};
+
+/**
  * Builds the sales runtime from the parts. Returns null when a required part is missing.
  * Injectable for tests: importer(name) → module, plus prisma/platform/llm/sender/notifyTemplate.
  */
@@ -115,6 +147,8 @@ export const createSalesRuntime = async ({
   importer = defaultImporter,
   logger = console,
   now = () => Date.now(),
+  getBotTexts = null, // (lang) → Bot Control t (sales/bot-texts.js); default with prisma: the live training
+  getBotSettings = null, // () → { expertsMaxShown }; default with prisma: the live training
 } = {}) => {
   const parts = await loadParts(importer, logger);
   const missing = REQUIRED_PARTS.filter((name) => !parts[name]);
@@ -133,6 +167,20 @@ export const createSalesRuntime = async ({
     flowCfg = {};
   }
 
+  // Admin → WhatsApp Bot Control: the "sales.*" Messages and Settings → Experts, read from the live training
+  // (brain/store.js getLiveBrain + brain/messages.js createTexts; both never throw). Tests without prisma: built in.
+  let botTexts = getBotTexts;
+  let botSettings = getBotSettings;
+  if ((!botTexts || !botSettings) && prisma) {
+    try {
+      const live = (await import("./bot-texts.js")).createLiveBotReaders({ logger });
+      botTexts = botTexts || live.getBotTexts;
+      botSettings = botSettings || live.getBotSettings;
+    } catch (error) {
+      logger.warn?.("[WhatsApp Sales] Bot Control texts not wired:", error?.message || error);
+    }
+  }
+
   // Latency (spec: replies under 5 s, typing shown when slower): short LLM timeouts on the hot path.
   const checker = make(logger, "checker", () =>
     parts.checker.createReplyChecker({ llm, settings, logger, judge: flowCfg.aiJudge !== false, model: flowCfg.judgeModel || null, judgeTimeoutMs: HOT.judgeTimeoutMs })
@@ -148,15 +196,17 @@ export const createSalesRuntime = async ({
   const payments = make(logger, "payments", () => parts.payments?.getPrepaymentService?.());
   const metaEvents = make(logger, "meta events", () => parts.metaEvents?.createMetaEvents?.({ leadStore, logger }));
   const notify = make(logger, "notify", () => parts.handoff?.createRealNotify?.({ logger })) || {};
-  const handoff = make(logger, "handoff", () => parts.handoff?.createHandoff?.({ settings, leadStore, notify, frontendUrl, now, logger }));
+  const handoff = make(logger, "handoff", () => parts.handoff?.createHandoff?.({ settings, leadStore, notify, frontendUrl, now, logger, getBotTexts: botTexts }));
   const experts = make(logger, "experts", () => parts.experts?.createExpertFinder?.({ prisma, platform, frontendUrl, logger }));
 
   // sendToLead is late-bound: acceptance and the scheduler need it before the flow exists.
   let boundSendToLead = null;
   const sendToLead = (lead, messages, options) => (boundSendToLead ? boundSendToLead(lead, messages, options) : Promise.resolve({ sent: false, via: "none" }));
-  const acceptance = make(logger, "acceptance", () => parts.acceptance?.createAcceptanceHandler?.({ prisma, leadStore, settings, sendToLead, platform, logger, now }));
+  const acceptance = make(logger, "acceptance", () =>
+    parts.acceptance?.createAcceptanceHandler?.({ prisma, leadStore, settings, sendToLead, platform, logger, now, getBotTexts: botTexts })
+  );
   const scheduler = make(logger, "scheduler", () =>
-    parts.followups?.createSalesScheduler?.({ prisma, leadStore, settings, sendToLead, experts, handoff, payments, now, logger })
+    parts.followups?.createSalesScheduler?.({ prisma, leadStore, settings, sendToLead, experts, handoff, payments, now, logger, getBotTexts: botTexts })
   );
 
   let outSender = sender;
@@ -174,6 +224,23 @@ export const createSalesRuntime = async ({
       const { sendWhatsappNotification } = await import("../../../lib/whatsapp.js");
       return sendWhatsappNotification(args);
     });
+
+  // Admin controls 15 and 16 and {plan}: the takeover check, the funnel rows and the payment plan, on this
+  // prisma (tests without prisma: none of them, so nothing is recorded and no chat is taken over).
+  let recordFunnelStep = null;
+  let isTakenOver = null;
+  if (prisma) {
+    try {
+      const [{ createFunnelStore }, { createTakeoverStore }] = await Promise.all([import("../funnel.js"), import("../takeover.js")]);
+      const funnel = createFunnelStore({ prisma, logger });
+      const takeovers = createTakeoverStore({ prisma, logger });
+      recordFunnelStep = (event) => funnel.record(event);
+      isTakenOver = (phone) => takeovers.isTakenOver(phone);
+    } catch (error) {
+      logger.warn?.("[WhatsApp Sales] funnel / takeover not wired:", error?.message || error);
+    }
+  }
+  const resolvePaymentPlan = prisma ? createPlanResolver({ prisma, logger }) : null;
 
   const deps = {
     leadStore,
@@ -201,6 +268,9 @@ export const createSalesRuntime = async ({
     logger,
     // The AI PM's live training: "Change rounds included in each part" (lazy, so tests never load Prisma).
     getAiPmBrain: async () => (await import("../../ai-pm/brain/store.js")).getLiveAiPmBrain(),
+    // Bot Control texts and settings outside a turn (in a turn the flow uses turn.t).
+    getBotTexts: botTexts,
+    getBotSettings: botSettings,
     // startFromProposal: a DRAFT/OPEN, unpaid project gets the chosen price as its budget (as saveProposal makes it).
     patchProject: prisma?.project?.updateMany
       ? ({ projectId, data }) =>
@@ -209,6 +279,9 @@ export const createSalesRuntime = async ({
             data: { ...(Number(data?.budget) > 0 ? { budget: Math.round(Number(data.budget)) } : {}) },
           })
       : null,
+    recordFunnelStep,
+    isTakenOver,
+    resolvePaymentPlan,
   };
   const createFlow = (overrides = {}) => parts.flow.createSalesFlow({ ...deps, sender: outSender, ...overrides });
   const flow = createFlow();

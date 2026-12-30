@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { getAnswer } from "../answers.js";
 import { createHandoff } from "../handoff.js";
 import { createSalesScheduler } from "../followups.js";
 import { DEFAULT_PRICE_ROWS } from "../constants.js";
@@ -115,17 +116,22 @@ test("buildPlanOptions: the Sales Bot's amounts and includes for a row (3 to 5 i
   assert.equal(buildPlanOptions({ row: null }), null);
 });
 
-test("options-api words: payment plan (4 SOP phases), the 48 h refund line, the Refund Policy answer, change rounds", () => {
+test("options-api words: payment plan (the default plan: 20% / after phase 2 / after phase 3), the 48 h refund line, the Refund Policy answer, change rounds", () => {
   assert.equal(
     paymentPlanText("en"),
-    "Pay in 3 parts, each + 18% GST: 20% to start, 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over."
+    "Pay in 3 parts, each + 18% GST: 20% to start, 40% after phase 2 (the first half of the work) is approved and 40% after phase 3, before the final handover."
   );
   assert.equal(PAYMENT_PLAN_TEXT.en, paymentPlanText("en"));
-  assert.equal(paymentPlanText("en", { short: true }), "20% to start, 40% after phase 2, 40% after phase 4 (each + 18% GST)");
+  assert.equal(paymentPlanText("en", { short: true }), "20% to start, 40% after phase 2, 40% after phase 3 (each + 18% GST)");
   for (const lang of ["hi", "hinglish"]) {
     assert.equal(PAYMENT_PLAN_TEXT[lang], paymentPlanText(lang));
     assert.notEqual(paymentPlanText(lang), paymentPlanText("en"), lang);
     assert.match(paymentPlanText(lang), /20%.*40%.*40%/);
+    assert.match(paymentPlanText(lang, { short: true }), /(phase|फेज़) 2.*(phase|फेज़) 3/, `${lang}: phase 2 then phase 3`);
+  }
+  for (const lang of ["en", "hi", "hinglish"]) {
+    const words = `${paymentPlanText(lang)} ${paymentPlanText(lang, { short: true })} ${JSON.stringify(getAnswer("differentiators", lang))}`;
+    assert.doesNotMatch(words, /phase 4|फेज़ 4/i, `${lang}: no phase 4 (the default plan ends after phase 3)`);
   }
   assert.equal(
     REFUND_48H_TEXT("en"),
@@ -197,7 +203,7 @@ test("startFromProposal: without the engine's words the Sales Bot's proposal tex
   assert.deepEqual(result, { ok: true, linkSent: true });
   const body = bodyOf(out[0]);
   assert.match(body, /₹35,000/);
-  assert.match(body, /20% to start, 40% when you approve phase 2/);
+  assert.match(body, /20% to start, 40% after phase 2 \(the first half of the work\) is approved and 40% after phase 3/, "the default plan (not a website)");
   assert.match(body, /If we can't assign an expert within 48 hours, you get a full refund\./);
   assert.doesNotMatch(body, /design, you get|20% back/);
   const lead = await w.salesFlow.getLead(PHONE);
@@ -401,8 +407,8 @@ test("a Bot Control lead goes through paid → experts → requests → hire lik
 
   let { handled, out } = await w.tap("See experts", "ws_experts");
   assert.equal(handled, true);
-  assert.equal(out.length, 5);
-  assert.deepEqual(buttonIds(out[4]), ["ws_top3", "ws_talk"]);
+  assert.equal(out.length, 4, "3 cards (experts max shown, default 3) + the footer");
+  assert.deepEqual(buttonIds(out[3]), ["ws_top3", "ws_talk"]);
   const top = w.experts.calls.find((c) => c[0] === "top")[1];
   assert.deepEqual({ projectId: top.projectId, service: top.service, business: top.business }, { projectId: "proj_bc", service: "website", business: "restaurant" });
   assert.equal((await w.salesFlow.getLead(PHONE)).stage, "experts");
@@ -473,7 +479,12 @@ test("change rounds and the Refund Policy link: live from the AI PM training and
     "If we can't assign an expert within 48 hours of your 20% advance, you get a full refund. For anything else, our Refund Policy applies: https://catalance.test/refund-policy"
   );
   await w.tap("How long does it take?");
-  assert.deepEqual(asked.at(-1), { rounds: "4", refundLink: "https://catalance.test/refund-policy" }, "the AI answer gets the live values");
+  assert.deepEqual(
+    asked.at(-1),
+    // A website lead with no plan known: the website default's words (WEBSITE_PAYMENT_PLAN).
+    { rounds: "4", refundLink: "https://catalance.test/refund-policy", address: "", plan: "Pay in 3 parts, each + 18% GST: 20% to start, 40% after the design is approved and 40% before going live." },
+    "the AI answer gets the live values (no company address set: empty)"
+  );
 
   const down = world({ brainFails: true, understander });
   await down.start();

@@ -183,7 +183,7 @@ test("guided flow without LLM: draft → proposal → match → send → freelan
   // The proposal's two options (price table), saved for the website too; no payment step without the
   // sales flow, so the card offers the website, Edit and the team. No experts before the 20% payment.
   assert.match(created.markdown, /## Options[\s\S]*### Recommended: ₹36,000 \+ 18% GST[\s\S]*### Smaller start: ₹18,500 \+ 18% GST/);
-  assert.match(created.markdown, /20% to start, 40% when you approve phase 2[\s\S]*within 48 hours, you get a full refund/);
+  assert.match(created.markdown, /20% to start, 40% after the design is approved and 40% before going live[\s\S]*within 48 hours, you get a full refund/);
   assert.match(out.map((entry) => entry.text).join("\n"), /\*Recommended: ₹36,000\* \+ 18% GST[\s\S]*\*Smaller start: ₹18,500\* \+ 18% GST/);
   const card = out.find((entry) => buttonIds(entry).length);
   assert.deepEqual(buttonIds(card), ["wa_site:project:proj_1", "wa_edit:proj_1", "wa_human"]);
@@ -454,7 +454,7 @@ test("the name question is filled from the account and budget/timeline come from
   assert.equal(draft.budgetUnit, "month");
   assert.equal(draft.timeline, "Within 2 weeks");
   assert.equal(draft.businessName, "Ravi's Bakery");
-  assert.equal(draft.title, "Ravi's Bakery – SEO", "named after the business, never the client's own name");
+  assert.equal(draft.title, "SEO for Ravi's Bakery", "named after the business, never the client's own name (and no dash)");
   assert.deepEqual(buttonIds(out[1]), ["wa_gen", "wa_qedit", "wa_new"], "nothing else to ask: straight to the review");
 });
 
@@ -592,7 +592,9 @@ test("a freelancer can hire from the same number: switch, questions, proposal, m
   ({ out } = await say(FREELANCER_PHONE, "freelancer"));
   assert.match(out[0].text, /Get-hired mode is on/);
   assert.equal((await store.load(FREELANCER_PHONE)).mode, "freelancer");
-  assert.equal(llmCalls.length, 0, "none of this needed the model");
+  // The only model call: fitting the two options' lists to what the client asked for (sales/options-api.js).
+  const chatCalls = llmCalls.filter((call) => !/Write the two short/.test(call.messages?.[0]?.content || ""));
+  assert.equal(chatCalls.length, 0, "none of this needed the model");
 });
 
 test("a freelancer describing a project keeps the description; invites still work by text", async () => {

@@ -10,7 +10,7 @@
 // within 30 s. Without the table (migration not applied) getLive() returns null and the bot runs
 // exactly as it did before training existed.
 
-import { clamp, emptyContent, validateContent } from "./content.js";
+import { clamp, emptyContent, validateContent, validateTests } from "./content.js";
 
 const MISSING_TABLE_CODES = new Set(["P2021", "P2022"]);
 
@@ -100,11 +100,22 @@ export const createBrainStore = ({ prisma, now = () => Date.now(), cacheMs = 300
    * Saves the draft. expectedUpdatedAt (the draft's updatedAt the admin started from) turns a
    * save over someone else's newer draft into a 409 instead of silently replacing it.
    */
+  // Saved test chats (content.tests) are edited in the preview, not on the rest of the page: a
+  // save or publish whose content has no "tests" key keeps the tests of the draft, else the live
+  // version's, so the page never drops them.
+  const hasTests = (content) => Boolean(content) && typeof content === "object" && Object.prototype.hasOwnProperty.call(content, "tests");
+  const liveContent = async () => (await table().findFirst({ where: { status: "published" }, orderBy: { version: "desc" } }))?.content || null;
+  const withTests = async (content, draftRow) => {
+    if (!content || typeof content !== "object" || hasTests(content)) return content;
+    const from = hasTests(draftRow?.content) ? draftRow.content : await liveContent();
+    return hasTests(from) ? { ...content, tests: from.tests } : content;
+  };
+
   const saveDraft = ({ content, userId = null, expectedUpdatedAt = null }) =>
     guard(async () => {
-      const checked = validateContent(content);
-      if (!checked.ok) throw httpError(400, "Please fix the training before saving.", { errors: checked.errors });
       const existing = await table().findFirst({ where: { status: "draft" }, orderBy: { updatedAt: "desc" } });
+      const checked = validateContent(await withTests(content, existing));
+      if (!checked.ok) throw httpError(400, "Please fix the training before saving.", { errors: checked.errors });
       if (existing && expectedUpdatedAt && !sameInstant(existing.updatedAt, expectedUpdatedAt)) {
         throw httpError(409, "Someone else saved the draft after you opened it. Reload to see their changes.", { code: "DRAFT_CONFLICT" });
       }
@@ -117,13 +128,13 @@ export const createBrainStore = ({ prisma, now = () => Date.now(), cacheMs = 300
   /** Publishes `content` (or the saved draft) as the next version. The draft is then cleared. */
   const publish = ({ content = null, note = null, userId = null } = {}) =>
     guard(async () => {
+      const draft = await table().findFirst({ where: { status: "draft" }, orderBy: { updatedAt: "desc" } });
       let source = content;
       if (!source) {
-        const draft = await table().findFirst({ where: { status: "draft" }, orderBy: { updatedAt: "desc" } });
         if (!draft) throw httpError(400, "There is no draft to publish.");
         source = draft.content;
       }
-      const checked = validateContent(source);
+      const checked = validateContent(await withTests(source, source === content ? draft : null));
       if (!checked.ok) throw httpError(400, "Please fix the training before publishing.", { errors: checked.errors });
 
       // The new version goes in first (its unique number stops two publishes racing), then the old
@@ -162,11 +173,28 @@ export const createBrainStore = ({ prisma, now = () => Date.now(), cacheMs = 300
       return publish({ content: row.content, note: `Rolled back to version ${number}`, userId });
     });
 
+  /**
+   * Saves the test chats into the draft (made from the live version when there is none). The
+   * draft keeps its updatedAt, so an admin editing the rest of the page does not get a conflict.
+   */
+  const saveTests = ({ tests, userId = null }) =>
+    guard(async () => {
+      const checked = validateTests(tests);
+      if (checked.errors.length) throw httpError(400, "Please fix the test chats before saving.", { errors: checked.errors });
+      const existing = await table().findFirst({ where: { status: "draft" }, orderBy: { updatedAt: "desc" } });
+      const base = existing ? existing.content : (await liveContent()) || emptyContent();
+      const content = validateContent({ ...(base && typeof base === "object" ? base : {}), tests: checked.value }).value;
+      const row = existing
+        ? await table().update({ where: { id: existing.id }, data: { content, updatedAt: existing.updatedAt } })
+        : await table().create({ data: { status: "draft", content, createdById: userId } });
+      return { tests: content.tests, draft: toVersion(row) };
+    });
+
   const clearCache = () => {
     cache = null;
   };
 
-  return { getLive, getState, saveDraft, publish, rollback, clearCache, emptyContent };
+  return { getLive, getState, saveDraft, saveTests, publish, rollback, clearCache, emptyContent };
 };
 
 let shared = null;

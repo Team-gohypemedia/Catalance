@@ -15,20 +15,31 @@
 //   POST /test        { messages, content? | useLive }    → { data: { reply } }   (AI answer only)
 //   POST /simulate    { content? | useLive, persona, state, text?, buttonId? }
 //                     → { data: { messages, state, session, errors } }  (the whole bot, sandboxed: preview.js)
+//   GET  /tests       → { data: { tests, source, starters, checks, services, limits, available } }   saved test chats
+//                     (content.tests of the draft, else of the live version; source "draft" | "live" | "none")
+//   PUT  /tests       { tests }                            → { data: { tests, draft } }   (into the draft,
+//                     which keeps its updatedAt; published with the rest of the draft)
+//   POST /tests/run   { test | testId, content? | useLive, resume? }
+//                     → { data: { done: true, result } | { done: false, resume } }   one test, at most
+//                     about 40 s a request: send resume back to carry on (test-chats.js)
+//                     { tests: [test…] | all: true, content? | useLive }
+//                     → { data: { results, notRun } }   one after another within about 40 s; notRun
+//                     are the ids that did not fit (run them one by one)
 //
-// teach, starter, test and simulate take the editor's content from the request, so they work on unsaved
+// teach, starter, test, simulate and tests/run take the editor's content from the request, so they work on unsaved
 // edits and even before the migration is applied. Errors: { message, errors?, code? } with
 // 400/404/409/502/503.
 
 import express, { Router } from "express";
-import { LIMITS, emptyContent, validateContent } from "./content.js";
+import { LIMITS, emptyContent, validateContent, validateTests } from "./content.js";
 import { MESSAGE_GROUPS, messageCatalog } from "./messages.js";
-import { DEFAULT_BOT_SETTINGS, resolveBotSettings } from "./settings.js";
+import { DEFAULT_BOT_SETTINGS, resolveBotSettings, timelineNeeded } from "./settings.js";
 import { describeChecklist } from "../interview.js";
 import { normalizeQuestions } from "../question-flow.js";
 import { getBrainStore } from "./store.js";
 import { previewReply, teachBrain } from "./teach.js";
 import { PERSONAS, initialPreviewState, runPreviewTurn } from "./preview.js";
+import { TEST_CHECKS, TEST_CHAT_BUDGET_MS, runTestChat, starterTests } from "./test-chats.js";
 import { withStarterContent } from "./starter-content.js";
 import { isAgentEnabled, parseAllowlist, resolveAgentModel, resolveFrontendUrl } from "../config.js";
 import { liveChangeRounds } from "../change-rounds.js";
@@ -72,12 +83,15 @@ const defaultGetPriceTable = async () => (await import("../sales/settings.js")).
 /**
  * How the server routes numbers when Settings → Who gets the new bot says "as the server is set up",
  * and whether the Sales Bot (payment links) is on (Settings → Start a project runs on).
+ * salesAllowlistOn: the server's WHATSAPP_SALES_FLOW_ALLOWLIST limits payment links to some numbers
+ * (only that it does: the numbers are never sent).
  */
-const serverRollout = (env = process.env) => ({
+export const serverRollout = (env = process.env) => ({
   agentEnabled: isAgentEnabled(env),
   allowlistSize: parseAllowlist(env.WHATSAPP_AI_AGENT_ALLOWLIST).length,
   model: resolveAgentModel(env),
   salesFlowEnabled: String(env.WHATSAPP_SALES_FLOW_ENABLED || "").trim().toLowerCase() === "true",
+  salesAllowlistOn: parseAllowlist(env.WHATSAPP_SALES_FLOW_ALLOWLIST).length > 0,
 });
 
 export const createBrainAdminRouter = ({
@@ -170,8 +184,8 @@ export const createBrainAdminRouter = ({
       if (!service) return res.status(404).json({ message: "That service was not found." });
       const platform = await getPlatform();
       const flow = typeof platform.getServiceFlow === "function" ? await platform.getServiceFlow(serviceId).catch(() => null) : null;
-      // Timeline buttons as the editor has them (the page sends its unsaved settings). The budget is
-      // never asked, so it has no buttons.
+      // Timeline buttons and "Timeline needed" as the editor has them (the page sends its unsaved
+      // settings). The budget is never asked, so it has no buttons.
       let settings = DEFAULT_BOT_SETTINGS;
       if (typeof req.query.settings === "string") {
         try {
@@ -180,7 +194,10 @@ export const createBrainAdminRouter = ({
           settings = DEFAULT_BOT_SETTINGS;
         }
       }
-      const items = describeChecklist(normalizeQuestions(flow?.questions), { timelineOptions: settings.timelineOptions });
+      const items = describeChecklist(normalizeQuestions(flow?.questions), {
+        timelineOptions: settings.timelineOptions,
+        timelineNeeded: timelineNeeded(settings, serviceId),
+      });
       return res.json({ data: { service, items } });
     })
   );
@@ -261,6 +278,95 @@ export const createBrainAdminRouter = ({
         getChangeRounds,
       });
       res.json({ data: { ...result, errors: res.locals.previewErrors || [] } });
+    })
+  );
+
+  // ---------------------------------------------------------------- saved test chats
+  const savedTests = async () => {
+    try {
+      const store = await getStore();
+      const state = await store.getState();
+      // The draft carries the live version's tests over (store.js), so it is the one to show.
+      const from = state?.draft ? "draft" : state?.live ? "live" : "none";
+      const tests = from === "none" ? [] : state[from]?.content?.tests;
+      return { tests: Array.isArray(tests) ? tests : [], source: from, available: true };
+    } catch (error) {
+      if (error?.code !== "TRAINING_UNAVAILABLE") throw error;
+      return { tests: [], source: "none", available: false, message: error.message };
+    }
+  };
+
+  router.get(
+    "/tests",
+    asyncRoute(async (_req, res) => {
+      const [saved, services] = await Promise.all([savedTests(), listServices()]);
+      res.json({
+        data: { ...saved, starters: starterTests(), checks: TEST_CHECKS, services: services.map(({ id, name }) => ({ id, name })), limits: { tests: LIMITS.tests, steps: LIMITS.testSteps } },
+      });
+    })
+  );
+
+  router.put(
+    "/tests",
+    asyncRoute(async (req, res) => {
+      const store = await getStore();
+      const saved = await store.saveTests({ tests: Array.isArray(req.body?.tests) ? req.body.tests : [], userId: userIdOf(req) });
+      res.json({ data: saved });
+    })
+  );
+
+  /** The content a test runs on: the published version, or the editor's (unsaved edits too), as the preview. */
+  const runContent = async (body) => {
+    if (body?.useLive) {
+      const store = await getStore();
+      return (await store.getLive()) || null;
+    }
+    return validateContent(body?.content ?? emptyContent()).value;
+  };
+
+  const oneTest = (raw) => {
+    const checked = validateTests([raw]);
+    if (checked.errors.length || !checked.value.length) throw Object.assign(new Error("Please fix the test chat before running it."), { statusCode: 400, errors: checked.errors });
+    // Keep the id the page knows (a starter id or an unsaved one) so results match up.
+    return { ...checked.value[0], id: String(raw?.id || checked.value[0].id).slice(0, 80) };
+  };
+
+  router.post(
+    "/tests/run",
+    asyncRoute(async (req, res) => {
+      const body = req.body || {};
+      const [content, basePlatform, llm] = await Promise.all([runContent(body), getPlatform(), getLlm()]);
+      const shared = { content, basePlatform, llm, frontendUrl: frontendUrl || resolveFrontendUrl(), getPriceTable, getChangeRounds };
+
+      if (body.all || Array.isArray(body.tests)) {
+        let list = Array.isArray(body.tests) ? body.tests.map(oneTest) : (await savedTests()).tests;
+        if (!list.length && !Array.isArray(body.tests)) list = starterTests();
+        const started = Date.now();
+        const results = [];
+        const notRun = [];
+        for (const test of list) {
+          const left = TEST_CHAT_BUDGET_MS - (Date.now() - started);
+          if (left < 5000) {
+            notRun.push(test.id);
+            continue;
+          }
+          const out = await runTestChat({ ...shared, test, budgetMs: left });
+          if (out.done) results.push(out.result);
+          else notRun.push(test.id);
+        }
+        return res.json({ data: { results, notRun } });
+      }
+
+      let test = null;
+      if (body.test) test = oneTest(body.test);
+      else if (body.testId) {
+        const id = String(body.testId);
+        test = (await savedTests()).tests.find((entry) => entry.id === id) || starterTests().find((entry) => entry.id === id) || null;
+        if (!test) throw Object.assign(new Error("That test chat was not found."), { statusCode: 404 });
+      } else throw Object.assign(new Error("Choose a test chat to run."), { statusCode: 400 });
+      const resume = body.resume && typeof body.resume === "object" && body.resume.v === 1 ? body.resume : null;
+      const out = await runTestChat({ ...shared, test, resume });
+      res.json({ data: out });
     })
   );
 

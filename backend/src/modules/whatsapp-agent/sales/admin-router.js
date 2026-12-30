@@ -9,11 +9,22 @@
 //   GET  /leads?stage=&q=&limit= → { data: { leads, total, limit } }
 //   GET  /leads/:id             → { data: { lead, events, prepayments } } (last 100 events)
 // Each lead also carries adClick and ad ({ headline, body, sourceUrl, sourceId, sourceType } or null).
+//
+// Admin controls (CONTRACTS.md section I):
+//   GET  /templates                           → { data: { ok, templates, reason?, message? } }  approved WhatsApp
+//        templates from Meta, each with what every {{n}} gets and warnings (wa-templates.js describeTemplate)
+//   POST /alerts/test { type }                → { data: { type, title, shared, whatsapp, emails, inApp, results } }
+//        a clearly marked "Test alert" on that alert's route (talk, high_value, payment_failed, new_lead)
+//   GET  /settings/price_table/versions       → { data: { versions: [{ id, note, createdById, createdAt }] } }
+//   POST /settings/price_table/versions/:id/restore → { data: { key, value, preview } }
+// Saving or resetting the price table first keeps a copy of the current one (../setting-versions.js);
+// a restore keeps a copy of the current one too, so it can be undone.
 
 import express, { Router } from "express";
 import { SETTING_KEYS } from "./constants.js";
-import { DEFAULT_SETTINGS, SettingsValidationError, getSettingsStore, isSettingKey } from "./settings.js";
+import { DEFAULT_SETTINGS, SettingsValidationError, getSettingsStore, isSettingKey, validateSetting } from "./settings.js";
 import { rowPrices } from "./pricing.js";
+import { describeTemplate } from "./wa-templates.js";
 
 const MAX_LEADS = 200;
 const DEFAULT_LEADS = 50;
@@ -99,12 +110,53 @@ const summarizeLead = (lead) => {
   };
 };
 
+// ---------------------------------------------------------------- admin controls: defaults (lazy)
+const PRICE_SCOPE = "price_table";
+
+/** ../setting-versions.js (the shared copies of a setting): save never throws, list/get say what is wrong. */
+const defaultVersions = {
+  save: async (entry) => (await import("../setting-versions.js")).saveSettingVersion(entry),
+  list: async (scope, options) => (await import("../setting-versions.js")).listSettingVersions(scope, options),
+  get: async (id) => (await import("../setting-versions.js")).getSettingVersion(id),
+};
+
+/** The approved templates from Meta (lib/whatsapp.js listApprovedTemplates; never throws). */
+const defaultListTemplates = async () => (await import("../../../lib/whatsapp.js")).listApprovedTemplates();
+
+/** The running sales flow's hand-off, else one made for the test alert (the real WhatsApp and email senders). */
+const defaultGetHandoff = async () => {
+  const running = (await import("./index.js")).getSalesRuntime?.();
+  if (running?.handoff?.sendTestAlert) return running.handoff;
+  const [{ createHandoff, createRealNotify }, { resolveFrontendUrl }] = await Promise.all([import("./handoff.js"), import("../config.js")]);
+  return createHandoff({ settings: getSettingsStore(), leadStore: null, notify: createRealNotify(), frontendUrl: resolveFrontendUrl() });
+};
+
+// What the admin is told when Meta's list can't be read: fetchApprovedTemplates' own plain sentence, else this.
+const TEMPLATES_UNAVAILABLE = "Meta didn't send the template list. Try Refresh in a moment.";
+
 /**
- * Builds the router. Tests inject `getPrisma`, `getSettings` and `auth` (an array of middlewares);
- * production uses the defaults.
+ * Builds the router. Tests inject `getPrisma`, `getSettings`, `auth` (an array of middlewares),
+ * `versions` ({ save, list, get }), `listTemplates` and `getHandoff`; production uses the defaults.
  */
-export const createSalesAdminRouter = ({ getPrisma = defaultGetPrisma, getSettings = getSettingsStore, auth = [requireAuth, requireAdmin] } = {}) => {
+export const createSalesAdminRouter = ({
+  getPrisma = defaultGetPrisma,
+  getSettings = getSettingsStore,
+  auth = [requireAuth, requireAdmin],
+  versions = defaultVersions,
+  listTemplates = defaultListTemplates,
+  getHandoff = defaultGetHandoff,
+} = {}) => {
   const router = Router();
+  const userIdOf = (req) => req.user?.id || req.user?.sub || null;
+  /** A copy of the price table as it is now, before it changes (never fails the admin's change). */
+  const keepPriceCopy = async (note, userId) => {
+    try {
+      const current = await getSettings().get(SETTING_KEYS.PRICE_TABLE);
+      await versions.save({ scope: PRICE_SCOPE, value: current, note, userId });
+    } catch {
+      // the change still goes through (setting-versions.js logs its own failures)
+    }
+  };
   if (Array.isArray(auth) && auth.length) router.use(...auth);
   router.use(express.json({ limit: "1mb" }));
 
@@ -139,7 +191,13 @@ export const createSalesAdminRouter = ({ getPrisma = defaultGetPrisma, getSettin
         return sendError(res, 400, "Validation failed", [{ path: "value", message: "Send { value: { ... } }" }]);
       }
       try {
-        const saved = await getSettings().set(key, value, { userId: req.user?.id || req.user?.sub || null });
+        if (key === SETTING_KEYS.PRICE_TABLE) {
+          // Undo: keep the table as it is now, but only for a change that will be saved.
+          const check = validateSetting(key, value);
+          if (!check.ok) return sendError(res, 400, "Validation failed", check.errors || []);
+          await keepPriceCopy("Before a change", userIdOf(req));
+        }
+        const saved = await getSettings().set(key, value, { userId: userIdOf(req) });
         const data = { key, value: saved };
         if (key === SETTING_KEYS.PRICE_TABLE) data.preview = pricePreview(saved);
         return res.json({ data });
@@ -157,10 +215,77 @@ export const createSalesAdminRouter = ({ getPrisma = defaultGetPrisma, getSettin
     asyncRoute(async (req, res) => {
       const { key } = req.params;
       if (!isSettingKey(key)) return sendError(res, 400, "Unknown setting key", [{ path: "key", message: `Unknown setting key "${key}"` }]);
+      if (key === SETTING_KEYS.PRICE_TABLE) await keepPriceCopy("Before reset to defaults", userIdOf(req));
       const value = await getSettings().reset(key);
       const data = { key, value };
       if (key === SETTING_KEYS.PRICE_TABLE) data.preview = pricePreview(value);
       return res.json({ data });
+    }),
+  );
+
+  // ---------------------------------------------------------------- price table history (undo)
+  router.get(
+    "/settings/price_table/versions",
+    asyncRoute(async (req, res) => {
+      const requested = Number.parseInt(String(req.query.limit || ""), 10);
+      try {
+        const rows = await versions.list(PRICE_SCOPE, { limit: Number.isFinite(requested) && requested > 0 ? requested : 20 });
+        const list = (Array.isArray(rows) ? rows : []).map(({ id, note, createdById, createdAt }) => ({ id, note: note || null, createdById: createdById || null, createdAt }));
+        return res.json({ data: { versions: list } });
+      } catch (error) {
+        return sendError(res, 503, error?.message || "The price table history is not available.");
+      }
+    }),
+  );
+
+  router.post(
+    "/settings/price_table/versions/:id/restore",
+    asyncRoute(async (req, res) => {
+      const id = String(req.params.id || "").trim();
+      let version = null;
+      try {
+        version = id ? await versions.get(id) : null;
+      } catch (error) {
+        return sendError(res, 503, error?.message || "The price table history is not available.");
+      }
+      if (!version || version.scope !== PRICE_SCOPE) return sendError(res, 404, "That saved copy of the price table was not found.");
+      const check = validateSetting(SETTING_KEYS.PRICE_TABLE, version.value);
+      if (!check.ok) return sendError(res, 400, "That saved copy can't be used any more", check.errors || []);
+      // The table as it is now is kept too, so the restore can be undone.
+      await keepPriceCopy("Before restore", userIdOf(req));
+      const saved = await getSettings().set(SETTING_KEYS.PRICE_TABLE, version.value, { userId: userIdOf(req) });
+      return res.json({ data: { key: SETTING_KEYS.PRICE_TABLE, value: saved, preview: pricePreview(saved), restoredFrom: version.id } });
+    }),
+  );
+
+  // ---------------------------------------------------------------- WhatsApp templates (Meta)
+  router.get(
+    "/templates",
+    asyncRoute(async (_req, res) => {
+      let result = null;
+      try {
+        result = await listTemplates();
+      } catch {
+        result = { ok: false, reason: "meta_error" };
+      }
+      if (!result?.ok) return res.json({ data: { ok: false, templates: [], reason: result?.reason || "meta_error", message: result?.error || TEMPLATES_UNAVAILABLE } });
+      return res.json({ data: { ok: true, templates: (result.templates || []).map(describeTemplate) } });
+    }),
+  );
+
+  // ---------------------------------------------------------------- alert routing: a test alert
+  router.post(
+    "/alerts/test",
+    asyncRoute(async (req, res) => {
+      const type = String(req.body?.type || "").trim();
+      const handoff = await getHandoff();
+      if (typeof handoff?.sendTestAlert !== "function") return sendError(res, 503, "Alerts are not available on this server.");
+      try {
+        return res.json({ data: await handoff.sendTestAlert({ type }) });
+      } catch (error) {
+        if (error?.statusCode === 400) return sendError(res, 400, error.message);
+        throw error;
+      }
     }),
   );
 

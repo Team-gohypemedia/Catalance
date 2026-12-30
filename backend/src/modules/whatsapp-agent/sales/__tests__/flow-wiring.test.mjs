@@ -260,7 +260,7 @@ test("proposal-doc: title, business, included list, price + GST, 20/40/40 table,
     includes: { basic: "menu, WhatsApp", recommended: "all that + online orders" },
     installments: pricing.installments,
   });
-  assert.equal(title, "Brew Point – Website Development");
+  assert.equal(title, "Website Development for Brew Point", "no dash in the title");
   assert.match(markdown, /\*\*Client Name:\*\* Priya Sharma/);
   assert.match(markdown, /\*\*Business Name:\*\* Brew Point/);
   assert.match(markdown, /- menu, WhatsApp, online orders/);
@@ -268,8 +268,15 @@ test("proposal-doc: title, business, included list, price + GST, 20/40/40 table,
   assert.match(markdown, /Plus 18% GST \(₹3,240\), so ₹21,240 in total\./);
   assert.match(markdown, /\| 1 \(20%\) \| To start \| ₹3,600 \| ₹648 \| ₹4,248 \|/);
   assert.doesNotMatch(markdown, /20% back|don't like the design/);
-  assert.match(markdown, /Pay in 3 parts, each \+ 18% GST: 20% to start, 40% when you approve phase 2 \(the first half of the work\), and 40% when phase 4 is done and everything is handed over\./);
-  assert.match(markdown, /\| 2 \(40%\) \| When you approve phase 2 \(the first half of the work\) \|/);
+  // No plan of its own: the website default's words (service-payment-plan.js WEBSITE_PAYMENT_PLAN).
+  assert.match(markdown, /Pay in 3 parts, each \+ 18% GST: 20% to start, 40% after the design is approved and 40% before going live\./);
+  assert.match(markdown, /\| 2 \(40%\) \| After the design is approved \|/);
+  assert.match(markdown, /\| 3 \(40%\) \| Before going live \| ₹7,200 \| ₹1,296 \| ₹8,496 \|/);
+  assert.doesNotMatch(markdown, /phase 4/i);
+  // Any other service: the default plan (40% after phase 2, 40% after phase 3).
+  const seo = buildProposal({ brief: { services: ["seo"], business: "restaurant" }, options: { ...options, rowId: "seo_local" }, chosenOption: "basic", amount: 10000 }).markdown;
+  assert.match(seo, /Pay in 3 parts, each \+ 18% GST: 20% to start, 40% after phase 2 \(the first half of the work\) is approved and 40% after phase 3, before the final handover\./);
+  assert.match(seo, /\| 3 \(40%\) \| After phase 3, before the final handover \|/);
   assert.match(markdown, /If we can't assign an expert within 48 hours, you get a full refund\./);
   assert.match(markdown, /- Up to 3 rounds of changes in each phase, free\./);
   assert.match(markdown, /- Your own project manager keeps the work on track and sends you daily updates\./);

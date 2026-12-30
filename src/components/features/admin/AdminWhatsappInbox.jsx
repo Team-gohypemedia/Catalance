@@ -19,7 +19,11 @@ import User from "lucide-react/dist/esm/icons/user";
 import Loader2 from "lucide-react/dist/esm/icons/loader-2";
 import CheckCheck from "lucide-react/dist/esm/icons/check-check";
 import ShieldAlert from "lucide-react/dist/esm/icons/shield-alert";
+import Hand from "lucide-react/dist/esm/icons/hand";
+import Bot from "lucide-react/dist/esm/icons/bot";
+import PanelRight from "lucide-react/dist/esm/icons/panel-right";
 import { toast } from "sonner";
+import InboxLeadPanel from "./whatsapp-bot/InboxLeadPanel";
 
 export default function AdminWhatsappInbox() {
   const { authFetch } = useAuth();
@@ -39,6 +43,12 @@ export default function AdminWhatsappInbox() {
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [sending, setSending] = useState(false);
   const messagesEndRef = useRef(null);
+  // The lead beside the chat (proposal and payment) and taking the chat over from the bot.
+  const [lead, setLead] = useState(null);
+  const [leadLoading, setLeadLoading] = useState(false);
+  const [leadError, setLeadError] = useState("");
+  const [showLead, setShowLead] = useState(false);
+  const [takeoverBusy, setTakeoverBusy] = useState(false);
 
   const fetchConversations = async (silent = false) => {
     if (!silent) setLoadingConvs(true);
@@ -84,11 +94,53 @@ export default function AdminWhatsappInbox() {
     }
   };
 
+  const fetchLead = async (phone) => {
+    if (!phone) return;
+    setLeadLoading(true);
+    setLeadError("");
+    try {
+      const res = await authFetch(`/admin/whatsapp/conversations/${phone}/lead`);
+      const data = await res.json().catch(() => null);
+      if (phone !== selectedPhoneRef.current) return;
+      if (!res.ok || !data?.success) throw new Error(data?.message || "Could not load the lead.");
+      setLead(data.data || null);
+    } catch (err) {
+      if (phone === selectedPhoneRef.current) setLeadError(err.message || "Could not load the lead.");
+    } finally {
+      if (phone === selectedPhoneRef.current) setLeadLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (selectedPhone) {
       fetchMessages(selectedPhone);
+      setLead(null);
+      fetchLead(selectedPhone);
     }
   }, [selectedPhone]);
+
+  /** Take over: the bot sends nothing to this chat (either engine) until it is handed back. */
+  const setTakeover = async (takeOver) => {
+    if (!selectedPhone || takeoverBusy) return;
+    setTakeoverBusy(true);
+    try {
+      const res = takeOver
+        ? await authFetch("/admin/whatsapp/takeovers", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ phone: selectedPhone }),
+          })
+        : await authFetch(`/admin/whatsapp/takeovers/${selectedPhone}`, { method: "DELETE" });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) throw new Error(data?.message || "Could not change who answers this chat.");
+      toast.success(takeOver ? "You have taken over this chat. The bot stays quiet until you hand it back." : "Handed back. The bot answers from the client's next message.");
+      await Promise.all([fetchConversations(true), fetchLead(selectedPhone)]);
+    } catch (err) {
+      toast.error(err.message || "Could not change who answers this chat.");
+    } finally {
+      setTakeoverBusy(false);
+    }
+  };
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -139,6 +191,8 @@ export default function AdminWhatsappInbox() {
   );
 
   const selectedConv = conversations.find((c) => c.phone === selectedPhone);
+  // The lead is reloaded for each chat (and after a take over), so it is the fresher of the two.
+  const takenOver = (lead ? lead.takeover : selectedConv?.takenOver) || null;
 
   return (
     <AdminLayout>
@@ -176,7 +230,7 @@ export default function AdminWhatsappInbox() {
         <div className="grid h-[calc(100vh-210px)] min-h-[550px] grid-cols-1 overflow-hidden rounded-xl border border-border bg-card shadow-sm md:grid-cols-12">
           
           {/* Left Panel: Conversation List */}
-          <div className="flex flex-col border-b border-border md:col-span-4 md:border-b-0 md:border-r min-h-0">
+          <div className="flex flex-col border-b border-border md:col-span-4 xl:col-span-3 md:border-b-0 md:border-r min-h-0">
             <div className="flex items-center justify-between border-b p-3 shrink-0">
               <div className="flex items-center gap-2 font-semibold">
                 <div className="flex size-8 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600">
@@ -256,6 +310,12 @@ export default function AdminWhatsappInbox() {
                           <p className="text-xs text-muted-foreground truncate">
                             +{conv.phone}
                           </p>
+                          {conv.takenOver ? (
+                            <Badge variant="outline" className="mt-1 gap-1 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] text-amber-700">
+                              <Hand className="size-3" />
+                              Taken over by {conv.takenOver.byName}
+                            </Badge>
+                          ) : null}
                           <p className="mt-1 line-clamp-1 text-xs text-foreground/80">
                             {conv.direction === "OUTBOUND" ? "Outbound: " : ""}
                             {conv.lastMessage || "[Media/Attachment]"}
@@ -275,7 +335,7 @@ export default function AdminWhatsappInbox() {
           </div>
 
           {/* Right Panel: Active Chat Room */}
-          <div className="flex flex-col bg-muted/20 md:col-span-8 min-h-0">
+          <div className="flex flex-col bg-muted/20 md:col-span-8 xl:col-span-6 min-h-0">
             {selectedConv ? (
               <>
                 {/* Chat Header */}
@@ -295,10 +355,50 @@ export default function AdminWhatsappInbox() {
                     </div>
                   </div>
 
-                  <Badge variant="outline" className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 text-xs">
-                    Live WhatsApp Session
-                  </Badge>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {takenOver ? (
+                      <Badge variant="outline" className="gap-1 border-amber-500/40 bg-amber-500/10 text-xs text-amber-700" title={takenOver.at ? `Since ${new Date(takenOver.at).toLocaleString()}` : undefined}>
+                        <Hand className="size-3" />
+                        Taken over by {takenOver.byName}
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="gap-1 border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-600">
+                        <Bot className="size-3" />
+                        Bot can reply
+                      </Badge>
+                    )}
+                    {takenOver ? (
+                      <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setTakeover(false)} disabled={takeoverBusy}>
+                        {takeoverBusy ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <Bot className="mr-1.5 size-3.5" />}
+                        Hand back
+                      </Button>
+                    ) : (
+                      <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setTakeover(true)} disabled={takeoverBusy}>
+                        {takeoverBusy ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <Hand className="mr-1.5 size-3.5" />}
+                        Take over
+                      </Button>
+                    )}
+                    <Button
+                      size="icon"
+                      variant={showLead ? "secondary" : "ghost"}
+                      className="h-8 w-8 xl:hidden"
+                      onClick={() => setShowLead((open) => !open)}
+                      aria-label="Show the lead"
+                    >
+                      <PanelRight className="size-4" />
+                    </Button>
+                  </div>
                 </div>
+
+                {showLead ? (
+                  <InboxLeadPanel
+                    className="max-h-72 shrink-0 border-b xl:hidden"
+                    lead={lead}
+                    loading={leadLoading}
+                    error={leadError}
+                    onRefresh={() => fetchLead(selectedPhone)}
+                  />
+                ) : null}
 
                 {/* Messages Feed */}
                 <div className="flex-1 overflow-y-auto min-h-0 p-4">
@@ -370,7 +470,7 @@ export default function AdminWhatsappInbox() {
 
                   <Input
                     type="text"
-                    placeholder={`Reply to +${selectedPhone}...`}
+                    placeholder={takenOver ? `You are answering +${selectedPhone}: the bot is quiet...` : `Reply to +${selectedPhone}...`}
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     disabled={sending}
@@ -403,6 +503,13 @@ export default function AdminWhatsappInbox() {
                 </p>
               </div>
             )}
+          </div>
+
+          {/* Lead: the proposal and the payment of the selected chat */}
+          <div className="hidden min-h-0 border-l border-border xl:col-span-3 xl:flex xl:flex-col">
+            {selectedConv ? (
+              <InboxLeadPanel className="flex-1" lead={lead} loading={leadLoading} error={leadError} onRefresh={() => fetchLead(selectedPhone)} />
+            ) : null}
           </div>
 
         </div>

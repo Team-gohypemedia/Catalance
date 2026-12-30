@@ -1,9 +1,13 @@
 // Receipt email for the first 20% paid from WhatsApp (sales flow, CONTRACTS.md "D").
 // Pure: builds { subject, title, html, text } for the existing sender (lib/email-service.js sendEmail,
 // which wraps `html` in the Catalance email layout). Says to keep it as the payment receipt (no GST invoice exists) and uses
-// the admin `company` setting. Never mentions refunds (the spec: only when the lead asks).
+// the admin `company` setting only (a detail left empty is left out). Never mentions refunds (the spec: only when the lead asks).
+// The words are the "sales.receipt_*" texts (sales-messages.js; an admin's Bot Control text wins through `t`), the
+// payment line is the Bot Control "proposal.plan" (options-api planText), and ads plans get the ad spend line.
 
 import { proposalPagePath } from "./constants.js";
+import { salesText } from "./bot-texts.js";
+import { planText } from "./options-api.js";
 
 const escapeHtml = (value) =>
   String(value ?? "")
@@ -23,83 +27,42 @@ const formatIstDate = (date) => {
   }
 };
 
-const TEXTS = Object.freeze({
-  en: {
-    subject: ({ total, title }) => `Payment received: ${total} for ${title}`,
-    title: "Payment received, thank you!",
-    hello: ({ name }) => (name ? `Hi ${name},` : "Hi,"),
-    intro: ({ total, title }) => `We received your payment of ${total} to start "${title}".`,
-    amountPaid: "Amount paid",
-    breakup: ({ base, gst, pct }) => `${base} (${pct}% of the price) + ${gst} GST (18%)`,
-    projectPrice: "Project price",
+const pick = (botT, language, { serviceKey = null, project = null, plan = null } = {}) => {
+  const say = (key, vars = {}) => salesText(botT, `sales.${key}`, language, vars);
+  return {
+    subject: ({ total, title }) => say("receipt_subject", { total, title }),
+    title: say("receipt_title"),
+    hello: ({ name }) => say("receipt_hello", { name }),
+    intro: ({ total, title }) => say("receipt_intro", { total, title }),
+    amountPaid: say("receipt_amount_paid"),
+    breakup: ({ base, gst, pct }) => say("receipt_breakup", { base, gst, pct: String(pct) }),
+    projectPrice: say("receipt_project_price"),
     priceValue: ({ price }) => `${price} + GST`,
-    paymentId: "Payment ID",
-    date: "Date",
-    nextTitle: "What's next",
-    next: [
-      "Choose the experts you'd like to send your project to, on WhatsApp or on your proposal page.",
-      "When an expert accepts, your project starts.",
-      "Next payments: 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over (each + 18% GST).",
-    ],
-    invoice: "Keep this email as your payment receipt.",
-    view: "View your proposal",
+    paymentId: say("receipt_payment_id"),
+    date: say("receipt_date"),
+    nextTitle: say("receipt_next_title"),
+    next: [say("receipt_next_1"), say("receipt_next_2"), planText({ t: botT, language, serviceKey, project, plan })],
+    invoice: say("receipt_keep"),
+    view: say("receipt_view"),
+    adSpend: say("ad_spend"),
     gstin: "GSTIN",
-  },
-  hi: {
-    subject: ({ total, title }) => `भुगतान मिल गया: ${total}, ${title}`,
-    title: "भुगतान मिल गया, धन्यवाद!",
-    hello: ({ name }) => (name ? `नमस्ते ${name},` : "नमस्ते,"),
-    intro: ({ total, title }) => `"${title}" शुरू करने के लिए आपका ${total} का भुगतान मिल गया है।`,
-    amountPaid: "भुगतान की गई राशि",
-    breakup: ({ base, gst, pct }) => `${base} (कीमत का ${pct}%) + ${gst} GST (18%)`,
-    projectPrice: "प्रोजेक्ट की कीमत",
-    priceValue: ({ price }) => `${price} + GST`,
-    paymentId: "पेमेंट ID",
-    date: "तारीख",
-    nextTitle: "आगे क्या होगा",
-    next: [
-      "WhatsApp पर या अपने प्रपोज़ल पेज पर वे एक्सपर्ट चुनिए जिन्हें आप अपना प्रोजेक्ट भेजना चाहते हैं।",
-      "जैसे ही कोई एक्सपर्ट स्वीकार करेगा, आपका प्रोजेक्ट शुरू हो जाएगा।",
-      "अगले भुगतान: फेज़ 2 (पहला आधा काम) मंज़ूर करने पर 40%, और फेज़ 4 पूरा होने और सब कुछ सौंपे जाने पर 40% (हर एक + 18% GST)।",
-    ],
-    invoice: "इस ईमेल को अपने भुगतान की रसीद के रूप में रखें।",
-    view: "अपना प्रपोज़ल देखें",
-    gstin: "GSTIN",
-  },
-  hinglish: {
-    subject: ({ total, title }) => `Payment mil gaya: ${total}, ${title}`,
-    title: "Payment mil gaya, shukriya!",
-    hello: ({ name }) => (name ? `Hi ${name},` : "Hi,"),
-    intro: ({ total, title }) => `"${title}" shuru karne ke liye aapka ${total} ka payment mil gaya hai.`,
-    amountPaid: "Payment amount",
-    breakup: ({ base, gst, pct }) => `${base} (price ka ${pct}%) + ${gst} GST (18%)`,
-    projectPrice: "Project price",
-    priceValue: ({ price }) => `${price} + GST`,
-    paymentId: "Payment ID",
-    date: "Date",
-    nextTitle: "Aage kya hoga",
-    next: [
-      "WhatsApp par ya apne proposal page par woh experts chuniye jinhe aap apna project bhejna chahte hain.",
-      "Jaise hi koi expert accept karega, aapka project shuru ho jayega.",
-      "Agle payments: 40% jab aap phase 2 (pehla aadha kaam) approve karein, aur 40% jab phase 4 poora ho aur sab kuch handover ho jaye (har ek + 18% GST).",
-    ],
-    invoice: "Is email ko apne payment ki receipt ke roop mein rakhiye.",
-    view: "Apna proposal dekhiye",
-    gstin: "GSTIN",
-  },
-});
-
-const pickTexts = (language) => TEXTS[language] || TEXTS.en;
+  };
+};
 
 /**
  * @param {object} input
  * @param {object} input.prepayment  WhatsAppPrepayment row (baseAmount, gstAmount, totalAmount, clientPrice, razorpayPaymentId, paidAt, projectId)
  * @param {object} [input.project]   { id, title }
- * @param {object} [input.company]   settings `company`: { legalName, gstin, address }
+ * @param {object} [input.company]   settings `company`: { legalName, gstin, address } (empty ones are left out)
+ * @param {Function} [input.t]       Bot Control t (bot-texts.js): the admin's words for "sales.receipt_*" and the plan
+ * @param {boolean} [input.adSpendNote] an ads plan: "Ad spend is paid by you directly to Meta or Google."
+ * @param {object} [input.plan]     the payment plan ({ parts }) when known: project.paymentPlan wins (options-api planText)
+ * @param {string} [input.serviceKey] the Sales Bot service key (the default plan of website work)
  * @returns {{ subject: string, title: string, html: string, text: string }}
  */
-export const buildReceiptEmail = ({ prepayment, project = null, company = {}, language = "en", frontendUrl = "", name = "", now = Date.now } = {}) => {
-  const t = pickTexts(language);
+export const buildReceiptEmail = ({ prepayment, project = null, company = {}, language = "en", frontendUrl = "", name = "", now = Date.now, t: botT = null, adSpendNote = false, plan = null, serviceKey = null } = {}) => {
+  const lang = language === "hi" || language === "hinglish" ? language : "en";
+  const t = pick(botT, lang, { serviceKey, project, plan });
   const title = String(project?.title || "your project").trim().slice(0, 140) || "your project";
   const total = formatInr(prepayment?.totalAmount);
   const base = formatInr(prepayment?.baseAmount);
@@ -110,7 +73,7 @@ export const buildReceiptEmail = ({ prepayment, project = null, company = {}, la
   const cleanName = String(name || "").trim().slice(0, 80);
   const projectId = prepayment?.projectId || project?.id || "";
   const link = frontendUrl && projectId ? `${String(frontendUrl).replace(/\/+$/, "")}${proposalPagePath(projectId)}` : "";
-  const legalName = String(company?.legalName || "").trim() || "Catalance";
+  const legalName = String(company?.legalName || "").trim();
   const gstin = String(company?.gstin || "").trim();
   const address = String(company?.address || "").trim();
 
@@ -133,11 +96,12 @@ export const buildReceiptEmail = ({ prepayment, project = null, company = {}, la
         `<tr><td style="padding:6px 0;color:#6b7280;vertical-align:top">${escapeHtml(label)}</td><td style="padding:6px 0;text-align:right;font-weight:600">${escapeHtml(value)}</td></tr>`
     ),
     `</table>`,
+    adSpendNote ? `<p>${escapeHtml(t.adSpend)}</p>` : "",
     `<p style="margin-bottom:6px;font-weight:600">${escapeHtml(t.nextTitle)}</p>`,
     `<ul style="padding-left:18px;margin-top:0">${t.next.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>`,
     `<p><strong>${escapeHtml(t.invoice)}</strong></p>`,
     link ? `<p><a class="button" href="${escapeHtml(link)}">${escapeHtml(t.view)}</a></p>` : "",
-    `<p style="font-size:12px;color:#6b7280;margin-top:24px">${companyLines.map(escapeHtml).join("<br>")}</p>`,
+    companyLines.length ? `<p style="font-size:12px;color:#6b7280;margin-top:24px">${companyLines.map(escapeHtml).join("<br>")}</p>` : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -148,14 +112,14 @@ export const buildReceiptEmail = ({ prepayment, project = null, company = {}, la
     t.intro({ total, title }),
     "",
     ...rows.map(([label, value]) => (label ? `${label}: ${value}` : `  ${value}`)),
+    ...(adSpendNote ? ["", t.adSpend] : []),
     "",
     `${t.nextTitle}:`,
-    ...t.next.map((line) => `- ${line}`),
+    ...t.next.map((line) => `• ${line}`),
     "",
     t.invoice,
     ...(link ? ["", `${t.view}: ${link}`] : []),
-    "",
-    ...companyLines,
+    ...(companyLines.length ? ["", ...companyLines] : []),
   ].join("\n");
 
   return { subject: t.subject({ total, title }), title: t.title, html, text };

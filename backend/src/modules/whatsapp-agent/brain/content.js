@@ -7,6 +7,9 @@
 //     settings: { section: value },               behaviour they changed (settings.js)
 //     interview: { guide: string,                  how the AI asks the project questions (interview.js)
 //                  services: { serviceId: text } } notes on asking about one service
+//     tests: [{ id, name, serviceId, persona,      saved test chats for the preview (test-chats.js):
+//               steps: [{ type, text?, button? }],  scripted client messages and taps, then the
+//               reply?, businessName? }]            runner answers on its own up to the proposal
 //
 // validateContent never throws: it trims, drops empty rows, gives every row a stable id and lists
 // what is wrong in plain words. applyTeachOperations applies the edits the AI helper proposes
@@ -30,6 +33,11 @@ export const LIMITS = Object.freeze({
   interviewGuide: 6000,
   serviceNotes: 3000,
   serviceNotesCount: 100,
+  tests: 50,
+  testName: 80,
+  testSteps: 12,
+  testText: 500,
+  testReply: 300,
 });
 
 const SERVICE_ID_RE = /^[a-z0-9_-]{1,80}$/i;
@@ -49,7 +57,7 @@ export const clamp = (value, max) => {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 };
 
-export const emptyContent = () => ({ instructions: "", faqs: [], notes: [], messages: {}, settings: {}, interview: { guide: "", services: {} } });
+export const emptyContent = () => ({ instructions: "", faqs: [], notes: [], messages: {}, settings: {}, interview: { guide: "", services: {} }, tests: [] });
 
 const cloneContent = (content) => JSON.parse(JSON.stringify(content || emptyContent()));
 
@@ -108,12 +116,67 @@ export const validateContent = (input) => {
   errors.push(...settings.errors);
   const interview = validateInterview(source.interview);
   errors.push(...interview.errors);
+  const tests = validateTests(source.tests);
+  errors.push(...tests.errors);
 
   return {
     ok: errors.length === 0,
-    value: { instructions, faqs, notes, messages: messages.value, settings: settings.stored, interview: interview.value },
+    value: { instructions, faqs, notes, messages: messages.value, settings: settings.stored, interview: interview.value, tests: tests.value },
     errors,
   };
+};
+
+export const TEST_PERSONAS = Object.freeze(["client", "new"]);
+export const TEST_STEP_TYPES = Object.freeze(["text", "tap"]);
+
+/**
+ * Saved test chats (Bot Control → preview → Saved tests). A step is { type: "text", text } (the
+ * client types it) or { type: "tap", button: "first" | "<button id>" } (the first button or list
+ * row of the bot's last message, or that button). → { value, errors }; value keeps what is usable.
+ */
+export const validateTests = (input) => {
+  const errors = [];
+  const raw = Array.isArray(input) ? input : [];
+  if (raw.length > LIMITS.tests) errors.push(`There are ${raw.length} test chats; the limit is ${LIMITS.tests}.`);
+  const seen = new Set();
+  const value = [];
+  raw.slice(0, LIMITS.tests).forEach((entry, index) => {
+    if (!entry || typeof entry !== "object") return;
+    const name = clean(entry.name).replace(/\s*\n\s*/g, " ");
+    const serviceId = String(entry.serviceId ?? "").trim();
+    const steps = [];
+    (Array.isArray(entry.steps) ? entry.steps : []).forEach((step) => {
+      if (!step || typeof step !== "object") return;
+      if (step.type === "tap") {
+        const button = String(step.button ?? "first").trim() || "first";
+        steps.push({ type: "tap", button: button.slice(0, 256) });
+        return;
+      }
+      const text = clean(step.text);
+      if (text) steps.push({ type: "text", text: text.slice(0, LIMITS.testText) });
+    });
+    if (!name && !serviceId && !steps.length) return; // an empty test the admin added and left
+    const label = `Test chat ${index + 1}${name ? ` ("${clamp(name, 40)}")` : ""}`;
+    if (!name) errors.push(`${label}: give it a name.`);
+    if (!SERVICE_ID_RE.test(serviceId)) errors.push(`${label}: choose its service.`);
+    if (!steps.length) errors.push(`${label}: add at least one step (the client's first message).`);
+    if (steps.length > LIMITS.testSteps) errors.push(`${label}: at most ${LIMITS.testSteps} steps.`);
+    if (name.length > LIMITS.testName) errors.push(`${label}: the name is longer than ${LIMITS.testName} characters.`);
+    const reply = clean(entry.reply).slice(0, LIMITS.testReply);
+    const businessName = clean(entry.businessName).replace(/\s*\n\s*/g, " ").slice(0, 80);
+    const id = ID_RE.test(String(entry.id ?? "")) && !seen.has(String(entry.id)) ? String(entry.id) : newId("test");
+    seen.add(id);
+    value.push({
+      id,
+      name: name.slice(0, LIMITS.testName),
+      serviceId: SERVICE_ID_RE.test(serviceId) ? serviceId : "",
+      persona: TEST_PERSONAS.includes(entry.persona) ? entry.persona : "client",
+      steps: steps.slice(0, LIMITS.testSteps),
+      ...(reply ? { reply } : {}),
+      ...(businessName ? { businessName } : {}),
+    });
+  });
+  return { value, errors };
 };
 
 /** How the AI asks the project questions: a guide for every service plus notes per service. */
@@ -153,6 +216,7 @@ export const contentStats = (content) => {
     messages: Object.keys(value.messages || {}).length,
     settings: Object.keys(value.settings || {}).length,
     interview: (String(value.interview?.guide || "").trim() ? 1 : 0) + Object.keys(value.interview?.services || {}).length,
+    tests: Array.isArray(value.tests) ? value.tests.length : 0,
   };
 };
 

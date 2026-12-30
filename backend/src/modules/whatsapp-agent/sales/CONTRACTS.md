@@ -99,6 +99,7 @@ change another part's contract).
   smaller: null | { rowId, scenario, price, time },
   parts: null | [{ service, rowId, scenario, price, unit, time }], total: null | number, // two services: one option each + total
   gstRate: 0.18,
+  adSpendNote: false,                                      // true: t("sales.ad_spend") goes with the plan (row checkbox; default on for ads rows)
 }
 ```
 `lead.chosenOption` is `"basic" | "recommended" | "smaller" | "combo"`; `lead.amount` the chosen price (rupees, before GST).
@@ -116,12 +117,12 @@ export const createMemorySettingsStore = (overrides = {}) => same interface;    
 export const getSettingsStore = () => singleton with the real prisma (lazy import of ../../../lib/prisma.js)
 ```
 `get(key)` returns the stored value deep-merged over the default (never null). Shapes and defaults:
-- `price_table`: `{ gstRate: 0.18, rows: DEFAULT_PRICE_ROWS }` (row: `{ id, service, scenario, low, high, openEnded?, unit, time, basic?, recommended? }`; optional `basic`/`recommended` override the computed prices)
-- `talk_to_expert`: `{ number: "918447788703", alertWhatsapp: ["918447788703"], alertEmails: [], highValueThreshold: 30000 }`
-- `links`: `{ reviewsUrl: "", expertSignupPath: EXPERT_SIGNUP_PATH }` (reviewsUrl empty = never share a reviews link)
-- `followups`: `{ enabled: true, firstAfterHours: [3, 6], secondAfterDays: [3, 4], maxPerStage: 2, templateName: "" }` (empty template = existing `catalance_notification_v2` via `sendWhatsappNotification`)
+- `price_table`: `{ gstRate: 0.18, rows: DEFAULT_PRICE_ROWS }` (row: `{ id, service, scenario, low, high, openEnded?, unit, time, basic?, recommended?, includes?, adSpendNote? }`; optional `basic`/`recommended` override the computed prices; `includes: { basic: string[], recommended: string[] }` = what each plan includes (≤ 5 items of ≤ 48 characters, no dashes or emojis; a newline-separated string is accepted; empty lists dropped; each list wins on its own, an empty Recommended = Basic + the code's extras); `adSpendNote: boolean` = say "Ad spend is paid by you directly to Meta or Google." with the plan, proposal page and receipt (unset = on for ads rows))
+- `talk_to_expert`: `{ number: "918447788703", alertWhatsapp: ["918447788703"], alertEmails: [], highValueThreshold: 30000, routes: { talk, high_value, payment_failed, new_lead } }`; each route `{ whatsapp: [], emails: [] }` (≤ 10 each; numbers stored as digits with 91, emails lower case). An empty route uses `alertWhatsapp` / `alertEmails` (section I.3).
+- `links`: `{ reviewsUrl: "", expertSignupPath: EXPERT_SIGNUP_PATH, samples: {} }` (reviewsUrl empty = never share a reviews link; `samples: { [price service]: [{ title ≤ 60, url https }] }`, ≤ 3 per service, empty lists dropped. The reviews link and the chosen service's samples go in one message just before the pay link, once per project (`brief.trustLinksFor`); nothing when both are empty)
+- `followups`: `{ enabled: true, firstAfterHours: [3, 6], secondAfterDays: [3, 4], maxPerStage: 2, templateName: "", templates: { quiet_price, quiet_proposal, payment_reminder, expert_accepted }, paymentReminderHours: 24 }` (empty template = existing `catalance_notification_v2` via `sendWhatsappNotification`; each `templates` entry `{ name: "", language: "" }`, plus the shape read from Meta when picked: section I.2; `paymentReminderHours` 0 to 168, 0 = no payment reminder)
 - `refunds`: `{ autoRefundNoAccept: false, noAcceptUpdateHours: 24, noAcceptRefundHours: 48 }`
-- `company`: `{ legalName: "", gstin: "", address: "Okhla, New Delhi", invoiceFromEmail: "" }`
+- `company`: `{ legalName: "", gstin: "", address: "", invoiceFromEmail: "" }`: the only source of the company details. The receipt prints them (no fallback: empty fields are left out); the trust answers (`fixed.who`, `trust.location`, differentiators) name the office from `address` (`{office}` words; none when empty); the Razorpay link description starts with `legalName` (else "Catalance"); `invoiceFromEmail` is the receipt's reply-to; the website invoice PDF reads `GET /api/whatsapp-agent/sales/pay/company` (section D). There is no GST invoice numbering series.
 - `add_ons`: `{ enabled: true, offers: { website: { service: "seo", fromPrice: 5000 }, store: { service: "social", fromPrice: 10000 }, app: { service: "seo", fromPrice: 5000 }, logo: { service: "social", fromPrice: 10000 }, social: { service: "ads", fromPrice: 2000 }, seo: { service: "social", fromPrice: 10000 }, ads: { service: "social", fromPrice: 10000 }, fix: { service: "seo", fromPrice: 5000 } } }`
 - `inspiration`: `{ enabled: true, searchModel: "", fallback: {}, blockedDomains: [] }` (fallback key `"<service>:<business>"` or `"<service>"` → `[{ url, title, line }]`)
 - `flow`: `{ marketplacePublic: false, minQuestions: 2, maxQuestions: 5, autoHireFirstAcceptance: true, aiJudge: true, judgeModel: "", plannerModel: "" }`
@@ -144,10 +145,13 @@ With a budget: both ≤ budget; if budget < row.low → `budgetTooLow: true` + n
 
 `sales/admin-router.js` → `export const salesAdminRouter` (express Router; `requireAuth` + `requireAdmin` like `routes/admin.routes.js`):
 `GET /settings` → `{ data: { settings, defaults } }` · `PUT /settings/:key` `{ value }` → `{ data: { key, value } }` (400 with errors) ·
-`POST /settings/:key/reset` · `GET /leads?stage=&q=&limit=` · `GET /leads/:id` (lead + last 100 events).
-F mounts it at `/api/whatsapp-agent/sales/admin` (lazily). Frontend admin page (A): price table editor, Talk-to-an-expert
-number + alert phones/emails + ₹ threshold, reviews link, follow-up/refund switches, company details, add-ons, flow switches,
-recent leads, and the prepayments list with "Approve refund" (calls D's endpoints below).
+`POST /settings/:key/reset` · `GET /leads?stage=&q=&limit=` · `GET /leads/:id` (lead + last 100 events) · admin controls
+(section I): `GET /templates`, `POST /alerts/test`, `GET /settings/price_table/versions`,
+`POST /settings/price_table/versions/:id/restore`.
+F mounts it at `/api/whatsapp-agent/sales/admin` (lazily). Frontend admin page (A): price table editor (+ History / Restore),
+Talk-to-an-expert number + alert phones/emails + ₹ threshold + the 4 alert routes with Test, reviews link, follow-up/refund
+switches (+ the 4 template pickers, payment reminder hours), company details, add-ons, flow switches, recent leads, and the
+prepayments list with "Approve refund" (calls D's endpoints below).
 
 ## B. AI brain
 
@@ -299,7 +303,9 @@ export const getPrepaymentService = () => singleton (real prisma, Razorpay from 
   `purchase_<razorpayPaymentId>`. Never throws; records `WhatsAppLeadEvent` `meta_lead` / `meta_purchase`; sets `leadEventSentAt`.
 - `sales/payments-router.js` → `export const salesPaymentsRouter`: `GET /callback` (Razorpay redirect → confirm → small page "Payment
   received, go back to WhatsApp" with a wa.me button), `POST /webhook` (raw body), admin (`requireAuth` + `requireAdmin`):
-  `GET /admin/prepayments?status=`, `POST /admin/prepayments/:id/refund`, `POST /admin/prepayments/:id/recheck`.
+  `GET /admin/prepayments?status=`, `POST /admin/prepayments/:id/refund`, `POST /admin/prepayments/:id/recheck`; signed in
+  (`requireAuth`): `GET /company` → `{ data: { legalName, gstin, address } }` from the `company` setting (empty strings when
+  unset or unreadable; never the email or anything else), for the website invoice PDF (`src/shared/lib/invoice-pdf.js`).
   F mounts it at `/api/whatsapp-agent/sales/pay` (lazily). D adds the raw-body parser for that one webhook path in
   `backend/src/index.js` and one guarded line to start F's scheduler: `if (process.env.WHATSAPP_SALES_FLOW_ENABLED === "true")
   import("./modules/whatsapp-agent/sales/index.js").then((m) => m.startSalesScheduler?.()).catch(...)`.
@@ -425,8 +431,19 @@ From the chosen plan on, the sales flow does the money parts exactly as for its 
 buildPlanOptions({ row, language = "en", business = null, text = "", table = null })
   → null | { rowId, priceService, scenario, unit: "one_time" | "month", time, gstRate, openEnded,
              basic: { amount, includes: [3–5 items] }, recommended: { amount, includes: [3–5 items] } }
-// amounts = pricing.rowPrices(row) (admin overrides included); includes in the language (business from the key or the words;
-// padded with "your own project manager" / "daily updates on your work"); gstRate: row, then table, then 0.18; null when an amount is 0
+// amounts = pricing.rowPrices(row) (admin overrides included); includes: the row's own lists (price_table includes) first, else
+// plan-includes.js defaultIncludes (bakery list, the ads platform the client named, padded with "your own project manager" /
+// "daily updates on your work"); gstRate: row, then table, then 0.18; null when an amount is 0. adSpendNote: adSpendNoteOf(row);
+// when true the scenario loses its "(ad spend extra)" words (the ad spend line says it once).
+tailorPlanOptions({ options, row, answers, text, language, ask, timeoutMs = 6000 }) → Promise<options of the same shape>
+// one ask(prompt) → string (raw completion of a JSON-string prompt); the reply is kept only when every item is short, plain
+// (no dashes, digits, ₹, %, ?, !, emojis), made of words from the base lists / the client's words / the scenario, names no
+// website part for another service and not the other ads platform; Recommended = Basic + at least one more, ≤ 5 each.
+// Anything else (no ask, timeout, bad JSON, a rule broken) → the base lists with the client's named features first. Never throws;
+// prices never change. responder.describeOptions uses the same function (sales flow).
+planText({ t = null, language = "en", serviceKey = null }) → string
+// the payment line: t("proposal.plan") (Bot Control; turn.t or getBotTexts(lang)) when set, else the built-in payment_plan words.
+// Used by the Sales Bot proposal message, "why pay before", the proposal page and the receipt.
 PAYMENT_PLAN_TEXT                       // { en, hi, hinglish }
 paymentPlanText(language = "en", { short = false } = {})
 REFUND_48H_TEXT(language = "en")        // the 48 h line, said before the pay link
@@ -455,3 +472,155 @@ getLead(phone) → lead | null             // with brief (brief.origin tells a B
   experts, requests, the 24 h next matches, the 48 h refund and `applyOnHire` work as for the flow's own leads (they read
   `services[0]` / `business` at most; tests: `__tests__/engine-handoff.test.mjs`).
 - `handoff.talkToExpert({ ..., note })`: `note` is added to the alert; a lead object without an id = a number without a lead.
+- The other engine renders `t("sales.ad_spend")` with its plan when `options.adSpendNote`; its `payBody` gets no ad spend line from
+  the sales flow. The trust links message (reviews + samples) is sent by `startFromProposal` too, before the pay link.
+
+## H. Bot Control texts and settings for the Sales Bot (`sales/bot-texts.js`, `sales/sales-messages.js`)
+
+- `sales-messages.js` (pure data): `SALES_MESSAGE_GROUPS`, `SALES_MESSAGES` (`{ key: "sales.*", group, kind, label, text, vars?, hint? }`),
+  `SALES_TRANSLATIONS` (`{ hi, hinglish }`). brain/messages.js adds them to its catalog (same save rules). For a `sales.<x>` key
+  where `answers.js` has `x` (or `LABELS` has it for `sales.btn_<x>`) the built-in words are the answers.js words (tested).
+  `sales.ad_spend` sits in the Bot Control "proposal" group.
+- An admin's text applies to every language; a text equal to a built-in one (any language) keeps the Sales Bot's own words.
+  Admin texts are filled like answers.js (`{plan}`, `{office}`, money words).
+- In a turn the flow reads `turn.t`; outside a turn (onPaid, onFailed, follow-ups, acceptance, receipt, handoff) it reads
+  `getBotTexts(lang)` (dep of createSalesRuntime / createPrepaymentService / createSalesScheduler / createAcceptanceHandler /
+  createHandoff; default with prisma: `createLiveBotReaders()`, the live training, never throws, built-in texts when it is down).
+  `withBotTextsScope(t, work)` / `currentBotTexts()` carry the operation's t to handoff.
+- `getBotSettings()` → `{ expertsMaxShown }`: Bot Control Settings → Experts → max shown, default 3 when not stored, at most 5
+  (one WhatsApp message per card). "Send to top 3" stays 3.
+
+## I. Admin controls (senior's doc "Catalance WhatsApp Bot: Admin Controls Needed", 28 Dec 2026)
+
+Shared modules the sales flow uses (not its own): `../stored-phone.js`, `../funnel.js`, `../setting-versions.js`,
+`../takeover.js`, `../../projects/service-payment-plan.js`. index.js wires them with the runtime's prisma (tests inject fakes;
+without them nothing is recorded and no number is taken over).
+
+### I.1 Contract with the Bot Control engine (agent.js)
+
+```js
+salesFlow.trackStep({ turn = null, phone, user = null, step, service = null, salesKey = null, serviceName = null,
+                     projectId = null, amount = null, language = null })
+  → Promise<{ ok, leadId?, stage?, newLead?, reason?, done: Promise }>   // never throws
+// step: "service_picked" | "price_shown" | "proposal_made"; anything else → { ok: false, reason: "UNKNOWN_STEP" }.
+// Cheap: one lead read and one write. The alerts run after it returns; `done` settles when they are sent (tests await it).
+// salesKey / service: the sales service key (constants SERVICE_KEYS, e.g. offer.salesKey); the first one that is a
+// SERVICE_KEY is used (the agent may pass its own service id as `service`). serviceName: the service's title (kept as
+// brief.serviceTitle, used to find the service's payment plan). language = "en" | "hi" | "hinglish".
+```
+It sends nothing to the client and does not change the Bot Control chat: `handle` still returns false for a Bot Control lead
+before its pay link (the stages below are all before the proposal stage).
+- One lead per phone with `brief.origin: "bot_control"`:
+  - `service_picked`: a fresh Bot Control project on the lead (like a new project: name, number, account, STOP and bot marks
+    stay), `services: [service]`, stage `understand`, no follow-up. A phone with no lead row before = a number seen for the first
+    time: the `new_lead` alert (once per number).
+  - `price_shown`: stage `options` → the "quiet after price" follow-up (template kind `quiet_price`).
+  - `proposal_made`: stage `name` (the proposal card is out, no option picked yet) → "quiet after proposal" (kind
+    `quiet_proposal`); `projectId` and `amount` are saved; `amount` ≥ `talk_to_expert.highValueThreshold` → the `high_value`
+    alert, once per project.
+  - No lead yet at `price_shown` / `proposal_made`: the lead is made then (no new-lead alert: that is the service pick).
+  - A lead from the Sales Bot's own chat becomes a Bot Control lead (the number's project is now the agent's), except one
+    with a paid project in progress (stage paid / experts / sent / accepted): that lead is never changed (no follow-up, no
+    alert for the second chat). From stage `proposal` on (the pay link is out) the stage never goes back: `price_shown`
+    there changes nothing and `proposal_made` only sends the high-value alert; a new `service_picked` starts a new project.
+- The follow-ups run on the Sales Bot scheduler with the same timings (`followups.firstAfterHours`, `secondAfterDays`,
+  `maxPerStage`). Before the pay link, a Bot Control lead's follow-up has [Continue] id `wa_resume` (the agent resumes its
+  chat) and [Talk to a human] id `wa_human` (the agent's own hand-off). Inside 24 h it is a normal message; after that the
+  template picked in admin for its kind (I.2). From the pay link on, the Sales Bot's own [Continue] (`ws_cont`) and [Talk to
+  a human] (`ws_talk`), which the sales flow answers, as before.
+
+```js
+salesFlow.noteClientMessage({ phone }) → Promise<boolean>   // never throws; false when the number has no lead
+```
+Call it on every inbound message (typed or a tap) of a Bot Control chat. `noteInbound` (already called when the sales flow
+did not answer) only sets `lastInboundAt`; the scheduler reads that as "the client replied since" and drops the follow-up
+without a new one. `noteClientMessage` also plans the pending follow-up again from now (same stage, same counter) and sets
+`lastOutboundAt` (the agent answers every message), so the quiet timer restarts as after a Sales Bot turn. Calling both, or
+calling it for a ws_* turn the sales flow answered, is harmless.
+
+Funnel (`../funnel.js` recordFunnelStep; never awaited on the reply path, never throws):
+- Bot Control leads: `trackStep` and `startFromProposal` never record `started`, `service_picked`, `price_shown`,
+  `proposal_made` or `option_picked`: the agent records those.
+- Both engines, recorded by the sales flow: `paid` (onPaid, once per prepayment) and `talk_to_human` (`talkToHuman` and the
+  Sales Bot's own Talk to a human; once per project for a lead, each time for a number without a lead).
+- Sales Bot engine chats: `started`, `service_picked`, `price_shown`, `proposal_made`, `option_picked`, once per project.
+- `engine` = the lead's origin (`brief.origin: "bot_control"` → "bot_control", else "sales_bot"); a number without a lead:
+  `talkToHuman(turn, { engine })`, default "bot_control". `service` = the sales service key; `data` has no personal details.
+
+### I.2 WhatsApp templates per follow-up (control 9; `wa-templates.js`, `lib/whatsapp.js`)
+
+- `followups.templates[kind]`, kind in `TEMPLATE_KINDS`: `quiet_price` (stage options), `quiet_proposal` (name, proposal),
+  `payment_reminder` (I.7), `expert_accepted` (acceptance.js, both of its templates). Entry `{ name, language }` plus the
+  shape read from Meta when picked: `bodyParams`, `paramNames?`, `header` ("" | "text" | "media"), `button` ("" | "url" |
+  "other"), `buttonIndex`. `{ name: "", language: "" }` = no pick. A name needs a language.
+- `GET /templates` → `{ data: { ok: true, templates: [{ name, language, category, status, body, shape, fills: [{ param,
+  gets }], warnings, usable }] } }`, or `{ ok: false, templates: [], reason, message }` (Meta's reason in plain words).
+  `listApprovedTemplates()` reads APPROVED templates of `WHATSAPP_WABA_ID` with the WhatsApp token, every page; never throws.
+- What we fill: body `{{1}}` the client's first name, `{{2}}` the title, `{{3}}` the message (named values in the order they
+  appear); a text header gets the title; a URL button with a value gets the page path (the proposal page, else "client").
+  More than 3 body values, a media header or another button value can't be filled: `usable: false`, the default goes out.
+- Sending: `sendToLead(lead, messages, { template: { title, message, link, kind } })` outside 24 h: `template.name` (caller)
+  wins, else `pickedTemplate(followups, kind)` → `sendWhatsappNotification({ overrideTemplateName, templateLanguage,
+  templateShape, fallbackTemplateName: followups.templateName })`; Meta refuses it → sent once more with
+  `fallbackTemplateName` (or the default `catalance_notification_v2`). No kind or no usable pick: `followups.templateName`,
+  else the default, as before.
+
+### I.3 Alert routes (control 10; `handoff.js`)
+
+- `talk_to_expert.routes.{talk, high_value, payment_failed, new_lead}` = `{ whatsapp: [], emails: [] }`. A route with any
+  number or email uses only its own lists; both empty = the shared `alertWhatsapp` / `alertEmails` (`shared: true`). Other
+  team alerts use the shared lists. `talk_to_expert.number` is kept: it still gets the hand-off with the chat.
+- `sendAlert({ type, title, facts, extra, lead, chat, receiver })` → `{ attempted, results: [{ channel, to, ok, error? }] }`;
+  `recipientsFor(type)` → `{ whatsapp, emails, shared }`. No email on the route = the in-app admin notification as well.
+- When: `talk` = Talk to a human; `high_value` = a proposal ≥ threshold, once per project (event `high_value_alert`
+  `{ projectId }`); `payment_failed` = once per prepayment (`payment_failed_alert:<prepaymentId>`; never for a paid / later
+  stage, hired or an auto-reply bot); `new_lead` = a number seen for the first time picks a service (Sales Bot: once per lead,
+  event `new_lead_alert`, lead made in the last 7 days; Bot Control: `trackStep` service_picked with no lead row before).
+- `POST /alerts/test { type }` → `{ data: { type, title, shared, whatsapp, emails, inApp, results } }` (WhatsApp `to` = last 4
+  digits): a clearly marked "Test alert" to the route as saved. 400 for an unknown type.
+
+### I.4 Price table history (control 14; `../setting-versions.js`)
+
+- Every `PUT /settings/price_table` is validated first (400: nothing kept, nothing saved), then a copy of the table as it is
+  now is kept ("Before a change"); reset keeps "Before reset to defaults"; restore keeps "Before restore". A copy that can't
+  be kept never blocks the admin's change.
+- `GET /settings/price_table/versions?limit=` → `{ data: { versions: [{ id, note, createdById, createdAt }] } }` (newest
+  first, default 20, no values). `POST /settings/price_table/versions/:id/restore` → `{ data: { key, value, preview,
+  restoredFrom } }`; 404 unknown id or another scope; 400 when the copy is no longer valid; 503 history not available.
+
+### I.5 Takeover (control 15; `../takeover.js`)
+
+- `isTakenOver(phone)` (index.js `createTakeoverStore`). While the team has the chat, `sendToLead` sends nothing and returns
+  `{ sent: false, via: "none", reason: "taken_over" }`. Decision: **dropped, not delayed**. A follow-up or reminder claimed
+  then is not sent later (its event has `reason: "taken_over"`); a late nudge after the team spoke would confuse the client.
+- Always sent (`always: true`): the payment confirmation (onPaid). A failed payment: no nudge and no new link, the team's
+  `payment_failed` alert still goes. 24 h / 48 h no expert: next matches, refund and team alerts run; only the client
+  message is skipped. The inbound check (the bot not answering) is in `routes/whatsapp-webhook.routes.js` (not ours).
+
+### I.6 `{plan}` and the first part (`options-api.js`, `answers.js`, `proposal-doc.js`, `receipt.js`, `payments.js`)
+
+- `resolvePaymentPlan({ projectId?, salesKey?, serviceName? })` (index.js `createPlanResolver`): the project's copied plan
+  (`project-payment-plan.js` `readProjectPlanSnapshot`), else, before a project, the service's
+  (`../../projects/service-plan-lookup.js` `resolveServicePaymentPlan`); null when unknown or on an error.
+- `planText({ t, language, serviceKey, project, plan })`: `t("proposal.plan", { plan: words })` when it has no `{plan}`
+  left, else `paymentPlanLine(plan)`: "Pay in N parts, each + 18% GST: <describePaymentPlan>." The plan: the project's,
+  else the given one, else `defaultPaymentPlanFor(serviceKey)` (website work: WEBSITE_PAYMENT_PLAN; else
+  DEFAULT_PAYMENT_PLAN: 20% to start, 40% after phase 2, 40% after phase 3). The built-in `payment_plan`,
+  `payment_plan_short` and the differentiator line are built from DEFAULT_PAYMENT_PLAN (`paymentPlanLine`,
+  `paymentPlanShortLine`), so the words can't drift from the plan. Nothing says "phase 4" any more.
+- Used by the proposal message, the proposal (table rows: the plan's parts and labels; no plan: the 20 / 40 / 40 rows with
+  the service default's labels), the receipt email, "why pay before" and the side questions.
+- "20%" in a Sales Bot message says the plan's first part when a known plan starts with another share (`advanceFor`); the
+  plan words are never changed. The pay link amount: `computeFirstInstallment` (`resolveProjectPaymentPlan`; the project is
+  read with `paymentPlan`, an older Prisma client is retried without it).
+- A project with no copied plan (made before plans) is still billed by `project-payment-plan.js` V1 (last 40% after
+  phase 4); the bot now describes the default plan for it (decided 29 Dec 2026).
+
+### I.7 Payment reminder (`followups.js` runPaymentReminders)
+
+- `followups.paymentReminderHours` (default 24; 0 = off; at most 168). Each tick: CREATED prepayments made between
+  `hours + 3 days` and `hours` ago, the newest per project. The lead must be at stage `proposal` on that project, not stopped
+  or blocked, no reply since and no message in the last hour; `followups.enabled`; not 9pm to 9am. `payments.recheck` first
+  (still CREATED). Once per project (event `payment_reminder { projectId, prepaymentId }`, then `payment_reminder_sent`).
+- Message: body `sales.payment_reminder` (`{service}`), button `sales.pay_button` (`{amount}`), the pay link. Outside 24 h:
+  template kind `payment_reminder` (title `sales.tpl_payment_title`, the proposal page). `tick()` adds `paymentReminders`.

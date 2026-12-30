@@ -5,10 +5,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { matchMessageKeys, partsOf } from "./bot-control-utils";
+import TestChatsPanel from "./TestChatsPanel";
 
 // The whole WhatsApp bot with the editor's changes (POST /whatsapp-agent/brain/admin/simulate):
 // the real agent, real services and questions, sandboxed accounts, projects and sample experts.
-// Nothing is saved, nobody is messaged.
+// Nothing is saved, nobody is messaged. "Saved tests" plays scripted chats through the same preview
+// and checks them (TestChatsPanel.jsx).
 
 const PERSONAS = [
   { value: "new", label: "New number" },
@@ -110,6 +112,7 @@ function BotBubble({ message, onTap, onOpenList, onChange, changeLabel, disabled
 
 export default function BotSimulator({ api, content, dirty, aiReady, catalog, messages, onEditMessages, onFixAnswer, onTrainQuestions }) {
   const [source, setSource] = useState("editor"); // editor | live
+  const [view, setView] = useState("chat"); // chat | tests
   const [persona, setPersona] = useState("new");
   const [chat, setChat] = useState([]); // { from: "user", text } | { from: "bot", message }
   const [state, setState] = useState(null);
@@ -226,6 +229,21 @@ export default function BotSimulator({ api, content, dirty, aiReady, catalog, me
         <div className="space-y-2">
           <div className="flex gap-1 rounded-lg bg-muted p-1 text-sm">
             {[
+              { value: "chat", label: "Chat" },
+              { value: "tests", label: "Saved tests" },
+            ].map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => setView(option.value)}
+                className={`flex-1 rounded-md px-3 py-1.5 transition ${view === option.value ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex gap-1 rounded-lg bg-muted p-1 text-sm">
+            {[
               { value: "editor", label: dirty ? "Your edits (unsaved)" : "Your edits" },
               { value: "live", label: "Live version" },
             ].map((option) => (
@@ -239,7 +257,7 @@ export default function BotSimulator({ api, content, dirty, aiReady, catalog, me
               </button>
             ))}
           </div>
-          <div className="flex gap-1 rounded-lg bg-muted p-1 text-sm">
+          <div className={`flex gap-1 rounded-lg bg-muted p-1 text-sm ${view === "tests" ? "hidden" : ""}`}>
             {PERSONAS.map((option) => (
               <button
                 key={option.value}
@@ -253,7 +271,12 @@ export default function BotSimulator({ api, content, dirty, aiReady, catalog, me
           </div>
         </div>
       </CardHeader>
-      <CardContent className="space-y-3">
+      {view === "tests" ? (
+        <CardContent>
+          <TestChatsPanel api={api} content={content} source={source} />
+        </CardContent>
+      ) : null}
+      <CardContent className={`space-y-3 ${view === "tests" ? "hidden" : ""}`}>
         <div className="h-[480px] space-y-2 overflow-y-auto rounded-lg border bg-[#efeae2] p-3 dark:bg-muted/30">
           {chat.map((entry, index) =>
             entry.from === "user" ? (

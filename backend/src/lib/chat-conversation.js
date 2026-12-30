@@ -95,7 +95,7 @@ export const ensureProjectChatAccess = async ({
 
   if (!isChatUnlocked && normalizedStatus !== "COMPLETED") {
     throw errorFactory(
-      "Chat will start after the initial 20% payment is completed.",
+      "Chat will start after the first payment is completed.",
       403,
     );
   }

@@ -14,6 +14,7 @@
 import { BTN, SETTING_KEYS, STAGES, buttonId, proposalPagePath } from "./constants.js";
 import { loadAnswers } from "./handoff.js";
 import { buildButtons } from "../whatsapp-payloads.js";
+import { adminTemplate, salesLabel, salesText } from "./bot-texts.js";
 
 const upper = (value) => String(value || "").trim().toUpperCase();
 const fill = (template, vars = {}) => String(template || "").replace(/\{(\w+)\}/g, (_, key) => (vars[key] ?? "") + "");
@@ -25,11 +26,12 @@ const EN = {
 };
 const EN_LABELS = { view_project: "View project", hire: "Hire {name}" };
 const START_TOMORROW = { en: "tomorrow", hi: "कल", hinglish: "kal" };
-const TEMPLATE_TITLE = { en: "Good news", hi: "अच्छी खबर", hinglish: "Good news" };
 
 export const projectPagePath = (projectId) => `/client/project/${encodeURIComponent(projectId)}`;
 
-const sayWith = (answers, key, language, vars) => {
+// botT: the Bot Control t of this operation (getBotTexts): an admin's "sales.*" words win.
+const sayWith = (answers, key, language, vars, botT = null) => {
+  if (adminTemplate(botT, `sales.${key}`) !== null) return salesText(botT, `sales.${key}`, language, vars);
   try {
     const value = answers?.getAnswer?.(key, language, vars);
     const textValue = Array.isArray(value) ? value.join("\n") : value;
@@ -39,7 +41,8 @@ const sayWith = (answers, key, language, vars) => {
   }
   return fill(EN[key], vars);
 };
-const labelWith = (answers, key, language, vars) => {
+const labelWith = (answers, key, language, vars, botT = null) => {
+  if (adminTemplate(botT, `sales.btn_${key}`) !== null) return salesLabel(botT, `sales.btn_${key}`, language, vars);
   try {
     const value = answers?.label?.(key, language, vars);
     if (value && value !== key && !/\{\w+\}/.test(value)) return String(value);
@@ -49,8 +52,16 @@ const labelWith = (answers, key, language, vars) => {
   return fill(EN_LABELS[key], vars);
 };
 
-export const createAcceptanceHandler = ({ prisma, leadStore, settings = null, sendToLead, platform, logger = console, now = () => Date.now() } = {}) => {
+export const createAcceptanceHandler = ({ prisma, leadStore, settings = null, sendToLead, platform, logger = console, now = () => Date.now(), getBotTexts = null } = {}) => {
   const log = logger || console;
+  const loadBotTexts = async () => {
+    try {
+      return typeof getBotTexts === "function" ? (await getBotTexts("en")) || null : null;
+    } catch {
+      return null;
+    }
+  };
+  const templateTitle = (botT, language) => salesText(botT, "sales.tpl_accepted_title", language, {});
 
   const autoHireEnabled = async () => {
     try {
@@ -77,15 +88,15 @@ export const createAcceptanceHandler = ({ prisma, leadStore, settings = null, se
   const startText = (language) => START_TOMORROW[language] || START_TOMORROW.en; // Proposal has no start date field
 
   const acceptedOneMessage = async ({ lead, expertName, projectId, withHireButton = null }) => {
-    const answers = await loadAnswers();
+    const [answers, botT] = await Promise.all([loadAnswers(), loadBotTexts()]);
     const language = lead.language || "en";
-    const body = sayWith(answers, "accepted_one", language, { expert: firstName(expertName), start: startText(language) });
+    const body = sayWith(answers, "accepted_one", language, { expert: firstName(expertName), start: startText(language) }, botT);
     const buttons = [];
-    if (withHireButton) buttons.push({ id: buttonId(BTN.HIRE, withHireButton), title: labelWith(answers, "hire", language, { name: firstName(expertName) }) });
-    buttons.push({ id: buttonId(BTN.VIEW_PROJECT), title: labelWith(answers, "view_project", language, {}) });
+    if (withHireButton) buttons.push({ id: buttonId(BTN.HIRE, withHireButton), title: labelWith(answers, "hire", language, { name: firstName(expertName) }, botT) });
+    buttons.push({ id: buttonId(BTN.VIEW_PROJECT), title: labelWith(answers, "view_project", language, {}, botT) });
     return {
       messages: [buildButtons({ body, buttons })],
-      template: { title: TEMPLATE_TITLE[language] || TEMPLATE_TITLE.en, message: body, link: withHireButton ? proposalPagePath(projectId) : projectPagePath(projectId) },
+      template: { title: templateTitle(botT, language), message: body, link: withHireButton ? proposalPagePath(projectId) : projectPagePath(projectId), kind: "expert_accepted" },
       body,
     };
   };
@@ -197,15 +208,15 @@ export const createAcceptanceHandler = ({ prisma, leadStore, settings = null, se
 
     // Several experts accepted and nobody is hired yet: one button per expert.
     if (await hasHire(event.projectId)) return;
-    const answers = await loadAnswers();
+    const [answers, botT] = await Promise.all([loadAnswers(), loadBotTexts()]);
     const updated = (await leadStore.update(lead.id, { stage: STAGES.ACCEPTED })) || lead;
     const language = updated.language || "en";
-    const body = sayWith(answers, "accepted_many", language, { count: quoted.length });
-    const buttons = quoted.slice(0, 3).map((p) => ({ id: buttonId(BTN.HIRE, p.id), title: labelWith(answers, "hire", language, { name: firstName(p.freelancer?.fullName) }) }));
+    const body = sayWith(answers, "accepted_many", language, { count: quoted.length }, botT);
+    const buttons = quoted.slice(0, 3).map((p) => ({ id: buttonId(BTN.HIRE, p.id), title: labelWith(answers, "hire", language, { name: firstName(p.freelancer?.fullName) }, botT) }));
     await leadStore.addEvent(lead.id, "accepted_many", { count: quoted.length, proposalIds: quoted.slice(0, 3).map((p) => p.id) });
     await send(updated, {
       messages: [buildButtons({ body, buttons })],
-      template: { title: TEMPLATE_TITLE[language] || TEMPLATE_TITLE.en, message: body, link: proposalPagePath(event.projectId) },
+      template: { title: templateTitle(botT, language), message: body, link: proposalPagePath(event.projectId), kind: "expert_accepted" },
     });
   };
 

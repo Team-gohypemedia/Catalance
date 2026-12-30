@@ -25,6 +25,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/shared/lib/utils";
+import {
+  describeInstallmentSchedule,
+  resolveKickoffPercentage,
+} from "@/shared/lib/project-pricing";
 import Zap from "lucide-react/dist/esm/icons/zap";
 
 import FreelancerInfoCard from "./FreelancerInfoCard";
@@ -38,6 +42,12 @@ const getInstallmentScheduleNote = (installment, installments) => {
 
   if (phaseGate <= 0 || sequence === 1) {
     return "Charged once kickoff is approved and the project starts.";
+  }
+
+  // A project on its service's payment plan: the plan's own words ("Due before going live, once
+  // phase 3 is fully verified.").
+  if (installment?.whenDue && installment?.dueLabel) {
+    return installment.dueLabel;
   }
 
   if (isFinalInstallment || phaseGate >= 4) {
@@ -235,8 +245,8 @@ const ClientProjectDetailSidebar = ({
       <div className="space-y-2 border-t border-border/60 p-3">
         {isChatLockedUntilPayment ? (
           <div className="w-full rounded-md border border-primary/20/30 bg-primary/10/10 px-3 py-2 text-xs text-primary">
-            Pending your payment. Messages will start after the initial 20%
-            payment.
+            Pending your payment. Messages will start after the initial{" "}
+            {resolveKickoffPercentage(paymentPlan)}% payment.
           </div>
         ) : null}
         <div className="flex gap-2">
@@ -387,7 +397,9 @@ const ClientProjectDetailSidebar = ({
       <CardHeader className="pb-3">
         <CardTitle className={eyebrowClassName}>Payment Schedule</CardTitle>
         <CardDescription className={subheadingClassName}>
-          Track your 3 project installments (Amount + 18% GST): 20% Advance, 40% after Phase 2, 40% after Phase 4.
+          {Array.isArray(paymentPlan?.installments) && paymentPlan.installments.length > 0
+            ? `Track your ${paymentPlan.installments.length} project installment${paymentPlan.installments.length === 1 ? "" : "s"} (Amount + 18% GST): ${describeInstallmentSchedule(paymentPlan.installments)}.`
+            : "Track your project installments (Amount + 18% GST)."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 pt-0">

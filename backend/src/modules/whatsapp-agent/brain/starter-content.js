@@ -16,6 +16,7 @@
 
 import { applyTeachOperations, validateContent } from "./content.js";
 import { paymentPlanLine, refund48hLine, refundAnswerLine, refundPolicyLink } from "./prompt.js";
+import { DEFAULT_PAYMENT_PLAN, WEBSITE_PAYMENT_PLAN, describePaymentPlan } from "../../projects/service-payment-plan.js";
 
 const sameText = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
 
@@ -31,10 +32,10 @@ export const starterFaqs = (frontendUrl = "https://catalance.in") => [
     question: "How do I ask for a refund and how long does it take?",
     answer: `How to ask for a refund, how long it takes and which fees are refunded are all on our Refund Policy page: ${refundPolicyLink(frontendUrl)}. Our team can help too: type *agent*.`,
   },
-  // The business documents: the agreed payment plan (backend/src/modules/projects/project-payment-plan.js)
+  // The payment plans (Admin → Services → Payment plan; defaults in src/shared/lib/service-payment-plan.js)
   {
     question: "How do I pay for a project?",
-    answer: paymentPlanLine("en"),
+    answer: `${paymentPlanLine("en")} Websites: ${describePaymentPlan(WEBSITE_PAYMENT_PLAN)}. Your proposal shows the plan for your service.`,
   },
   // src/components/pages/FeesPricing.jsx
   {
@@ -45,7 +46,7 @@ export const starterFaqs = (frontendUrl = "https://catalance.in") => [
   // src/shared/data/sopTemplates.js (default phases) + the project flow in agent.js
   {
     question: "How does a project work on Catalance?",
-    answer: `You tell us what you need and we prepare your proposal with its price. ${refund48hLine("en")} After you hire, the work runs in 4 phases: onboarding and requirements, core work and 50% delivery, final work and 100% delivery, then QA, handover and closure. Each phase is verified, and the payments follow the plan: 20% to start, 40% when you approve phase 2 and 40% when phase 4 is done.`,
+    answer: `You tell us what you need and we prepare your proposal with its price. ${refund48hLine("en")} After you hire, the work runs in 4 phases: onboarding and requirements, core work and 50% delivery, final work and 100% delivery, then QA, handover and closure. Each phase is verified, and the payments follow your service's plan, shown on your proposal. For most services: ${describePaymentPlan(DEFAULT_PAYMENT_PLAN)}.`,
   },
   // src/components/pages/ContactUs.jsx
   {

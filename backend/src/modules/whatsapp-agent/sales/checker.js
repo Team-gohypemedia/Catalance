@@ -11,7 +11,8 @@
 // pre-approved: rules run, problems are logged, ok stays true (Meta limits still block).
 
 import { DEFAULT_PRICE_ROWS, GST_RATE, SETTING_KEYS } from "./constants.js";
-import { allTemplates, factLines } from "./answers.js";
+import { allTemplates, factLines, getAnswer } from "./answers.js";
+import { WEBSITE_PAYMENT_PLAN, describePaymentPlan } from "../../projects/service-payment-plan.js";
 import { devanagariShare, hinglishScore, normalizeLanguage } from "./language.js";
 import { asciiDigits, askJsonWithin, readSetting, withTimeout } from "./validate.js";
 import { installments, tablePrices } from "./pricing.js";
@@ -408,7 +409,7 @@ export const createReplyChecker = ({ llm = null, settings = null, logger = conso
           leadSaid: ctx.leadText ? String(ctx.leadText).slice(0, 400) : null,
           KNOWN: known,
           FACTS: factLines(),
-          PRICES: `${priceLines(loaded.table)}\nAll prices + 18% GST. Pay 20% to start, 40% after phase 2, 40% after phase 4 (each + 18% GST).`,
+          PRICES: `${priceLines(loaded.table)}\nAll prices + 18% GST. Default payment plan: ${getAnswer("payment_plan_short", "en")}; a service can have its own plan (websites: ${describePaymentPlan(WEBSITE_PAYMENT_PLAN)}).`,
           message: text,
         },
         maxTokens: 220,

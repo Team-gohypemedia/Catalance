@@ -15,6 +15,7 @@
 // changed is sent in their words.
 
 import { TRANSLATIONS } from "./messages-i18n.js";
+import { SALES_MESSAGE_GROUPS, SALES_MESSAGES, SALES_TRANSLATIONS } from "../sales/sales-messages.js";
 
 /** WhatsApp's own limits per kind of text (characters). Bodies leave room for what the bot adds. */
 export const KIND_LIMITS = Object.freeze({
@@ -57,6 +58,7 @@ export const MESSAGE_GROUPS = Object.freeze([
   { id: "review", title: "Review and proposal", description: "The summary before the proposal is written, and the proposal card." },
   { id: "proposal", title: "Proposal options", description: "The two priced options on the proposal card (prices and what's included come from Admin → Sales Bot → Prices), the payment plan, change rounds and the 48-hour refund." },
   { id: "pay", title: "Payment step", description: "After the client picks an option: the 20% advance and its payment link (sent by the Sales Bot), or the website when WhatsApp cannot take the payment." },
+  ...SALES_MESSAGE_GROUPS,
   { id: "experts", title: "Finding experts", description: "Expert matches, expert cards and sending the proposal." },
   { id: "projects", title: "My projects", description: "The client's project list and project card." },
   { id: "expert_side", title: "Expert side", description: "What experts (freelancers) see: job offers, accept and decline." },
@@ -181,16 +183,20 @@ const CATALOG = [
   m("review.edit_prompt", "review", "body", "Asks what to change in a saved project", "What would you like to change in *{project}*? For example: \"budget 80000\", \"timeline 6 weeks\" or \"also add online payments\".", { vars: ["project"] }),
   m("review.budget_recommended", "review", "line", "A budget the bot recommended", "{amount} (recommended)", { vars: ["amount"], hint: "Shown in the summary when the client did not name a budget." }),
   m("review.budget_open", "review", "label", "No budget yet", "To be discussed", { hint: "The client named no budget and the price table has no price for this service." }),
+  m("review.timeline_open", "review", "label", "No timeline yet", "To be discussed", { hint: "In the summary when there is no timeline, and the timeline when the client twice wrote something else at the timeline question." }),
   m("review.budget_note", "review", "line", "Under a recommended budget", "That's the budget we recommend for this work. Have a different budget in mind? Just type it (for example \"budget 15000\")."),
 
   // ------------------------------------------------------------ proposal options
   m("proposal.options_intro", "proposal", "line", "Above the two options", "*{scenario}* ({time}). Two ways to start:", { vars: ["scenario", "time"], hint: "{scenario} and {time} come from the price table, e.g. \"Business website\" and \"2 to 3 weeks\". Empty brackets are left out." }),
   m("proposal.option_recommended", "proposal", "line", "The Recommended option", "*Recommended: {price}* + {gst}% GST\n{includes}", { vars: ["price", "gst", "includes"], hint: "{price} is the Recommended price (\"₹23,000\" or \"₹9,000 a month\"); {includes} is what it includes, one • line each." }),
   m("proposal.option_basic", "proposal", "line", "The smaller option", "*Smaller start: {price}* + {gst}% GST\n{includes}", { vars: ["price", "gst", "includes"], hint: "{price} is the Basic price; {includes} is what it includes, one • line each." }),
-  m("proposal.plan", "proposal", "line", "The payment plan", "Pay in 3 parts, each + 18% GST: 20% to start, 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over.", { hint: "The agreed payment plan, the same words as the Sales Bot and the proposal on the website." }),
+  m("proposal.plan", "proposal", "line", "The payment plan", "Pay in parts, each + 18% GST: {plan}.", { vars: ["plan"], hint: "{plan} is the payment plan of the project's service (Admin → Services → Payment plan), e.g. \"20% to start, 40% after the design is approved and 40% before going live\". Keep {plan} so every service says its own plan; the proposal on the website uses the same words." }),
   m("proposal.rounds", "proposal", "line", "Change rounds", "Up to {rounds} rounds of changes in each phase, free.", { vars: ["rounds"], hint: "{rounds} is \"Change rounds included in each part\" in Admin → AI PM Control → Rules, so the client is promised what the AI project manager allows." }),
   m("proposal.pm", "proposal", "line", "Project manager", "Your own project manager keeps the work on track and sends you daily updates."),
   m("proposal.refund", "proposal", "line", "The 48-hour refund", "Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.", { hint: "The only refund promise (the business documents). Any other refund question is answered with the website's Refund Policy page." }),
+  m("proposal.refund_policy", "proposal", "line", "Any other refund question", "For anything else, our Refund Policy applies: {link}", { vars: ["link"], hint: "Said after the 48-hour sentence when a client asks about any other refund. {link} is the website's Refund Policy page." }),
+  m("proposal.md_heading", "proposal", "label", "Website proposal: options heading", "Options", { hint: "The heading of the options on the proposal page on the website (English)." }),
+  m("proposal.md_plan_label", "proposal", "label", "Website proposal: payment plan label", "Payment plan", { hint: "Before the payment plan on the proposal page on the website (English)." }),
   m("proposal.pick", "proposal", "body", "Asks to pick an option", "Pick an option to get the 20% payment link. Want to change something? Type *edit*.", { hint: "The bot understands the English word edit (it opens the change step)." }),
   m("proposal.btn_recommended", "proposal", "button", "Button: the Recommended option", "Go with {price}", { vars: ["price"], hint: "{price} is the Recommended price, e.g. ₹23,000. WhatsApp cuts buttons to 20 characters." }),
   m("proposal.btn_basic", "proposal", "button", "Button: the smaller option", "Smaller start"),
@@ -281,7 +287,7 @@ const CATALOG = [
   m("updates.btn_review_hire", "updates", "button", "Button: review and hire", "Review & hire"),
 
   // ------------------------------------------------------------ talk to a human
-  m("team.handoff", "team", "text", "Team asked to join", "I've asked the Catalance team to join this chat. A team member will reply here shortly (Mon–Sat, 10am–7pm). You can keep typing your question meanwhile.", { hint: "Put your real working hours here." }),
+  m("team.handoff", "team", "text", "Team asked to join", "I've asked the Catalance team to join this chat. A team member will reply here shortly (Monday to Saturday, 10am to 7pm). You can keep typing your question meanwhile.", { hint: "Put your real working hours here." }),
 
   // ------------------------------------------------------------ website links
   m("links.body", "links", "body", "Sign-in link message", "Tap below to continue on Catalance. You will be signed in automatically (link valid for 15 minutes)."),
@@ -296,6 +302,7 @@ const CATALOG = [
   m("other.pick_option", "other", "line", "After the voice-note message", "Or pick an option:"),
   m("other.no_ai", "other", "body", "A question the bot cannot answer (AI off)", "I can't look that up right now, but our team can answer it. Tap *Talk to a human*, or start a project:"),
   m("other.error", "other", "line", "Something went wrong", "Something went wrong on our side. Please try again in a moment."),
+  m("other.which_project", "other", "body", "Which project an update is for", "Which project is this update for?", { hint: "When a client with more than one project sends an update for the project manager: the projects follow as buttons." }),
   m("other.retry", "other", "body", "Error message (with a Retry button)", "Something went wrong. Tap Retry and I'll try again.", { hint: "Retry handles their last message again, once, within 15 minutes." }),
   m("other.btn_retry", "other", "button", "Button: retry", "Retry"),
   m("other.retry_failed", "other", "body", "Error message after Retry failed too", "Sorry, that didn't work again. Tap *Talk to a human* and our team will help, or type *menu* to start again."),
@@ -304,6 +311,8 @@ const CATALOG = [
   // ------------------------------------------------------------ words in summaries
   m("labels.your_project", "labels", "label", "A project without a title", "Your project"),
   m("labels.service", "labels", "label", "Service", "Service"),
+  m("labels.no_service", "labels", "label", "No service picked yet", "Not chosen yet"),
+  m("labels.project_title", "labels", "label", "Project name with a business name", "{service} for {business}", { vars: ["service", "business"], hint: "The project's name when the client gave their business name, for example Website for Sweet Crumbs. In English: it is the project's name on the website." }),
   m("labels.budget", "labels", "label", "Budget", "Budget"),
   m("labels.timeline", "labels", "label", "Timeline", "Timeline"),
   m("labels.features", "labels", "label", "Features", "Features"),
@@ -315,6 +324,9 @@ const CATALOG = [
   m("labels.freelancer", "labels", "label", "An expert without a name", "Freelancer"),
   m("labels.the_freelancer", "labels", "label", "An expert without a name (start of a sentence)", "The freelancer"),
   m("labels.project", "labels", "label", "A project without a title (job offers)", "Project"),
+
+  // ------------------------------------------------------------ Sales Bot texts (sales/sales-messages.js)
+  ...SALES_MESSAGES.map((entry) => m(entry.key, entry.group, entry.kind, entry.label, entry.text, entry)),
 ];
 
 const BY_KEY = new Map(CATALOG.map((entry) => [entry.key, entry]));
@@ -337,13 +349,18 @@ export const fillPlaceholders = (template, vars = {}) =>
 
 export const MESSAGE_LANGUAGES = Object.freeze(["en", "hinglish", "hi"]);
 
+// Built-in Hindi and Hinglish texts: the question bot's (messages-i18n.js) plus the Sales Bot's.
+const ALL_TRANSLATIONS = Object.freeze(
+  Object.fromEntries(Object.keys(TRANSLATIONS).map((lang) => [lang, Object.freeze({ ...(SALES_TRANSLATIONS[lang] || {}), ...TRANSLATIONS[lang] })]))
+);
+
 /**
  * t(key, vars): the admin's text when they changed it, otherwise the built-in one in the client's
  * language (English when there is no translation).
  */
 export const createTexts = (overrides = {}, lang = "en") => {
   const own = overrides && typeof overrides === "object" ? overrides : {};
-  const translated = lang !== "en" && TRANSLATIONS[lang] ? TRANSLATIONS[lang] : {};
+  const translated = lang !== "en" && ALL_TRANSLATIONS[lang] ? ALL_TRANSLATIONS[lang] : {};
   const has = (source, key) => Object.prototype.hasOwnProperty.call(source, key);
   return (key, vars = {}) => {
     let template;

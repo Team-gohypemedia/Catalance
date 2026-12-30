@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isClientListedProject } from "@/shared/lib/project-lifecycle";
+import { isPaymentPlanSettledAndDone } from "@/shared/lib/project-pricing";
 import Circle from "lucide-react/dist/esm/icons/circle";
 import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2";
 import ChevronLeft from "lucide-react/dist/esm/icons/chevron-left";
@@ -394,7 +395,8 @@ const isProjectFullyCompleted = (project) => {
     return false;
   }
 
-  return normalizedStatus === "COMPLETED" || paymentPlan?.isFullyPaid === true;
+  // Fully paid on a service plan can come before the last phase (e.g. paid before going live).
+  return normalizedStatus === "COMPLETED" || isPaymentPlanSettledAndDone(paymentPlan);
 };
 
 const resolvePendingPaymentLabel = (project) => {

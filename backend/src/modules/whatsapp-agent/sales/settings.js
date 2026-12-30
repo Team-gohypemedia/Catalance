@@ -26,6 +26,12 @@ import {
   SERVICE_KEYS,
   SETTING_KEYS,
 } from "./constants.js";
+import { TEMPLATE_KINDS } from "./wa-templates.js";
+import { toStoredPhone } from "../stored-phone.js";
+
+/** Who gets which team alert (talk_to_expert.routes): each route falls back to alertWhatsapp / alertEmails when empty. */
+export const ALERT_TYPES = Object.freeze(["talk", "high_value", "payment_failed", "new_lead"]);
+export const DEFAULT_PAYMENT_REMINDER_HOURS = 24;
 
 // ------------------------------------------------------------------ helpers
 const isPlainObject = (value) =>
@@ -65,21 +71,30 @@ export const DEFAULT_SETTINGS = deepFreeze({
     alertWhatsapp: [DEFAULT_TALK_TO_EXPERT_NUMBER],
     alertEmails: [],
     highValueThreshold: HIGH_VALUE_THRESHOLD,
+    // Per alert: { whatsapp: [numbers], emails: [] }; a route with neither uses alertWhatsapp / alertEmails above.
+    routes: Object.fromEntries(ALERT_TYPES.map((type) => [type, { whatsapp: [], emails: [] }])),
   },
-  [SETTING_KEYS.LINKS]: { reviewsUrl: "", expertSignupPath: EXPERT_SIGNUP_PATH },
+  // samples: { [price service]: [{ title, url }] } (up to 3 each), sent before the pay link with the reviews link.
+  [SETTING_KEYS.LINKS]: { reviewsUrl: "", expertSignupPath: EXPERT_SIGNUP_PATH, samples: {} },
   [SETTING_KEYS.FOLLOWUPS]: {
     enabled: true,
     firstAfterHours: [...FOLLOW_UP.firstAfterHours],
     secondAfterDays: [...FOLLOW_UP.secondAfterDays],
     maxPerStage: FOLLOW_UP.maxPerStage,
     templateName: "",
+    // The approved template per follow-up (Admin → Templates): { name, language } plus what it needs (from Meta's list).
+    // Empty name = templateName above, then the server default (catalance_notification_v2).
+    templates: Object.fromEntries(TEMPLATE_KINDS.map((kind) => [kind, { name: "", language: "" }])),
+    // The pay link went out and is not paid after this many hours: one reminder (0 = never).
+    paymentReminderHours: DEFAULT_PAYMENT_REMINDER_HOURS,
   },
   [SETTING_KEYS.REFUNDS]: {
     autoRefundNoAccept: false,
     noAcceptUpdateHours: NO_ACCEPT_UPDATE_HOURS,
     noAcceptRefundHours: NO_ACCEPT_REFUND_HOURS,
   },
-  [SETTING_KEYS.COMPANY]: { legalName: "", gstin: "", address: "Okhla, New Delhi", invoiceFromEmail: "" },
+  // The only source of the company details (receipt, website invoice, trust answers, Razorpay). Empty = left out.
+  [SETTING_KEYS.COMPANY]: { legalName: "", gstin: "", address: "", invoiceFromEmail: "" },
   [SETTING_KEYS.ADD_ONS]: {
     enabled: true,
     offers: {
@@ -154,6 +169,24 @@ const rangePair = (min, max, label) =>
     .tuple([z.number().int().min(min).max(max), z.number().int().min(min).max(max)])
     .refine(([a, b]) => a <= b, { message: `${label}: the first number must be ≤ the second` });
 
+// Client-facing words the admin writes: plain text, no dashes and no emojis (the bot never sends them).
+const DASH_RE = /[-‐‑‒–—―−]/;
+const EMOJI_RE = /\p{Extended_Pictographic}|\p{Regional_Indicator}|[\u{FE0F}\u{20E3}]/u;
+const plainItem = (label) =>
+  shortText(48, label)
+    .min(1, `${label}: an item is empty`)
+    .refine((value) => !DASH_RE.test(value), `${label}: no dashes, please`)
+    .refine((value) => !EMOJI_RE.test(value), `${label}: no emojis, please`);
+// One item per line in the admin; empty lines dropped.
+const includesList = (label) =>
+  z.preprocess(
+    (value) => {
+      const list = typeof value === "string" ? value.split(/\r?\n/) : value;
+      return Array.isArray(list) ? list.map((item) => (typeof item === "string" ? item.trim() : item)).filter((item) => item !== "") : list;
+    },
+    z.array(plainItem(label)).max(5, `${label}: at most 5 items`)
+  );
+
 const priceRow = z
   .object({
     id: z
@@ -171,6 +204,15 @@ const priceRow = z
     time: shortText(80, "Time").optional().default(""),
     basic: optionalRupees("Basic"),
     recommended: optionalRupees("Recommended"),
+    // What each option includes (shown to the client); empty = the bot's own lists for the service.
+    includes: z
+      .object({
+        basic: includesList("What Basic includes").optional().default([]),
+        recommended: includesList("What Recommended includes").optional().default([]),
+      })
+      .optional(),
+    // "Ad spend is paid by you directly to Meta or Google." with the plan; unset = on for ads rows.
+    adSpendNote: z.boolean().optional(),
   })
   .superRefine((row, ctx) => {
     if (row.low > row.high) ctx.addIssue({ code: "custom", path: ["high"], message: "High must be ≥ low" });
@@ -189,8 +231,16 @@ const priceRow = z
     const out = { ...row };
     if (out.basic == null) delete out.basic;
     if (out.recommended == null) delete out.recommended;
+    if (!out.includes || (!out.includes.basic.length && !out.includes.recommended.length)) delete out.includes;
+    if (typeof out.adSpendNote !== "boolean") delete out.adSpendNote;
     return out;
   });
+
+const priceServiceKey = z.enum(PRICE_SERVICES, { errorMap: () => ({ message: `Service must be one of: ${PRICE_SERVICES.join(", ")}` }) });
+const sampleLink = z.object({
+  title: shortText(60, "Sample title").pipe(z.string().min(1, "Sample title is required")),
+  url: httpsUrl,
+});
 
 const salesServiceKey = z.enum(SERVICE_KEYS, { errorMap: () => ({ message: `Service must be one of: ${SERVICE_KEYS.join(", ")}` }) });
 
@@ -199,6 +249,39 @@ const inspirationLink = z.object({
   title: shortText(120, "Title").optional().default(""),
   line: shortText(160, "Line").optional().default(""),
 });
+
+// A number in the stored format (country code + number): a 10-digit Indian mobile gets 91 in front.
+const storedPhone = phone.transform((value) => toStoredPhone(value) || value);
+const alertRoute = z.object({
+  whatsapp: z.array(storedPhone).max(10, "At most 10 WhatsApp numbers per alert").transform((list) => [...new Set(list)]),
+  emails: z.array(email).max(10, "At most 10 emails per alert").transform((list) => [...new Set(list)]),
+});
+
+const templateNameText = z
+  .string()
+  .trim()
+  .max(512, "Template name is too long")
+  .regex(/^[a-z0-9_]*$/, "Template name: lowercase letters, digits and _ only (as approved in WhatsApp)");
+// One admin pick per follow-up kind: the name and language from Meta's list, plus what the template needs
+// (wa-templates.js templateShape) so the send fills it without asking Meta again.
+const templatePick = z
+  .object({
+    name: templateNameText,
+    language: z
+      .string()
+      .trim()
+      .max(15, "Template language is too long")
+      .regex(/^([a-z]{2,3}(_[A-Za-z]{2,4})?)?$/, "Template language: a code like en, en_US or hi"),
+    bodyParams: z.number().int().min(0).max(20).optional(),
+    paramNames: z.array(z.string().trim().regex(/^[A-Za-z0-9_]{1,60}$/, "Template value names: letters, digits and _")).max(20).optional(),
+    header: z.enum(["", "text", "media"]).optional(),
+    button: z.enum(["", "url", "other"]).optional(),
+    buttonIndex: z.number().int().min(0).max(9).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.name && !value.language) ctx.addIssue({ code: "custom", path: ["language"], message: "Pick the template's language" });
+  })
+  .transform((value) => (value.name ? value : { name: "", language: "" }));
 
 const SCHEMAS = {
   [SETTING_KEYS.PRICE_TABLE]: z
@@ -218,10 +301,16 @@ const SCHEMAS = {
     alertWhatsapp: z.array(phone).max(10, "At most 10 alert numbers"),
     alertEmails: z.array(email).max(10, "At most 10 alert emails"),
     highValueThreshold: rupees("High-value threshold"),
+    routes: z.object(Object.fromEntries(ALERT_TYPES.map((type) => [type, alertRoute]))),
   }),
   [SETTING_KEYS.LINKS]: z.object({
     reviewsUrl: optionalHttpsUrl,
     expertSignupPath: sitePathOrUrl,
+    samples: z
+      .record(priceServiceKey, z.array(sampleLink).max(3, "At most 3 sample links per service"))
+      .optional()
+      .default({})
+      .transform((value) => Object.fromEntries(Object.entries(value).filter(([, list]) => list.length))),
   }),
   [SETTING_KEYS.FOLLOWUPS]: z.object({
     enabled: z.boolean(),
@@ -233,6 +322,8 @@ const SCHEMAS = {
       .trim()
       .max(100, "Template name is too long")
       .regex(/^[a-z0-9_]*$/, "Template name: lowercase letters, digits and _ only (as approved in WhatsApp)"),
+    templates: z.object(Object.fromEntries(TEMPLATE_KINDS.map((kind) => [kind, templatePick]))),
+    paymentReminderHours: z.number().int().min(0, "Use 0 for no payment reminder").max(168, "At most 168 hours (7 days)"),
   }),
   [SETTING_KEYS.REFUNDS]: z
     .object({

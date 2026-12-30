@@ -297,6 +297,10 @@ export const setupSales = ({
   platform = makePlatform(),
   now = () => Date.UTC(2026, 11, 23, 6, 30), // Wed 12:00 IST
   extraDeps = {},
+  // Bot Control content ({ messages, settings }) for the agent: turn.t carries the admin's texts. The
+  // Sales Bot keeps "Start a project" (engine "sales_bot") unless a test says otherwise.
+  brain = null,
+  engine = null,
 } = {}) => {
   const store = createSessionStore({ forceMemory: true, logger: quiet });
   const sender = createWhatsappSender({ dryRun: true, logger: quiet });
@@ -350,6 +354,7 @@ export const setupSales = ({
     logger: quiet,
     now,
     ...(enabled ? { salesFlow, isSalesFlowEnabled: isSalesFlowEnabled || (() => true) } : {}),
+    ...(brain ? { brain: { getLive: async () => brain }, engine: engine || "sales_bot" } : {}),
   });
   const say = async (text, buttonId = null, { phone = PHONE, senderName = "Ravi Kumar", referral = null, messageId = null } = {}) => {
     const before = sender.outbox.length;

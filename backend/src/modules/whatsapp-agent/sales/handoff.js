@@ -2,12 +2,14 @@
 // and team alerts.
 //
 // talkLink opens a WhatsApp chat with the admin number (settings talk_to_expert.number, default
-// +91 84477 88703) with the details already typed (answers.js talk_prefill). Alerts go to every
-// talk_to_expert.alertWhatsapp number (approved template) and every alertEmails address; when there is
-// no alert email, the existing admin handoff notification (in-app) is used as well. A hand-off
-// (talkToExpert) also goes to the talk_to_expert number itself (once, even when it is an alert
-// number too) with the proposal page and the recent chat, so the person who answers knows the story.
-// Leads marked as an auto-reply bot (brief.bot) never alert the team.
+// +91 84477 88703) with the details already typed (answers.js talk_prefill). Alerts go to the numbers
+// (approved template) and emails of their route (talk_to_expert.routes: talk, high_value,
+// payment_failed, new_lead; senior's doc control 10); a route with no number and no email, and every
+// other team alert, uses alertWhatsapp / alertEmails. With no email for an alert, the existing admin
+// handoff notification (in-app) is used as well. A hand-off (talkToExpert) also goes to the
+// talk_to_expert number itself (once, even when it is an alert number too) with the proposal page and
+// the recent chat, so the person who answers knows the story. sendTestAlert({ type }) sends a clearly
+// marked "Test alert" to one route. Leads marked as an auto-reply bot (brief.bot) never alert the team.
 
 import {
   BUSINESS_HOURS,
@@ -19,8 +21,17 @@ import {
   SETTING_KEYS,
   proposalPagePath,
 } from "./constants.js";
+import { adminTemplate, currentBotTexts, salesText } from "./bot-texts.js";
+import { ALERT_TYPES } from "./settings.js";
 
 export const TALK_DEDUPE_MS = 10 * 60 * 1000;
+export { ALERT_TYPES };
+export const ALERT_TITLES = Object.freeze({
+  talk: "Talk to a human",
+  high_value: "High value proposal",
+  payment_failed: "Payment failed",
+  new_lead: "New WhatsApp lead",
+});
 const IST_OFFSET_MS = 330 * 60 * 1000; // Asia/Kolkata, no daylight saving
 
 const DEFAULT_TALK = Object.freeze({
@@ -166,9 +177,19 @@ export const createRealNotify = ({ logger = console } = {}) => ({
   logger,
 });
 
-export const createHandoff = ({ settings = null, leadStore, notify = {}, frontendUrl = "", now = () => Date.now(), logger = console } = {}) => {
+export const createHandoff = ({ settings = null, leadStore, notify = {}, frontendUrl = "", now = () => Date.now(), logger = console, getBotTexts = null } = {}) => {
   const base = String(frontendUrl || "").replace(/\/+$/, "");
   const log = logger || console;
+  // The Bot Control t: the running operation's (sales-flow), else getBotTexts(); null = built-in texts.
+  const botTexts = async () => {
+    const current = currentBotTexts();
+    if (current) return current;
+    try {
+      return typeof getBotTexts === "function" ? (await getBotTexts("en")) || null : null;
+    } catch {
+      return null;
+    }
+  };
   const nowDate = () => new Date(typeof now === "function" ? now() : Date.now());
   // Numbers without a lead (the Bot Control flow before a plan): last hand-off alert per number, for the 10 min dedupe.
   const talkedAt = new Map();
@@ -181,12 +202,26 @@ export const createHandoff = ({ settings = null, leadStore, notify = {}, fronten
       log.warn?.("[sales/handoff] settings unavailable:", error?.message || error);
     }
     const merged = { ...DEFAULT_TALK, ...(stored && typeof stored === "object" ? stored : {}) };
+    const numbers = (list) => [...new Set((Array.isArray(list) ? list : []).map(digits).filter(Boolean))];
+    const emails = (list) => [...new Set((Array.isArray(list) ? list : []).map((e) => String(e || "").trim()).filter((e) => /\S+@\S+/.test(e)))];
+    const routes = merged.routes && typeof merged.routes === "object" ? merged.routes : {};
     return {
       number: digits(merged.number) || DEFAULT_TALK_TO_EXPERT_NUMBER,
-      alertWhatsapp: (Array.isArray(merged.alertWhatsapp) ? merged.alertWhatsapp : []).map(digits).filter(Boolean),
-      alertEmails: (Array.isArray(merged.alertEmails) ? merged.alertEmails : []).map((e) => String(e || "").trim()).filter((e) => /\S+@\S+/.test(e)),
+      alertWhatsapp: numbers(merged.alertWhatsapp),
+      alertEmails: emails(merged.alertEmails),
       highValueThreshold: Number(merged.highValueThreshold) > 0 ? Number(merged.highValueThreshold) : HIGH_VALUE_THRESHOLD,
+      routes: Object.fromEntries(ALERT_TYPES.map((type) => [type, { whatsapp: numbers(routes[type]?.whatsapp), emails: emails(routes[type]?.emails) }])),
     };
+  };
+
+  /**
+   * Who gets an alert of `type` ("talk", "high_value", "payment_failed", "new_lead"; anything else = a team
+   * alert): the route's own numbers and emails, or alertWhatsapp / alertEmails when the route has neither.
+   */
+  const recipientsFor = (talk, type) => {
+    const route = talk.routes?.[type];
+    if (route && (route.whatsapp.length || route.emails.length)) return { whatsapp: route.whatsapp, emails: route.emails, shared: false };
+    return { whatsapp: talk.alertWhatsapp, emails: talk.alertEmails, shared: true };
   };
 
   const isBusinessHours = (date = nowDate()) => isBusinessHoursAt(date);
@@ -204,8 +239,10 @@ export const createHandoff = ({ settings = null, leadStore, notify = {}, fronten
     let text = null;
     // Nothing to name yet (no lead, no plan): a plain "I'd like to talk to a person".
     const bare = !vars.id && !vars.service && !vars.amount;
+    const botT = await botTexts();
+    const salesKey = bare ? "sales.talk_prefill_bare" : "sales.talk_prefill";
     try {
-      const value = answers?.getAnswer?.(bare ? "talk_prefill_bare" : "talk_prefill", language, vars);
+      const value = adminTemplate(botT, salesKey) !== null ? salesText(botT, salesKey, language, vars) : answers?.getAnswer?.(bare ? "talk_prefill_bare" : "talk_prefill", language, vars);
       text = Array.isArray(value) ? value.join(" ") : value;
     } catch {
       text = null;
@@ -246,13 +283,15 @@ export const createHandoff = ({ settings = null, leadStore, notify = {}, fronten
   const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
   /**
-   * Sends one alert to every recipient. Returns how many sends were attempted. receiver: the
-   * talk_to_expert number of a hand-off; it gets the alert once (also when it is an alert number) with
-   * the proposal page and the recent chat (chat: [{ role, content }]), one template message per chunk.
+   * Sends one alert to every recipient of its route (type: see recipientsFor). Returns
+   * { attempted, results: [{ channel, to, ok, error? }] }. receiver: the talk_to_expert number of a
+   * hand-off; it gets the alert once (also when it is an alert number) with the proposal page and the
+   * recent chat (chat: [{ role, content }]), one template message per chunk.
    */
-  const sendAlert = async ({ title, facts, extra = null, lead, chat = null, receiver = null }) => {
-    if (lead?.brief?.bot) return 0; // another business's auto-reply bot: never a team alert
+  const sendAlert = async ({ type = "team", title, facts, extra = null, lead, chat = null, receiver = null }) => {
+    if (lead?.brief?.bot) return { attempted: 0, results: [] }; // another business's auto-reply bot: never a team alert
     const talk = await talkSettings();
+    const route = recipientsFor(talk, type);
     const handTo = digits(receiver);
     const lines = handTo ? chatLines(chat) : [];
     // Template parameters cannot contain new lines: one line, " · " separated.
@@ -283,37 +322,53 @@ export const createHandoff = ({ settings = null, leadStore, notify = {}, fronten
     const text = rows.map(([k, v]) => `${k}: ${v}`).join("\n");
     const html = `<table>${rows.map(([k, v]) => `<tr><td><b>${escapeHtml(k)}</b></td><td>${escapeHtml(v).replace(/\n/g, "<br>")}</td></tr>`).join("")}</table>`;
 
-    const jobs = [];
-    const recipients = [...new Set([...talk.alertWhatsapp, ...(handTo ? [handTo] : [])])];
+    const jobs = []; // [{ channel, to, promise }]
+    const recipients = [...new Set([...route.whatsapp, ...(handTo ? [handTo] : [])])];
     const chunks = chatChunks(lines);
     for (const to of recipients) {
       if (typeof notify.whatsappTemplate !== "function") continue;
       const first = { to, title, message: line, link: facts.adminPath, userName: "Team" };
       if (to !== handTo || !chunks.length) {
-        jobs.push(notify.whatsappTemplate(first));
+        jobs.push({ channel: "whatsapp", to, promise: notify.whatsappTemplate(first) });
         continue;
       }
       // The person who takes over: the alert, then the chat in order (one after the other).
-      jobs.push(
-        (async () => {
-          await notify.whatsappTemplate(first);
+      jobs.push({
+        channel: "whatsapp",
+        to,
+        promise: (async () => {
+          const result = await notify.whatsappTemplate(first);
           for (const [i, chunk] of chunks.entries()) {
             await notify.whatsappTemplate({ to, title: `Chat ${i + 1}/${chunks.length}: ${facts.name}`.slice(0, 60), message: chunk, link: facts.adminPath, userName: "Team" });
           }
-        })()
-      );
+          return result;
+        })(),
+      });
     }
-    for (const to of talk.alertEmails) {
-      if (typeof notify.email === "function") jobs.push(notify.email({ to, subject: `${title}: ${facts.name} (${facts.phone})`, text, html }));
+    for (const to of route.emails) {
+      if (typeof notify.email === "function") jobs.push({ channel: "email", to, promise: notify.email({ to, subject: `${title}: ${facts.name} (${facts.phone})`, text, html }) });
     }
-    if (!talk.alertEmails.length && typeof notify.adminHandoff === "function") {
-      jobs.push(notify.adminHandoff({ phone: digits(lead?.phone), name: facts.name, note: [`${title}. ${line}`, lines.length ? `Chat: ${lines.join(" | ")}` : null].filter(Boolean).join(" · ").slice(0, 900) }));
+    if (!route.emails.length && typeof notify.adminHandoff === "function") {
+      jobs.push({
+        channel: "in_app",
+        to: "admins",
+        promise: notify.adminHandoff({ phone: digits(lead?.phone), name: facts.name, note: [`${title}. ${line}`, lines.length ? `Chat: ${lines.join(" | ")}` : null].filter(Boolean).join(" · ").slice(0, 900) }),
+      });
     }
-    const settled = await Promise.allSettled(jobs);
-    settled
-      .filter((r) => r.status === "rejected")
-      .forEach((r) => log.error?.("[sales/handoff] alert failed:", r.reason?.message || r.reason));
-    return jobs.length;
+    const settled = await Promise.allSettled(jobs.map((job) => job.promise));
+    const results = settled.map((entry, i) => {
+      const { channel, to } = jobs[i];
+      if (entry.status === "rejected") {
+        log.error?.("[sales/handoff] alert failed:", entry.reason?.message || entry.reason);
+        return { channel, to, ok: false, error: String(entry.reason?.message || entry.reason || "failed").slice(0, 200) };
+      }
+      const value = entry.value;
+      // WhatsApp gives { delivered }, email true/false; anything else counts as sent.
+      const ok = value === false ? false : value && typeof value === "object" && "delivered" in value ? Boolean(value.delivered) : true;
+      const reason = value && typeof value === "object" ? value.reason || (value.error ? "meta_error" : null) : null;
+      return { channel, to, ok, ...(ok ? {} : { error: String(reason || "not sent") }) };
+    });
+    return { attempted: jobs.length, results };
   };
 
   const freshLead = async (lead) => {
@@ -346,13 +401,13 @@ export const createHandoff = ({ settings = null, leadStore, notify = {}, fronten
       await leadStore.update(current.id, { talkToExpertAt: at });
       await leadStore.addEvent(current.id, "talk_to_expert", { reason, outsideHours, text });
       const facts = await alertFacts({ lead: current, project, user });
-      await sendAlert({ title: "Talk to a human", facts, lead: current, extra, chat, receiver: talk.number });
+      await sendAlert({ type: "talk", title: ALERT_TITLES.talk, facts, lead: current, extra, chat, receiver: talk.number });
       alerted = true;
     } else if (!recent && phone) {
       for (const [key, ms] of talkedAt) if (at.getTime() - ms >= TALK_DEDUPE_MS) talkedAt.delete(key);
       talkedAt.set(phone, at.getTime());
       const facts = await alertFacts({ lead: current, project, user });
-      await sendAlert({ title: "Talk to a human", facts, lead: current, extra, chat, receiver: talk.number });
+      await sendAlert({ type: "talk", title: ALERT_TITLES.talk, facts, lead: current, extra, chat, receiver: talk.number });
       alerted = true;
     } else if (current?.id) {
       await leadStore.addEvent(current.id, "talk_to_expert_repeat", { reason });
@@ -360,29 +415,108 @@ export const createHandoff = ({ settings = null, leadStore, notify = {}, fronten
     return { url, text, outsideHours, alerted };
   };
 
-  /** Once per lead when the amount is at or above the threshold (₹30,000 by default). */
-  const alertHighValue = async ({ lead, project = null, amount = null } = {}) => {
+  /** A high-value alert already went out for this project (no project: for this lead, as before). */
+  const highValueSent = async (current, projectId) => {
+    if (!projectId) {
+      if (current?.highValueAlertAt) return true;
+      return Boolean(leadStore?.hasEvent && (await leadStore.hasEvent(current.id, "high_value_alert")));
+    }
+    if (typeof leadStore?.listEvents !== "function") return Boolean(current?.highValueAlertAt && String(current.projectId || "") === String(projectId));
+    const events = await leadStore.listEvents(current.id, { type: "high_value_alert", limit: 50 });
+    return (events || []).some((event) => String(event?.data?.projectId || "") === String(projectId));
+  };
+
+  /**
+   * Once per project when the amount is at or above the threshold (₹30,000 by default). view: the lead as
+   * the caller sees it now (the Bot Control flow's plan before the lead has it), used for the facts.
+   */
+  const alertHighValue = async ({ lead, project = null, amount = null, view = null } = {}) => {
     const talk = await talkSettings();
     const value = leadAmount(lead || {}, amount);
     if (!lead?.id || !(value >= talk.highValueThreshold)) return false;
     const current = await freshLead(lead);
-    if (current?.highValueAlertAt) return false;
-    if (leadStore?.hasEvent && (await leadStore.hasEvent(current.id, "high_value_alert"))) return false;
+    const projectId = project?.id || current?.projectId || lead.projectId || null;
+    if (await highValueSent(current, projectId)) return false;
     const at = nowDate();
     await leadStore.update(current.id, { highValueAlertAt: at });
-    await leadStore.addEvent(current.id, "high_value_alert", { amount: value, projectId: project?.id || current.projectId || null });
-    const facts = await alertFacts({ lead: current, project, amount: value });
-    await sendAlert({ title: `₹${formatAmount(talk.highValueThreshold)}+ proposal`, facts, lead: current });
+    await leadStore.addEvent(current.id, "high_value_alert", { amount: value, projectId });
+    const facts = await alertFacts({ lead: view ? { ...current, ...view, brief: { ...(current.brief || {}), ...(view.brief || {}) } } : current, project, amount: value });
+    await sendAlert({ type: "high_value", title: `₹${formatAmount(talk.highValueThreshold)}+ proposal`, facts, lead: current });
     return true;
   };
 
-  /** Free-form team alert (callers dedupe). */
-  const alertTeam = async ({ lead, project = null, subject = "WhatsApp lead needs attention", details = null } = {}) => {
+  /** Free-form team alert (callers dedupe). type: a route of talk_to_expert.routes, else the shared lists. */
+  const alertTeam = async ({ lead, project = null, subject = "WhatsApp lead needs attention", details = null, type = "team" } = {}) => {
     const current = await freshLead(lead);
     const facts = await alertFacts({ lead: current || {}, project });
-    await sendAlert({ title: subject, facts, lead: current, extra: details });
+    await sendAlert({ type, title: subject, facts, lead: current, extra: details });
     if (current?.id) await leadStore.addEvent(current.id, "team_alert", { subject, details: details ? String(details).slice(0, 500) : null });
   };
 
-  return { talkLink, talkToExpert, alertHighValue, alertTeam, isBusinessHours };
+  /** A number seen for the first time picked a service (callers dedupe: once per number). */
+  const alertNewLead = async ({ lead, project = null, engine = null } = {}) => {
+    const current = await freshLead(lead);
+    if (!current?.phone) return false;
+    const facts = await alertFacts({ lead: current, project });
+    const extra = engine === "bot_control" ? "From the Bot Control chat" : engine === "sales_bot" ? "From the Sales Bot chat" : null;
+    await sendAlert({ type: "new_lead", title: ALERT_TITLES.new_lead, facts, lead: current, extra });
+    if (current.id) await leadStore.addEvent(current.id, "team_alert", { subject: ALERT_TITLES.new_lead, details: extra });
+    return true;
+  };
+
+  /** A 20% link expired, was cancelled or the payment failed (callers dedupe: once per payment). */
+  const alertPaymentFailed = async ({ lead, project = null, prepayment = null } = {}) => {
+    const current = await freshLead(lead);
+    if (!current?.phone && !prepayment?.phone) return false;
+    const status = String(prepayment?.status || "FAILED").toUpperCase();
+    const what = status === "EXPIRED" ? "The payment link expired" : status === "CANCELLED" ? "The payment link was cancelled" : "The payment failed";
+    const total = Number(prepayment?.totalAmount) > 0 ? ` (₹${formatAmount(prepayment.totalAmount)} with GST)` : "";
+    const extra = `${what}${total}. The client gets one new link to try again.`;
+    const facts = await alertFacts({ lead: current || { phone: prepayment?.phone }, project: project || (prepayment?.projectId ? { id: prepayment.projectId } : null) });
+    const title = status === "EXPIRED" ? "Payment link expired" : ALERT_TITLES.payment_failed;
+    await sendAlert({ type: "payment_failed", title, facts, lead: current, extra });
+    if (current?.id) await leadStore.addEvent(current.id, "team_alert", { subject: title, details: extra });
+    return true;
+  };
+
+  /**
+   * Admin → Talk to a human → Test: one alert, clearly marked, to the route of `type` (the Talk number too
+   * for "talk"). → { type, title, whatsapp, emails, inApp, results: [{ channel, to (last 4 digits), ok, error? }] }.
+   */
+  const sendTestAlert = async ({ type } = {}) => {
+    if (!ALERT_TYPES.includes(type)) {
+      const error = new Error(`Unknown alert "${type}". Use one of: ${ALERT_TYPES.join(", ")}.`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const talk = await talkSettings();
+    const route = recipientsFor(talk, type);
+    const title = `Test alert: ${ALERT_TITLES[type]}`.slice(0, 60);
+    const facts = {
+      name: "Test alert",
+      phone: "no client",
+      need: "nothing, this is a test from the admin page",
+      business: "test",
+      amount: "none",
+      ref: "",
+      adminPath: "/admin/whatsapp-bot",
+      adminUrl: `${base}/admin/whatsapp-bot`,
+      proposalUrl: null,
+      ad: "none",
+    };
+    const extra = `This is a test of the ${ALERT_TITLES[type]} alert. No client is waiting. ${route.shared ? "This alert has no numbers or emails of its own, so it uses the shared alert lists." : "Sent to this alert's own numbers and emails."}`;
+    const { results } = await sendAlert({ type, title, facts, lead: { phone: "" }, extra, receiver: type === "talk" ? talk.number : null });
+    const mask = (to) => (/^\d+$/.test(String(to)) ? `…${String(to).slice(-4)}` : String(to));
+    return {
+      type,
+      title,
+      shared: route.shared,
+      whatsapp: results.filter((r) => r.channel === "whatsapp").length,
+      emails: results.filter((r) => r.channel === "email").length,
+      inApp: results.some((r) => r.channel === "in_app"),
+      results: results.map((r) => ({ ...r, to: r.channel === "whatsapp" ? mask(r.to) : r.to })),
+    };
+  };
+
+  return { talkLink, talkToExpert, alertHighValue, alertTeam, alertNewLead, alertPaymentFailed, sendTestAlert, recipientsFor: async (type) => recipientsFor(await talkSettings(), type), isBusinessHours };
 };

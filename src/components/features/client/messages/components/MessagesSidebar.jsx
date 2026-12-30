@@ -118,7 +118,7 @@ const MessagesSidebar = React.memo(function MessagesSidebar({
               </p>
               <p className="mt-2 text-sm text-muted-foreground">
                 {hasLockedAcceptedProjects
-                  ? "Accepted projects will appear here after the initial 20% payment is completed."
+                  ? "Accepted projects will appear here after the first payment is completed."
                   : "Accepted collaborations and approved marketplace requests will appear here automatically."}
               </p>
             </div>

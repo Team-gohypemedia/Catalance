@@ -1,4 +1,5 @@
 import { formatINR } from "@/shared/lib/currency";
+import { isPaymentPlanSettledAndDone } from "@/shared/lib/project-pricing";
 
 const defaultDateFormatOptions = {
   weekday: "long",
@@ -28,7 +29,8 @@ export const getDashboardGreeting = (value = new Date()) => {
 export const isProjectCompleted = (project = {}) => {
   const normalizedStatus = String(project?.status || "").toUpperCase();
   if (normalizedStatus === "COMPLETED") return true;
-  return project?.paymentPlan?.isFullyPaid === true;
+  // Fully paid on a service plan can come before the last phase (e.g. paid before going live).
+  return isPaymentPlanSettledAndDone(project?.paymentPlan);
 };
 
 export const getProjectPaymentSummary = (projects = []) =>

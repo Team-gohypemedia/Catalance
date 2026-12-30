@@ -8,6 +8,9 @@ import { prisma } from "../../lib/prisma.js";
 import { env } from "../../config/env.js";
 import { invokeController } from "./invoke-controller.js";
 import { digitsOnly, lastTenDigits, ADMIN_PAUSE_MS, PHONE_ONLY_EMAIL_DOMAIN } from "./config.js";
+import { salesKeyFor } from "./pricing-answers.js";
+import { resolveServicePaymentPlan } from "../projects/service-plan-lookup.js";
+import { projectPlanForWords } from "../projects/project-payment-plan.js";
 
 export const FALLBACK_SERVICES = Object.freeze([
   { id: "website_uiux", name: "Web Development" },
@@ -237,7 +240,7 @@ export const getServiceFlow = async (serviceKey) => {
   };
 };
 
-/** Budget in INR from an answer, with the website's parser ("₹25k – ₹1L" → 25000, "1.5 lakh" → 150000). */
+/** Budget in INR from an answer, with the website's parser ("₹25k to ₹1L" → 25000, "1.5 lakh" → 150000). */
 export const parseBudget = async (text) => {
   try {
     const { parseFlexibleBudgetFromText } = await import("../../services/ai.service.js");
@@ -364,7 +367,7 @@ export const buildProposalContext = (draft = {}, clientName = "") => {
 
 const summarize = (draft) => {
   const text = String(draft.description || "").trim();
-  return text.length >= 4 ? text : `${draft.title || "Project"} — ${draft.serviceName || "new project"}`;
+  return text.length >= 4 ? text : `${draft.title || "Project"}: ${draft.serviceName || "new project"}`;
 };
 
 /**
@@ -376,7 +379,8 @@ export const buildProjectPayload = ({ draft, markdown, clientName, status = "OPE
     title: String(draft.title || `${draft.serviceName || "New"} project`).slice(0, 160),
     description: summarize(draft),
     proposalContent: markdown,
-    timeline: draft.timeline || "1 month",
+    // Never an invented timeline: a service that needs none (Bot Control → Questions) says so.
+    timeline: draft.timeline || "To be discussed",
     serviceKey: draft.serviceKey || undefined,
     serviceType: draft.serviceName || undefined,
     status: status || "OPEN",
@@ -402,7 +406,41 @@ export const createProjectFromDraft = async ({ user, draft, markdown, status = "
   });
   const project = response?.data?.project;
   if (!project?.id) throw new Error("Project was not created");
+  // createProject copies the service's payment plan onto the project (Project.paymentPlan).
   return project;
+};
+
+// ---------------------------------------------------------------- payment plans ({plan})
+// The service's payment plan (Admin → Services → Payment plan) through projects/service-plan-lookup.js,
+// and a project's own copy through projects/project-payment-plan.js. Never throw: the bot then says
+// the default plan.
+
+/** The service's payment plan ({ parts }; the default one when none is saved), or null on a failure. */
+export const getServicePaymentPlan = async ({ serviceKey = null, serviceName = null } = {}) => {
+  try {
+    const key = String(serviceKey || "").trim() || null;
+    return (
+      (await resolveServicePaymentPlan({
+        prisma,
+        serviceSlug: key,
+        serviceName: String(serviceName || "").trim() || null,
+        salesKey: salesKeyFor(key) || null,
+      })) || null
+    );
+  } catch {
+    return null;
+  }
+};
+
+/** The plan a project is billed by ({ parts }): its copy, or the V1 plan for an older project; null on a failure. Never throws. */
+export const getProjectPaymentPlan = async (projectId) => {
+  if (!projectId) return null;
+  try {
+    const row = await prisma.project.findUnique({ where: { id: String(projectId) }, select: { paymentPlan: true, paymentPlanVersion: true } });
+    return row ? projectPlanForWords(row) : null;
+  } catch {
+    return null;
+  }
 };
 
 export const updateProjectFromDraft = async ({ user, projectId, draft, markdown }) => {

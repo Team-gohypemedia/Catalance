@@ -2,9 +2,40 @@ import { prisma } from "../lib/prisma.js";
 import { env } from "../config/env.js";
 import { AppError } from "../utils/app-error.js";
 import { normalizeIndianPhone } from "../lib/whatsapp.js";
+import { toStoredPhone } from "../modules/whatsapp-agent/stored-phone.js";
+import { getTakeover, handBack, listTakeovers, takeOver } from "../modules/whatsapp-agent/takeover.js";
+import { listFunnelEvents } from "../modules/whatsapp-agent/funnel.js";
+import { buildFunnelReport, funnelRange } from "../modules/whatsapp-agent/funnel-report.js";
 
-// Last 10 digits: matches a user's number whether it was stored with or without 91.
+// Last 10 digits: for "contains" searches on user numbers saved with or without 91.
 const last10Digits = (value) => String(value ?? "").replace(/\D/g, "").slice(-10);
+// One key per phone (country code + number, digits only), as the WhatsApp admin tables store it.
+const phoneKey = (value) => toStoredPhone(value) || normalizeIndianPhone(value);
+
+// The WhatsApp admin tables (takeovers, funnel) before their migration is applied: a plain message.
+const isNotSetUp = (error) =>
+  /not set up on this server/i.test(String(error?.message || "")) || ["P2021", "P2022"].includes(error?.code);
+const notSetUpMessage = (error, fallback) =>
+  /not set up on this server/i.test(String(error?.message || "")) ? error.message : fallback;
+
+/** Who took each chat over: { userId: fullName }. */
+const userNames = async (ids) => {
+  const unique = [...new Set(ids.filter(Boolean).map(String))];
+  if (!unique.length) return {};
+  const users = await prisma.user.findMany({ where: { id: { in: unique } }, select: { id: true, fullName: true } }).catch(() => []);
+  return Object.fromEntries(users.map((user) => [user.id, user.fullName || "Admin"]));
+};
+
+const takeoverView = (row, names = {}) =>
+  row
+    ? {
+        phone: row.phone,
+        byUserId: row.byUserId || null,
+        byName: (row.byUserId && names[row.byUserId]) || (row.byUserId ? "Admin" : "The team"),
+        note: row.note || null,
+        at: row.createdAt || null,
+      }
+    : null;
 
 
 export const getWhatsappConversations = async (req, res, next) => {
@@ -54,6 +85,13 @@ export const getWhatsappConversations = async (req, res, next) => {
     }
 
     const conversations = Array.from(conversationMap.values());
+    // "Taken over by …" in the list (the bot is quiet for these chats). No table yet: no badges.
+    const takeovers = await listTakeovers().catch(() => []);
+    const takeoverNames = await userNames(takeovers.map((row) => row.byUserId));
+    const takeoverByPhone = new Map(takeovers.map((row) => [row.phone, takeoverView(row, takeoverNames)]));
+    for (const conv of conversations) {
+      conv.takenOver = takeoverByPhone.get(toStoredPhone(conv.phone)) || null;
+    }
     for (const conv of conversations) {
       if (!conv.senderName) {
         const user = await prisma.user.findFirst({
@@ -233,12 +271,13 @@ export const getWhatsappAnalytics = async (req, res, next) => {
       }
     }).catch(() => []);
 
+    // Keyed by the stored phone format (stored-phone.js), so a number saved with or without 91 is one person.
     const userPhoneMap = new Map();
     allUsers.forEach((u) => {
-      const p1 = u.phone ? String(u.phone).replace(/\D/g, "") : null;
-      const p2 = u.phoneNumber ? String(u.phoneNumber).replace(/\D/g, "") : null;
-      if (p1 && p1.length >= 10) userPhoneMap.set(p1.slice(-10), u);
-      if (p2 && p2.length >= 10) userPhoneMap.set(p2.slice(-10), u);
+      for (const raw of [u.phone, u.phoneNumber]) {
+        const key = toStoredPhone(raw);
+        if (key) userPhoneMap.set(key, u);
+      }
     });
 
     let totalOutbound = 0;
@@ -340,8 +379,8 @@ export const getWhatsappAnalytics = async (req, res, next) => {
 
       // The other party: the recipient of an OUTBOUND row (fromPhone is our own business number),
       // the sender of an INBOUND one. Normalised so 10-digit and 91-prefixed rows group together.
-      const phoneDigits = normalizeIndianPhone(isOutbound ? msg.toPhone : msg.fromPhone);
-      const matchedUser = userPhoneMap.get(phoneDigits.slice(-10));
+      const phoneDigits = phoneKey(isOutbound ? msg.toPhone : msg.fromPhone);
+      const matchedUser = userPhoneMap.get(phoneDigits);
 
       const recipientName = matchedUser?.fullName || msg.senderName || `Contact +${phoneDigits}`;
       const recipientEmail = matchedUser?.email || null;
@@ -381,14 +420,14 @@ export const getWhatsappAnalytics = async (req, res, next) => {
     const reminderDetailsMap = new Map();
 
     reminderLogs.forEach((m) => {
-      // OUTBOUND rows: the freelancer is toPhone. Keyed by the last 10 digits so a number saved with
-      // or without 91 counts once and matches the user lookup below; `phone` is the one to display.
-      const p = last10Digits(m.toPhone);
+      // OUTBOUND rows: the freelancer is toPhone. Keyed by the stored phone format so a number saved
+      // with or without 91 counts once and matches the user lookup below.
+      const p = toStoredPhone(m.toPhone);
       if (p) {
         remindedPhones.add(p);
         if (!reminderDetailsMap.has(p)) {
           reminderDetailsMap.set(p, {
-            phone: normalizeIndianPhone(m.toPhone),
+            phone: p,
             sentAt: m.createdAt,
             body: m.body
           });
@@ -404,8 +443,8 @@ export const getWhatsappAnalytics = async (req, res, next) => {
         where: {
           role: "FREELANCER",
           OR: Array.from(remindedPhones).flatMap((p) => [
-            { phone: { contains: p } },
-            { phoneNumber: { contains: p } }
+            { phone: { contains: last10Digits(p) } },
+            { phoneNumber: { contains: last10Digits(p) } }
           ])
         },
         include: {
@@ -418,7 +457,7 @@ export const getWhatsappAnalytics = async (req, res, next) => {
       const { calculateFreelancerProfileCompletion } = await import("../utils/freelancer-profile-completion.js").catch(() => ({ calculateFreelancerProfileCompletion: () => ({ percent: 0, missingCriteria: [] }) }));
 
       for (const u of remindedUsers) {
-        const remKey = [u.phone, u.phoneNumber].map(last10Digits).find((key) => key && reminderDetailsMap.has(key));
+        const remKey = [u.phone, u.phoneNumber].map(toStoredPhone).find((key) => key && reminderDetailsMap.has(key));
         const remInfo = remKey ? reminderDetailsMap.get(remKey) : undefined;
         const sentDate = remInfo?.sentAt ? new Date(remInfo.sentAt) : null;
         const profileUpdatedDate = u.freelancerProfile?.updatedAt ? new Date(u.freelancerProfile.updatedAt) : null;
@@ -437,7 +476,7 @@ export const getWhatsappAnalytics = async (req, res, next) => {
           userId: u.id,
           name: u.fullName || "Freelancer",
           email: u.email,
-          phone: remInfo?.phone || normalizeIndianPhone(u.phone || u.phoneNumber),
+          phone: remInfo?.phone || phoneKey(u.phone || u.phoneNumber),
           sentAt: remInfo?.sentAt || null,
           currentCompletionPercent: percent,
           missingCriteria: missingCriteria || [],
@@ -484,3 +523,224 @@ export const getWhatsappAnalytics = async (req, res, next) => {
 };
 
 
+// ---------------------------------------------------------------- funnel (Analytics → Funnel)
+// GET /admin/whatsapp/funnel?from=YYYY-MM-DD&to=YYYY-MM-DD&service=&engine=bot_control|sales_bot
+// Days in India time, default the last 30 days. People (distinct numbers) per step, per day and per
+// service, with the conversion from the step before (funnel-report.js).
+export const getWhatsappFunnel = async (req, res, next) => {
+  try {
+    const range = funnelRange({ from: req.query?.from, to: req.query?.to });
+    const engine = ["bot_control", "sales_bot"].includes(req.query?.engine) ? req.query.engine : null;
+    const service = String(req.query?.service || "").trim() || null;
+    let rows;
+    try {
+      rows = await listFunnelEvents({ from: range.gte, to: range.lt, engine });
+    } catch (error) {
+      if (!isNotSetUp(error)) throw error;
+      return res.status(503).json({
+        success: false,
+        code: "FUNNEL_UNAVAILABLE",
+        message: notSetUpMessage(error, "The funnel report is not set up on this server yet: the database migration for it has not been applied."),
+      });
+    }
+    const services = await prisma.service.findMany({ select: { slug: true, name: true } }).catch(() => []);
+    const serviceNames = Object.fromEntries(services.filter((row) => row.slug).map((row) => [row.slug, row.name]));
+    const report = buildFunnelReport(rows, { from: range.from, to: range.to, engine, service, serviceNames });
+    return res.json({ success: true, data: { ...report, serviceOptions: services.filter((row) => row.slug).map((row) => ({ id: row.slug, name: row.name })) } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ---------------------------------------------------------------- take over / hand back (Inbox)
+// While a chat is taken over the bot sends nothing to it (both engines); the team replies from the
+// Inbox. Hand back: the bot answers again from the client's next message.
+const takeoverError = (res, error) =>
+  res.status(503).json({
+    success: false,
+    code: "TAKEOVER_UNAVAILABLE",
+    message: notSetUpMessage(error, "Taking over chats is not set up on this server yet: the database migration for it has not been applied."),
+  });
+
+export const listWhatsappTakeovers = async (_req, res, next) => {
+  try {
+    let rows;
+    try {
+      rows = await listTakeovers();
+    } catch (error) {
+      if (!isNotSetUp(error)) throw error;
+      return takeoverError(res, error);
+    }
+    const names = await userNames(rows.map((row) => row.byUserId));
+    return res.json({ success: true, takeovers: rows.map((row) => takeoverView(row, names)) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const takeOverWhatsappChat = async (req, res, next) => {
+  try {
+    const phone = toStoredPhone(req.body?.phone);
+    if (!phone) throw new AppError("That phone number doesn't look right.", 400);
+    const note = String(req.body?.note || "").trim().slice(0, 200) || null;
+    let row;
+    try {
+      row = await takeOver(phone, { userId: req.user?.id || null, note });
+    } catch (error) {
+      if (!isNotSetUp(error)) throw error;
+      return takeoverError(res, error);
+    }
+    const names = await userNames([row?.byUserId]);
+    return res.json({ success: true, takeover: takeoverView(row, names) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const handBackWhatsappChat = async (req, res, next) => {
+  try {
+    const phone = toStoredPhone(req.params?.phone);
+    if (!phone) throw new AppError("That phone number doesn't look right.", 400);
+    let removed;
+    try {
+      removed = await handBack(phone);
+    } catch (error) {
+      if (!isNotSetUp(error)) throw error;
+      return takeoverError(res, error);
+    }
+    return res.json({ success: true, handedBack: removed });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ---------------------------------------------------------------- the lead beside a chat (Inbox)
+// GET /admin/whatsapp/conversations/:phone/lead → { takeover, proposal, payment }
+//   proposal: the proposal the bot made (title, service, options, the option picked, amount)
+//   payment:  the 20% link (sent / paid / failed) and, once a project is paid, its installments
+const PREPAYMENT_STATES = {
+  CREATED: "sent",
+  PAID: "paid",
+  APPLIED: "paid",
+  EXPIRED: "expired",
+  CANCELLED: "cancelled",
+  FAILED: "failed",
+  MISMATCH: "failed",
+  REFUND_PENDING: "refund_pending",
+  REFUNDED: "refunded",
+};
+
+const optionView = (option) =>
+  option && Number(option.amount) > 0
+    ? { amount: Number(option.amount), unit: option.unit || null, label: option.label || option.title || null }
+    : null;
+
+export const getWhatsappLeadPanel = async (req, res, next) => {
+  try {
+    const phone = toStoredPhone(req.params?.phone);
+    if (!phone) throw new AppError("That phone number doesn't look right.", 400);
+    const quiet = (promise) => Promise.resolve(promise).catch(() => null);
+
+    const [takeoverRow, session, lead] = await Promise.all([
+      quiet(getTakeover(phone)),
+      quiet(prisma.whatsAppAgentSession.findUnique({ where: { phone }, select: { step: true, stateJson: true, lastProjectId: true, updatedAt: true } })),
+      quiet(prisma.whatsAppLead.findUnique({ where: { phone } })),
+    ]);
+    const names = await userNames([takeoverRow?.byUserId]);
+
+    // The Bot Control proposal (agent session), else the Sales Bot's (lead).
+    const offer = session?.stateJson && typeof session.stateJson === "object" ? session.stateJson.offer || null : null;
+    const leadOptions = lead?.options && typeof lead.options === "object" ? lead.options : null;
+    const projectId = offer?.projectId || lead?.projectId || session?.lastProjectId || null;
+    const project = projectId
+      ? await quiet(
+          prisma.project.findUnique({
+            where: { id: String(projectId) },
+            include: { proposals: { select: { id: true, status: true, amount: true, coverLetter: true } } },
+          })
+        )
+      : null;
+
+    const chosen = offer?.chosen || lead?.chosenOption || null;
+    const options = {
+      recommended: optionView(offer?.plan?.recommended || leadOptions?.recommended),
+      basic: optionView(offer?.plan?.basic || leadOptions?.basic),
+    };
+    const amount = (chosen && options[chosen]?.amount) || lead?.amount || null;
+    const proposal =
+      offer || lead?.projectId || project
+        ? {
+            engine: offer ? "bot_control" : lead ? "sales_bot" : null,
+            projectId: projectId || null,
+            title: project?.title || null,
+            service: offer?.serviceName || project?.serviceType || null,
+            options,
+            chosenOption: chosen,
+            amount,
+            stage: lead?.stage || session?.step || null,
+            projectStatus: project?.status || null,
+            madeAt: offer?.at ? new Date(offer.at) : lead?.createdAt || null,
+          }
+        : null;
+
+    // The 20% links of this number (or of its project), newest first. No link or Razorpay ids.
+    const prepayments =
+      (await quiet(
+        prisma.whatsAppPrepayment.findMany({
+          where: { OR: [{ phone }, ...(projectId ? [{ projectId: String(projectId) }] : [])] },
+          orderBy: { createdAt: "desc" },
+          take: 5,
+          select: { projectId: true, installment: true, status: true, totalAmount: true, baseAmount: true, clientPrice: true, createdAt: true, paidAt: true },
+        })
+      )) || [];
+
+    let installments = null;
+    if (project) {
+      try {
+        const { resolveProjectPaymentPlan } = await import("../modules/projects/project-payment-plan.js");
+        const plan = resolveProjectPaymentPlan(project);
+        installments = plan?.installments?.length
+          ? {
+              total: plan.totalAmount,
+              paid: plan.paidAmount,
+              summary: plan.planSummary || null,
+              list: plan.installments.map((entry) => ({
+                sequence: entry.sequence,
+                label: entry.label,
+                percentage: entry.percentage,
+                amount: entry.amount,
+                totalWithGst: entry.totalWithGst,
+                status: entry.status,
+              })),
+            }
+          : null;
+      } catch {
+        installments = null;
+      }
+    }
+
+    return res.json({
+      success: true,
+      data: {
+        phone,
+        takeover: takeoverView(takeoverRow, names),
+        proposal,
+        payment: {
+          prepayments: prepayments.map((row) => ({
+            projectId: row.projectId,
+            installment: row.installment,
+            status: PREPAYMENT_STATES[row.status] || String(row.status || "").toLowerCase(),
+            totalAmount: row.totalAmount,
+            baseAmount: row.baseAmount,
+            clientPrice: row.clientPrice,
+            sentAt: row.createdAt,
+            paidAt: row.paidAt,
+          })),
+          installments,
+        },
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};

@@ -21,6 +21,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
+import ServicePaymentPlanEditor from "./ServicePaymentPlanEditor";
+import { buildPlanEditorState, planEditorPayload } from "./payment-plan-editor-state";
 
 const EMPTY_FORM = {
     id: "",
@@ -433,6 +435,7 @@ const AdminServices = () => {
     const [proposalEditor, setProposalEditor] = useState(() => buildEditorState(defaultConfig({}), "default"));
     const [agencyEditor, setAgencyEditor] = useState(() => buildEditorState(defaultAgencyConfig(), "default"));
     const [internalEditor, setInternalEditor] = useState(() => buildEditorState(defaultConfig({}), "inherit"));
+    const [planEditor, setPlanEditor] = useState(() => buildPlanEditorState(null));
 
     const cleanProposalConfig = useMemo(() => sanitizeConfig(proposalEditor.config), [proposalEditor.config]);
     const previewText = useMemo(() => configPreview(proposalEditor.config), [proposalEditor.config]);
@@ -601,6 +604,7 @@ const AdminServices = () => {
         setProposalEditor(buildEditorState(proposalConfig, hasCustomProposal ? "custom" : "default"));
         setAgencyEditor(buildEditorState(agencyConfig, hasCustomAgency ? "custom" : "default"));
         setInternalEditor(buildEditorState(internalConfig, hasCustomInternal ? "custom" : "inherit"));
+        setPlanEditor(buildPlanEditorState(service));
         setOpen(true);
     };
 
@@ -735,6 +739,11 @@ const AdminServices = () => {
             toast.error("Add at least one valid internal JSON field or clear the internal template");
             return;
         }
+        const { paymentPlan, errors: paymentPlanErrors } = planEditorPayload(planEditor);
+        if (paymentPlanErrors.length) {
+            toast.error(`Fix the payment plan: ${paymentPlanErrors[0]}`);
+            return;
+        }
         const payload = {
             ...formData,
             id: formData.id.trim(),
@@ -748,7 +757,9 @@ const AdminServices = () => {
             agencyProposalStructure,
             internalProposalStructure,
             minBudget: Number(formData.minBudget) || 0,
-            serviceTools: normalizeServiceToolNames(formData.serviceToolsText)
+            serviceTools: normalizeServiceToolNames(formData.serviceToolsText),
+            // null = the default plan
+            paymentPlan
         };
         try {
             const response = await authFetch("/admin/services", {
@@ -758,7 +769,7 @@ const AdminServices = () => {
             });
             if (!response.ok) {
                 const payload = await response.json().catch(() => null);
-                throw new Error(payload?.error || "Failed to save service");
+                throw new Error(payload?.message || payload?.error || "Failed to save service");
             }
             toast.success(currentService ? "Service updated" : "Service created");
             setOpen(false);
@@ -983,6 +994,18 @@ const AdminServices = () => {
                                             <p className="mt-2 text-lg font-semibold tracking-tight [font-variant-numeric:tabular-nums]">{service.questionCount} steps</p>
                                         </div>
                                     </div>
+
+                                    {service.paymentPlanSummary ? (
+                                        <div className="rounded-2xl border border-border bg-muted/30 p-3.5">
+                                            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                                                <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-primary/70">Payment Plan</p>
+                                                <Badge variant={service.paymentPlan ? "secondary" : "outline"} className="rounded-full">
+                                                    {service.paymentPlan ? "Custom" : "Default"}
+                                                </Badge>
+                                            </div>
+                                            <p className="text-sm leading-6 text-muted-foreground">{service.paymentPlanSummary}</p>
+                                        </div>
+                                    ) : null}
 
                                     <div className="rounded-2xl border border-border bg-muted/30 p-3.5">
                                         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -1260,6 +1283,13 @@ const AdminServices = () => {
                                 </div>
 
                                 <div className="mt-5 space-y-5">
+                                    <ServicePaymentPlanEditor
+                                        value={planEditor}
+                                        onChange={setPlanEditor}
+                                        serviceSlug={formData.id}
+                                        serviceName={formData.name}
+                                    />
+
                                     <StructureEditorCard
                                         title="Client Proposal Structure"
                                         description="Controls the proposal markdown that the client sees and approves."

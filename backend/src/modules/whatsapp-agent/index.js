@@ -7,6 +7,8 @@ import { createLlmClient } from "./llm.js";
 import { resolveFrontendUrl, shouldAwaitWebhookWork } from "./config.js";
 import { getLiveBrain } from "./brain/store.js";
 import { liveChangeRounds } from "./change-rounds.js";
+import { isTakenOver } from "./takeover.js";
+import { recordFunnelStep } from "./funnel.js";
 
 export { shouldRouteToWhatsappAgent, isAgentEnabled } from "./config.js";
 
@@ -92,6 +94,8 @@ export const buildWhatsappAgent = async ({ dryRun = false, useLlm = true } = {})
     getPriceTable: loadPriceTable,
     // The AI PM's free change rounds per phase (admin-editable), quoted on the proposal.
     getChangeRounds: () => liveChangeRounds(),
+    // Not in dry runs (simulator): the Inbox's "Take over" and the funnel report are about real chats.
+    ...(dryRun ? {} : { takeover: { isTakenOver }, recordFunnelStep }),
     ...(sales || {}),
   });
   return { agent, sender, store };

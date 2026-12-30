@@ -2,7 +2,10 @@
 // admin's unsaved messages, settings and training, against a sandbox.
 //
 // Real: the service list, each service's questions (Admin → Service Questions), the budget parser
-// and the AI. Sandboxed: accounts, projects, proposals and experts live only in the preview state
+// and the AI, so the same chat gets the same messages as live WhatsApp up to the payment link (the
+// same summary, card, options and texts, and the same "no dashes, no emojis" step in the sender).
+// Always the Bot Control flow, whatever "Start a project runs on" says. The proposal page document
+// is a short template (it is not a chat message). Sandboxed: accounts, projects, proposals and experts live only in the preview state
 // the page sends back with every message (sample experts, fake ids). Nothing is written to the
 // database, nobody is messaged on WhatsApp, the team gets no alert, and website links are signed
 // with a throwaway key so they cannot sign anyone in.
@@ -123,6 +126,9 @@ export const createPreviewPlatform = ({ base, sandbox }) => {
     listServices: () => base.listServices(),
     getServiceFlow: (key) => (typeof base.getServiceFlow === "function" ? base.getServiceFlow(key) : null),
     parseBudget: (text) => (typeof base.parseBudget === "function" ? base.parseBudget(text) : null),
+    // The service's payment plan (Admin → Services), so the preview says the same {plan} as live.
+    getServicePaymentPlan: (input) => (typeof base.getServicePaymentPlan === "function" ? base.getServicePaymentPlan(input) : null),
+    getProjectPaymentPlan: async (id) => projectById(id)?.paymentPlan || null,
 
     // sandboxed
     findUserByPhone: async (phone) => (box.user && String(phone) === PREVIEW_PHONE ? box.user : null),

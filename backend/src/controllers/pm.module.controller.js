@@ -15,6 +15,7 @@ import {
 } from "./profile.controller.js";
 import { getSopFromTitle } from "../../../src/shared/data/sopTemplates.js";
 import { resolveProjectPaymentPlan } from "../modules/projects/project-payment-plan.js";
+import { paymentPlanSnapshotFor } from "../modules/projects/service-plan-lookup.js";
 import {
   buildPhaseOrderMap,
   isTaskPhaseLockedByPayment,
@@ -2454,6 +2455,14 @@ export const createPmProjectSetup = asyncHandler(async (req, res) => {
     },
   };
 
+  // The payment plan of the service picked as the category (Admin → Services), copied onto the
+  // project so later admin edits never change it.
+  const paymentPlanSnapshot = await paymentPlanSnapshotFor({
+    prisma,
+    serviceSlug: step1.serviceKey || step1.serviceId || category,
+    serviceName: category,
+  });
+
   const project = await prisma.$transaction(async (tx) => {
     const createdProject = await tx.project.create({
       data: {
@@ -2464,6 +2473,7 @@ export const createPmProjectSetup = asyncHandler(async (req, res) => {
         ownerId: clientId,
         managerId: assignPmId,
         notes: JSON.stringify(setupMeta),
+        ...(paymentPlanSnapshot ? { paymentPlan: paymentPlanSnapshot } : {}),
       },
       select: {
         id: true,

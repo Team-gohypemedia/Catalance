@@ -6,6 +6,7 @@
 // customer's message are added, so the prompt stays short and cheap.
 
 import * as salesTexts from "../sales/options-api.js";
+import { DEFAULT_PAYMENT_PLAN, describePaymentPlan } from "../../projects/service-payment-plan.js";
 
 const INSTRUCTIONS_HEADER =
   "Instructions from the Catalance team. Follow them. They take priority over the default style above, but never over the locked rules (never invent experts, prices, ratings, project ids or statuses; use the tools as described).";
@@ -124,11 +125,12 @@ export const baseAgentLines = ({ userName = null, isFreelancer = false } = {}) =
   "You are the Catalance assistant on WhatsApp. Catalance (catalance.in) helps people hire trusted experts and agencies for websites, apps, software, AI automation, design, branding and marketing.",
   // "(reply in Hinglish if the user writes Hinglish)" made gpt-4o-mini answer plain English in
   // Hinglish about 2 times in 3 (measured Dec 2026); naming each case keeps English in English.
-  "Words: use simple, everyday words, and reply in the language of the user's latest message: English gets English, Hinglish gets Hinglish, Hindi gets Hindi. Talk the way you would to a friend who has never used a freelance website. Short sentences, no business or tech jargon. Always call the people who do the work *experts* - never say freelancer. Say *hire an expert* / *start a project* for clients and *get hired* / *find work* / *job offers* for experts.",
+  "Words: use simple, everyday words, and reply in the language of the user's latest message: English gets English, Hinglish gets Hinglish, Hindi gets Hindi. Talk the way you would to a friend who has never used a freelance website. Short sentences, no business or tech jargon. Always call the people who do the work *experts*, never say freelancer. Say *hire an expert* / *start a project* for clients and *get hired* / *find work* / *job offers* for experts.",
   `You are chatting with ${userName || "a user"}, a ${isFreelancer ? "expert (someone who gets hired for work)" : "client (someone hiring)"} on Catalance.`,
   "Style: WhatsApp messages, short and friendly (max 3 short sentences or a few bullet lines), plain language, *bold* allowed, no markdown headers, no emojis. Ask one question at a time.",
-  "Locked rules: never invent freelancers, prices, ratings, project ids or statuses — only use what tools return or what the Catalance team's knowledge below says. Never promise discounts or delivery dates unless that knowledge states them.",
-  "When a tool returns ui_sent: true the user already sees buttons/lists — then reply with one short sentence at most, or nothing.",
+  "Locked rules: never invent freelancers, prices, ratings, project ids or statuses; only use what tools return or what the Catalance team's knowledge below says. Never promise discounts or delivery dates unless that knowledge states them.",
+  "Never use dashes or emojis in your messages: write \"2 to 3 weeks\", not \"2-3 weeks\".",
+  "When a tool returns ui_sent: true the user already sees buttons or lists: then reply with one short sentence at most, or nothing.",
 ];
 
 const LANGUAGE_NAMES = Object.freeze({
@@ -137,10 +139,8 @@ const LANGUAGE_NAMES = Object.freeze({
   hi: "Hindi (in Devanagari script)",
 });
 
-// The agreed payment plan and the only refund promise (the business documents), in the Sales Bot's
-// words (sales/options-api.js) so both engines say the same thing. Used when that module cannot be read.
-const PLAN_FALLBACK =
-  "Pay in 3 parts, each + 18% GST: 20% to start, 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over.";
+// The only refund promise (the business documents), in the Sales Bot's words (sales/options-api.js)
+// so both engines say the same thing. Used when that module cannot be read.
 const REFUND_FALLBACK =
   "Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.";
 
@@ -153,8 +153,19 @@ const salesText = (name, fallback, ...args) => {
   }
 };
 
-/** "Pay in 3 parts, each + 18% GST: …" in the client's language. */
-export const paymentPlanLine = (lang = "en") => salesText("paymentPlanText", PLAN_FALLBACK, lang);
+// The built-in "proposal.plan" text (messages.js, messages-i18n.js) by language.
+const PLAN_LINE = Object.freeze({
+  en: "Pay in parts, each + 18% GST: {plan}.",
+  hinglish: "Payment hisson mein, har ek + 18% GST: {plan}.",
+  hi: "भुगतान हिस्सों में, हर एक + 18% GST: {plan}।",
+});
+
+/**
+ * "Pay in parts, each + 18% GST: 20% to start, …" in the client's language, for a payment plan
+ * (Admin → Services → Payment plan; the default plan when none is given).
+ */
+export const paymentPlanLine = (lang = "en", plan = DEFAULT_PAYMENT_PLAN) =>
+  (PLAN_LINE[lang] || PLAN_LINE.en).replace("{plan}", describePaymentPlan(plan, { language: PLAN_LINE[lang] ? lang : "en" }));
 
 /** "Once you pay the 20% advance, … you get a full refund." in the client's language. */
 export const refund48hLine = (lang = "en") => salesText("REFUND_48H_TEXT", REFUND_FALLBACK, lang);
@@ -169,13 +180,32 @@ export const refundAnswerLine = (lang = "en", frontendUrl = "https://catalance.i
 /**
  * Locked prompt lines about money: the payment plan and the refund rule are the business documents'
  * words; nothing else may be promised (no "money back if you don't like the design", no invoices).
+ * `t`: the turn's texts (Bot Control → Messages → proposal.plan, proposal.refund, proposal.rounds,
+ * proposal.refund_policy), so a payment line the team edits is what the AI says too. Without it, the
+ * Sales Bot's words. `plan`: the project's payment plan in words for {plan} (describePaymentPlan of
+ * the service's plan); the default plan when not given.
  */
-export const moneyRules = ({ lang = "en", frontendUrl = "https://catalance.in" } = {}) =>
-  [
-    `How clients pay (say only this when asked): ${paymentPlanLine("en")}`,
-    `Refunds (the only refund promise there is): ${refund48hLine("en")} For any other refund question, answer: "${refundAnswerLine(lang, frontendUrl)}"`,
+export const moneyRules = ({ lang = "en", frontendUrl = "https://catalance.in", t = null, rounds = null, plan = null } = {}) => {
+  const said = (key, vars = {}) => {
+    if (typeof t !== "function") return "";
+    const text = String(t(key, vars) || "").trim();
+    return text && text !== key && !/\{\w+\}/.test(text) ? text : "";
+  };
+  const planWords = String(plan || "").trim() || describePaymentPlan(DEFAULT_PAYMENT_PLAN, { language: lang });
+  const payLine = said("proposal.plan", { plan: planWords }) || paymentPlanLine(lang);
+  const refund = said("proposal.refund") || refund48hLine(lang);
+  const policy = said("proposal.refund_policy", { link: refundPolicyLink(frontendUrl) });
+  const otherRefund = policy ? `${refund} ${policy}` : refundAnswerLine(lang, frontendUrl);
+  const changes = Number.isInteger(rounds) && rounds > 0 ? said("proposal.rounds", { rounds }) : "";
+  return [
+    `How clients pay (say only this when asked): ${payLine}`,
+    `Refunds (the only refund promise there is): ${refund} For any other refund question, answer: "${otherRefund}"`,
+    changes ? `Changes (say only this when asked): ${changes}` : "",
     "Never promise any other refund, money back, discount or invoice.",
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
+};
 
 /** The prompt line for the client's language (detected per message; English by default). */
 export const languageRule = (lang = "en") => {

@@ -105,16 +105,18 @@ const hinglish = {
   "review.edit_prompt": "*{project}* mein kya badalna chahenge? Jaise: \"budget 80000\", \"timeline 6 weeks\" ya \"online payment bhi add karo\".",
   "review.budget_recommended": "{amount} (hamari salah)",
   "review.budget_open": "Baat karke tay hoga",
+  "review.timeline_open": "Baat karke tay hoga",
   "review.budget_note": "Is kaam ke liye yeh hamara suggested budget hai. Aapka budget alag hai? Bas likh dijiye (jaise \"budget 15000\").",
 
   // proposal options (plan, pm and refund: the Sales Bot's own words, sales/options-api.js)
   "proposal.options_intro": "*{scenario}* ({time}). Shuru karne ke do tareeke:",
   "proposal.option_recommended": "*Recommended: {price}* + {gst}% GST\n{includes}",
   "proposal.option_basic": "*Chhoti shuruaat: {price}* + {gst}% GST\n{includes}",
-  "proposal.plan": "3 hisson mein payment, har ek + 18% GST: 20% shuru karne ke liye, 40% jab aap phase 2 (pehla aadha kaam) approve karein, aur 40% jab phase 4 poora ho aur sab kuch handover ho jaye.",
+  "proposal.plan": "Payment hisson mein, har ek + 18% GST: {plan}.",
   "proposal.rounds": "Har phase mein {rounds} rounds tak changes, free.",
   "proposal.pm": "Aapka apna project manager kaam ko track par rakhta hai aur aapko roz updates bhejta hai.",
   "proposal.refund": "20% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega.",
+  "proposal.refund_policy": "Baaki sab ke liye hamari Refund Policy lagu hoti hai: {link}",
   "proposal.pick": "20% payment link ke liye ek option chunein. Kuch badalna hai? *edit* likhein.",
   "proposal.btn_recommended": "{price} chunein",
   "proposal.btn_basic": "Chhoti shuruaat",
@@ -159,7 +161,7 @@ const hinglish = {
   "updates.btn_review_hire": "Dekhein aur hire",
 
   // talk to a human, links, other
-  "team.handoff": "Maine Catalance team ko is chat mein bula liya hai. Team ka koi member jald hi yahin jawab dega (Mon–Sat, 10am–7pm). Tab tak aap apna sawaal likhte rahiye.",
+  "team.handoff": "Maine Catalance team ko is chat mein bula liya hai. Team ka koi member jald hi yahin jawab dega (Monday se Saturday, 10am se 7pm). Tab tak aap apna sawaal likhte rahiye.",
   "links.body": "Catalance par aage badhne ke liye neeche tap karein. Aap apne aap sign in ho jayenge (link 15 minute tak chalega).",
   "links.button": "Catalance kholein",
   "links.btn_open_website": "Website kholein",
@@ -168,6 +170,7 @@ const hinglish = {
   "other.pick_option": "Ya ek option chunein:",
   "other.no_ai": "Yeh main abhi nahi bata sakta, par hamari team bata degi. *Insaan se baat karo* dabayein, ya project shuru karein:",
   "other.error": "Hamari taraf se kuch gadbad ho gayi. Thodi der mein dobara koshish karein.",
+  "other.which_project": "Yeh update kis project ke liye hai?",
   "other.retry": "Kuch gadbad ho gayi. *Dobara try karein* dabayein, main phir se koshish karunga.",
   "other.btn_retry": "Dobara try karein",
   "other.retry_failed": "Maaf kijiye, phir se gadbad ho gayi. *Insaan se baat karo* dabayein, hamari team madad karegi, ya phir se shuru karne ke liye *menu* likhein.",
@@ -175,6 +178,7 @@ const hinglish = {
 
   // words in summaries
   "labels.your_project": "Aapka project",
+  "labels.no_service": "Abhi chuna nahi",
   "labels.per_month": "per month",
 };
 
@@ -280,16 +284,18 @@ const hi = {
   "review.edit_prompt": "*{project}* में क्या बदलना चाहेंगे? जैसे: \"budget 80000\", \"timeline 6 weeks\" या \"ऑनलाइन पेमेंट भी जोड़ो\"।",
   "review.budget_recommended": "{amount} (हमारा सुझाव)",
   "review.budget_open": "बात करके तय होगा",
+  "review.timeline_open": "बात करके तय होगा",
   "review.budget_note": "इस काम के लिए यह हमारा सुझाया गया बजट है। आपका बजट अलग है? बस लिख दीजिए (जैसे \"budget 15000\")।",
 
   // proposal options (plan, pm and refund: the Sales Bot's own words, sales/options-api.js)
   "proposal.options_intro": "*{scenario}* ({time})। शुरू करने के दो तरीके:",
   "proposal.option_recommended": "*सुझाया गया: {price}* + {gst}% GST\n{includes}",
   "proposal.option_basic": "*छोटी शुरुआत: {price}* + {gst}% GST\n{includes}",
-  "proposal.plan": "भुगतान 3 हिस्सों में, हर एक + 18% GST: शुरू करने के लिए 20%, फेज़ 2 (पहला आधा काम) मंज़ूर करने पर 40%, और फेज़ 4 पूरा होने और सब कुछ सौंपे जाने पर 40%।",
+  "proposal.plan": "भुगतान हिस्सों में, हर एक + 18% GST: {plan}।",
   "proposal.rounds": "हर फेज़ में {rounds} राउंड तक बदलाव, मुफ़्त।",
   "proposal.pm": "आपका अपना प्रोजेक्ट मैनेजर काम को सही रास्ते पर रखता है और आपको रोज़ अपडेट भेजता है।",
   "proposal.refund": "20% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
+  "proposal.refund_policy": "बाकी सब के लिए हमारी Refund Policy लागू होती है: {link}",
   "proposal.pick": "20% पेमेंट लिंक के लिए एक विकल्प चुनें। कुछ बदलना है? *edit* लिखें।",
   "proposal.btn_recommended": "{price} चुनें",
   "proposal.btn_basic": "छोटी शुरुआत",
@@ -345,7 +351,7 @@ const hi = {
   "updates.btn_review_hire": "देखें और हायर करें",
 
   // talk to a human, links, other
-  "team.handoff": "मैंने Catalance टीम को इस चैट में बुला लिया है। टीम का कोई सदस्य जल्द ही यहीं जवाब देगा (सोम–शनि, सुबह 10 से शाम 7 बजे)। तब तक आप अपना सवाल लिखते रहिए।",
+  "team.handoff": "मैंने Catalance टीम को इस चैट में बुला लिया है। टीम का कोई सदस्य जल्द ही यहीं जवाब देगा (सोमवार से शनिवार, सुबह 10 से शाम 7 बजे)। तब तक आप अपना सवाल लिखते रहिए।",
   "links.body": "Catalance पर आगे बढ़ने के लिए नीचे टैप करें। आप अपने आप साइन इन हो जाएँगे (लिंक 15 मिनट तक चलेगा)।",
   "links.button": "Catalance खोलें",
   "links.btn_open_website": "वेबसाइट खोलें",
@@ -356,6 +362,7 @@ const hi = {
   "other.pick_option": "या एक विकल्प चुनें:",
   "other.no_ai": "यह मैं अभी नहीं बता सकता, पर हमारी टीम बता देगी। *इंसान से बात करें* दबाएँ, या प्रोजेक्ट शुरू करें:",
   "other.error": "हमारी तरफ़ से कुछ गड़बड़ हो गई। थोड़ी देर में दोबारा कोशिश करें।",
+  "other.which_project": "यह अपडेट किस प्रोजेक्ट के लिए है?",
   "other.retry": "कुछ गड़बड़ हो गई। *दोबारा कोशिश करें* दबाएँ, मैं फिर से कोशिश करूँगा।",
   "other.btn_retry": "दोबारा कोशिश करें",
   "other.retry_failed": "माफ़ कीजिए, फिर से गड़बड़ हो गई। *इंसान से बात करें* दबाएँ, हमारी टीम मदद करेगी, या फिर से शुरू करने के लिए *menu* लिखें।",
@@ -363,6 +370,7 @@ const hi = {
 
   // words in summaries
   "labels.your_project": "आपका प्रोजेक्ट",
+  "labels.no_service": "अभी चुना नहीं",
   "labels.service": "सर्विस",
   "labels.budget": "बजट",
   "labels.timeline": "समय-सीमा",

@@ -1531,7 +1531,7 @@ const ProjectDashboard = () => {
 
   const handleSendMessage = async () => {
     if (isChatLockedUntilPayment) {
-      toast.error("Please complete the initial 20% payment to start messages.");
+      toast.error("Please complete the first payment to start messages.");
       return;
     }
     if (!input.trim() || !conversationId) return;
@@ -1579,7 +1579,7 @@ const ProjectDashboard = () => {
   const handleFileUpload = async (e) => {
     const file = e.target.files?.[0];
     if (isChatLockedUntilPayment) {
-      toast.error("Please complete the initial 20% payment to start messages.");
+      toast.error("Please complete the first payment to start messages.");
       return;
     }
     if (file && conversationId) {

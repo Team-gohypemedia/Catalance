@@ -340,6 +340,7 @@ model Project {
 
 
   paymentPlanVersion           String    @default("v1")
+  paymentPlan                  Json? // The plan copied from the service when the project was made, so later admin edits never change it; null = paymentPlanVersion
   closureHandoverConfirmed     Boolean   @default(false)
   closureDeliverablesConfirmed Boolean   @default(false)
   closureReceiptConfirmed      Boolean   @default(false)
@@ -679,6 +680,7 @@ model Service {
   agencyProposalStructure String? @db.Text // Admin-managed multi-service agency proposal template
   internalProposalStructure String? @db.Text // Internal-only project proposalJson structure/template
   proposalPrompt    String? @db.Text // Proposal-specific AI instructions for this service
+  paymentPlan       Json? // Admin-set payment plan { parts: [{ percentage, dueAfterCompletedPhases, label }] }; null = the default plan
 
   minBudget Int?   @default(0)
   currency  String @default("INR")
@@ -1658,6 +1660,48 @@ model WhatsAppLeadEvent {
 
   @@index([leadId, createdAt])
   @@map("whatsapp_lead_events")
+}
+
+/// One step of a WhatsApp chat on its way to a paid project, for the funnel report
+/// (Admin → WhatsApp → Funnel). Additive only: no foreign keys.
+model WhatsAppFunnelEvent {
+  id        String   @id @default(cuid())
+  phone     String // always country code + number, e.g. "919876543210"
+  engine    String // bot_control | sales_bot
+  step      String // started | service_picked | price_shown | proposal_made | option_picked | paid | talk_to_human
+  service   String? // service key, when known
+  data      Json     @default("{}")
+  createdAt DateTime @default(now())
+
+  @@index([step, createdAt])
+  @@index([phone, step])
+  @@index([createdAt])
+  @@map("whatsapp_funnel_events")
+}
+
+/// A saved copy of an admin setting taken before each change, so it can be undone
+/// (the Sales Bot price table, a service's questions). Additive only: no foreign keys.
+model WhatsAppSettingVersion {
+  id          String   @id @default(cuid())
+  scope       String // "price_table" | "service_questions:<serviceId>"
+  value       Json
+  note        String?
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  @@index([scope, createdAt])
+  @@map("whatsapp_setting_versions")
+}
+
+/// A chat the team has taken over from the WhatsApp Inbox: the bot stays quiet for this number
+/// (no replies, no follow-ups) until someone hands it back. Additive only: no foreign keys.
+model WhatsAppTakeover {
+  phone     String   @id // country code + number, e.g. "919876543210"
+  byUserId  String?
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@map("whatsapp_takeovers")
 }
 
 /// The first 20% (+18% GST) paid from WhatsApp BEFORE an expert is hired. It is NOT added to

@@ -53,17 +53,102 @@ export const toPlainText = (text) => {
 // Keys whose values are never shown as words: ids, links and routing data.
 const MACHINE_KEY_RE = /(^id$|Id$|_id$|^ids?$|url|href|link|path|^to$|^type$|^name$|^action$|^role$|^status$|^mode$|^step$|^image|^avatar|^photo|^wamid$|^phone)/i;
 
-/**
- * Deep-copies a message (WhatsApp payload or demo reply) and rewrites its display strings.
- * `name` is skipped because it holds people's names and the WhatsApp "cta_url" action name.
- */
-export const toPlainWords = (value, key = "") => {
-  if (typeof value === "string") return key && MACHINE_KEY_RE.test(key) ? value : toPlainText(value);
-  if (Array.isArray(value)) return value.map((item) => toPlainWords(item, key));
+/** Deep-copies a message and rewrites its display strings with `rewrite` (machine fields are left alone). */
+const mapDisplayText = (value, rewrite, key = "") => {
+  if (typeof value === "string") return key && MACHINE_KEY_RE.test(key) ? value : rewrite(value);
+  if (Array.isArray(value)) return value.map((item) => mapDisplayText(item, rewrite, key));
   if (value && typeof value === "object") {
     const out = {};
-    for (const [childKey, child] of Object.entries(value)) out[childKey] = toPlainWords(child, childKey);
+    for (const [childKey, child] of Object.entries(value)) out[childKey] = mapDisplayText(child, rewrite, childKey);
     return out;
   }
   return value;
 };
+
+/**
+ * Deep-copies a message (WhatsApp payload or demo reply) and rewrites its display strings.
+ * `name` is skipped because it holds people's names and the WhatsApp "cta_url" action name.
+ */
+export const toPlainWords = (value) => mapDisplayText(value, toPlainText);
+
+// ---------------------------------------------------------------- no dashes, no emojis
+// The last step before a message leaves (whatsapp-sender.js): client texts never have dashes or
+// emojis, whoever wrote them (the team's messages, the AI, the price table). Ranges read "2 to 3",
+// a dash between two parts becomes ": " or ", ", a "- " bullet becomes "• ". Hyphens inside words
+// ("e-commerce"), links, emails, phone numbers and dates are kept exactly. ₹, •, *bold* and _italic_ stay.
+
+// Kept exactly: links, emails, phone numbers (+91 98765 43210), dates (2026-12-29, 29-12-2026).
+const KEEP_RE =
+  /(https?:\/\/\S+|www\.\S+|[^\s@<>()"',;:]+@[^\s@<>()"',;:]+\.[a-z]{2,}|(?:\+\d{1,3}[\s-]?)?(?<!\d)[6-9]\d{4}[\s-]?\d{5}(?!\d)|\+\d[\d\s-]{8,}\d|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b)/gi;
+// Placeholders use private-use characters, which never come in a real message.
+const SLOT = (index) => `\uE000${index}\uE001`;
+const SLOT_RE = /\uE000(\d+)\uE001/g;
+
+// Emoji and pictographs (★ ✓ and the like too), with their joiners, variation selectors, keycaps,
+// skin tones and flags. ©, ® and ™ are not emoji in a sentence: kept.
+const EMOJI_RE =
+  /(?:(?![©®™])\p{Extended_Pictographic}|[\u2600-\u27BF\u2B00-\u2BFF\u2190-\u21FF\u{1F000}-\u{1FAFF}\u{E0020}-\u{E007F}]|\uFE0E|\uFE0F|\u200D|\u20E3)+/gu;
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
+// A number (with ₹, Rs, k, L, lakh, crore, am/pm or %) right before a dash and a number after it.
+const RANGE_RE = /((?:₹|Rs\.?\s?)?\d(?:[\d,.:]*\d)?\s?(?:k|K|L|lakhs?|Lakhs?|cr|crores?|am|pm|AM|PM|%|x)?)\s*[-–—]\s*(?=(?:₹|Rs\.?\s?)?\d)/g;
+
+const cleanLine = (line) => {
+  let out = line;
+  // A line of dashes (a divider) goes; a "- " / "– " bullet becomes "• ".
+  if (/^\s*[-–—_=]{3,}\s*$/.test(out)) return "";
+  out = out.replace(/^(\s*)[-–—](\s+)/, "$1•$2");
+  out = out.replace(RANGE_RE, (match, left) => `${left} ${DEVANAGARI_RE.test(line) ? "से" : "to"} `);
+  // "Mon–Sat": an en dash between two words is a range too.
+  out = out.replace(/(\p{L})\u2013(\p{L})/gu, `$1 ${DEVANAGARI_RE.test(line) ? "से" : "to"} $2`);
+  // Any other dash between two parts: "Website – Sweet Crumbs" → "Website: Sweet Crumbs" (a short
+  // name before it and no colon yet), else a comma. A dash at the end of a line goes.
+  let built = "";
+  let last = 0;
+  for (const match of out.matchAll(/[ \t]*[–—]+[ \t]*|[ \t]+-+[ \t]+|[ \t]+-+$/g)) {
+    const left = (built + out.slice(last, match.index)).replace(/[ \t]+$/, "");
+    const right = out.slice(match.index + match[0].length);
+    let separator;
+    if (!left.trim() || !right.trim()) separator = "";
+    else if (/[,.:;!?•(]$/.test(left)) separator = " ";
+    else if (/\uE001$/.test(left)) separator = ", "; // after a link: a colon could become part of it
+    else {
+      const words = left.replace(/^[\s•*_]+/, "").split(/\s+/).filter(Boolean).length;
+      separator = !left.includes(":") && words <= 6 ? ": " : ", ";
+    }
+    built = left + separator;
+    last = match.index + match[0].length;
+  }
+  return built + out.slice(last);
+};
+
+const EMOJI_MARK = "\u0001";
+
+/** One display text without dashes or emojis (see above). */
+export const toClientText = (text) => {
+  if (typeof text !== "string" || !text) return text;
+  if (/^(https?:\/\/|\/)\S*$/i.test(text.trim())) return text;
+  const kept = [];
+  let out = text.replace(KEEP_RE, (match) => {
+    kept.push(match);
+    return SLOT(kept.length - 1);
+  });
+  // Typographic hyphens and the minus sign are hyphens.
+  out = out.replace(/[\u2010\u2011\u2212]/g, "-");
+  // An emoji at the start of a line goes with its space; between two words it leaves one space.
+  out = out
+    .replace(EMOJI_RE, EMOJI_MARK)
+    .replace(new RegExp(`(^|\\n)[ \\t]*(?:${EMOJI_MARK}[ \\t]*)+`, "g"), "$1")
+    .replace(new RegExp(`[ \\t]*(?:${EMOJI_MARK}[ \\t]*)+`, "g"), " ");
+  out = out
+    .split("\n")
+    .map(cleanLine)
+    .join("\n")
+    .replace(/(\S)[ \t]{2,}/g, "$1 ") // indents at the start of a line stay
+    .replace(/(\S) +([,.!?;:।])/g, "$1$2")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/[ \t]+$/, "");
+  return out.replace(SLOT_RE, (match, index) => kept[Number(index)] ?? match);
+};
+
+/** Deep-copies a message and makes every display text dash- and emoji-free (ids, links and names stay). */
+export const toClientWords = (value) => mapDisplayText(value, toClientText);

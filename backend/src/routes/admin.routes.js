@@ -17,6 +17,8 @@ import {
   reorderQuestions,
   deleteQuestion,
   importServiceQuestions,
+  listServiceQuestionVersions,
+  restoreServiceQuestionVersion,
   createProjectManager,
   updateProjectManager,
   updateProjectManagerProfile,
@@ -41,8 +43,13 @@ import {
 import {
   getWhatsappAnalytics,
   getWhatsappConversations,
+  getWhatsappFunnel,
+  getWhatsappLeadPanel,
   getWhatsappMessagesByPhone,
+  handBackWhatsappChat,
+  listWhatsappTakeovers,
   sendWhatsappReply,
+  takeOverWhatsappChat,
 } from "../controllers/adminWhatsapp.controller.js";
 
 import {
@@ -179,6 +186,9 @@ router.post("/services/:serviceId/questions", upsertQuestion);
 router.post("/services/:serviceId/questions/reorder", reorderQuestions);
 router.delete("/services/:serviceId/questions/:id", deleteQuestion);
 router.post("/services/:serviceId/questions/import", importServiceQuestions);
+// Undo for Service Questions: the copies kept before each change, and putting one back.
+router.get("/services/:serviceId/questions/versions", listServiceQuestionVersions);
+router.post("/services/:serviceId/questions/versions/:versionId/restore", restoreServiceQuestionVersion);
 router.get("/freelancer-onboarding-content", getAdminFreelancerOnboardingContent);
 router.put("/freelancer-onboarding-content", updateAdminFreelancerOnboardingContent);
 
@@ -217,8 +227,14 @@ router.get("/services-activity/:sessionId", getServicesActivitySessionDetail);
 // WhatsApp Inbox & Analytics Dashboard Routes
 router.get("/whatsapp/conversations", getWhatsappConversations);
 router.get("/whatsapp/conversations/:phone", getWhatsappMessagesByPhone);
+router.get("/whatsapp/conversations/:phone/lead", getWhatsappLeadPanel);
 router.post("/whatsapp/send", sendWhatsappReply);
 router.get("/whatsapp/analytics", getWhatsappAnalytics);
+router.get("/whatsapp/funnel", getWhatsappFunnel);
+// Take over a chat (the bot stays quiet for it) and hand it back.
+router.get("/whatsapp/takeovers", listWhatsappTakeovers);
+router.post("/whatsapp/takeovers", takeOverWhatsappChat);
+router.delete("/whatsapp/takeovers/:phone", handBackWhatsappChat);
 
 import {
   getAdminPayoutRequests,

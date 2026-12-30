@@ -209,9 +209,9 @@ test("who gets the new bot: the published setting decides; nothing published or 
 
 // ------------------------------------------------------------------ content and the AI helper
 test("content keeps messages and settings; the AI helper's edits never touch who gets the bot", () => {
-  const start = validateContent({ messages: { "team.handoff": "Old hours." }, settings: { experts: { maxShown: 3 } } }).value;
+  const start = validateContent({ messages: { "team.handoff": "Old hours." }, settings: { experts: { maxShown: 4 } } }).value;
   assert.deepEqual(start.messages, { "team.handoff": "Old hours." });
-  assert.deepEqual(start.settings, { experts: { ...DEFAULT_BOT_SETTINGS.experts, maxShown: 3 } });
+  assert.deepEqual(start.settings, { experts: { ...DEFAULT_BOT_SETTINGS.experts, maxShown: 4 } });
 
   const { content, changes, skipped } = applyTeachOperations(start, {
     set_messages: { "signup.welcome": "Namaste! Welcome to *Catalance*.", "menu.btn_new": defaultText("menu.btn_new"), "made.up": "x" },

@@ -1394,7 +1394,7 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
           audience: "client",
           type: "proposal",
           title: "Proposal Accepted! 🎉",
-          message: `${freelancerName} has accepted your proposal for "${updated.project.title}". Pay the initial 20% to start the project.`,
+          message: `${freelancerName} has accepted your proposal for "${updated.project.title}". Make the first payment to start the project.`,
           data: { 
             projectId: updated.projectId, 
             proposalId: updated.id,

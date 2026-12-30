@@ -62,7 +62,14 @@ const wrapHtml = (title, content) => `
 </html>
 `;
 
-export const sendEmail = async ({ to, subject, title, html, text, rawHtml = false }) => {
+// replyTo (optional): where the client's reply goes (e.g. the WhatsApp receipt's invoice email). Only a plain address is used.
+const cleanReplyTo = (value) => {
+  const address = String(value || "").trim();
+  return /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(address) ? address : null;
+};
+
+export const sendEmail = async ({ to, subject, title, html, text, rawHtml = false, replyTo = null }) => {
+  const reply = cleanReplyTo(replyTo);
   const fromEmail = env.SMTP_FROM_EMAIL || env.RESEND_FROM_EMAIL || `"Catalance" <${env.SMTP_USER || "info@catalance.in"}>`;
   const finalHtml = rawHtml ? (html || text) : wrapHtml(title || subject, html || `<p>${text}</p>`);
 
@@ -74,7 +81,8 @@ export const sendEmail = async ({ to, subject, title, html, text, rawHtml = fals
         to,
         subject,
         html: finalHtml,
-        text: text || undefined
+        text: text || undefined,
+        ...(reply ? { replyTo: reply } : {})
       });
       console.log(`[EmailService] 📧 Hostinger SMTP Email sent to ${to}: ${subject} (ID: ${info.messageId})`);
       return true;
@@ -92,6 +100,7 @@ export const sendEmail = async ({ to, subject, title, html, text, rawHtml = fals
         to,
         subject,
         html: finalHtml,
+        ...(reply ? { replyTo: reply } : {}),
       });
 
       if (data.error) {

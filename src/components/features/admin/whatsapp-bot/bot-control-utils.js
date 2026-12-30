@@ -59,6 +59,41 @@ export const messagesWithProblems = (messages, catalog = []) => {
 
 const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
+// ---------------------------------------------------------------- "Start a project runs on"
+
+export const ENGINE_MODES = ["bot_control", "test_numbers", "sales_bot"];
+
+/**
+ * A test number as the server keeps it (brain/settings.js normalizeTestNumber): digits with the
+ * country code; an Indian 10-digit mobile number gets 91 in front. "" when it is not a phone number.
+ */
+export const normalizeTestNumber = (raw) => {
+  let digits = String(raw ?? "").replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+  if (digits.length === 10) return /^[6-9]/.test(digits) ? `91${digits}` : "";
+  return digits.length >= 11 && digits.length <= 15 ? digits : "";
+};
+
+/** The engine setting as { mode, numbers }, also from an old plain value ("sales_bot"). */
+export const engineSetting = (value) => {
+  const mode = String(isPlainObject(value) ? value.mode : value ?? "").trim();
+  return {
+    mode: ENGINE_MODES.includes(mode) ? mode : "bot_control",
+    numbers: isPlainObject(value) && Array.isArray(value.numbers) ? value.numbers.map((n) => String(n ?? "")) : [],
+  };
+};
+
+/** The test numbers as the server keeps them: valid, one per number (the last 10 digits decide). */
+const keptEngineNumbers = (numbers = []) => {
+  const kept = [];
+  for (const raw of numbers) {
+    const number = normalizeTestNumber(raw);
+    if (number && !kept.some((entry) => entry.slice(-10) === number.slice(-10))) kept.push(number);
+  }
+  return kept;
+};
+
 /** Complete settings: the defaults with the stored (changed) sections on top. */
 export const completeSettings = (stored, defaults) => {
   const base = JSON.parse(JSON.stringify(defaults || {}));
@@ -66,6 +101,7 @@ export const completeSettings = (stored, defaults) => {
     if (!(key in base)) continue;
     base[key] = isPlainObject(value) && isPlainObject(base[key]) ? { ...base[key], ...value } : value;
   }
+  if ("engine" in base) base.engine = engineSetting(base.engine);
   return base;
 };
 
@@ -83,9 +119,17 @@ export const stableJson = (value) => {
 
 /** Settings in the shape the server keeps them (test numbers as digits, no empty lines). */
 export const comparableSettings = (settings) => {
-  if (!isPlainObject(settings?.rollout)) return settings || {};
-  const numbers = (settings.rollout.numbers || []).map((n) => String(n ?? "").replace(/\D/g, "")).filter(Boolean);
-  return { ...settings, rollout: { ...settings.rollout, numbers } };
+  if (!isPlainObject(settings)) return settings || {};
+  const next = { ...settings };
+  if (isPlainObject(settings.rollout)) {
+    const numbers = (settings.rollout.numbers || []).map((n) => String(n ?? "").replace(/\D/g, "")).filter(Boolean);
+    next.rollout = { ...settings.rollout, numbers };
+  }
+  if ("engine" in settings) {
+    const engine = engineSetting(settings.engine);
+    next.engine = { mode: engine.mode, numbers: keptEngineNumbers(engine.numbers) };
+  }
+  return next;
 };
 
 /** Setting sections that differ from the built-in behaviour. */

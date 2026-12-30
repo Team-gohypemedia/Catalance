@@ -11,6 +11,15 @@
 // tick (F runs it every ~5 min) is safe on several servers at once: every row is claimed with an
 // updateMany on the value it was read with before anything is sent. Small batches, indexed filters
 // (nextFollowUpAt, remindAt; requestsSentAt has no index yet, the stage filter keeps that scan small).
+//
+// Templates (senior's doc control 9): a follow-up at stage options is "quiet after the price", at name /
+// proposal "quiet after the proposal"; the payment reminder and an expert's acceptance have their own
+// kind. sendToLead picks the admin's template for the kind (else followups.templateName, else the
+// default). Payment reminder: a 20% link still open `followups.paymentReminderHours` (24) after it went
+// out gets one reminder per project; paying, STOP, "later" or a new project stop it.
+// Bot Control leads (brief.origin "bot_control", CONTRACTS.md I.1) get follow-ups from the price on,
+// with the agent's own buttons ([Continue] wa_resume, [Talk to a human] wa_human) before the pay link.
+// A chat the team has taken over gets nothing out of turn: sendToLead drops the message (see sales-flow).
 
 import {
   FOLLOW_UP,
@@ -24,7 +33,11 @@ import {
   proposalPagePath,
 } from "./constants.js";
 import { isQuietHoursAt, istParts, loadAnswers } from "./handoff.js";
-import { buildButtons, buildText } from "../whatsapp-payloads.js";
+import { buildButtons, buildCtaUrl, buildText } from "../whatsapp-payloads.js";
+import { adminTemplate, salesLabel, salesText } from "./bot-texts.js";
+import { followUpKind } from "./wa-templates.js";
+import { DEFAULT_PAYMENT_REMINDER_HOURS } from "./settings.js";
+import { formatRupees } from "./pricing.js";
 
 const HOUR = 3600 * 1000;
 const DAY = 24 * HOUR;
@@ -32,6 +45,13 @@ const IST_OFFSET_MS = 330 * 60 * 1000;
 
 export const FOLLOW_UP_STAGES = Object.freeze(["hello", "business", "understand", "inspiration", "options", "name", "proposal", "paid", "experts", "accepted"]);
 const NO_FOLLOW_UP_STAGES = ["sent", "hired", "stopped"];
+// A Bot Control lead's questions are the agent's: its follow-ups start once a price was shown.
+const BOT_CONTROL_ORIGIN = "bot_control";
+const BOT_CONTROL_FOLLOW_UP_STAGES = new Set(["options", "name", "proposal", "paid", "experts", "accepted"]);
+const BEFORE_PAY_LINK_STAGES = new Set(["hello", "business", "understand", "inspiration", "options", "name"]);
+const fromBotControl = (lead) => lead?.brief?.origin === BOT_CONTROL_ORIGIN;
+// The agent's own buttons for a Bot Control lead before its pay link (the agent answers them).
+export const BOT_CONTROL_BUTTONS = Object.freeze({ resume: "wa_resume", talk: "wa_human" });
 
 const EN = {
   followup_1: "Hi! Your {service} plan is saved. Shall we continue?",
@@ -43,11 +63,13 @@ const EN = {
 const EN_LABELS = { continue: "Continue", talk: "Talk to a human" };
 // STOP (brief.optOut) and another business's auto-reply bot (brief.bot) never get follow-ups or reminders.
 const blocked = (lead) => Boolean(lead?.brief?.optOut || lead?.brief?.bot);
-const TITLES = {
-  followup: { en: "Your Catalance plan", hi: "आपका Catalance प्लान", hinglish: "Aapka Catalance plan" },
-  reminder: { en: "Reminder", hi: "रिमाइंडर", hinglish: "Reminder" },
-  update: { en: "Update on your project", hi: "आपके प्रोजेक्ट का अपडेट", hinglish: "Aapke project ka update" },
-  refund: { en: "Your 20% refund", hi: "आपका 20% रिफ़ंड", hinglish: "Aapka 20% refund" },
+// Template titles (Bot Control → Messages → Follow-ups; built-in words in sales-messages.js).
+const TITLE_KEYS = {
+  followup: "sales.tpl_followup_title",
+  reminder: "sales.tpl_reminder_title",
+  update: "sales.tpl_update_title",
+  refund: "sales.tpl_refund_title",
+  payment: "sales.tpl_payment_title",
 };
 
 const fill = (template, vars = {}) => String(template || "").replace(/\{(\w+)\}/g, (_, key) => (vars[key] ?? "") + "");
@@ -75,10 +97,26 @@ export const createSalesScheduler = ({
   logger = console,
   random = Math.random,
   batchSize = 25,
+  getBotTexts = null, // (lang) → Bot Control t (bot-texts.js): the admin's "sales.*" words; read once per tick
 } = {}) => {
   const log = logger || console;
+  let botT = null;
+  const refreshTexts = async () => {
+    try {
+      botT = typeof getBotTexts === "function" ? (await getBotTexts("en")) || null : null;
+    } catch {
+      botT = null;
+    }
+  };
   const nowMs = () => (typeof now === "function" ? Number(now()) : Date.now());
-  let followupCfg = { enabled: true, firstAfterHours: FOLLOW_UP.firstAfterHours, secondAfterDays: FOLLOW_UP.secondAfterDays, maxPerStage: FOLLOW_UP.maxPerStage, templateName: "" };
+  let followupCfg = {
+    enabled: true,
+    firstAfterHours: FOLLOW_UP.firstAfterHours,
+    secondAfterDays: FOLLOW_UP.secondAfterDays,
+    maxPerStage: FOLLOW_UP.maxPerStage,
+    templateName: "",
+    paymentReminderHours: DEFAULT_PAYMENT_REMINDER_HOURS,
+  };
   let refundCfg = { autoRefundNoAccept: false, noAcceptUpdateHours: NO_ACCEPT_UPDATE_HOURS, noAcceptRefundHours: NO_ACCEPT_REFUND_HOURS };
 
   const refreshSettings = async () => {
@@ -102,11 +140,13 @@ export const createSalesScheduler = ({
     const count = lead.followUpStage === stage ? Math.max(0, Number(lead.followUpCount) || 0) : 0;
     const patch = { followUpStage: stage, followUpCount: count, nextFollowUpAt: null };
     if (followupCfg.enabled === false || lead.followUpsStopped || blocked(lead) || !FOLLOW_UP_STAGES.includes(stage) || count >= maxPerStage()) return patch;
+    if (fromBotControl(lead) && !BOT_CONTROL_FOLLOW_UP_STAGES.has(stage)) return patch;
     patch.nextFollowUpAt = outOfQuietHours(toMs(at) + delayFor(count), random);
     return patch;
   };
 
   const say = async (key, language, vars) => {
+    if (adminTemplate(botT, `sales.${key}`) !== null) return salesText(botT, `sales.${key}`, language, vars);
     const answers = await loadAnswers();
     try {
       const value = answers?.getAnswer?.(key, language, vars);
@@ -118,6 +158,7 @@ export const createSalesScheduler = ({
     return fill(EN[key], vars);
   };
   const label = async (key, language) => {
+    if (adminTemplate(botT, `sales.btn_${key}`) !== null) return salesLabel(botT, `sales.btn_${key}`, language, {});
     const answers = await loadAnswers();
     try {
       const value = answers?.label?.(key, language, {});
@@ -141,20 +182,25 @@ export const createSalesScheduler = ({
     if (!svc) return language === "hi" ? "प्रोजेक्ट" : "project";
     return language === "hi" ? svc.hi : language === "hinglish" ? svc.hinglish : svc.title.toLowerCase();
   };
-  const titleOf = (kind, language) => TITLES[kind]?.[language] || TITLES[kind]?.en;
+  const titleOf = (kind, language) => salesText(botT, TITLE_KEYS[kind], language, {});
 
-  const continueMessage = async (lead, body) =>
-    buildButtons({
+  // A Bot Control lead before its pay link: the agent's own buttons (it answers them); else the Sales Bot's.
+  const continueMessage = async (lead, body) => {
+    const agentButtons = fromBotControl(lead) && BEFORE_PAY_LINK_STAGES.has(lead.stage);
+    return buildButtons({
       body,
       buttons: [
-        { id: buttonId(BTN.CONTINUE), title: await label("continue", lead.language || "en") },
-        { id: buttonId(BTN.TALK), title: await label("talk", lead.language || "en") },
+        { id: agentButtons ? BOT_CONTROL_BUTTONS.resume : buttonId(BTN.CONTINUE), title: await label("continue", lead.language || "en") },
+        { id: agentButtons ? BOT_CONTROL_BUTTONS.talk : buttonId(BTN.TALK), title: await label("talk", lead.language || "en") },
       ],
     });
+  };
 
   const send = async (lead, messages, template) => {
     try {
-      return (await sendToLead(lead, messages, { template })) || { sent: false, via: "none" };
+      const result = (await sendToLead(lead, messages, { template })) || { sent: false, via: "none" };
+      if (!result.sent && result.reason) log.info?.(`[sales/followups] not sent (${result.reason}) to lead ${lead.id}`);
+      return result;
     } catch (error) {
       log.error?.("[sales/followups] sending failed:", error?.message || error);
       return { sent: false, via: "none" };
@@ -199,14 +245,16 @@ export const createSalesScheduler = ({
 
       const language = lead.language || "en";
       const body = await say(count === 0 ? "followup_1" : "followup_2", language, { service: await serviceOf(lead) });
+      // The admin's template for "quiet after the price / the proposal" (sendToLead falls back to
+      // followups.templateName, then the default).
       const result = await send(lead, [await continueMessage(lead, body)], {
         title: titleOf("followup", language),
         message: body,
         link: lead.projectId ? proposalPagePath(lead.projectId) : null,
-        ...(followupCfg.templateName ? { name: followupCfg.templateName } : {}),
+        kind: followUpKind(lead.stage),
       });
       if (!result.sent) {
-        await leadStore.addEvent(lead.id, "followup_failed", { n: count + 1, stage: lead.stage, via: result.via || "none" });
+        await leadStore.addEvent(lead.id, "followup_failed", { n: count + 1, stage: lead.stage, via: result.via || "none", ...(result.reason ? { reason: result.reason } : {}) });
         continue;
       }
       const nextCount = count + 1;
@@ -235,13 +283,13 @@ export const createSalesScheduler = ({
       if (blocked(lead)) continue; // claimed above, so it is never sent
       const language = lead.language || "en";
       const body = await say("reminder", language, { service: await serviceOf(lead) });
+      // The reminder they asked for: the default template (followups.templateName, else the env one).
       const result = await send(lead, [await continueMessage(lead, body)], {
         title: titleOf("reminder", language),
         message: body,
         link: lead.projectId ? proposalPagePath(lead.projectId) : null,
-        ...(followupCfg.templateName ? { name: followupCfg.templateName } : {}),
       });
-      await leadStore.addEvent(lead.id, "reminder", { via: result.via || "none", sent: Boolean(result.sent) });
+      await leadStore.addEvent(lead.id, "reminder", { via: result.via || "none", sent: Boolean(result.sent), ...(result.reason ? { reason: result.reason } : {}) });
       if (result.sent) sent += 1;
     }
     return sent;
@@ -364,17 +412,81 @@ export const createSalesScheduler = ({
     return done;
   };
 
+  // ------------------------------------------------------------------ the 20% link still not paid
+  // Once per project: a link (status CREATED) older than paymentReminderHours (0 = off) and at most 3
+  // days past it, the project's lead still at "proposal" and quiet that long, Razorpay asked again
+  // first (a paid link is never reminded). Not within an hour of another message to the lead.
+  const paymentReminderHours = () => {
+    const value = Number(followupCfg.paymentReminderHours ?? DEFAULT_PAYMENT_REMINDER_HOURS);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  };
+  const remindedFor = async (lead, projectId) =>
+    (await leadStore.listEvents(lead.id, { type: "payment_reminder", limit: 20 })).some((event) => event?.data?.projectId === projectId);
+
+  const runPaymentReminders = async (at) => {
+    const hours = paymentReminderHours();
+    if (!hours || followupCfg.enabled === false || isQuietHoursAt(new Date(at)) || typeof prisma?.whatsAppPrepayment?.findMany !== "function") return 0;
+    const cutoff = at - hours * HOUR;
+    const rows = await prisma.whatsAppPrepayment.findMany({
+      where: { status: "CREATED", createdAt: { lte: new Date(cutoff), gte: new Date(cutoff - 3 * DAY) } },
+      orderBy: { createdAt: "desc" },
+      take: batchSize,
+      select: { id: true, projectId: true, status: true, shortUrl: true, totalAmount: true, createdAt: true },
+    });
+    const seen = new Set();
+    let sent = 0;
+    for (const row of rows) {
+      if (!row?.projectId || !row.shortUrl || seen.has(row.projectId)) continue;
+      seen.add(row.projectId); // the newest open link of the project
+      const lead = await leadStore.getByProjectId(row.projectId);
+      if (!lead || lead.stage !== STAGES.PROPOSAL || lead.projectId !== row.projectId || lead.followUpsStopped || blocked(lead)) continue;
+      if (toMs(lead.lastInboundAt) > cutoff || toMs(lead.lastOutboundAt) > at - HOUR) continue; // talking, or just messaged
+      if (await remindedFor(lead, row.projectId)) continue;
+      let current = row;
+      if (typeof payments?.recheck === "function") {
+        try {
+          const checked = await payments.recheck(row.id);
+          if (checked?.prepayment) current = { ...row, ...checked.prepayment };
+          if (checked?.status) current = { ...current, status: checked.status };
+        } catch (error) {
+          log.warn?.("[sales/followups] payment recheck failed:", error?.message || error);
+          continue; // never remind a link that may be paid
+        }
+      }
+      if (String(current.status || "").toUpperCase() !== "CREATED") continue;
+      // Claim on the row version (onPaid, a reply or another server changes it first → skipped).
+      if (!(await claim({ id: lead.id, updatedAt: lead.updatedAt }, { updatedAt: new Date(Math.max(at, (toMs(lead.updatedAt) || 0) + 1)) }))) continue;
+      await leadStore.addEvent(lead.id, "payment_reminder", { projectId: row.projectId, prepaymentId: row.id });
+
+      const language = lead.language || "en";
+      const body = salesText(botT, "sales.payment_reminder", language, { service: await serviceOf(lead) });
+      const amount = Number(current.totalAmount) > 0 ? formatRupees(current.totalAmount, language) : "";
+      const button = amount ? salesLabel(botT, "sales.pay_button", language, { amount }) : await label("continue", language);
+      const result = await send(lead, [buildCtaUrl({ body, displayText: button, url: current.shortUrl || row.shortUrl })], {
+        title: titleOf("payment", language),
+        message: body,
+        link: proposalPagePath(row.projectId),
+        kind: "payment_reminder",
+      });
+      await leadStore.addEvent(lead.id, "payment_reminder_sent", { projectId: row.projectId, via: result.via || "none", sent: Boolean(result.sent), ...(result.reason ? { reason: result.reason } : {}) });
+      if (result.sent) sent += 1;
+    }
+    return sent;
+  };
+
   let running = false;
   const tick = async () => {
-    const result = { followUps: 0, reminders: 0, noAccept24: 0, noAccept48: 0 };
+    const result = { followUps: 0, reminders: 0, paymentReminders: 0, noAccept24: 0, noAccept48: 0 };
     if (running) return result;
     running = true;
     try {
       await refreshSettings();
+      await refreshTexts();
       const at = nowMs();
       const steps = [
         ["followUps", runFollowUps],
         ["reminders", runReminders],
+        ["paymentReminders", runPaymentReminders],
         ["noAccept24", runNoAccept24],
         ["noAccept48", runNoAccept48],
       ];

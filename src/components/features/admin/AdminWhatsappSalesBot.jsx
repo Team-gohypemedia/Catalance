@@ -6,6 +6,7 @@ import {
   Building2,
   CreditCard,
   ExternalLink,
+  History as HistoryIcon,
   Link2,
   Loader2,
   MessageCircle,
@@ -15,6 +16,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Send,
   SlidersHorizontal,
   Sparkles,
   Tags,
@@ -174,7 +176,61 @@ const EMPTY_ROW_FORM = {
   time: "",
   basic: "",
   recommended: "",
+  // What each plan includes, one item per line (backend price row "includes"). Empty = the bot's own lists.
+  includesBasic: "",
+  includesRecommended: "",
+  // null = default (on for Performance Marketing rows, off for the rest).
+  adSpendNote: null,
 };
+
+const MAX_INCLUDES = 5;
+const MAX_INCLUDE_CHARS = 48;
+const MAX_SAMPLES_PER_SERVICE = 3;
+const INCLUDE_DASH_RE = /[-‐‑‒–—―−]/;
+const INCLUDE_EMOJI_RE = /\p{Extended_Pictographic}|\p{Regional_Indicator}|[\u{FE0F}\u{20E3}]/u;
+const includeLines = (text) =>
+  String(text || "")
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+const adSpendDefault = (service) => service === "ads";
+
+// Follow-up templates (settings followups.templates) and team alert routes (talk_to_expert.routes).
+// Keep in step with backend sales/wa-templates.js TEMPLATE_KINDS and sales/settings.js ALERT_TYPES.
+const TEMPLATE_KINDS = [
+  { value: "quiet_price", label: "Quiet after the price", hint: "The follow-up after the lead saw the prices and went quiet." },
+  { value: "quiet_proposal", label: "Quiet after the proposal", hint: "The follow-up after the proposal or the name question." },
+  { value: "payment_reminder", label: "Payment reminder", hint: "The one reminder when the first-part pay link is still unpaid." },
+  { value: "expert_accepted", label: "Expert accepted", hint: "The message that an expert accepted the project." },
+];
+const ALERT_ROUTES = [
+  { value: "talk", label: "Talk to a human", hint: "A lead taps Talk to a human." },
+  { value: "high_value", label: "High-value proposal", hint: "A proposal at or above the high-value threshold." },
+  { value: "payment_failed", label: "Payment failed", hint: "A 20% payment fails (once per payment)." },
+  { value: "new_lead", label: "New lead", hint: "A first-time number picks a service." },
+];
+const DEFAULT_TEMPLATE = "__default__"; // the Select value of "no pick" (Radix Select has no empty value)
+const MAX_TEMPLATE_VALUES = 20; // settings.js templatePick limits
+const MAX_BUTTON_INDEX = 9;
+const templateKey = (template) => `${template?.name || ""}|${template?.language || ""}`;
+const templatePickOf = (template) => {
+  if (!template?.name) return { name: "", language: "" };
+  const shape = template.shape || {};
+  const names = Array.isArray(shape.paramNames) ? shape.paramNames.slice(0, MAX_TEMPLATE_VALUES) : [];
+  return {
+    name: template.name,
+    language: template.language,
+    bodyParams: Math.min(Number.isInteger(shape.bodyParams) ? shape.bodyParams : 3, MAX_TEMPLATE_VALUES),
+    ...(names.length ? { paramNames: names } : {}),
+    header: shape.header || "",
+    button: shape.button || "",
+    buttonIndex: Math.min(Number.isInteger(shape.buttonIndex) ? shape.buttonIndex : 0, MAX_BUTTON_INDEX),
+  };
+};
+const fullTemplatePicks = (templates) =>
+  Object.fromEntries(TEMPLATE_KINDS.map(({ value }) => [value, templates?.[value] || { name: "", language: "" }]));
+const fullAlertRoutes = (routes) =>
+  Object.fromEntries(ALERT_ROUTES.map(({ value }) => [value, { whatsapp: [], emails: [], ...(routes?.[value] || {}) }]));
 
 // ------------------------------------------------------------------ helpers
 const formatInr = (value) => {
@@ -222,6 +278,9 @@ const rowToForm = (row) => ({
   recommended: row?.recommended ?? "",
   openEnded: Boolean(row?.openEnded),
   time: row?.time ?? "",
+  includesBasic: (row?.includes?.basic || []).join("\n"),
+  includesRecommended: (row?.includes?.recommended || []).join("\n"),
+  adSpendNote: typeof row?.adSpendNote === "boolean" ? row.adSpendNote : null,
 });
 
 const validateRowForm = (form, rows, editingIndex) => {
@@ -243,6 +302,13 @@ const validateRowForm = (form, rows, editingIndex) => {
   if (form.basic !== "" && form.recommended !== "" && Number(form.basic) >= Number(form.recommended)) {
     errors.push("Recommended must be higher than Basic.");
   }
+  for (const [field, label] of [["includesBasic", "What Basic includes"], ["includesRecommended", "What Recommended includes"]]) {
+    const items = includeLines(form[field]);
+    if (items.length > MAX_INCLUDES) errors.push(`${label}: at most ${MAX_INCLUDES} items.`);
+    if (items.some((item) => item.length > MAX_INCLUDE_CHARS)) errors.push(`${label}: at most ${MAX_INCLUDE_CHARS} characters per item.`);
+    if (items.some((item) => INCLUDE_DASH_RE.test(item))) errors.push(`${label}: no dashes, please.`);
+    if (items.some((item) => INCLUDE_EMOJI_RE.test(item))) errors.push(`${label}: no emojis, please.`);
+  }
   return errors;
 };
 
@@ -259,7 +325,25 @@ const formToRow = (form) => {
   };
   if (form.basic !== "") row.basic = Number(form.basic);
   if (form.recommended !== "") row.recommended = Number(form.recommended);
+  const includes = { basic: includeLines(form.includesBasic), recommended: includeLines(form.includesRecommended) };
+  if (includes.basic.length || includes.recommended.length) row.includes = includes;
+  // Stored only when it differs from the default of the service.
+  if (typeof form.adSpendNote === "boolean" && form.adSpendNote !== adSpendDefault(form.service)) row.adSpendNote = form.adSpendNote;
   return row;
+};
+
+// links.samples ({ [service]: [{ title, url }] }) edited as one flat list.
+const flattenSamples = (samples) =>
+  Object.entries(samples || {}).flatMap(([service, list]) =>
+    (Array.isArray(list) ? list : []).map((item) => ({ service, title: item?.title || "", url: item?.url || "" })),
+  );
+const groupSamples = (list) => {
+  const out = {};
+  for (const item of list) {
+    if (!item.service) continue;
+    (out[item.service] ||= []).push({ title: item.title, url: item.url });
+  }
+  return out;
 };
 
 // ------------------------------------------------------------------ small building blocks
@@ -302,6 +386,76 @@ function ErrorList({ errors }) {
   );
 }
 
+/** Sample work links per service (up to 3 each, https only), sent with the reviews link before the pay link. */
+function SampleLinksEditor({ value, onChange }) {
+  const list = flattenSamples(value);
+  const countOf = (service) => list.filter((item) => item.service === service).length;
+  const setList = (next) => onChange(groupSamples(next));
+  const freeService = PRICE_SERVICES.find((s) => countOf(s.value) < MAX_SAMPLES_PER_SERVICE)?.value;
+
+  return (
+    <div className="space-y-3">
+      {list.length ? (
+        list.map((item, index) => (
+          <div key={`${item.service}-${index}`} className="grid gap-2 rounded-lg border p-3 md:grid-cols-[220px_1fr_1.4fr_auto]">
+            <Select
+              value={item.service}
+              onValueChange={(service) => setList(list.map((entry, i) => (i === index ? { ...entry, service } : entry)))}
+            >
+              <SelectTrigger aria-label="Service">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PRICE_SERVICES.map((s) => (
+                  <SelectItem
+                    key={s.value}
+                    value={s.value}
+                    disabled={s.value !== item.service && countOf(s.value) >= MAX_SAMPLES_PER_SERVICE}
+                  >
+                    {s.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Input
+              aria-label="Sample title"
+              value={item.title}
+              maxLength={60}
+              placeholder="Bakery website we built"
+              onChange={(event) => setList(list.map((entry, i) => (i === index ? { ...entry, title: event.target.value } : entry)))}
+            />
+            <Input
+              aria-label="Sample link"
+              value={item.url}
+              placeholder="https://..."
+              onChange={(event) => setList(list.map((entry, i) => (i === index ? { ...entry, url: event.target.value } : entry)))}
+            />
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Remove sample"
+              onClick={() => setList(list.filter((_entry, i) => i !== index))}
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          </div>
+        ))
+      ) : (
+        <p className="text-sm text-muted-foreground">No samples yet. The bot then sends only the reviews link (or nothing).</p>
+      )}
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={!freeService}
+        onClick={() => setList([...list, { service: freeService, title: "", url: "" }])}
+      >
+        <Plus className="mr-2 h-4 w-4" />
+        Add a sample
+      </Button>
+    </div>
+  );
+}
+
 function WarningNote({ children }) {
   return (
     <div className="flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
@@ -331,6 +485,78 @@ function ListInput({ id, value, onChange, placeholder, rows = 3 }) {
         onChange(parseList(event.target.value));
       }}
     />
+  );
+}
+
+/** One follow-up's template: Meta's approved list, what each {{n}} gets and plain warnings. */
+function TemplatePicker({ kind, pick, catalog, onChange }) {
+  const list = catalog.list;
+  const value = pick?.name ? templateKey(pick) : DEFAULT_TEMPLATE;
+  const selected = pick?.name ? list.find((template) => templateKey(template) === value) || null : null;
+  const missing = Boolean(pick?.name) && !selected;
+  const id = `followups-template-${kind.value}`;
+
+  const choose = (next) => {
+    if (next === DEFAULT_TEMPLATE) {
+      onChange({ name: "", language: "" });
+      return;
+    }
+    const template = list.find((entry) => templateKey(entry) === next);
+    if (template) onChange(templatePickOf(template));
+  };
+
+  return (
+    <div className="space-y-2 rounded-lg border p-3">
+      <Label htmlFor={id}>{kind.label}</Label>
+      <Select value={value} onValueChange={choose}>
+        <SelectTrigger id={id}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={DEFAULT_TEMPLATE}>Default template</SelectItem>
+          {missing ? (
+            <SelectItem value={value}>
+              {pick.name} ({pick.language || "no language"})
+            </SelectItem>
+          ) : null}
+          {list.map((template) => (
+            <SelectItem key={templateKey(template)} value={templateKey(template)}>
+              {template.name} ({template.language}){template.usable ? "" : " · can't be used"}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <p className="text-xs text-muted-foreground">{kind.hint}</p>
+      {selected ? (
+        <div className="space-y-2 text-xs">
+          {selected.body ? (
+            <p className="whitespace-pre-wrap rounded-md bg-muted/60 p-2 text-muted-foreground">{selected.body}</p>
+          ) : null}
+          {selected.fills?.length ? (
+            <ul className="space-y-0.5">
+              {selected.fills.map((fill) => (
+                <li key={fill.param}>
+                  <span className="font-mono">{fill.param}</span> gets {fill.gets || "nothing we can fill"}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {(selected.warnings || []).map((warning) => (
+            <p
+              key={warning}
+              className={selected.usable ? "text-amber-700 dark:text-amber-300" : "text-red-600 dark:text-red-400"}
+            >
+              {warning}
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {missing && catalog.loaded && catalog.ok ? (
+        <p className="text-xs text-amber-700 dark:text-amber-300">
+          This template is not in Meta&apos;s approved list now. If Meta refuses it, the default template goes out instead.
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -546,6 +772,101 @@ export default function AdminWhatsappSalesBot() {
     });
   };
 
+  // ---------------------------------------------------------------- price table history (undo)
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [priceVersions, setPriceVersions] = useState([]);
+  const [priceVersionsLoading, setPriceVersionsLoading] = useState(false);
+  const [priceVersionsError, setPriceVersionsError] = useState("");
+  const savedPriceTable = saved?.price_table;
+
+  const fetchPriceVersions = useCallback(async () => {
+    setPriceVersionsLoading(true);
+    setPriceVersionsError("");
+    try {
+      const json = await api(`${SALES_ADMIN_API}/settings/price_table/versions`);
+      setPriceVersions(Array.isArray(json?.data?.versions) ? json.data.versions : []);
+    } catch (error) {
+      console.error("Failed to load the price table history:", error);
+      setPriceVersions([]);
+      setPriceVersionsError(error?.message || "Failed to load the price table history");
+    } finally {
+      setPriceVersionsLoading(false);
+    }
+  }, [api]);
+
+  // Reloaded when opened and after every save, reset or restore of the price table (each keeps a copy).
+  useEffect(() => {
+    if (historyOpen) void fetchPriceVersions();
+  }, [historyOpen, fetchPriceVersions, savedPriceTable]);
+
+  const askRestorePrice = (version) => {
+    setConfirm({
+      title: "Restore this price table?",
+      description: `The price table goes back to the copy kept on ${formatDateTime(version.createdAt)}${version.note ? ` (${version.note})` : ""}. The table as it is now is kept in the history first, so this can be undone. Unsaved price table changes are lost.`,
+      actionLabel: "Restore",
+      onConfirm: async () => {
+        const json = await api(`${SALES_ADMIN_API}/settings/price_table/versions/${encodeURIComponent(version.id)}/restore`, {
+          method: "POST",
+          body: {},
+        });
+        applySaved("price_table", json?.data?.value, json?.data?.preview);
+        toast.success("Price table restored");
+      },
+    });
+  };
+
+  // ---------------------------------------------------------------- follow-up templates (Meta's approved list)
+  const [templateCatalog, setTemplateCatalog] = useState({ loading: false, loaded: false, ok: true, list: [], message: "" });
+
+  const fetchTemplates = useCallback(async () => {
+    setTemplateCatalog((current) => ({ ...current, loading: true }));
+    try {
+      const json = await api(`${SALES_ADMIN_API}/templates`);
+      const data = json?.data || {};
+      setTemplateCatalog({
+        loading: false,
+        loaded: true,
+        ok: data.ok !== false,
+        list: Array.isArray(data.templates) ? data.templates : [],
+        message: data.ok === false ? data.message || "Meta didn't send the template list." : "",
+      });
+    } catch (error) {
+      console.error("Failed to load WhatsApp templates:", error);
+      setTemplateCatalog({ loading: false, loaded: true, ok: false, list: [], message: error?.message || "Failed to load the templates" });
+    }
+  }, [api]);
+
+  useEffect(() => {
+    void fetchTemplates();
+  }, [fetchTemplates]);
+
+  // ---------------------------------------------------------------- alert routes: a test alert
+  const [testingAlert, setTestingAlert] = useState("");
+
+  const sendTestAlert = async (type, label) => {
+    try {
+      setTestingAlert(type);
+      const json = await api(`${SALES_ADMIN_API}/alerts/test`, { method: "POST", body: { type } });
+      const data = json?.data || {};
+      const results = Array.isArray(data.results) ? data.results : [];
+      const failed = results.filter((result) => !result.ok);
+      const where = `${data.whatsapp || 0} WhatsApp, ${data.emails || 0} email${data.inApp ? ", in-app" : ""}${data.shared ? " (the shared lists)" : ""}`;
+      if (!results.length) toast.error(`${label}: no one gets this alert. Add a number or an email and save.`);
+      else if (failed.length) {
+        toast.warning(
+          `${label} test: ${results.length - failed.length} of ${results.length} sent (${where}). Failed: ${failed
+            .map((result) => `${result.channel} ${result.to || ""}${result.error ? ` (${result.error})` : ""}`.trim())
+            .join("; ")}`,
+        );
+      } else toast.success(`${label} test alert sent: ${where}`);
+    } catch (error) {
+      console.error("Test alert failed:", error);
+      toast.error(error?.message || "Test alert failed");
+    } finally {
+      setTestingAlert("");
+    }
+  };
+
   // Lowest price per price-table service (for the add-on hints).
   const lowestByPriceService = useMemo(() => {
     const out = {};
@@ -709,6 +1030,11 @@ export default function AdminWhatsappSalesBot() {
   const addOns = drafts?.add_ons || { offers: {} };
   const inspiration = drafts?.inspiration || {};
   const flow = drafts?.flow || {};
+  const alertRoutes = fullAlertRoutes(talk.routes);
+  const templatePicks = fullTemplatePicks(followups.templates);
+  const setAlertRoute = (type, patch) =>
+    updateDraft("talk_to_expert", { routes: { ...alertRoutes, [type]: { ...alertRoutes[type], ...patch } } });
+  const setTemplatePick = (kind, pick) => updateDraft("followups", { templates: { ...templatePicks, [kind]: pick } });
 
   const setOffer = (serviceKey, patch) => {
     const offers = { ...(addOns.offers || {}) };
@@ -762,12 +1088,66 @@ export default function AdminWhatsappSalesBot() {
                 {...sectionProps("price_table", "the price table")}
                 footerNote="Built-in row ids (web_business, store_basic, app_both, ...) are used by the bot's matching rules: keep the id when you change a row's prices."
               >
-                <div className="flex justify-end">
+                <div className="flex justify-end gap-2">
+                  <Button variant="outline" size="sm" onClick={() => setHistoryOpen((open) => !open)}>
+                    <HistoryIcon className="mr-2 h-4 w-4" />
+                    {historyOpen ? "Hide history" : "History"}
+                  </Button>
                   <Button variant="outline" size="sm" onClick={() => openRowDialog(-1)}>
                     <Plus className="mr-2 h-4 w-4" />
                     Add row
                   </Button>
                 </div>
+                {historyOpen ? (
+                  <div className="space-y-3 rounded-xl border p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-medium">Earlier price tables</p>
+                        <p className="text-xs text-muted-foreground">
+                          A copy is kept before every save, reset and restore (newest first). Restore puts one back.
+                        </p>
+                      </div>
+                      <Button variant="ghost" size="sm" onClick={() => void fetchPriceVersions()} disabled={priceVersionsLoading}>
+                        <RefreshCw className={`mr-2 h-4 w-4 ${priceVersionsLoading ? "animate-spin" : ""}`} />
+                        Refresh
+                      </Button>
+                    </div>
+                    {priceVersionsError ? <p className="text-sm text-red-600 dark:text-red-400">{priceVersionsError}</p> : null}
+                    {priceVersionsLoading && !priceVersions.length ? (
+                      <div className="flex justify-center py-4">
+                        <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                      </div>
+                    ) : null}
+                    {!priceVersionsLoading && !priceVersionsError && !priceVersions.length ? (
+                      <p className="text-sm text-muted-foreground">No copies yet. The first one is kept the next time the price table is saved.</p>
+                    ) : null}
+                    {priceVersions.length ? (
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Kept on</TableHead>
+                            <TableHead>Why</TableHead>
+                            <TableHead className="text-right">Actions</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {priceVersions.map((version) => (
+                            <TableRow key={version.id}>
+                              <TableCell className="whitespace-nowrap">{formatDateTime(version.createdAt)}</TableCell>
+                              <TableCell className="text-sm text-muted-foreground">{version.note || "—"}</TableCell>
+                              <TableCell className="text-right">
+                                <Button variant="outline" size="sm" onClick={() => askRestorePrice(version)} disabled={savingKey === "price_table"}>
+                                  <RotateCcw className="mr-1 h-4 w-4" />
+                                  Restore
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    ) : null}
+                  </div>
+                ) : null}
                 <div className="rounded-xl border">
                   <Table>
                     <TableHeader>
@@ -897,6 +1277,66 @@ export default function AdminWhatsappSalesBot() {
                     />
                   </Field>
                 </div>
+                <div className="space-y-3">
+                  <div>
+                    <p className="font-medium">Who gets which alert</p>
+                    <p className="text-xs text-muted-foreground">
+                      Leave both lists of an alert empty and it goes to the shared alert numbers and emails above. Fill either
+                      one and only that alert&apos;s own lists are used. Test sends a clearly marked test alert to the alert as
+                      saved: save your changes first.
+                    </p>
+                  </div>
+                  <div className="grid gap-4 lg:grid-cols-2">
+                    {ALERT_ROUTES.map((route) => {
+                      const value = alertRoutes[route.value];
+                      const shared = !value.whatsapp.length && !value.emails.length;
+                      return (
+                        <div key={route.value} className="space-y-3 rounded-lg border p-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <p className="flex items-center gap-2 text-sm font-medium">
+                                {route.label}
+                                {shared ? <Badge variant="secondary">Shared lists</Badge> : null}
+                              </p>
+                              <p className="text-xs text-muted-foreground">{route.hint}</p>
+                            </div>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void sendTestAlert(route.value, route.label)}
+                              disabled={Boolean(testingAlert)}
+                            >
+                              {testingAlert === route.value ? (
+                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                              ) : (
+                                <Send className="mr-2 h-4 w-4" />
+                              )}
+                              Test
+                            </Button>
+                          </div>
+                          <Field label="WhatsApp numbers" htmlFor={`tte-route-${route.value}-phones`}>
+                            <ListInput
+                              id={`tte-route-${route.value}-phones`}
+                              rows={2}
+                              value={value.whatsapp}
+                              onChange={(list) => setAlertRoute(route.value, { whatsapp: list })}
+                              placeholder="Empty: the shared numbers"
+                            />
+                          </Field>
+                          <Field label="Emails" htmlFor={`tte-route-${route.value}-emails`}>
+                            <ListInput
+                              id={`tte-route-${route.value}-emails`}
+                              rows={2}
+                              value={value.emails}
+                              onChange={(list) => setAlertRoute(route.value, { emails: list })}
+                              placeholder="Empty: the shared emails"
+                            />
+                          </Field>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </SectionCard>
 
               {/* ---------------------------------------------------- links */}
@@ -931,9 +1371,15 @@ export default function AdminWhatsappSalesBot() {
                     />
                   </Field>
                 </div>
+                <Field
+                  label="Sample work per service"
+                  hint="Up to 3 per service, https links only. Sent once, with the reviews link, just before the pay link of a client who picked that service. Nothing is sent when both are empty."
+                >
+                  <SampleLinksEditor value={links.samples} onChange={(samples) => updateDraft("links", { samples })} />
+                </Field>
                 <WarningNote>
                   The reviews link must point to real client reviews only (for example your Google reviews page). Never link to
-                  reviews that were written or edited by the team.
+                  reviews that were written or edited by the team. Samples must be real work done through Catalance.
                 </WarningNote>
               </SectionCard>
 
@@ -954,7 +1400,7 @@ export default function AdminWhatsappSalesBot() {
                   <Field
                     label="WhatsApp template name"
                     htmlFor="followups-template"
-                    hint="An approved template (lowercase, digits, _). Leave empty to use the existing notification template."
+                    hint="An approved template (lowercase, digits, _). Leave empty to use the existing notification template. A template picked below wins for its message."
                   >
                     <Input
                       id="followups-template"
@@ -963,6 +1409,53 @@ export default function AdminWhatsappSalesBot() {
                       placeholder="catalance_notification_v2"
                     />
                   </Field>
+                  <Field
+                    label="Payment reminder after (hours)"
+                    htmlFor="followups-payment-reminder"
+                    hint="One reminder when the first-part pay link is still unpaid this long after it was sent. 0 = no reminder. Never sent when follow-ups are off, and never between 9pm and 9am."
+                  >
+                    <Input
+                      id="followups-payment-reminder"
+                      type="number"
+                      min="0"
+                      max="168"
+                      value={numberOrBlank(followups.paymentReminderHours)}
+                      onChange={(event) => updateDraft("followups", { paymentReminderHours: numberOrBlank(event.target.value) })}
+                    />
+                  </Field>
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-medium">Templates outside the 24-hour window</p>
+                        <p className="text-xs text-muted-foreground">
+                          Approved templates from WhatsApp. Each goes out in its own language. Default: the template name
+                          above, else the notification template.
+                        </p>
+                      </div>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void fetchTemplates()}
+                        disabled={templateCatalog.loading}
+                      >
+                        <RefreshCw className={`mr-2 h-4 w-4 ${templateCatalog.loading ? "animate-spin" : ""}`} />
+                        Refresh
+                      </Button>
+                    </div>
+                    {templateCatalog.loaded && !templateCatalog.ok ? <WarningNote>{templateCatalog.message}</WarningNote> : null}
+                    {templateCatalog.loaded && templateCatalog.ok && !templateCatalog.list.length ? (
+                      <p className="text-xs text-muted-foreground">WhatsApp has no approved templates for this number yet.</p>
+                    ) : null}
+                    {TEMPLATE_KINDS.map((kind) => (
+                      <TemplatePicker
+                        key={kind.value}
+                        kind={kind}
+                        pick={templatePicks[kind.value]}
+                        catalog={templateCatalog}
+                        onChange={(pick) => setTemplatePick(kind.value, pick)}
+                      />
+                    ))}
+                  </div>
                 </SectionCard>
 
                 <SectionCard
@@ -1011,7 +1504,7 @@ export default function AdminWhatsappSalesBot() {
               <SectionCard
                 title="Company details"
                 icon={Building2}
-                description="Shown on the payment receipt email (the GST invoice follows by email)."
+                description="The only source of the company details: the payment receipt email, the website invoice PDF, the Razorpay payment name and the bot's answers about the company. Empty fields are left out."
                 {...sectionProps("company", "company details")}
               >
                 <div className="grid gap-4 md:grid-cols-2">
@@ -1029,7 +1522,12 @@ export default function AdminWhatsappSalesBot() {
                       onChange={(event) => updateDraft("company", { gstin: event.target.value.toUpperCase() })}
                     />
                   </Field>
-                  <Field label="Address" htmlFor="company-address" className="md:col-span-2">
+                  <Field
+                    label="Address"
+                    htmlFor="company-address"
+                    className="md:col-span-2"
+                    hint="The bot gives this address when a client asks who you are or where you are. Empty: it does not name a place."
+                  >
                     <Textarea
                       id="company-address"
                       rows={2}
@@ -1037,7 +1535,7 @@ export default function AdminWhatsappSalesBot() {
                       onChange={(event) => updateDraft("company", { address: event.target.value })}
                     />
                   </Field>
-                  <Field label="Invoice from email" htmlFor="company-email" hint="Optional.">
+                  <Field label="Invoice from email" htmlFor="company-email" hint="Optional. Replies to the receipt email go here.">
                     <Input
                       id="company-email"
                       type="email"
@@ -1616,6 +2114,41 @@ export default function AdminWhatsappSalesBot() {
                 placeholder="computed"
               />
             </Field>
+            <Field
+              label="What Basic includes (optional)"
+              htmlFor="row-includes-basic"
+              hint={`One item per line, up to ${MAX_INCLUDES}. Empty: the bot's own list for the service.`}
+            >
+              <Textarea
+                id="row-includes-basic"
+                rows={4}
+                value={rowForm.includesBasic}
+                onChange={(event) => setRowForm((form) => ({ ...form, includesBasic: event.target.value }))}
+                placeholder={"a product gallery\na WhatsApp order button\na contact page"}
+              />
+            </Field>
+            <Field
+              label="What Recommended includes (optional)"
+              htmlFor="row-includes-recommended"
+              hint="Its own full list, one item per line. Empty: the Basic list plus the bot's extras."
+            >
+              <Textarea
+                id="row-includes-recommended"
+                rows={4}
+                value={rowForm.includesRecommended}
+                onChange={(event) => setRowForm((form) => ({ ...form, includesRecommended: event.target.value }))}
+                placeholder={"a product gallery\na WhatsApp order button\nonline orders\nGoogle Maps"}
+              />
+            </Field>
+            <div className="md:col-span-2">
+              <SwitchRow
+                id="row-ad-spend-note"
+                label="Say that ad spend is paid separately"
+                hint="Adds “Ad spend is paid by you directly to Meta or Google.” to the plan, the proposal and the receipt. On by default for Performance Marketing rows."
+                checked={rowForm.adSpendNote ?? adSpendDefault(rowForm.service)}
+                onCheckedChange={(checked) => setRowForm((form) => ({ ...form, adSpendNote: checked }))}
+              />
+            </div>
             <div className="md:col-span-2">
               <SwitchRow
                 id="row-open-ended"

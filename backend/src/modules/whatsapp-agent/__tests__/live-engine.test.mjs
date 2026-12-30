@@ -21,7 +21,9 @@ const PHONE = "919876543210";
 const T0 = Date.UTC(2026, 11, 28, 6, 0);
 const STORE_TEXT = "An online store for my bakery with cake ordering, payments, delivery slots";
 const REFUND_48H = "Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.";
-const PLAN = "Pay in 3 parts, each + 18% GST: 20% to start, 40% when you approve phase 2 (the first half of the work), and 40% when phase 4 is done and everything is handed over.";
+// A website project: the website's words for the 20 / 40 / 40 plan ({plan} in "proposal.plan").
+const PLAN = "Pay in parts, each + 18% GST: 20% to start, 40% after the design is approved and 40% before going live.";
+const PLAN_HINGLISH = "Payment hisson mein, har ek + 18% GST: 20% shuru karne ke liye, 40% design approve hone par aur 40% live jaane se pehle.";
 
 const bodyOf = (entry) => entry.message.interactive?.body?.text ?? entry.message.text?.body ?? "";
 const buttonsOf = (entry) => (entry.message.interactive?.action?.buttons || []).map((b) => b.reply);
@@ -165,17 +167,17 @@ const toProposal = async (run) => {
 const CLIENT = { id: "c1", fullName: "Priya Shah", role: "CLIENT", roles: ["CLIENT"], phone: PHONE, email: "p@x.in" };
 
 // ================================================================== G1: the setting
-test("G1: 'Start a project runs on' defaults to the Bot Control flow; only the two engines; the AI helper never changes it", () => {
+test("G1: 'Start a project runs on' defaults to the Bot Control flow; old string values still read; the AI helper never changes it", () => {
   assert.deepEqual([...ENGINES], ["bot_control", "sales_bot"]);
-  assert.equal(DEFAULT_BOT_SETTINGS.engine, "bot_control");
-  assert.equal(validateBotSettings(undefined).value.engine, "bot_control");
+  assert.deepEqual(DEFAULT_BOT_SETTINGS.engine, { mode: "bot_control", numbers: [] });
+  assert.deepEqual(validateBotSettings(undefined).value.engine, { mode: "bot_control", numbers: [] });
   const sales = validateBotSettings({ engine: "sales_bot" });
   assert.deepEqual(sales.errors, []);
-  assert.deepEqual(sales.stored, { engine: "sales_bot" });
+  assert.deepEqual(sales.stored, { engine: { mode: "sales_bot", numbers: [] } }, "an old string value is read as the mode");
   assert.deepEqual(validateBotSettings({ engine: "bot_control" }).stored, {}, "the default is not stored");
   const bad = validateBotSettings({ engine: "something" });
-  assert.match(bad.errors.join("\n"), /Start a project runs on: choose "Bot Control flow \(same as the preview\)" or "Sales Bot \(old flow\)"/);
-  assert.equal(bad.value.engine, "bot_control");
+  assert.match(bad.errors.join("\n"), /Start a project runs on: choose "Bot Control flow \(same as the preview\)", "Bot Control flow for test numbers only" or "Sales Bot \(old flow\)"/);
+  assert.deepEqual(bad.value.engine, { mode: "bot_control", numbers: [] });
   const taught = applyTeachOperations({}, { settings: { engine: "sales_bot", teamPauseMinutes: 30 } });
   assert.equal(taught.content.settings.engine, undefined);
   assert.equal(taught.content.settings.teamPauseMinutes, 30);
@@ -439,14 +441,13 @@ test("money words: the admin's defaults are the Sales Bot's own texts, in Englis
     assert.equal(text, expected, `${lang} ${key}`);
   };
   for (const lang of ["en", "hinglish", "hi"]) {
-    check(lang, "proposal.plan", salesOptions.paymentPlanText(lang));
+    assert.ok((lang === "en" ? defaultText("proposal.plan") : TRANSLATIONS[lang]["proposal.plan"]).includes("{plan}"), `${lang} proposal.plan has {plan}`);
     check(lang, "proposal.refund", salesOptions.REFUND_48H_TEXT(lang));
     check(lang, "proposal.pm", salesOptions.pmUpdatesText(lang));
     assert.ok((lang === "en" ? defaultText("pay.intro") : TRANSLATIONS[lang]["pay.intro"]).includes(salesOptions.REFUND_48H_TEXT(lang)), `${lang} pay.intro`);
     const rounds = (lang === "en" ? defaultText("proposal.rounds") : TRANSLATIONS[lang]["proposal.rounds"]).replace("{rounds}", "3");
     assert.equal(rounds, salesOptions.changeRoundsText(lang, 3, { free: true }), `${lang} proposal.rounds`);
   }
-  assert.equal(PLAN, salesOptions.paymentPlanText("en"));
   assert.equal(REFUND_48H, salesOptions.REFUND_48H_TEXT("en"));
 });
 
@@ -463,6 +464,6 @@ test("Hinglish client: the options card and its buttons in Hinglish, within What
   assertLimits(out);
   assert.equal((await run.session()).state.lang, "hinglish");
   assert.deepEqual(buttonsOf(cardOf(out)).map((b) => b.title).slice(0, 2), ["₹36,000 chunein", "Chhoti shuruaat"]);
-  assert.ok(allText(out).includes(salesOptions.paymentPlanText("hinglish")));
+  assert.ok(allText(out).includes(PLAN_HINGLISH));
   assert.ok(allText(out).includes(salesOptions.REFUND_48H_TEXT("hinglish")));
 });

@@ -1864,7 +1864,7 @@ const FreelancerProjectDetailContent = () => {
                   Waiting for Client Approval
                 </h2>
                 <p className="text-muted-foreground leading-relaxed font-medium">
-                  We are waiting for the client to complete the initial 20% payment
+                  We are waiting for the client to complete the first payment
                   for{" "}
                   <span className="font-semibold text-foreground">
                     {project.title}

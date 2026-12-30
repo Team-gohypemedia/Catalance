@@ -7,7 +7,9 @@
 // The payment plan, change rounds and 48 h refund lines are the same words the bot says (answers.js).
 
 import { ALL_SERVICES, BUSINESSES, GST_RATE, INSTALLMENTS } from "./constants.js";
-import { getAnswer } from "./answers.js";
+import { getAnswer, paymentPlanLine } from "./answers.js";
+import { salesBuiltIn } from "./bot-texts.js";
+import { defaultPaymentPlanFor, paymentPartLabel, validatePaymentPlan } from "../../projects/service-payment-plan.js";
 
 const DEFAULT_ROUNDS = 3;
 
@@ -55,6 +57,19 @@ export const TOPIC_LABELS = Object.freeze({
 
 const topicLabel = (topic) => TOPIC_LABELS[topic] || clean(String(topic || "").replace(/_/g, " "), 40).replace(/^./, (c) => c.toUpperCase());
 
+const sentenceCase = (text) => clean(text, 120).replace(/^./, (c) => c.toUpperCase());
+
+/** The parts of a payment plan ({ parts }) with GST; the last part takes the rounding. */
+export const planRows = (price, plan, gstRate = GST_RATE) => {
+  let left = price;
+  return plan.parts.map((entry, index) => {
+    const base = index === plan.parts.length - 1 ? left : Math.round((price * entry.percentage) / 100);
+    left -= base;
+    const gst = Math.round(base * gstRate);
+    return { part: index + 1, pct: entry.percentage, base, gst, total: base + gst };
+  });
+};
+
 /** 20 / 40 / 40 parts with GST; uses pricing.installments when given (same numbers as the payment plan). */
 export const installmentRows = (price, { gstRate = GST_RATE, installments = null } = {}) => {
   if (typeof installments === "function") {
@@ -81,10 +96,10 @@ const businessWords = (brief = {}) => {
 
 const titleCase = (text) => clean(text, 80).replace(/\b\p{L}/gu, (c) => c.toUpperCase());
 
-/** "Brew Point – Website", or "Cafe – Website" when there is no business name. */
+/** "Website for Brew Point", or "Website for your cafe" when there is no business name (no dashes). */
 export const buildProposalTitle = ({ brief = {}, serviceTitle = "Project" }) => {
-  const name = clean(brief.businessName, 80) || titleCase(brief.businessText) || null;
-  return clean(name ? `${name} – ${serviceTitle}` : `${serviceTitle} for your ${businessWords(brief)}`, 120);
+  const name = clean(brief.businessName, 80) || null;
+  return clean(name ? `${serviceTitle} for ${name}` : `${serviceTitle} for your ${businessWords(brief)}`, 120);
 };
 
 /**
@@ -126,10 +141,27 @@ export const includedLines = ({ brief = {}, includes = null, chosenOption = null
  * input = {
  *   brief, options (pricing.buildOptions result), chosenOption, amount (rupees, before GST),
  *   clientName, includes: { basic, recommended } (responder.describeOptions), installments (pricing.installments, optional),
- *   rounds: change rounds in each phase (the AI PM's setting, change-rounds.js; default 3)
+ *   rounds: change rounds in each phase (the AI PM's setting, change-rounds.js; default 3),
+ *   plan: the payment line (options-api planText: Bot Control "proposal.plan"; default the built-in one),
+ *   adSpendText: the ad spend line for an ads plan (options.adSpendNote; default the built-in "sales.ad_spend")
+ *   paymentPlan: the project's / service's plan ({ parts }) when known: the table's parts, amounts and
+ *     "when" come from it; none = the 20 / 40 / 40 parts with the service's default words
+ *     (defaultPaymentPlanFor: 40% after phase 2, 40% after phase 3; website: after the design, before going live)
  * }
  */
-export const buildProposal = ({ brief = {}, options = null, chosenOption = null, amount = 0, clientName = null, includes = null, installments = null, rounds = DEFAULT_ROUNDS } = {}) => {
+export const buildProposal = ({
+  brief = {},
+  options = null,
+  chosenOption = null,
+  amount = 0,
+  clientName = null,
+  includes = null,
+  installments = null,
+  rounds = DEFAULT_ROUNDS,
+  plan = null,
+  adSpendText = null,
+  paymentPlan = null,
+} = {}) => {
   const services = (brief.services || []).map(serviceDef).filter(Boolean);
   const primary = services[0] || serviceDef("other");
   const serviceTitle = services.length > 1 ? services.map((s) => s.title).join(" + ") : primary.key === "other" && brief.serviceText ? titleCase(brief.serviceText) : primary.title;
@@ -146,9 +178,17 @@ export const buildProposal = ({ brief = {}, options = null, chosenOption = null,
     400
   );
   const included = includedLines({ brief, includes, chosenOption, options });
-  const parts = installmentRows(price, { gstRate, installments });
-  // Every service runs in 4 phases: project-payment-plan.js V1 (20% / 40% after phase 2 / 40% after phase 4).
-  const partWhen = ["To start", "When you approve phase 2 (the first half of the work)", "When phase 4 is done and everything is handed over"];
+  const ownPlan = paymentPlan && Array.isArray(paymentPlan.parts) ? validatePaymentPlan(paymentPlan).value : null;
+  const parts = ownPlan ? planRows(price, ownPlan, gstRate) : installmentRows(price, { gstRate, installments });
+  // No plan of its own: the service's default (service-payment-plan.js defaultPaymentPlanFor: website
+  // work 20% / after the design / before going live, else 20% / after phase 2 / after phase 3).
+  const shownPlan = ownPlan || defaultPaymentPlanFor(primary.key);
+  const builtInPlan = paymentPlanLine(shownPlan, "en");
+  const planWords = clean(plan, 600) || builtInPlan;
+  // The admin's own plan words say when each part is paid: the table then only has the amounts.
+  const withWhen = Boolean(ownPlan) || planWords === builtInPlan;
+  const whenOf = (index) => sentenceCase(paymentPartLabel(shownPlan.parts[index], { language: "en" })) || "—";
+  const adSpend = options?.adSpendNote ? clean(adSpendText, 300) || salesBuiltIn("sales.ad_spend", "en") : null;
   const changeRounds = Number.isInteger(Number(rounds)) && Number(rounds) > 0 ? Number(rounds) : DEFAULT_ROUNDS;
   const combo = chosenOption === "combo" && Array.isArray(options?.parts) ? options.parts : null;
 
@@ -171,13 +211,18 @@ export const buildProposal = ({ brief = {}, options = null, chosenOption = null,
       ? [...combo.map((part) => `- ${serviceDef(part.service)?.title || part.service}: ${priceWithUnit(part.price, part.unit)} (${clean(part.scenario, 120)})`), `- Total: ${rupees(price)}`]
       : [`${priceWithUnit(price, unit)} (${chosenOption === "recommended" ? "Recommended" : chosenOption === "basic" ? "Basic" : "Chosen"} option)`]),
     `Plus 18% GST (${rupees(gst)}), so ${rupees(price + gst)} in total.`,
+    ...(adSpend ? [adSpend] : []),
     "",
-    "## Payment in 3 Parts",
-    getAnswer("payment_plan", "en"),
+    `## Payment in ${parts.length} Parts`,
+    planWords,
     "",
-    "| Part | When | Amount | GST | Total |",
-    "| --- | --- | --- | --- | --- |",
-    ...parts.map((row, index) => `| ${row.part} (${row.pct}%) | ${partWhen[index]} | ${rupees(row.base)} | ${rupees(row.gst)} | ${rupees(row.total)} |`),
+    ...(withWhen
+      ? [
+          "| Part | When | Amount | GST | Total |",
+          "| --- | --- | --- | --- | --- |",
+          ...parts.map((row, index) => `| ${row.part} (${row.pct}%) | ${whenOf(index)} | ${rupees(row.base)} | ${rupees(row.gst)} | ${rupees(row.total)} |`),
+        ]
+      : ["| Part | Amount | GST | Total |", "| --- | --- | --- | --- |", ...parts.map((row) => `| ${row.part} (${row.pct}%) | ${rupees(row.base)} | ${rupees(row.gst)} | ${rupees(row.total)} |`)]),
     "",
     getAnswer("refund_48h", "en"),
     "",

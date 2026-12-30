@@ -65,7 +65,7 @@ export const HireQuoteDialog = memo(function HireQuoteDialog({
         </AlertDialogHeader>
         <div className="space-y-2 rounded-[16px] border border-border/70 bg-muted/30 p-3.5">
           <AmountRow label="Project price" amount={clientPrice} emphasize />
-          <AmountRow label="First payment" amount={resolveKickoffAmount(clientPrice)} />
+          <AmountRow label="First payment" amount={resolveKickoffAmount(clientPrice, candidate?.proposal?.project || candidate?.proposal || null)} />
         </div>
         <AlertDialogFooter className="gap-2 sm:gap-0 mt-2">
           <AlertDialogCancel className={cancelClassName} disabled={isHiring}>
@@ -93,7 +93,8 @@ export const PayAndStartDialog = memo(function PayAndStartDialog({
   onPay,
 }) {
   const clientPrice = resolveClientPrice(proposal || {});
-  const kickoffAmount = resolveKickoffAmount(clientPrice);
+  // The project's own first part when the proposal carries its plan, else 20%.
+  const kickoffAmount = resolveKickoffAmount(clientPrice, proposal?.project || proposal || null);
   const expertName = proposal?.recipientName || "";
 
   return (

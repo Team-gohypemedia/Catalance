@@ -35,6 +35,34 @@ const QUESTION_TYPE_META = {
     }
 };
 
+// Rules kept in a question's logic next to the branching rules (WhatsApp bot, backend
+// whatsapp-agent/question-flow.js): { type: "show_when", field, condition, value } asks the question
+// only when an earlier answer matches; { type: "prefill", enabled } says whether its answer may be
+// filled from what the client already said. Branching rules have no type.
+const isTypedRule = (rule) => Boolean(rule && typeof rule === "object" && String(rule.type || "").trim());
+const branchRulesOf = (logic) => (Array.isArray(logic) ? logic.filter((rule) => !isTypedRule(rule)) : []);
+const typedRuleOf = (logic, type) =>
+    (Array.isArray(logic) ? logic.find((rule) => isTypedRule(rule) && String(rule.type).trim().toLowerCase() === type) : null) || null;
+const prefillModeOf = (logic) => {
+    const rule = typedRuleOf(logic, "prefill");
+    if (!rule) return "default";
+    return rule.enabled === false ? "off" : "on";
+};
+const PREFILL_LABELS = { default: "As in Bot Control settings", on: "Yes", off: "No, always ask" };
+const CONDITION_WORDS = { equals: "is", not_equals: "is not", contains: "contains" };
+const optionLabelOf = (option) => (option && typeof option === "object" ? option.label || option.value || "" : String(option ?? ""));
+const examplesListOf = (value) =>
+    (Array.isArray(value) ? value : String(value ?? "").split(/[,;\n]+/)).map((entry) => String(entry ?? "").trim()).filter(Boolean);
+const showWhenText = (rule) => (rule ? `${rule.field} ${CONDITION_WORDS[rule.condition] || "is"} "${rule.value}"` : "");
+
+// Version history (backend modules/projects/service-questions-history.js): a copy of the questions is
+// kept before each save, delete, reorder, import and restore.
+const formatVersionDate = (value) => {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "Unknown date";
+    return date.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+};
+
 const SummaryMetric = ({ label, value, note }) => (
     <div className="rounded-2xl border border-border bg-background/70 px-3.5 py-3.5 backdrop-blur">
         <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-primary/70">{label}</p>
@@ -59,6 +87,12 @@ const AdminServiceQuestions = () => {
     const [isImportDialogOpen, setIsImportDialogOpen] = useState(false);
     const [importJson, setImportJson] = useState("");
     const [lastImportHistory, setLastImportHistory] = useState(null);
+    const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+    const [versions, setVersions] = useState([]);
+    const [versionsLoading, setVersionsLoading] = useState(false);
+    const [versionsError, setVersionsError] = useState("");
+    const [versionToRestore, setVersionToRestore] = useState(null);
+    const [isRestoring, setIsRestoring] = useState(false);
 
     // Form State
     const [formData, setFormData] = useState({
@@ -74,7 +108,9 @@ const AdminServiceQuestions = () => {
         nextQuestionSlug: "",
         required: true,
         options: [],
-        logic: []
+        logic: [],
+        showWhen: null,
+        prefillMode: "default"
     });
 
     useEffect(() => {
@@ -204,8 +240,16 @@ const AdminServiceQuestions = () => {
                 questionReplyLength: question.questionReplyLength || "",
                 nextQuestionSlug: question.nextQuestionSlug || "",
                 required: question.required !== undefined ? question.required : true,
-                options: question.options || [],
-                logic: question.logic || []
+                // Examples are edited as one comma-separated line.
+                options: (question.options || []).map((option) =>
+                    option && typeof option === "object" ? { ...option, examples: examplesListOf(option.examples).join(", ") } : option
+                ),
+                logic: branchRulesOf(question.logic),
+                showWhen: (() => {
+                    const rule = typedRuleOf(question.logic, "show_when");
+                    return rule ? { field: String(rule.field || ""), condition: rule.condition || "equals", value: String(rule.value ?? "") } : null;
+                })(),
+                prefillMode: prefillModeOf(question.logic)
             });
         } else {
             setCurrentQuestion(null);
@@ -222,7 +266,9 @@ const AdminServiceQuestions = () => {
                 nextQuestionSlug: "",
                 required: true,
                 options: [],
-                logic: []
+                logic: [],
+                showWhen: null,
+                prefillMode: "default"
             });
         }
         setIsDialogOpen(true);
@@ -239,6 +285,12 @@ const AdminServiceQuestions = () => {
             ...formData,
             options: [...formData.options, { label: "", value: "" }]
         });
+    };
+
+    const handleOptionExamplesChange = (idx, value) => {
+        const newOptions = [...formData.options];
+        newOptions[idx] = { ...newOptions[idx], examples: value };
+        setFormData({ ...formData, options: newOptions });
     };
 
     const removeOption = (idx) => {
@@ -265,13 +317,34 @@ const AdminServiceQuestions = () => {
         setFormData({ ...formData, logic: newLogic });
     };
 
+    const setShowWhen = (patch) => setFormData({ ...formData, showWhen: { ...(formData.showWhen || { field: "", condition: "equals", value: "" }), ...patch } });
+
     const handleSubmit = async (e) => {
         e.preventDefault();
         if (!selectedServiceId) return;
 
+        const { showWhen, prefillMode, ...fields } = formData;
+        const showField = String(showWhen?.field || "").trim();
+        const showValue = String(showWhen?.value ?? "").trim();
+        if (showWhen && (showField || showValue) && !(showField && showValue)) {
+            toast.error('"Show only when" needs an earlier question and an answer.');
+            return;
+        }
+
         try {
             const payload = {
-                ...formData,
+                ...fields,
+                options: (fields.options || []).map((option) => {
+                    if (!option || typeof option !== "object") return option;
+                    const { examples, ...rest } = option;
+                    const list = examplesListOf(examples);
+                    return list.length ? { ...rest, examples: list } : rest;
+                }),
+                logic: [
+                    ...branchRulesOf(fields.logic),
+                    ...(showField && showValue ? [{ type: "show_when", field: showField, condition: showWhen.condition || "equals", value: showValue }] : []),
+                    ...(prefillMode === "on" || prefillMode === "off" ? [{ type: "prefill", enabled: prefillMode === "on" }] : [])
+                ],
                 existingId: currentQuestion?.id
             };
 
@@ -286,7 +359,8 @@ const AdminServiceQuestions = () => {
                 fetchQuestions(selectedServiceId);
                 setIsDialogOpen(false);
             } else {
-                toast.error("Failed to save question");
+                const data = await res.json().catch(() => null);
+                toast.error(data?.message || "Failed to save question");
             }
         } catch (error) {
             console.error("Error saving question:", error);
@@ -306,8 +380,16 @@ const AdminServiceQuestions = () => {
                 const optLabels = q.options.map(o => typeof o === 'object' ? (o.label || o.value) : o);
                 flowText += `\n   Options: ${optLabels.join(', ')}`;
             }
-            if (q.logic && q.logic.length > 0) {
-                flowText += `\n   Logic: ${q.logic.map(l => `If ${l.condition} '${l.value}' -> Jump to ${l.nextQuestionSlug}`).join(' | ')}`;
+            const branches = branchRulesOf(q.logic);
+            if (branches.length > 0) {
+                flowText += `\n   Logic: ${branches.map(l => `If ${l.condition} '${l.value}' -> Jump to ${l.nextQuestionSlug}`).join(' | ')}`;
+            }
+            const showWhen = typedRuleOf(q.logic, "show_when");
+            if (showWhen) {
+                flowText += `\n   Show only when: ${showWhenText(showWhen)}`;
+            }
+            if (typedRuleOf(q.logic, "prefill")) {
+                flowText += `\n   Fill from what the client said: ${PREFILL_LABELS[prefillModeOf(q.logic)]}`;
             }
             if (q.nextQuestionSlug) {
                 flowText += `\n   Next: ${q.nextQuestionSlug}`;
@@ -444,6 +526,60 @@ const AdminServiceQuestions = () => {
             toast.error("Error undoing import");
         } finally {
             setLoading(false);
+        }
+    };
+
+    const fetchVersions = async (serviceId = selectedServiceId) => {
+        if (!serviceId) return;
+        setVersionsLoading(true);
+        setVersionsError("");
+        try {
+            const res = await authFetch(`/admin/services/${serviceId}/questions/versions`);
+            const data = await res.json().catch(() => null);
+            if (!res.ok) {
+                setVersions([]);
+                setVersionsError(data?.message || "Could not load the history.");
+                return;
+            }
+            setVersions(Array.isArray(data?.data) ? data.data : []);
+        } catch (error) {
+            console.error("Failed to load question history:", error);
+            setVersions([]);
+            setVersionsError("Could not load the history.");
+        } finally {
+            setVersionsLoading(false);
+        }
+    };
+
+    const openHistory = () => {
+        setIsHistoryOpen(true);
+        fetchVersions(selectedServiceId);
+    };
+
+    const handleRestoreVersion = async () => {
+        if (!versionToRestore || !selectedServiceId) return;
+        setIsRestoring(true);
+        try {
+            const res = await authFetch(`/admin/services/${selectedServiceId}/questions/versions/${versionToRestore.id}/restore`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({})
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok) {
+                toast.error(data?.message || "Could not restore these questions");
+                return;
+            }
+            toast.success(`Questions restored from ${formatVersionDate(versionToRestore.createdAt)}`);
+            setVersionToRestore(null);
+            setLastImportHistory(null);
+            fetchQuestions(selectedServiceId);
+            fetchVersions(selectedServiceId);
+        } catch (error) {
+            console.error("Error restoring questions:", error);
+            toast.error("Error restoring questions");
+        } finally {
+            setIsRestoring(false);
         }
     };
 
@@ -636,6 +772,15 @@ const AdminServiceQuestions = () => {
                                             <LucideIcons.Upload className="mr-2 h-4 w-4" />
                                             Import Flow
                                         </Button>
+                                        <Button
+                                            variant="outline"
+                                            onClick={openHistory}
+                                            disabled={!selectedServiceId}
+                                            className="rounded-full border-border bg-background/70 px-4 hover:bg-accent"
+                                        >
+                                            <LucideIcons.History className="mr-2 h-4 w-4" />
+                                            History
+                                        </Button>
                                         {lastImportHistory && lastImportHistory.serviceId === selectedServiceId && (
                                             <Button
                                                 variant="outline"
@@ -727,7 +872,10 @@ const AdminServiceQuestions = () => {
                                             <Reorder.Group axis="y" values={questions} onReorder={handleReorder} className="space-y-4">
                                                 {questions.map((question, index) => {
                                                     const typeMeta = QUESTION_TYPE_META[question.type] || QUESTION_TYPE_META.input;
-                                                    const logicRuleCount = (question.logic || []).filter((rule) => rule.nextQuestionSlug).length;
+                                                    const logicRuleCount = branchRulesOf(question.logic).filter((rule) => rule.nextQuestionSlug).length;
+                                                    const showWhenRule = typedRuleOf(question.logic, "show_when");
+                                                    const prefillMode = prefillModeOf(question.logic);
+                                                    const exampleCount = (question.options || []).reduce((count, option) => count + examplesListOf(option?.examples).length, 0);
 
                                                     return (
                                                         <Reorder.Item
@@ -762,6 +910,11 @@ const AdminServiceQuestions = () => {
                                                                                         {question.required ? null : (
                                                                                             <Badge variant="secondary" className="rounded-full">Optional</Badge>
                                                                                         )}
+                                                                                        {showWhenRule ? (
+                                                                                            <Badge variant="secondary" className="rounded-full border-indigo-500/20 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300">
+                                                                                                Conditional
+                                                                                            </Badge>
+                                                                                        ) : null}
                                                                                         {question.saveResponse ? (
                                                                                             <Badge variant="secondary" className="rounded-full border-primary/20 bg-primary/15 text-primary">
                                                                                                 AI Context Saved
@@ -856,6 +1009,9 @@ const AdminServiceQuestions = () => {
                                                                                     <div className="mt-3 space-y-2 text-sm text-muted-foreground">
                                                                                         <p>Default next: <span className="text-foreground">{question.nextQuestionSlug || "Sequential"}</span></p>
                                                                                         <p>Branch rules: <span className="text-foreground">{logicRuleCount}</span></p>
+                                                                                        <p>Show only when: <span className="text-foreground">{showWhenRule ? showWhenText(showWhenRule) : "Always"}</span></p>
+                                                                                        <p>Fill from chat: <span className="text-foreground">{PREFILL_LABELS[prefillMode]}</span></p>
+                                                                                        {exampleCount ? <p>Option examples: <span className="text-foreground">{exampleCount}</span></p> : null}
                                                                                         <p>Stored for AI: <span className="text-foreground">{question.saveResponse ? "Yes" : "No"}</span></p>
                                                                                         <p>Popup suggestion: <span className="text-foreground">{question.showRecommendationPopup ? "Auto show" : "Off"}</span></p>
                                                                                         <p>Auto recommendation: <span className="text-foreground">{question.disableAutoRecommendationPopup ? "Blocked" : "Allowed"}</span></p>
@@ -982,6 +1138,9 @@ const AdminServiceQuestions = () => {
                                             This question is required
                                         </Label>
                                     </div>
+                                    <p className="pl-6 text-[10px] text-muted-foreground">
+                                        WhatsApp bot: a required question is always answered before the summary, even at the question limit.
+                                    </p>
                                     <div className="flex items-center space-x-2">
                                         <Checkbox
                                             id="q-saveResponse"
@@ -1012,6 +1171,23 @@ const AdminServiceQuestions = () => {
                                             Fully stop automatic recommendation popup for this question
                                         </Label>
                                     </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                    <Label htmlFor="q-prefill">Can be filled from what the client said</Label>
+                                    <Select value={formData.prefillMode || "default"} onValueChange={(val) => setFormData({ ...formData, prefillMode: val })}>
+                                        <SelectTrigger id="q-prefill">
+                                            <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="default">{PREFILL_LABELS.default}</SelectItem>
+                                            <SelectItem value="on">Yes: not asked when the client already said it</SelectItem>
+                                            <SelectItem value="off">No: always ask this question</SelectItem>
+                                        </SelectContent>
+                                    </Select>
+                                    <p className="text-[10px] text-muted-foreground">
+                                        WhatsApp bot: &quot;I need a website to get more online orders&quot; already answers a goal question, so it is filled in and not asked again. The option examples below help match the client&apos;s words.
+                                    </p>
                                 </div>
 
                                 <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
@@ -1068,19 +1244,31 @@ const AdminServiceQuestions = () => {
                                                 <LucideIcons.Plus className="h-3 w-3 mr-1" /> Add Option
                                             </Button>
                                         </div>
-                                        <div className="max-h-[220px] space-y-3 overflow-y-auto overscroll-contain pr-2 custom-scrollbar">
+                                        <p className="text-[10px] text-muted-foreground">
+                                            Examples (up to 10 per option) are the words a client may use for that option. The WhatsApp bot uses them to pick the option from a typed answer or the first message.
+                                        </p>
+                                        <div className="max-h-[320px] space-y-3 overflow-y-auto overscroll-contain pr-2 custom-scrollbar">
                                             {formData.options.map((opt, idx) => (
-                                                <div key={idx} className="flex gap-2 items-center">
-                                                    <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border bg-background/70 text-xs text-muted-foreground">
+                                                <div key={idx} className="flex gap-2 items-start">
+                                                    <div className="mt-2 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border bg-background/70 text-xs text-muted-foreground">
                                                         {String.fromCharCode(65 + idx)}
                                                     </div>
-                                                    <Input
-                                                        value={opt.label || ""}
-                                                        onChange={(e) => handleOptionChange(idx, e.target.value)}
-                                                        placeholder={`Option ${idx + 1}`}
-                                                        required
-                                                        className="bg-background"
-                                                    />
+                                                    <div className="min-w-0 flex-1 space-y-1.5">
+                                                        <Input
+                                                            value={opt.label || ""}
+                                                            onChange={(e) => handleOptionChange(idx, e.target.value)}
+                                                            placeholder={`Option ${idx + 1}`}
+                                                            required
+                                                            className="bg-background"
+                                                        />
+                                                        <Input
+                                                            value={typeof opt.examples === "string" ? opt.examples : examplesListOf(opt.examples).join(", ")}
+                                                            onChange={(e) => handleOptionExamplesChange(idx, e.target.value)}
+                                                            placeholder="Examples of what clients say (comma separated), e.g. more online orders, sell more"
+                                                            aria-label={`Examples for option ${idx + 1}`}
+                                                            className="h-8 bg-background text-xs"
+                                                        />
+                                                    </div>
                                                     <Button
                                                         type="button"
                                                         variant="ghost"
@@ -1131,6 +1319,83 @@ const AdminServiceQuestions = () => {
                                             </SelectContent>
                                         </Select>
                                         <p className="text-[10px] text-muted-foreground">Override the default sequential flow. Advanced logic below takes precedence.</p>
+                                    </div>
+
+                                    <div className="space-y-2">
+                                        <div className="flex items-center justify-between gap-3">
+                                            <Label className="text-sm font-medium">Show only when (Optional)</Label>
+                                            {formData.showWhen ? (
+                                                <Button type="button" variant="ghost" size="sm" className="rounded-full text-destructive hover:bg-destructive/10" onClick={() => setFormData({ ...formData, showWhen: null })}>
+                                                    <LucideIcons.Trash2 className="h-3 w-3 mr-1" /> Remove
+                                                </Button>
+                                            ) : (
+                                                <Button type="button" variant="outline" size="sm" className="rounded-full border-border bg-background/70 hover:bg-accent" onClick={() => setShowWhen({})}>
+                                                    <LucideIcons.Eye className="h-3 w-3 mr-1" /> Add condition
+                                                </Button>
+                                            )}
+                                        </div>
+                                        {formData.showWhen ? (() => {
+                                            const ownIndex = questions.findIndex((q) => q.id === formData.id);
+                                            const earlier = questions.filter((q, index) => q.id !== formData.id && (ownIndex === -1 || index < ownIndex));
+                                            const source = questions.find((q) => (q.slug || q.id) === formData.showWhen.field);
+                                            const sourceOptions = (source?.options || []).map(optionLabelOf).filter(Boolean);
+                                            return (
+                                                <div className="flex flex-col gap-3 rounded-xl border border-border bg-background/70 p-3">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="w-20 text-sm font-medium text-muted-foreground">Question</span>
+                                                        <Select value={formData.showWhen.field || ""} onValueChange={(val) => setShowWhen({ field: val, value: "" })}>
+                                                            <SelectTrigger className="h-9 flex-1">
+                                                                <SelectValue placeholder="Select an earlier question" />
+                                                            </SelectTrigger>
+                                                            <SelectContent>
+                                                                {earlier.map((q) => (
+                                                                    <SelectItem key={q.id} value={q.slug || q.id}>
+                                                                        <span className="truncate block max-w-[260px]">{q.id}: {String(q.question || "").substring(0, 40)}</span>
+                                                                    </SelectItem>
+                                                                ))}
+                                                            </SelectContent>
+                                                        </Select>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <Select value={formData.showWhen.condition || "equals"} onValueChange={(val) => setShowWhen({ condition: val })}>
+                                                            <SelectTrigger className="h-9 w-[130px]">
+                                                                <SelectValue />
+                                                            </SelectTrigger>
+                                                            <SelectContent>
+                                                                <SelectItem value="equals">Is</SelectItem>
+                                                                <SelectItem value="not_equals">Is not</SelectItem>
+                                                                <SelectItem value="contains">Contains</SelectItem>
+                                                            </SelectContent>
+                                                        </Select>
+                                                        {sourceOptions.length ? (
+                                                            <Select value={formData.showWhen.value || ""} onValueChange={(val) => setShowWhen({ value: val })}>
+                                                                <SelectTrigger className="h-9 flex-1">
+                                                                    <SelectValue placeholder="Select an answer" />
+                                                                </SelectTrigger>
+                                                                <SelectContent>
+                                                                    {sourceOptions.map((label, i) => (
+                                                                        <SelectItem key={i} value={label}>{label}</SelectItem>
+                                                                    ))}
+                                                                </SelectContent>
+                                                            </Select>
+                                                        ) : (
+                                                            <Input
+                                                                value={formData.showWhen.value || ""}
+                                                                onChange={(e) => setShowWhen({ value: e.target.value })}
+                                                                className="h-9 flex-1"
+                                                                placeholder="Answer to match"
+                                                            />
+                                                        )}
+                                                    </div>
+                                                    {!earlier.length ? (
+                                                        <p className="text-xs text-muted-foreground">There is no earlier question yet. Move this question down first.</p>
+                                                    ) : null}
+                                                </div>
+                                            );
+                                        })() : null}
+                                        <p className="text-[10px] text-muted-foreground">
+                                            WhatsApp bot: this question is asked only when the earlier answer matches. Until that question is answered, this one is not asked.
+                                        </p>
                                     </div>
 
                                     <div className="flex items-center justify-between gap-3 pt-1">
@@ -1256,6 +1521,86 @@ const AdminServiceQuestions = () => {
                             </Button>
                             <Button type="button" onClick={handleImportFlow} className="rounded-full px-5 shadow-[0_14px_30px_rgba(255,199,0,0.14)]">
                                 Import & Overwrite
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
+
+                <Dialog open={isHistoryOpen} onOpenChange={setIsHistoryOpen}>
+                    <DialogContent className="flex max-h-[min(90vh,680px)] w-[96vw] max-w-[640px] flex-col gap-0 overflow-hidden border border-border bg-[linear-gradient(180deg,hsl(var(--card)),hsl(var(--background)))] p-0 shadow-[0_28px_80px_rgba(15,23,42,0.18)] dark:bg-[linear-gradient(180deg,rgba(28,28,28,0.98),rgba(12,12,12,0.98))] dark:shadow-[0_28px_80px_rgba(0,0,0,0.42)]">
+                        <DialogHeader className="border-b border-border p-5 pb-4">
+                            <DialogTitle className="text-xl font-semibold">Question History</DialogTitle>
+                            <DialogDescription className="text-sm text-muted-foreground mt-1">
+                                A copy of {selectedService ? selectedService.name : "this service"}&apos;s questions is kept before each save, delete, reorder, import and restore (the last 30).
+                            </DialogDescription>
+                        </DialogHeader>
+
+                        <div className="flex-1 overflow-y-auto p-5">
+                            {versionsLoading ? (
+                                <div className="rounded-2xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                                    Loading the history...
+                                </div>
+                            ) : versionsError ? (
+                                <div className="rounded-2xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
+                                    {versionsError}
+                                </div>
+                            ) : versions.length === 0 ? (
+                                <div className="rounded-2xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                                    No saved copies yet. One is kept the next time these questions change.
+                                </div>
+                            ) : (
+                                <ul className="space-y-2.5">
+                                    {versions.map((version) => (
+                                        <li key={version.id} className="flex items-start justify-between gap-3 rounded-2xl border border-border bg-background/70 px-3.5 py-3">
+                                            <div className="min-w-0">
+                                                <p className="text-sm font-medium text-foreground [font-variant-numeric:tabular-nums]">{formatVersionDate(version.createdAt)}</p>
+                                                <p className="mt-0.5 text-xs text-muted-foreground">
+                                                    {version.createdBy?.name || "Unknown admin"}
+                                                    {version.note ? ` · ${version.note}` : ""}
+                                                </p>
+                                            </div>
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                className="shrink-0 rounded-full"
+                                                onClick={() => setVersionToRestore(version)}
+                                            >
+                                                <LucideIcons.RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                                                Restore
+                                            </Button>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </div>
+
+                        <DialogFooter className="border-t border-border p-5 pt-4">
+                            <Button type="button" variant="ghost" onClick={() => setIsHistoryOpen(false)} className="rounded-full">
+                                Close
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
+
+                <Dialog open={Boolean(versionToRestore)} onOpenChange={(value) => { if (!value && !isRestoring) setVersionToRestore(null); }}>
+                    <DialogContent className="w-[94vw] max-w-[480px] border border-border">
+                        <DialogHeader>
+                            <DialogTitle className="text-lg font-semibold">Restore these questions?</DialogTitle>
+                            <DialogDescription className="text-sm leading-6 text-muted-foreground">
+                                The questions of {selectedService ? selectedService.name : "this service"} go back to the copy from{" "}
+                                {versionToRestore ? formatVersionDate(versionToRestore.createdAt) : ""}. This also changes the website chat
+                                (the guest chat uses the same questions) and the WhatsApp bot. The questions as they are now are saved first,
+                                so you can undo this from History.
+                            </DialogDescription>
+                        </DialogHeader>
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button type="button" variant="ghost" onClick={() => setVersionToRestore(null)} disabled={isRestoring} className="rounded-full">
+                                Cancel
+                            </Button>
+                            <Button type="button" onClick={handleRestoreVersion} disabled={isRestoring} className="rounded-full px-5">
+                                {isRestoring ? <LucideIcons.Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                                Restore
                             </Button>
                         </DialogFooter>
                     </DialogContent>

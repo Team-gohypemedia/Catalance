@@ -892,7 +892,7 @@ const ChatArea = React.memo(function ChatArea({
       >
         {!chatUnlocked ? (
           <div className="mb-4 rounded-[18px] border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:border-[#5a3b0d] dark:bg-[#2f1e05] dark:text-[#f4d37c]">
-            Chat will unlock after the initial 20% payment is completed.
+            Chat will unlock after the first payment is completed.
           </div>
         ) : null}
         {selectedFile ? (
@@ -1009,7 +1009,7 @@ const ChatArea = React.memo(function ChatArea({
                   void handleSend();
                 }
               }}
-              placeholder={chatUnlocked ? "Type your message..." : "Chat unlocks after the initial 20% payment."}
+              placeholder={chatUnlocked ? "Type your message..." : "Chat unlocks after the first payment."}
               className={cn(
                 "min-w-0 h-full flex-1 rounded-none border-0 bg-transparent px-0 text-[15px] text-foreground dark:text-white shadow-none placeholder:text-muted-foreground focus-visible:ring-0 dark:bg-transparent",
               )}

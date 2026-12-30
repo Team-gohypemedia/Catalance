@@ -6,10 +6,12 @@
 //   validateBotSettings(input) → { value (complete), stored (changed sections only), errors }
 //   rolloutDecision(phone, settings, env) → does this number get the new bot (not the old one)?
 //
-// engine: who runs "Start a project" when the WhatsApp Sales Bot is on (agent.js). "bot_control"
-// (default): this flow, the same one the admin preview runs, so every change made here is live; the
-// Sales Bot keeps only the money parts (the 20% payment link, the receipt, follow-ups, the 48-hour
-// refund, the experts after payment). "sales_bot": the Sales Bot's own fixed conversation (old flow).
+// engine: who runs "Start a project" when the WhatsApp Sales Bot is on (agent.js), as
+// { mode, numbers }. "bot_control" (default): this flow, the same one the admin preview runs, so every
+// change made here is live; the Sales Bot keeps only the money parts (the 20% payment link, the
+// receipt, follow-ups, the 48-hour refund, the experts after payment). "sales_bot": the Sales Bot's own
+// fixed conversation (old flow). "test_numbers": this flow for the listed numbers, the Sales Bot for
+// everyone else. The old string values ("bot_control" / "sales_bot") are still read.
 
 import { lastTenDigits, shouldRouteToWhatsappAgent } from "../config.js";
 
@@ -29,29 +31,46 @@ const deepFreeze = (value) => {
 
 export const ROLLOUT_MODES = Object.freeze(["server", "off", "numbers", "everyone"]);
 export const QUESTION_MODES = Object.freeze(["fixed", "ai"]);
+// The two flows that can run "Start a project", and the modes admins choose between.
 export const ENGINES = Object.freeze(["bot_control", "sales_bot"]);
-export const ENGINE_LABELS = Object.freeze({ bot_control: "Bot Control flow (same as the preview)", sales_bot: "Sales Bot (old flow)" });
+export const ENGINE_MODES = Object.freeze(["bot_control", "test_numbers", "sales_bot"]);
+export const ENGINE_LABELS = Object.freeze({
+  bot_control: "Bot Control flow (same as the preview)",
+  test_numbers: "Bot Control flow for test numbers only",
+  sales_bot: "Sales Bot (old flow)",
+});
 
 export const DEFAULT_BOT_SETTINGS = deepFreeze({
   // server: as the server is set up (WHATSAPP_AI_AGENT_ENABLED / _ALLOWLIST); off: everyone gets the
   // old bot; numbers: only the listed numbers get the new bot; everyone: every number does.
   rollout: { mode: "server", numbers: [] },
   // Who runs "Start a project" when the Sales Bot is on (see the top of this file).
-  engine: "bot_control",
+  engine: { mode: "bot_control", numbers: [] },
   ai: { enabled: true, model: "" },
   signup: { askEmail: true },
   // mode fixed: the service questions one by one, as written. ai: the AI asks them in a
-  // conversation, trained in content.interview (interview.js); maxQuestions and quickReplies apply
-  // to it, prefillFromMessage and answerSideQuestions to the fixed questions (the AI does both).
-  questions: { mode: "fixed", maxQuestions: 8, quickReplies: true, prefillFromMessage: true, answerSideQuestions: true, autoFillName: true },
+  // conversation, trained in content.interview (interview.js). maxQuestions is a hard cap in both
+  // modes: every question the bot asks counts (the timeline buttons too); past it only the questions
+  // ticked required are asked, then the summary. quickReplies applies to the AI; prefillFromMessage
+  // (answers taken from what the client says) and answerSideQuestions to the fixed questions (the AI
+  // does both). noTimeline: services whose proposal needs no timeline (it is then never asked).
+  questions: {
+    mode: "fixed",
+    maxQuestions: 4,
+    quickReplies: true,
+    prefillFromMessage: true,
+    answerSideQuestions: true,
+    autoFillName: true,
+    noTimeline: [],
+  },
   budgetOptions: [
     { label: "Under ₹25k", amount: 25000 },
-    { label: "₹25k – ₹1L", amount: 75000 },
+    { label: "₹25k to ₹1L", amount: 75000 },
     { label: "Above ₹1L", amount: 150000 },
   ],
-  timelineOptions: ["2 weeks", "1 month", "2-3 months"],
+  timelineOptions: ["2 weeks", "1 month", "2 to 3 months"],
   services: { order: [...DEFAULT_SERVICE_ORDER], hidden: [] },
-  experts: { maxShown: 10, showMatchScore: true },
+  experts: { maxShown: 3, showMatchScore: true }, // "top 3 experts after payment" (senior's doc, 28 Dec)
   teamPauseMinutes: 10,
 });
 
@@ -75,6 +94,21 @@ const SERVICE_ID_RE = /^[a-z0-9_-]{1,80}$/i;
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const oneLine = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+
+const listOf = (raw) => (Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[,;\n]+/) : []);
+
+/**
+ * A test number as the server keeps it: digits with the country code. An Indian 10-digit mobile
+ * number gets 91 in front ("98765 43210" and "098765 43210" → "919876543210"). null when it is not a
+ * phone number.
+ */
+export const normalizeTestNumber = (raw) => {
+  let digits = String(raw ?? "").replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+  if (digits.length === 10) return /^[6-9]/.test(digits) ? `91${digits}` : null;
+  return digits.length >= 11 && digits.length <= 15 ? digits : null;
+};
 
 /**
  * Never throws and always returns complete settings: a missing or wrong field keeps its default
@@ -122,11 +156,25 @@ export const validateBotSettings = (input) => {
     if (value.rollout.mode === "numbers" && !value.rollout.numbers.length) errors.push("Who gets the new bot: add at least one test number.");
   }
 
-  // which flow runs "Start a project"
+  // which flow runs "Start a project" (the old string values are still read)
   if (source.engine !== undefined) {
-    const engine = String(isObject(source.engine) ? source.engine.mode : source.engine).trim();
-    if (ENGINES.includes(engine)) value.engine = engine;
-    else errors.push(`Start a project runs on: choose "${ENGINE_LABELS.bot_control}" or "${ENGINE_LABELS.sales_bot}".`);
+    const mode = String(isObject(source.engine) ? source.engine.mode ?? defaults.engine.mode : source.engine).trim();
+    if (ENGINE_MODES.includes(mode)) value.engine.mode = mode;
+    else errors.push(`Start a project runs on: choose "${ENGINE_LABELS.bot_control}", "${ENGINE_LABELS.test_numbers}" or "${ENGINE_LABELS.sales_bot}".`);
+    const numbers = [];
+    for (const raw of listOf(isObject(source.engine) ? source.engine.numbers : [])) {
+      const text = String(raw ?? "").trim();
+      if (!text) continue;
+      const number = normalizeTestNumber(text);
+      if (!number) {
+        errors.push(`Start a project runs on: "${oneLine(text).slice(0, 30)}" is not a phone number (an Indian 10-digit mobile number, or the number with its country code).`);
+        continue;
+      }
+      if (!numbers.some((entry) => lastTenDigits(entry) === lastTenDigits(number))) numbers.push(number);
+    }
+    if (numbers.length > LIMITS.numbers) errors.push(`Start a project runs on: add at most ${LIMITS.numbers} test numbers.`);
+    value.engine.numbers = numbers.slice(0, LIMITS.numbers);
+    if (value.engine.mode === "test_numbers" && !value.engine.numbers.length) errors.push("Start a project runs on: add at least one test number.");
   }
 
   // AI
@@ -151,7 +199,17 @@ export const validateBotSettings = (input) => {
     if (source.questions.maxQuestions !== undefined) {
       const count = Number(source.questions.maxQuestions);
       if (Number.isInteger(count) && count >= LIMITS.minQuestions && count <= LIMITS.maxQuestions) value.questions.maxQuestions = count;
-      else errors.push(`Most questions the AI asks: a number from ${LIMITS.minQuestions} to ${LIMITS.maxQuestions}.`);
+      else errors.push(`Most questions the bot asks: a number from ${LIMITS.minQuestions} to ${LIMITS.maxQuestions}.`);
+    }
+    if (source.questions.noTimeline !== undefined) {
+      const ids = [];
+      for (const raw of Array.isArray(source.questions.noTimeline) ? source.questions.noTimeline : []) {
+        const id = String(raw ?? "").trim();
+        if (!id || ids.includes(id)) continue;
+        if (SERVICE_ID_RE.test(id)) ids.push(id);
+        else errors.push(`Timeline needed: "${oneLine(id).slice(0, 40)}" is not a service id.`);
+      }
+      value.questions.noTimeline = ids.slice(0, LIMITS.services);
     }
     bool("questions", "quickReplies", source.questions.quickReplies, "Tap options in AI questions");
     bool("questions", "prefillFromMessage", source.questions.prefillFromMessage, "Fill answers from the first message");
@@ -251,6 +309,32 @@ export const changedSections = (before, after) => {
   const b = resolveBotSettings(after);
   return Object.keys(SETTING_SECTIONS).filter((key) => JSON.stringify(a[key]) !== JSON.stringify(b[key]));
 };
+
+/** The engine setting as { mode, numbers }, from complete settings or an old string value. */
+export const engineSetting = (settings) => {
+  const raw = settings?.engine;
+  const mode = typeof raw === "string" ? raw : isObject(raw) ? raw.mode : null;
+  return {
+    mode: ENGINE_MODES.includes(mode) ? mode : DEFAULT_BOT_SETTINGS.engine.mode,
+    numbers: isObject(raw) && Array.isArray(raw.numbers) ? raw.numbers : [],
+  };
+};
+
+/** `phone` is one of the engine's test numbers (compared by the last 10 digits). */
+export const isEngineTestNumber = (phone, settings) => {
+  const sender = lastTenDigits(phone);
+  return sender.length === 10 && engineSetting(settings).numbers.some((number) => lastTenDigits(number) === sender);
+};
+
+/** Who runs "Start a project" for `phone`: "bot_control" or "sales_bot". */
+export const engineForPhone = (phone, settings) => {
+  const { mode } = engineSetting(settings);
+  if (mode === "test_numbers") return isEngineTestNumber(phone, settings) ? "bot_control" : "sales_bot";
+  return mode === "sales_bot" ? "sales_bot" : "bot_control";
+};
+
+/** The service's proposal needs a timeline (Bot Control → Questions → the service → Timeline needed). */
+export const timelineNeeded = (settings, serviceId) => !(settings?.questions?.noTimeline || []).includes(serviceId);
 
 /** True when `phone` must get the new bot instead of the old one. `settings` = complete settings. */
 export const rolloutDecision = (phone, settings, env = process.env) => {

@@ -134,15 +134,16 @@ test("happy path: hi → welcome → Hire an expert → hello list → business 
   assert.equal((await s.lead()).stage, "paid");
   assert.equal((await s.salesFlow.onPaid({ prepayment: s.payments.rows[0] })).duplicate, true, "onPaid is idempotent");
 
-  // 7. experts → cards (image header when there is a photo) + [Send to top 3][Talk]
+  // 7. experts → 3 cards (Bot Control experts max shown, default 3; image header when there is a photo) + [Send to top 3][Talk]
   ({ out } = await s.say("See experts", "ws_experts"));
-  assert.equal(out.length, 5);
+  assert.equal(out.length, 4);
   assert.deepEqual(out[0].message.interactive.header, { type: "image", image: { link: "https://cdn.example/asha.jpg" } });
-  assert.match(bodyOf(out[0]), /★4\.8 \(12 reviews\)/);
+  assert.match(bodyOf(out[0]), /Rating 4\.8\/5 \(12 reviews\)/);
+  assert.doesNotMatch(allText(out), /★/);
   assert.match(bodyOf(out[0]), /9 projects done/);
   assert.match(bodyOf(out[1]), /New/);
   assert.deepEqual(buttonIds(out[0]), ["ws_req:fl_1"]);
-  assert.deepEqual(buttonIds(out[4]), ["ws_top3", "ws_talk"]);
+  assert.deepEqual(buttonIds(out[3]), ["ws_top3", "ws_talk"]);
   assert.equal((await s.lead()).stage, "experts");
 
   // Send to top 3 → experts_sent + one add-on offer (once)

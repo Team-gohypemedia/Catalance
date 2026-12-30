@@ -1,5 +1,21 @@
+import { Prisma } from "@prisma/client";
 import { asyncHandler } from "../utils/async-handler.js";
 import { presentProjectPricingForViewer } from "../modules/projects/project-pricing.js";
+import {
+  defaultPaymentPlanFor,
+  describePaymentPlan,
+  validatePaymentPlan,
+} from "../modules/projects/service-payment-plan.js";
+import { clearServicePaymentPlanCache } from "../modules/projects/service-plan-lookup.js";
+import {
+  createServiceQuestionHistory,
+  toQuestionExport,
+} from "../modules/projects/service-questions-history.js";
+import {
+  getSettingVersion,
+  listSettingVersions,
+  saveSettingVersion,
+} from "../modules/whatsapp-agent/setting-versions.js";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/app-error.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
@@ -2132,6 +2148,31 @@ const normalizeServiceToolNames = (values = []) => {
   }, []);
 };
 
+// ---------------------------------------------------------------- Service payment plan
+// Service.paymentPlan: { parts: [{ percentage, dueAfterCompletedPhases, label }] } or null (the
+// default plan). Rules and words: modules/projects/service-payment-plan.js. New projects copy it
+// when they are made (service-plan-lookup.js paymentPlanSnapshotFor); live projects never change.
+const savedServicePaymentPlan = (service) =>
+  service?.paymentPlan ? validatePaymentPlan(service.paymentPlan).value : null;
+
+/**
+ * The paymentPlan sent with a service save → { set: false } (not sent: keep the stored plan),
+ * { set: true, value } (Prisma value: the cleaned plan, or DbNull for "use the default").
+ * A plan with problems is a 400 listing them in plain words (details.paymentPlanErrors).
+ */
+const readServicePaymentPlanInput = (body = {}) => {
+  if (!Object.prototype.hasOwnProperty.call(body || {}, "paymentPlan")) return { set: false };
+  const input = body.paymentPlan;
+  if (input === null || input === undefined || input === "" || input === "default") {
+    return { set: true, value: Prisma.DbNull };
+  }
+  const { value, errors } = validatePaymentPlan(input);
+  if (!value) {
+    throw new AppError(`The payment plan needs fixing: ${errors.join(" ")}`, 400, { paymentPlanErrors: errors });
+  }
+  return { set: true, value };
+};
+
 export const getServices = asyncHandler(async (req, res) => {
   const services = await prisma.service.findMany({
     include: {
@@ -2171,6 +2212,10 @@ export const getServices = asyncHandler(async (req, res) => {
     proposalPrompt: s.proposalPrompt,
     minBudget: s.minBudget,
     currency: s.currency,
+    // The admin's plan (null = the default plan below) and the plan in words ({plan}).
+    paymentPlan: savedServicePaymentPlan(s),
+    defaultPaymentPlan: defaultPaymentPlanFor(s.slug, s.name),
+    paymentPlanSummary: describePaymentPlan(savedServicePaymentPlan(s) || defaultPaymentPlanFor(s.slug, s.name)),
     questionCount: s._count.questions,
     serviceTools: Array.isArray(s.tools)
       ? s.tools.map((tool) => ({
@@ -2207,39 +2252,56 @@ export const upsertService = asyncHandler(async (req, res) => {
   }
 
   const normalizedServiceTools = normalizeServiceToolNames(serviceTools);
+  // Checked before anything is saved, so a plan with problems changes nothing.
+  const paymentPlanInput = readServicePaymentPlanInput(req.body);
+  const paymentPlanData = paymentPlanInput.set ? { paymentPlan: paymentPlanInput.value } : {};
 
-  const service = await prisma.service.upsert({
-    where: { slug: id },
-    update: {
-      name,
-      description,
-      icon,
-      active: active === undefined ? true : active,
-      aiPrompt,
-      aiGlossary,
-      proposalStructure: proposalStructure || null,
-      agencyProposalStructure: agencyProposalStructure || null,
-      internalProposalStructure: internalProposalStructure || null,
-      proposalPrompt: proposalPrompt || null,
-      minBudget: minBudget ? Number(minBudget) : 0,
-      currency: currency || "INR"
-    },
-    create: {
-      slug: id,
-      name,
-      description,
-      icon,
-      active: active === undefined ? true : active,
-      aiPrompt,
-      aiGlossary,
-      proposalStructure: proposalStructure || null,
-      agencyProposalStructure: agencyProposalStructure || null,
-      internalProposalStructure: internalProposalStructure || null,
-      proposalPrompt: proposalPrompt || null,
-      minBudget: minBudget ? Number(minBudget) : 0,
-      currency: currency || "INR"
+  let service;
+  try {
+    service = await prisma.service.upsert({
+      where: { slug: id },
+      update: {
+        name,
+        description,
+        icon,
+        active: active === undefined ? true : active,
+        aiPrompt,
+        aiGlossary,
+        proposalStructure: proposalStructure || null,
+        agencyProposalStructure: agencyProposalStructure || null,
+        internalProposalStructure: internalProposalStructure || null,
+        proposalPrompt: proposalPrompt || null,
+        minBudget: minBudget ? Number(minBudget) : 0,
+        currency: currency || "INR",
+        ...paymentPlanData
+      },
+      create: {
+        slug: id,
+        name,
+        description,
+        icon,
+        active: active === undefined ? true : active,
+        aiPrompt,
+        aiGlossary,
+        proposalStructure: proposalStructure || null,
+        agencyProposalStructure: agencyProposalStructure || null,
+        internalProposalStructure: internalProposalStructure || null,
+        proposalPrompt: proposalPrompt || null,
+        minBudget: minBudget ? Number(minBudget) : 0,
+        currency: currency || "INR",
+        ...paymentPlanData
+      }
+    });
+  } catch (error) {
+    if (paymentPlanInput.set && /paymentPlan/i.test(String(error?.message || ""))) {
+      throw new AppError(
+        "The payment plan can't be saved on this server yet: apply the migration 20261229120000_add_whatsapp_admin_controls (npx prisma migrate deploy), run prisma generate and restart the backend.",
+        503
+      );
     }
-  });
+    throw error;
+  }
+  if (paymentPlanInput.set) clearServicePaymentPlanCache();
 
   await prisma.serviceTool.deleteMany({
     where: { serviceId: service.id },
@@ -2264,6 +2326,114 @@ export const upsertService = asyncHandler(async (req, res) => {
   res.json({ data: { success: true } });
 });
 
+// ---------------------------------------------------------------- Service Questions: options and rules
+// Options are kept as sent; each option's `examples` (what clients say that means it, used by the
+// WhatsApp bot to fill the answer from what the client said) are cleaned: text only, no repeats, at
+// most 10 of 80 characters. Logic rules with a nextQuestionSlug are the branching (website and
+// WhatsApp). Two rules jump nowhere and are only read by the WhatsApp bot (the website's guest chat
+// passes over them): { type: "show_when", field, condition, value } (ask only when that question's
+// answer matches) and { type: "prefill", enabled } (may be filled from what the client said).
+const QUESTION_RULE_CONDITIONS = new Set(["equals", "not_equals", "contains"]);
+const OPTION_EXAMPLES_MAX = 10;
+const OPTION_EXAMPLE_LENGTH = 80;
+
+const cleanOptionExamples = (raw) => {
+  const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[,;\n]+/) : [];
+  const out = [];
+  for (const entry of list) {
+    const text = (typeof entry === "string" || typeof entry === "number" ? String(entry) : "").replace(/\s+/g, " ").trim().slice(0, OPTION_EXAMPLE_LENGTH);
+    if (!text || out.some((example) => example.toLowerCase() === text.toLowerCase())) continue;
+    out.push(text);
+    if (out.length === OPTION_EXAMPLES_MAX) break;
+  }
+  return out;
+};
+
+const cleanQuestionOptions = (options) => {
+  if (!Array.isArray(options)) return [];
+  return options.map((option) => {
+    if (!option || typeof option !== "object" || Array.isArray(option)) return option;
+    const { examples, ...rest } = option;
+    const cleaned = cleanOptionExamples(examples);
+    return cleaned.length ? { ...rest, examples: cleaned } : rest;
+  });
+};
+
+/** The logic list as stored; throws a 400 with a plain sentence for a rule that cannot work. */
+const cleanQuestionLogic = (logic, { slug = "", where = "" } = {}) => {
+  if (!Array.isArray(logic)) return [];
+  const out = [];
+  let showWhen = false;
+  let prefill = false;
+  for (const rule of logic) {
+    if (!rule || typeof rule !== "object" || Array.isArray(rule)) continue;
+    const type = String(rule.type || "").trim().toLowerCase();
+    if (!type) {
+      out.push(rule);
+      continue;
+    }
+    if (type === "show_when") {
+      const field = String(rule.field || "").trim();
+      const value = String(rule.value ?? "").trim();
+      const condition = String(rule.condition || "equals").trim().toLowerCase();
+      if (!field || !value) throw new AppError(`${where}"Show only when" needs an earlier question and an answer.`, 400);
+      if (slug && field === slug) throw new AppError(`${where}"Show only when" must point to another question.`, 400);
+      if (showWhen) throw new AppError(`${where}a question can have one "Show only when" rule.`, 400);
+      showWhen = true;
+      out.push({ type, field, condition: QUESTION_RULE_CONDITIONS.has(condition) ? condition : "equals", value: value.slice(0, 200) });
+    } else if (type === "prefill") {
+      if (prefill) continue;
+      prefill = true;
+      out.push({ type, enabled: rule.enabled !== false });
+    }
+    // Unknown rule types are dropped: nothing reads them.
+  }
+  return out;
+};
+
+// The rows an imported (or restored) list of questions becomes; same rules as a single save.
+const buildServiceQuestionRows = (questions, serviceRowId) =>
+  questions.map((q, index) => {
+    const id = q?.id || q?.slug;
+    const questionText = q?.question || q?.text;
+    const type = q?.type || "input";
+
+    if (!id || !questionText) {
+      throw new AppError(`Missing id or question text for item at index ${index}`, 400);
+    }
+
+    return {
+      serviceId: serviceRowId,
+      slug: id,
+      text: questionText,
+      type,
+      options: cleanQuestionOptions(q.options),
+      logic: cleanQuestionLogic(q.logic, { slug: id, where: `Question ${index + 1}: ` }),
+      required: q.required === undefined ? true : q.required,
+      order: index,
+      subtitle: q.subtitle || null,
+      saveResponse: q.saveResponse === undefined ? false : q.saveResponse,
+      showRecommendationPopup:
+        q.showRecommendationPopup === undefined ? false : q.showRecommendationPopup,
+      disableAutoRecommendationPopup:
+        q.disableAutoRecommendationPopup === undefined ? false : q.disableAutoRecommendationPopup,
+      questionResponseMode: String(q.questionResponseMode || "").trim().toLowerCase() || null,
+      questionReplyLength: String(q.questionReplyLength || "").trim() || null,
+      nextQuestionSlug: q.nextQuestionSlug || null
+    };
+  });
+
+// ---------------------------------------------------------------- Service Questions: version history
+// A copy of a service's questions is kept before each change (save, delete, reorder, import,
+// restore), for undo: modules/projects/service-questions-history.js.
+const serviceQuestionHistory = createServiceQuestionHistory({
+  prisma,
+  versions: { save: saveSettingVersion, list: listSettingVersions, get: getSettingVersion },
+});
+
+const saveServiceQuestionsVersion = ({ service, note, userId }) =>
+  serviceQuestionHistory.keepCopy({ service, note, userId });
+
 export const getServiceQuestions = asyncHandler(async (req, res) => {
   const { serviceId } = req.params; // This is the SLUG from the frontend URL
 
@@ -2281,21 +2451,7 @@ export const getServiceQuestions = asyncHandler(async (req, res) => {
   }
 
   // Transform to match frontend expectations + new fields
-  const questions = service.questions.map(q => ({
-    id: q.slug,
-    question: q.text,
-    type: q.type,
-    required: q.required,
-    options: q.options || [],
-    logic: q.logic || [],
-    subtitle: q.subtitle || "",
-    saveResponse: q.saveResponse || false,
-    showRecommendationPopup: q.showRecommendationPopup || false,
-    disableAutoRecommendationPopup: q.disableAutoRecommendationPopup || false,
-    questionResponseMode: q.questionResponseMode || "",
-    questionReplyLength: q.questionReplyLength || "",
-    nextQuestionSlug: q.nextQuestionSlug || ""
-  }));
+  const questions = service.questions.map(toQuestionExport);
 
   res.json({ data: questions });
 });
@@ -2331,6 +2487,8 @@ export const upsertQuestion = asyncHandler(async (req, res) => {
     throw new AppError("Service not found", 404);
   }
 
+  const cleanOptions = cleanQuestionOptions(options);
+  const cleanLogic = cleanQuestionLogic(logic, { slug: id });
   const isRequired = required === undefined ? true : required;
   const isSaveResponse = saveResponse === undefined ? false : saveResponse;
   const isShowRecommendationPopup =
@@ -2339,6 +2497,12 @@ export const upsertQuestion = asyncHandler(async (req, res) => {
     disableAutoRecommendationPopup === undefined ? false : disableAutoRecommendationPopup;
   const normalizedQuestionResponseMode = String(questionResponseMode || "").trim().toLowerCase();
   const normalizedQuestionReplyLength = String(questionReplyLength || "").trim();
+
+  await saveServiceQuestionsVersion({
+    service,
+    note: existingId ? `Before saving question "${existingId}"` : `Before saving question "${id}"`,
+    userId: req.user?.sub,
+  });
 
   // If existingId is provided, we might be renaming the slug.
   if (existingId && existingId !== id) {
@@ -2357,8 +2521,8 @@ export const upsertQuestion = asyncHandler(async (req, res) => {
         slug: id,
         text: question,
         type,
-        options: options || [],
-        logic: logic || [],
+        options: cleanOptions,
+        logic: cleanLogic,
         required: isRequired,
         subtitle: subtitle || null,
         saveResponse: isSaveResponse,
@@ -2384,8 +2548,8 @@ export const upsertQuestion = asyncHandler(async (req, res) => {
       update: {
         text: question,
         type,
-        options: options || [],
-        logic: logic || [],
+        options: cleanOptions,
+        logic: cleanLogic,
         required: isRequired,
         subtitle: subtitle || null,
         saveResponse: isSaveResponse,
@@ -2400,8 +2564,8 @@ export const upsertQuestion = asyncHandler(async (req, res) => {
         slug: id,
         text: question,
         type,
-        options: options || [],
-        logic: logic || [],
+        options: cleanOptions,
+        logic: cleanLogic,
         required: isRequired,
         order: nextOrder,
         subtitle: subtitle || null,
@@ -2434,6 +2598,11 @@ export const reorderQuestions = asyncHandler(async (req, res) => {
     throw new AppError("Service not found", 404);
   }
 
+  const currentOrder = (await serviceQuestionHistory.exportQuestions(service.id)).map((question) => question.id);
+  if (JSON.stringify(currentOrder) !== JSON.stringify(orderedIds)) {
+    await saveServiceQuestionsVersion({ service, note: "Before changing the question order", userId: req.user?.sub });
+  }
+
   await prisma.$transaction(
     orderedIds.map((slug, index) =>
       prisma.serviceQuestion.update({
@@ -2461,6 +2630,8 @@ export const deleteQuestion = asyncHandler(async (req, res) => {
   if (!service) {
     throw new AppError("Service not found", 404);
   }
+
+  await saveServiceQuestionsVersion({ service, note: `Before deleting question "${id}"`, userId: req.user?.sub });
 
   await prisma.serviceQuestion.delete({
     where: {
@@ -2490,41 +2661,15 @@ export const importServiceQuestions = asyncHandler(async (req, res) => {
     throw new AppError("Service not found", 404);
   }
 
+  // Checked before anything changes, so a list with a problem keeps the current questions.
+  const questionsData = buildServiceQuestionRows(questions, service.id);
+
+  await saveServiceQuestionsVersion({ service, note: "Before importing a flow", userId: req.user?.sub });
+
   await prisma.$transaction(async (tx) => {
     // Delete existing questions
     await tx.serviceQuestion.deleteMany({
       where: { serviceId: service.id }
-    });
-
-    // Validate and map data for createMany
-    const questionsData = questions.map((q, index) => {
-      const id = q.id || q.slug;
-      const questionText = q.question || q.text;
-      const type = q.type || "input";
-
-      if (!id || !questionText) {
-        throw new AppError(`Missing id or question text for item at index ${index}`, 400);
-      }
-
-      return {
-        serviceId: service.id,
-        slug: id,
-        text: questionText,
-        type,
-        options: q.options || [],
-        logic: q.logic || [],
-        required: q.required === undefined ? true : q.required,
-        order: index,
-        subtitle: q.subtitle || null,
-        saveResponse: q.saveResponse === undefined ? false : q.saveResponse,
-        showRecommendationPopup:
-          q.showRecommendationPopup === undefined ? false : q.showRecommendationPopup,
-        disableAutoRecommendationPopup:
-          q.disableAutoRecommendationPopup === undefined ? false : q.disableAutoRecommendationPopup,
-        questionResponseMode: String(q.questionResponseMode || "").trim().toLowerCase() || null,
-        questionReplyLength: String(q.questionReplyLength || "").trim() || null,
-        nextQuestionSlug: q.nextQuestionSlug || null
-      };
     });
 
     // Bulk insert questions
@@ -2534,6 +2679,65 @@ export const importServiceQuestions = asyncHandler(async (req, res) => {
   });
 
   res.json({ success: true });
+});
+
+/** GET /admin/services/:serviceId/questions/versions → the saved copies, newest first (date, who, note). */
+export const listServiceQuestionVersions = asyncHandler(async (req, res) => {
+  const { serviceId } = req.params;
+  const service = await prisma.service.findUnique({ where: { slug: serviceId }, select: { id: true, slug: true } });
+  if (!service) {
+    throw new AppError("Service not found", 404);
+  }
+
+  const versions = await serviceQuestionHistory.list(service, { limit: Number(req.query?.limit) || 30 });
+  const userIds = Array.from(new Set(versions.map((version) => version.createdById).filter(Boolean)));
+  const users = userIds.length
+    ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true, email: true } })
+    : [];
+  const byId = new Map(users.map((user) => [user.id, user]));
+
+  res.json({
+    data: versions.map((version) => ({
+      id: version.id,
+      note: version.note || "",
+      createdAt: version.createdAt,
+      createdBy: version.createdById
+        ? {
+          id: version.createdById,
+          name: byId.get(version.createdById)?.fullName || byId.get(version.createdById)?.email || "An admin",
+        }
+        : null,
+    })),
+  });
+});
+
+/**
+ * POST /admin/services/:serviceId/questions/versions/:versionId/restore → puts a saved copy back.
+ * The questions as they are now are saved as a copy first, so a restore can be undone too.
+ */
+export const restoreServiceQuestionVersion = asyncHandler(async (req, res) => {
+  const { serviceId, versionId } = req.params;
+  const service = await prisma.service.findUnique({ where: { slug: serviceId }, select: { id: true, slug: true } });
+  if (!service) {
+    throw new AppError("Service not found", 404);
+  }
+
+  const result = await serviceQuestionHistory.restore({
+    service,
+    versionId,
+    userId: req.user?.sub,
+    buildRows: buildServiceQuestionRows,
+  });
+
+  // The website's guest chat reads the questions through the cached catalog.
+  try {
+    const { invalidateServicesCatalogCache } = await import("../services/ai.service.js");
+    invalidateServicesCatalogCache();
+  } catch {
+    // the cache expires by itself
+  }
+
+  res.json({ data: { success: true, ...result } });
 });
 
 export const getFreelancerLimits = asyncHandler(async (req, res) => {

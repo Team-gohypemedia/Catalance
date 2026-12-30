@@ -10,11 +10,12 @@
 // can't answer safely → handoff: true (F offers Talk to an expert; never guess). Never throws.
 
 import { ALL_SERVICES, DEFAULT_PRICE_ROWS, EXPERT_SIGNUP_PATH, GST_RATE, SETTING_KEYS } from "./constants.js";
-import { ALL_THAT, MUST_HAVES, OPTION_INCLUDES, factLines, getAnswer, joinList, serviceName } from "./answers.js";
-import { createReplyChecker, priceTableOf, ruleProblems } from "./checker.js";
+import { factLines, getAnswer, joinList, serviceName } from "./answers.js";
+import { createReplyChecker, priceTableOf } from "./checker.js";
+import { defaultIncludes, fallbackLists, formatIncludes, includesKeyFor, namedFeatures, tailorIncludes } from "./plan-includes.js";
 import { detectLanguage, normalizeLanguage } from "./language.js";
 import { extractFields, matchTrustKey } from "./understand.js";
-import { askJsonWithin, clampText, isQuestionLike, readSetting } from "./validate.js";
+import { askJsonWithin, isQuestionLike, readSetting } from "./validate.js";
 
 const PRICE_Q_RE = /\b(?:how much|price|prices|pricing|cost|costs|charges?|rates?|fees?|kitna|kitne|kitni|kharcha)\b|कितना|कितने|कीमत|दाम|खर्च/i;
 const TIME_Q_RE = /\b(?:how much|kitna|kitne|kitni)\s+(?:time|din|days?|weeks?|samay)\b|\bhow long\b|कितना समय|कितने दिन/i;
@@ -62,29 +63,6 @@ const ANSWER_SYSTEM = [
   "All prices are + 18% GST. If FACTS and PRICES do not clearly answer the question, return canAnswer false.",
   'Return {"canAnswer": true|false, "answer": "..."}.',
 ].join("\n");
-
-const OPTIONS_SYSTEM = [
-  "You write the two short \"what you get\" lists for a Catalance proposal on WhatsApp.",
-  "basic: 2 or 3 most useful parts of SERVICE for this lead (like EXAMPLE.basic). recommended: starts with ALL_THAT and adds 1 or 2 more parts of the same service (like EXAMPLE.recommended).",
-  "Only parts of SERVICE, never parts of another service (no menu or Google Maps for a logo, no website pages for ads). Both lists name what the lead asked for (a logo request has \"logo\" in both).",
-  "Each max 70 characters, lowercase plain words, comma separated, in LANGUAGE, no prices, no numbers unless they are in SCENARIO, no promises, no jargon. Fit the SCENARIO and what the lead said.",
-  'Return {"basic": "...", "recommended": "..."}.',
-].join("\n");
-
-// Price-table services → the "what you get" list they use (OPTION_INCLUDES keys).
-const INCLUDES_ALIAS = Object.freeze({ branding: "logo", automation: "chatbot" });
-// What each list must name, so a "logo" plan always says logo in both options.
-const MUST_NAME = Object.freeze({ logo: /logo|लोगो/i });
-// Website parts that must never show up in another service's lists.
-const WEBSITE_PARTS_RE = /\bmenu\b|google maps|table booking|मेन्यू|टेबल बुकिंग/i;
-
-/** The OPTION_INCLUDES key for the options ("website" uses the business's MUST_HAVES). */
-export const includesKeyFor = (options, brief) => {
-  const raw = options?.salesService || options?.service || brief?.services?.[0] || "other";
-  const key = INCLUDES_ALIAS[raw] || raw;
-  if (key === "website") return "website";
-  return OPTION_INCLUDES[key] ? key : INCLUDES_ALIAS[options?.service] || (OPTION_INCLUDES[options?.service] ? options.service : "other");
-};
 
 export const createResponder = ({ llm = null, checker = null, logger = console, model = null, timeoutMs = 6000 } = {}) => {
   const log = logger || console;
@@ -178,7 +156,7 @@ export const createResponder = ({ llm = null, checker = null, logger = console, 
               LANGUAGE: LANGUAGE_NAMES[lang],
               service: brief.services?.[0] || null,
               business: brief.businessText || brief.business || null,
-              FACTS: factLines(),
+              FACTS: factLines({ address: vars?.address || "", plan: vars?.plan || "" }),
               PRICES: priceLines(table),
               ...(problems?.length ? { fixThese: problems } : {}),
             },
@@ -210,80 +188,74 @@ export const createResponder = ({ llm = null, checker = null, logger = console, 
     }
   };
 
-  const fallbackIncludes = (brief, options, language) => {
-    const lang = normalizeLanguage(language);
-    const key = includesKeyFor(options, brief);
-    const strip = (items) => items.map((i) => String(i).replace(/^(?:a|an)\s+/i, ""));
+  // What the lead said so far: their answers and notes (the named features come first in the lists).
+  const leadWords = (brief) => [
+    ...Object.values(brief?.topics || {}).map((v) => (v && typeof v === "object" ? v.a : v)),
+    ...(Array.isArray(brief?.notes) ? brief.notes.slice(0, 5) : []),
+  ].filter((v) => typeof v === "string" && v.trim());
+
+  const baseLists = (brief, options, language, row) => {
     const accepted = brief?.recommendation?.accepted !== false && Array.isArray(brief?.recommendation?.items) && brief.recommendation.items.length ? brief.recommendation.items : null;
-    // The website's must-haves (menu, Google Maps, ...) only ever describe a website.
-    const set = key === "website" ? MUST_HAVES[brief?.business] || MUST_HAVES.other : OPTION_INCLUDES[key] || OPTION_INCLUDES.other;
-    const lists = set[lang] || set.en;
-    let core = strip(accepted || lists.core);
-    const extra = strip(lists.extra);
-    // What was asked stays in Basic even when an accepted recommendation replaced the list.
-    if (MUST_NAME[key] && !core.some((item) => MUST_NAME[key].test(item))) core = [strip(lists.core)[0], ...core];
-    return { basic: core.slice(0, 3).join(", "), recommended: `${ALL_THAT[lang]}${extra.slice(0, 2).join(", ")}` };
+    return defaultIncludes({
+      row,
+      key: includesKeyFor(options, brief),
+      business: brief?.business || brief?.businessText || null,
+      text: brief?.businessText || "",
+      answers: leadWords(brief),
+      language,
+      accepted,
+    });
   };
 
-  /** AI lists that name a part of another service, or leave out what was asked, are not used. */
-  const fitsService = (key, basic, recommended) => {
-    if (key !== "website" && WEBSITE_PARTS_RE.test(`${basic} ${recommended}`)) return false;
-    if (MUST_NAME[key] && !(MUST_NAME[key].test(basic) && MUST_NAME[key].test(recommended))) return false;
-    return true;
-  };
-
-  const describeOptions = async ({ brief = {}, options = null, language = "en" } = {}) => {
+  const fallbackIncludes = (brief, options, language, row) => {
     const lang = normalizeLanguage(language);
-    const fallback = fallbackIncludes(brief, options, lang);
+    const base = baseLists(brief, options, lang, row);
+    return formatIncludes(fallbackLists({ base, named: namedFeatures(leadWords(brief)) }), lang);
+  };
+
+  // `ask` for plan-includes: one raw completion of the prompt (a JSON string).
+  const ask = async (prompt) => {
+    const message = await llm.complete({
+      messages: [
+        { role: "system", content: "Reply with one JSON object only. No markdown, no text outside the JSON." },
+        { role: "user", content: prompt },
+      ],
+      temperature: 0.3,
+      maxTokens: 220,
+      timeoutMs,
+      responseFormat: { type: "json_object" },
+      model,
+    });
+    return message?.content ?? "";
+  };
+
+  /** The two lists of the options, fitted to the lead (plan-includes.tailorIncludes); `row` = the price-table row. */
+  const describeOptions = async ({ brief = {}, options = null, language = "en", row = null } = {}) => {
+    const lang = normalizeLanguage(language);
     try {
-      if (!llm || typeof llm.complete !== "function") return fallback;
-      const scenario = String(options?.scenario || "");
       const key = includesKeyFor(options, brief);
-      const out = await askJsonWithin(
-        llm,
-        {
-          system: OPTIONS_SYSTEM,
-          user: {
-            LANGUAGE: LANGUAGE_NAMES[lang],
-            ALL_THAT: ALL_THAT[lang].trim(),
-            service: options?.service || brief.services?.[0] || null,
-            SERVICE: key === "other" ? options?.service || brief.services?.[0] || null : key,
-            EXAMPLE: fallbackIncludes(brief, options, "en"),
-            SCENARIO: scenario,
-            business: brief.businessText || brief.business || null,
-            known: Object.fromEntries(Object.entries(brief.topics || {}).map(([k, v]) => [k, v?.a ?? v])),
-            recommended_parts: brief.recommendation?.items || [],
-            notes: (brief.notes || []).slice(0, 5),
-          },
-          maxTokens: 160,
-          temperature: 0.3,
-          model,
-        },
+      const base = baseLists(brief, options, lang, row);
+      const lists = await tailorIncludes({
+        base,
+        key,
+        service: key === "other" ? options?.service || brief?.services?.[0] || null : key,
+        scenario: String(options?.scenario || ""),
+        language: lang,
+        business: brief?.businessText || brief?.business || null,
+        answers: leadWords(brief),
+        example: formatIncludes(baseLists(brief, options, "en", row), "en"),
+        ask: llm && typeof llm.complete === "function" ? ask : null,
         timeoutMs,
-        log
-      );
-      const digitsOk = (s) => (s.match(/\d+/g) || []).every((d) => scenario.includes(d));
-      const ok = (s) =>
-        typeof s === "string" &&
-        s.trim().length >= 3 &&
-        s.length <= 90 &&
-        !/[?？₹]/.test(s) &&
-        digitsOk(s) &&
-        ruleProblems(s, { language: lang, ai: false, label: true }).length === 0;
-      if (!out || !ok(out.basic) || !ok(out.recommended)) return fallback;
-      let recommended = clampText(out.recommended, 90);
-      const prefix = ALL_THAT[lang].trim().toLowerCase();
-      if (!recommended.toLowerCase().startsWith(prefix.split(" ")[0])) recommended = `${ALL_THAT[lang]}${recommended}`;
-      const basic = clampText(out.basic, 90);
-      if (!fitsService(key, basic, recommended)) return fallback;
-      return { basic, recommended };
+        logger: log,
+      });
+      return formatIncludes(lists, lang);
     } catch (error) {
       log?.warn?.("[WhatsApp Sales] describeOptions failed:", error?.message || error);
-      return fallback;
+      return fallbackIncludes(brief, options, lang, row);
     }
   };
 
   return { answerQuestion, describeOptions };
 };
 
-export { DEFAULT_PRICE_ROWS, GST_RATE };
+export { DEFAULT_PRICE_ROWS, GST_RATE, includesKeyFor };

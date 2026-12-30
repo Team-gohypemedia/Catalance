@@ -1,31 +1,44 @@
 // The Sales Bot's priced plan for one price-table row, for the other engine (the admin-trainable
 // "Bot Control" flow in ../agent.js and its admin preview). Pure: no Prisma, LLM, env or network, so
 // the preview can use it. The amounts are the same Basic / Recommended the Sales Bot offers for that
-// row (pricing.rowPrices, admin overrides included) and the "what's included" lists are the Sales
-// Bot's own per-service lists (answers.js MUST_HAVES / OPTION_INCLUDES, picked like responder.js).
+// row (pricing.rowPrices, admin overrides included) and the "what's included" lists are the row's own
+// lists (price table: includes.basic / includes.recommended), else the Sales Bot's per-service lists
+// (plan-includes.js, the same lists responder.js uses).
 //
 //   buildPlanOptions({ row, language = "en", business = null, text = "", table = null })
-//     → null | { rowId, priceService, scenario, unit: "one_time" | "month", time, gstRate, openEnded,
+//     → null | { rowId, priceService, scenario, unit: "one_time" | "month", time, gstRate, openEnded, adSpendNote,
 //                basic: { amount, includes: string[] }, recommended: { amount, includes: string[] } }
-//   paymentPlanText(language, { short = false })   → the agreed 20 / 40 / 40 payment plan line
+//   tailorPlanOptions({ options, row, answers, text, language, ask, timeoutMs = 6000 })
+//     → Promise<options of the same shape> (lists fitted to the client by one `ask` call; never throws)
+//   planText({ t, language, serviceKey, project?, plan? }) → the payment line (Bot Control "proposal.plan"
+//                                                    with {plan} = the plan in words, else built in)
+//   planFor({ serviceKey, project?, plan? })       → the plan ({ parts }): the project's, the given one, the default
+//   advanceFor(same)                               → its first part, e.g. 20
+//   paymentPlanText(language, { short = false })   → the default plan's line (20% / 40% after phase 2 / 40% after phase 3)
 //   REFUND_48H_TEXT(language)                       → the 48 h "full refund" line (business doc words)
 //   refundAnswerText(language, frontendUrl)         → the answer to a refund question (+ Refund Policy link)
 //   changeRoundsText(language, rounds, { free })    → "3 rounds of changes in each phase"
 //
 // Both engines use these, so the client is told the same thing whichever engine answers.
 
-import { BUSINESS_KEYS, GST_RATE } from "./constants.js";
-import { MUST_HAVES, OPTION_INCLUDES, getAnswer } from "./answers.js";
+import { GST_RATE } from "./constants.js";
+import { getAnswer, paymentPlanLine } from "./answers.js";
 import { normalizeLanguage } from "./language.js";
+import { projectPlanForWords } from "../../projects/project-payment-plan.js";
 import { rowPrices, toSalesService } from "./pricing.js";
-import { includesKeyFor } from "./responder.js";
-import { extractFields } from "./understand.js";
+import { adSpendNoteOf, defaultIncludes, includesKeyFor, stripAdSpendNote, tailorIncludes } from "./plan-includes.js";
+import {
+  advancePercentage,
+  defaultPaymentPlanFor,
+  describePaymentPlan,
+  planOrDefault,
+  validatePaymentPlan,
+} from "../../projects/service-payment-plan.js";
 
 export const REFUND_POLICY_PATH = "/refund-policy";
 const DEFAULT_SITE = "https://catalance.in";
 const DEFAULT_ROUNDS = 3;
 const MIN_ITEMS = 3;
-const MAX_ITEMS = 5;
 
 /** The agreed payment-plan words by language (long form; see paymentPlanText for the short one). */
 export const PAYMENT_PLAN_TEXT = Object.freeze({
@@ -34,7 +47,7 @@ export const PAYMENT_PLAN_TEXT = Object.freeze({
   hinglish: getAnswer("payment_plan", "hinglish"),
 });
 
-/** "Pay in 3 parts, each + 18% GST: 20% to start, 40% ... phase 2 ..., 40% ... phase 4 ..." ({ short } where space is tight). */
+/** The default plan's line: "Pay in 3 parts, each + 18% GST: 20% to start, 40% after phase 2 ... and 40% after phase 3, ..." ({ short } where space is tight). */
 export const paymentPlanText = (language = "en", { short = false } = {}) =>
   getAnswer(short ? "payment_plan_short" : "payment_plan", normalizeLanguage(language));
 
@@ -60,86 +73,119 @@ export const receiptNoteText = (language = "en") => getAnswer("receipt_note", no
 /** "Your own project manager keeps the work on track and sends you daily updates." */
 export const pmUpdatesText = (language = "en") => getAnswer("pm_updates", normalizeLanguage(language));
 
-// Parts of every Catalance project, used only to fill a short list up to 3 items.
-const EVERY_PLAN = Object.freeze({
-  en: ["your own project manager", "daily updates on your work"],
-  hi: ["आपका अपना प्रोजेक्ट मैनेजर", "काम की रोज़ अपडेट"],
-  hinglish: ["aapka apna project manager", "kaam ki daily updates"],
-});
-
-const stripArticle = (item) => String(item ?? "").trim().replace(/^(?:a|an)\s+/i, "");
-
-/** Business key from a key, the client's words ("cafe", "dental clinic") or their message; null when unknown. */
-const businessKeyOf = (business, text) => {
-  const raw = String(business ?? "").trim();
-  if (BUSINESS_KEYS.includes(raw)) return raw;
-  for (const source of [raw, String(text ?? "")]) {
-    if (!source.trim()) continue;
-    const key = extractFields(source, {})?.business;
-    if (key && BUSINESS_KEYS.includes(key)) return key;
-  }
-  return null;
-};
-
-const uniq = (items) => {
-  const seen = new Set();
-  return items.filter((item) => {
-    const k = item.toLowerCase();
-    if (!item || seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  });
-};
-
-/** Basic = the service's core parts, Recommended = core + the extras (the Sales Bot's "all that + ..."). */
-const includesFor = ({ row, language, businessKey }) => {
-  const lang = normalizeLanguage(language);
-  const salesService = toSalesService(row.service);
-  const options = { service: row.service, salesService };
-  const key = includesKeyFor(options, { services: salesService ? [salesService] : [], business: businessKey });
-  const set = key === "website" ? MUST_HAVES[businessKey] || MUST_HAVES.other : OPTION_INCLUDES[key] || OPTION_INCLUDES.other;
-  const lists = set[lang] || set.en;
-  const core = uniq(lists.core.map(stripArticle));
-  const extra = uniq(lists.extra.map(stripArticle)).filter((item) => !core.some((c) => c.toLowerCase() === item.toLowerCase()));
-  const fill = EVERY_PLAN[lang] || EVERY_PLAN.en;
-  const padding = fill.slice(0, Math.max(0, MIN_ITEMS - core.length));
-  const basic = uniq([...core, ...padding]).slice(0, MAX_ITEMS);
-  // Recommended has everything Basic has (padding last, so it is never cut before an extra).
-  const recommended = uniq([...core, ...extra, ...padding]);
-  while (recommended.length < MIN_ITEMS) {
-    const next = fill.find((item) => !recommended.includes(item));
-    if (!next) break;
-    recommended.push(next);
-  }
-  return { basic, recommended: recommended.slice(0, MAX_ITEMS) };
-};
-
 const gstRateOf = (row, table) => {
   if (table && !Array.isArray(table) && Number.isFinite(table.gstRate)) return table.gstRate;
   if (Number.isFinite(row?.gstRate)) return row.gstRate;
   return GST_RATE;
 };
 
+/** A stored or resolved plan ({ parts }, checked), or null. */
+const knownPlan = (plan) => (plan && Array.isArray(plan.parts) ? validatePaymentPlan(plan).value : null);
+
+/** A real project (it has an id) says the plan it is billed by, the V1 plan when it has no copy; else its plan field. */
+const projectPlan = (project) =>
+  project && typeof project === "object" && project.id ? projectPlanForWords(project) : knownPlan(project?.paymentPlan);
+
+/** The plan the words are about: the project's own, else the given one (the service's), else the default for the service. */
+export const planFor = ({ serviceKey = null, project = null, plan = null } = {}) =>
+  projectPlan(project) || knownPlan(plan) || planOrDefault(null, defaultPaymentPlanFor(serviceKey || ""));
+
+/**
+ * The payment line of a plan, one function for every place that shows it (proposal, receipt, proposal
+ * PDF, "why pay before"):
+ *   - Bot Control's "proposal.plan" text when `t` (createTexts / turn.t) has it, its {plan} filled with
+ *     the plan in words ("20% to start, 40% after the design is approved and 40% before going live");
+ *     an admin text without {plan} is used as it is;
+ *   - else "Pay in 3 parts, each + 18% GST: <the plan in words>." (answers.js paymentPlanLine).
+ * The plan: project.paymentPlan, else `plan` (the service's plan, Admin → Services), else the default
+ * for `serviceKey` (defaultPaymentPlanFor: WEBSITE_PAYMENT_PLAN for website work, else
+ * DEFAULT_PAYMENT_PLAN, 20% to start / 40% after phase 2 / 40% after phase 3). The words are always
+ * built from that plan, so they can't drift from what the project charges.
+ */
+export const planText = ({ t = null, language = "en", serviceKey = null, project = null, plan = null } = {}) => {
+  const lang = normalizeLanguage(language);
+  const chosen = projectPlan(project) || knownPlan(plan) || planFor({ serviceKey });
+  const words = describePaymentPlan(chosen, { language: lang });
+  if (typeof t === "function") {
+    try {
+      const text = String(t("proposal.plan", { plan: words, ...(serviceKey ? { service: serviceKey } : {}) }) ?? "").trim();
+      if (text && text !== "proposal.plan" && !text.includes("{plan}")) return text;
+    } catch {
+      // the built-in words below
+    }
+  }
+  return paymentPlanLine(chosen, lang);
+};
+
+/** The part paid before the work starts, e.g. 20 (the plan of planFor). */
+export const advanceFor = (input = {}) => advancePercentage(planFor(input));
+
 /**
  * The two priced options of one price-table row, as the Sales Bot offers them. `business` = a business
  * key or the client's words; `text` = what the client said (used to tell the business when `business`
  * does not). `table` (optional) = the price_table setting, for its gstRate. null when the row has no price.
+ * The lists are the row's own (admin) lists first, else the code lists; `adSpendNote` = show
+ * t("sales.ad_spend") with the plan (the admin's checkbox, else true for ads rows). The scenario loses its
+ * ad spend note then, so it is said once.
  */
 export const buildPlanOptions = ({ row, language = "en", business = null, text = "", table = null } = {}) => {
   if (!row || typeof row !== "object") return null;
   const { basic, recommended } = rowPrices(row);
   if (!(basic > 0) || !(recommended > 0)) return null;
   const lang = normalizeLanguage(language);
-  const includes = includesFor({ row, language: lang, businessKey: businessKeyOf(business, text) });
+  const includes = defaultIncludes({ row, business, text, language: lang, minItems: MIN_ITEMS });
+  const adSpendNote = adSpendNoteOf(row);
+  const scenario = String(row.scenario || "");
   return {
     rowId: row.id ?? null,
     priceService: row.service ?? null,
-    scenario: String(row.scenario || ""),
+    scenario: adSpendNote ? stripAdSpendNote(scenario) : scenario,
     unit: row.unit === "month" ? "month" : "one_time",
     time: String(row.time || ""),
     gstRate: gstRateOf(row, table),
     openEnded: Boolean(row.openEnded),
+    adSpendNote,
     basic: { amount: basic, includes: includes.basic },
     recommended: { amount: recommended, includes: includes.recommended },
   };
+};
+
+/**
+ * The plan's two lists tailored to this client with one model call: `ask(prompt) → Promise<string>` (a raw
+ * completion; the prompt is a JSON string with the rules). Keeps the base items that fit, drops what
+ * contradicts the answers, adds what the client named; Recommended = Basic plus more; ≤ 5 short items,
+ * each from the base lists or the client's words. Any problem (no `ask`, timeout, bad reply) → the base
+ * lists with the client's named features first. Same shape as `options`; never throws.
+ */
+export const tailorPlanOptions = async ({ options, row = null, answers = null, text = "", language = "en", ask = null, timeoutMs = 6000 } = {}) => {
+  try {
+    if (!options || typeof options !== "object" || !options.basic || !options.recommended) return options;
+    const lang = normalizeLanguage(language);
+    const priceService = row?.service ?? options.priceService ?? null;
+    const salesService = toSalesService(priceService);
+    const key = includesKeyFor({ service: priceService, salesService }, { services: salesService ? [salesService] : [] });
+    const base = {
+      basic: Array.isArray(options.basic.includes) ? options.basic.includes : [],
+      recommended: Array.isArray(options.recommended.includes) ? options.recommended.includes : [],
+    };
+    const lists = await tailorIncludes({
+      base,
+      key,
+      service: key === "other" ? priceService || key : key,
+      scenario: options.scenario || row?.scenario || "",
+      language: lang,
+      text,
+      answers,
+      ask,
+      timeoutMs,
+    });
+    if (!lists?.basic?.length || !lists?.recommended?.length) return options;
+    return {
+      ...options,
+      basic: { ...options.basic, includes: lists.basic },
+      recommended: { ...options.recommended, includes: lists.recommended },
+    };
+  } catch {
+    return options;
+  }
 };

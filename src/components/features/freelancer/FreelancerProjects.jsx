@@ -27,6 +27,7 @@ import { useAuth } from "@/shared/context/AuthContext";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { getSopFromTitle } from "@/shared/data/sopTemplates";
 import { formatINR, getFreelancerVisibleBudgetValue } from "@/shared/lib/currency";
+import { isPaymentPlanSettledAndDone } from "@/shared/lib/project-pricing";
 import { extractLabeledLineValue } from "@/shared/lib/labeled-fields";
 import { cn } from "@/shared/lib/utils";
 
@@ -278,7 +279,8 @@ const isProjectFullyCompleted = (project) => {
     return true;
   }
 
-  if (paymentPlan?.isFullyPaid === true) {
+  // Fully paid on a service plan can come before the last phase (e.g. paid before going live).
+  if (isPaymentPlanSettledAndDone(paymentPlan)) {
     return true;
   }
 

@@ -58,8 +58,62 @@ export const resolveQuoteClientPrice = (quote = {}) =>
 
 /** First installment of a client price (20% kickoff, matches backend plan v1/v3). */
 export const KICKOFF_INSTALLMENT_RATIO = 0.2;
-export const resolveKickoffAmount = (clientPrice) =>
-  Math.round(toAmount(clientPrice) * KICKOFF_INSTALLMENT_RATIO);
+
+const findPlanParts = (source) => {
+  const candidates = [source?.paymentPlanSnapshot, source?.servicePlan, source?.paymentPlan, source?.paymentPlan?.servicePlan];
+  return candidates.find((candidate) => Array.isArray(candidate?.parts) && candidate.parts.length)?.parts || null;
+};
+
+/**
+ * Percentage of the first payment for a project, its API payment plan, or a proposal's project:
+ * the computed installments, else the service plan copied onto the project (Project.paymentPlan,
+ * backend modules/projects/service-plan-lookup.js), else 20 (plan v1/v3).
+ */
+export const resolveKickoffPercentage = (source = null) => {
+  if (Number.isFinite(Number(source)) && Number(source) > 0) return Number(source);
+  const plan = source?.paymentPlan && Array.isArray(source.paymentPlan.installments) ? source.paymentPlan : source;
+  const first = Array.isArray(plan?.installments) ? plan.installments.find((entry) => Number(entry?.sequence) === 1) || plan.installments[0] : null;
+  if (Number(first?.percentage) > 0) return Number(first.percentage);
+  const parts = findPlanParts(source) || findPlanParts(source?.project);
+  if (Number(parts?.[0]?.percentage) > 0) return Number(parts[0].percentage);
+  return Math.round(KICKOFF_INSTALLMENT_RATIO * 100);
+};
+
+/** First payment of a client price; `planSource` as resolveKickoffPercentage (default 20%). */
+export const resolveKickoffAmount = (clientPrice, planSource = null) =>
+  planSource === null || planSource === undefined
+    ? Math.round(toAmount(clientPrice) * KICKOFF_INSTALLMENT_RATIO)
+    : Math.round((toAmount(clientPrice) * resolveKickoffPercentage(planSource)) / 100);
+
+const englishWords = (value) => (typeof value === "string" ? value : value?.en || "");
+
+/**
+ * The schedule in one line from the API installments: "20% Advance, 40% after Phase 2, 40% after
+ * Phase 4" for a project on the old plan; a project on its service's plan uses the plan's words
+ * ("20% to start, 40% after the design is approved, 40% before going live").
+ */
+export const describeInstallmentSchedule = (installments = []) =>
+  (Array.isArray(installments) ? installments : [])
+    .map((installment) => {
+      const percentage = `${Number(installment?.percentage) || 0}%`;
+      const words = englishWords(installment?.whenDue);
+      if (words) return `${percentage} ${words}`;
+      const phase = Number(installment?.dueAfterCompletedPhases) || 0;
+      return phase > 0 ? `${percentage} after Phase ${phase}` : `${percentage} Advance`;
+    })
+    .join(", ");
+
+/**
+ * True when every payment is made AND the work is done. On the old plans the last payment was
+ * due after the last phase, so "fully paid" meant done; on a service plan the last part can be
+ * due earlier (e.g. after phase 3, before going live), so the phases must be complete too.
+ */
+export const isPaymentPlanSettledAndDone = (paymentPlan = null) => {
+  if (!paymentPlan || paymentPlan.isFullyPaid !== true) return false;
+  if (paymentPlan.planSource !== "service") return true;
+  const phases = Array.isArray(paymentPlan.phases) ? paymentPlan.phases : [];
+  return phases.length > 0 && phases.every((phase) => Boolean(phase?.isComplete));
+};
 
 export const QUOTE_PRICING_PLAN_VERSION = "v3";
 export const CLIENT_PRICE_MULTIPLIER = 2;

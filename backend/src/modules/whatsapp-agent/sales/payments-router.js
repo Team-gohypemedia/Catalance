@@ -6,6 +6,8 @@
 //   GET  /admin/prepayments?status=      admin list (status: one or comma separated)
 //   POST /admin/prepayments/:id/refund   admin: refund in full through Razorpay → REFUNDED
 //   POST /admin/prepayments/:id/recheck  admin: check the link with Razorpay now
+//   GET  /company                        signed in: the invoice company details (legal name, GSTIN, address) from the
+//                                        "company" setting, for the website invoice PDF; empty strings when not set
 //
 // backend/src/index.js mounts express.raw() for the webhook path before express.json(), so req.body is the raw Buffer.
 // Importing this file loads no env/DB: the service and the auth middlewares are imported on first use.
@@ -72,6 +74,15 @@ a.btn{display:inline-block;padding:14px 24px;border-radius:999px;background:#25d
 };
 
 const defaultGetService = async () => (await import("./payments.js")).getPrepaymentService();
+const defaultGetCompany = async () => (await import("./settings.js")).getSettingsStore().get("company");
+
+const cleanField = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+/** Only what an invoice prints: never the bank or contact fields. */
+export const publicCompany = (company) => ({
+  legalName: cleanField(company?.legalName, 120),
+  gstin: cleanField(company?.gstin, 20).toUpperCase(),
+  address: cleanField(company?.address, 300),
+});
 const lazyRequireAuth = (req, res, next) =>
   import("../../../middlewares/require-auth.js").then((m) => m.requireAuth(req, res, next)).catch(next);
 const lazyRequireAdmin = (req, res, next) =>
@@ -96,6 +107,7 @@ const sendError = (res, error) => {
 
 export const createSalesPaymentsRouter = ({
   getService = defaultGetService,
+  getCompany = defaultGetCompany,
   requireAuth = lazyRequireAuth,
   requireAdmin = lazyRequireAdmin,
   businessNumber = () => resolveBusinessNumber(),
@@ -131,6 +143,17 @@ export const createSalesPaymentsRouter = ({
       logger?.error?.("[sales/pay] webhook failed:", error?.message || error);
       return res.status(500).json({ ok: false });
     }
+  });
+
+  router.get("/company", requireAuth, async (req, res) => {
+    let company = null;
+    try {
+      company = await getCompany();
+    } catch (error) {
+      logger?.warn?.("[sales/pay] company details failed:", error?.message || error);
+    }
+    res.set("Cache-Control", "private, max-age=300");
+    res.json({ data: publicCompany(company) });
   });
 
   router.get("/admin/prepayments", requireAuth, requireAdmin, async (req, res) => {

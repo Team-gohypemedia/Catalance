@@ -5,8 +5,12 @@ import {
   toClientPrice,
   usesQuotePricing,
 } from "./project-pricing.js";
+import { describePaymentPlan, validatePaymentPlan } from "./service-payment-plan.js";
 
 export const GST_RATE = 0.18;
+
+/** GST on a base amount, rounded the way every payment step rounds it. */
+export const gstFor = (baseAmount) => Math.round((Number(baseAmount) || 0) * GST_RATE);
 
 const INSTALLMENT_DEFINITIONS_V1 = Object.freeze([
   {
@@ -152,6 +156,109 @@ const toTaskIdArray = (value) => {
   return [];
 };
 
+// ------------------------------------------------------------------ service plan snapshot
+// A project made after 29 Dec 2026 carries the plan copied from its service when it was made
+// (Project.paymentPlan, see service-plan-lookup.js paymentPlanSnapshotFor). Its installments come
+// from that plan; a project without one keeps its paymentPlanVersion plan exactly as before.
+// attachProjectPaymentPlan() puts the computed plan in project.paymentPlan (the API field the
+// frontend reads), so the snapshot is also found under paymentPlan.servicePlan and paymentPlanSnapshot.
+
+const parseJson = (value) => {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+};
+
+/** The project's service plan snapshot ({ parts }, cleaned), or null for a legacy project. */
+export const readProjectPlanSnapshot = (project = {}) => {
+  const candidates = [project?.paymentPlanSnapshot, project?.paymentPlan, project?.paymentPlan?.servicePlan].map(parseJson);
+  const raw = candidates.find((candidate) => Array.isArray(candidate?.parts));
+  if (!raw) return null;
+  const { value } = validatePaymentPlan(raw);
+  return value ? { ...value, ...(raw.serviceSlug ? { serviceSlug: raw.serviceSlug } : {}) } : null;
+};
+
+/** What a project made before plans were copied is billed (INSTALLMENT_DEFINITIONS_V1), in plan words. */
+export const LEGACY_V1_PAYMENT_PLAN = Object.freeze({
+  parts: Object.freeze([
+    Object.freeze({ percentage: 20, dueAfterCompletedPhases: 0, label: Object.freeze({ en: "to start", hinglish: "shuru karne ke liye", hi: "शुरू करने के लिए" }) }),
+    Object.freeze({ percentage: 40, dueAfterCompletedPhases: 2, label: Object.freeze({ en: "after phase 2 (the first half of the work) is approved", hinglish: "phase 2 (pehla aadha kaam) approve hone par", hi: "phase 2 (पहला आधा काम) मंज़ूर होने पर" }) }),
+    Object.freeze({ percentage: 40, dueAfterCompletedPhases: 4, label: Object.freeze({ en: "when phase 4 is done and everything is handed over", hinglish: "phase 4 poora hone aur sab handover hone par", hi: "phase 4 पूरा होने और सब कुछ सौंपे जाने पर" }) }),
+  ]),
+});
+
+/**
+ * The plan a project is really billed by, for the words the bot, the proposal and the receipt say:
+ * its snapshot; else, for a project made before plans were copied, the V1 plan (20 / 40 after phase 2 /
+ * 40 after phase 4). null for a v2 project (no advance: it can't be said as a plan) or no project.
+ * Read paymentPlan and paymentPlanVersion for it.
+ */
+export const projectPlanForWords = (project = null) => {
+  if (!project || typeof project !== "object") return null;
+  const snapshot = readProjectPlanSnapshot(project);
+  if (snapshot) return snapshot;
+  return project.paymentPlanVersion === "v2" ? null : LEGACY_V1_PAYMENT_PLAN;
+};
+
+const ORDINALS = ["First", "Second", "Third", "Fourth", "Fifth"];
+const englishLabel = (label) => (typeof label === "string" ? label : label?.en || "");
+
+const snapshotDueLabel = (words, phase) => {
+  if (phase <= 0) return "Required before the project can start.";
+  const gate = `phase ${phase} is fully verified`;
+  if (!words) return `Due after ${gate}.`;
+  const sentence = `Due ${words.replace(/[.\s]+$/, "")}`;
+  return new RegExp(`\\bphase\\s*${phase}\\b`, "i").test(words) ? `${sentence}.` : `${sentence}, once ${gate}.`;
+};
+
+/** Installment definitions (like INSTALLMENT_DEFINITIONS_V1) for a snapshot plan. */
+export const buildSnapshotInstallmentDefinitions = (plan, { phaseCount = 0 } = {}) => {
+  const parts = Array.isArray(plan?.parts) ? plan.parts : [];
+  const usedKeys = new Set();
+  return parts.map((part, index) => {
+    const sequence = index + 1;
+    const isFirst = index === 0;
+    const isLast = index === parts.length - 1 && parts.length > 1;
+    // A part can never wait for more phases than the project's SOP has.
+    const due = phaseCount > 0 ? Math.min(part.dueAfterCompletedPhases, phaseCount) : part.dueAfterCompletedPhases;
+    const words = englishLabel(part.label);
+    let key = isFirst ? "initial_deposit" : isLast ? "final_payment" : `phase_${due}_payment`;
+    if (usedKeys.has(key)) key = `${key}_${sequence}`;
+    usedKeys.add(key);
+    const label =
+      parts.length === 1
+        ? "Full project payment"
+        : isFirst
+          ? `Initial ${part.percentage}% payment`
+          : isLast
+            ? `Final ${part.percentage}% payment`
+            : `${ORDINALS[index] || "Next"} ${part.percentage}% payment`;
+    return {
+      sequence,
+      key,
+      label,
+      percentage: part.percentage,
+      dueAfterCompletedPhases: due,
+      dueLabel: snapshotDueLabel(words, due),
+      whenDue: typeof part.label === "string" ? { en: part.label } : { ...part.label },
+    };
+  });
+};
+
+/** Amounts by percentage, each rounded, the remainder on the last part (as plan v1 does). */
+export const buildPlanInstallmentAmounts = (totalAmount, percentages = []) => {
+  const safeTotal = normalizeProjectAmount(totalAmount);
+  const amounts = percentages.map((percentage) => Math.round((safeTotal * Number(percentage || 0)) / 100));
+  if (amounts.length) {
+    const others = amounts.slice(0, -1).reduce((sum, amount) => sum + amount, 0);
+    amounts[amounts.length - 1] = Math.max(0, safeTotal - others);
+  }
+  return amounts;
+};
+
 const buildInstallmentAmounts = (totalAmount, version = "v1") => {
   const safeTotal = normalizeProjectAmount(totalAmount);
   if (version === "v2") {
@@ -227,6 +334,12 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
 
   const totalAmount = resolveProjectAmount(project, acceptedProposal);
   const phaseSummary = getProjectPhaseCompletionSummary(project);
+  const servicePlan = readProjectPlanSnapshot(project);
+  const planFields = {
+    planSource: servicePlan ? "service" : String(project?.paymentPlanVersion || "v1"),
+    servicePlan,
+    planSummary: servicePlan ? describePaymentPlan(servicePlan) : null,
+  };
 
   if (isSubadminBypassed) {
     return {
@@ -253,6 +366,7 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
       isInitialPaymentPending: false,
       isFullyPaid: true,
       isSubadminBypassed: true,
+      ...planFields,
       acceptedProposalId: acceptedProposal.id,
       acceptedProposalAmount: totalAmount,
       clientPrice: totalAmount,
@@ -270,9 +384,13 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
   const paidAmount = Math.min(normalizeProjectAmount(project?.spent || 0), totalAmount);
   const remainingAmount = Math.max(0, totalAmount - paidAmount);
   const paymentPlanVersion = project?.paymentPlanVersion || "v1";
-  const INSTALLMENT_DEFINITIONS = paymentPlanVersion === "v2" ? INSTALLMENT_DEFINITIONS_V2 : INSTALLMENT_DEFINITIONS_V1;
+  const INSTALLMENT_DEFINITIONS = servicePlan
+    ? buildSnapshotInstallmentDefinitions(servicePlan, { phaseCount: phaseSummary.phases.length })
+    : paymentPlanVersion === "v2" ? INSTALLMENT_DEFINITIONS_V2 : INSTALLMENT_DEFINITIONS_V1;
 
-  const installmentAmounts = buildInstallmentAmounts(totalAmount, paymentPlanVersion);
+  const installmentAmounts = servicePlan
+    ? buildPlanInstallmentAmounts(totalAmount, INSTALLMENT_DEFINITIONS.map((definition) => definition.percentage))
+    : buildInstallmentAmounts(totalAmount, paymentPlanVersion);
 
   let cumulativeAmount = 0;
   let allPreviousPaid = true;
@@ -345,6 +463,7 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
     nextUnpaidInstallment,
     isInitialPaymentPending: nextDueInstallment?.sequence === 1,
     isFullyPaid: paidAmount >= totalAmount,
+    ...planFields,
     acceptedProposalId: acceptedProposal.id,
     acceptedProposalAmount: totalAmount,
     clientPrice: totalAmount,
@@ -411,7 +530,10 @@ export const hasProjectChatUnlocked = (
   );
 };
 
+// project.paymentPlan becomes the computed plan (installments, what is due); the stored snapshot
+// stays readable as project.paymentPlanSnapshot (null for a legacy project).
 export const attachProjectPaymentPlan = (project) => ({
   ...project,
+  paymentPlanSnapshot: readProjectPlanSnapshot(project),
   paymentPlan: resolveProjectPaymentPlan(project),
 });

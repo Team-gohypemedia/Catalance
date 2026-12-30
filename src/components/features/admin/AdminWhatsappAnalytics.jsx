@@ -27,12 +27,15 @@ import Calendar from "lucide-react/dist/esm/icons/calendar";
 import ExternalLink from "lucide-react/dist/esm/icons/external-link";
 import Activity from "lucide-react/dist/esm/icons/activity";
 import X from "lucide-react/dist/esm/icons/x";
+import Filter from "lucide-react/dist/esm/icons/filter";
 import { toast } from "sonner";
+import WhatsappFunnelReport from "./whatsapp-bot/WhatsappFunnelReport";
 
-// Same rule as normalizeIndianPhone in backend/src/lib/whatsapp.js: a bare 10-digit Indian mobile
-// (starts 6-9) gets its 91 prefix; any other number is kept as its digits.
+// Same rule as toStoredPhone in backend/src/modules/whatsapp-agent/stored-phone.js (the format the
+// server groups numbers by): digits only, a leading 0 dropped, a bare 10-digit Indian mobile (starts
+// 6-9) gets its 91 prefix. Any other number keeps its digits.
 const normalizePhoneDigits = (value) => {
-  const digits = String(value ?? "").replace(/\D/g, "");
+  const digits = String(value ?? "").replace(/\D/g, "").replace(/^0+/, "");
   return /^[6-9]\d{9}$/.test(digits) ? `91${digits}` : digits;
 };
 
@@ -52,6 +55,8 @@ const AdminWhatsappAnalytics = () => {
   const [error, setError] = useState("");
 
   const [timeframe, setTimeframe] = useState("7d"); // 'today' | '7d' | '30d' | 'all'
+  // "spend": messages and spend (below); "funnel": people at each step of a project chat.
+  const [view, setView] = useState(() => (new URLSearchParams(window.location.search).get("view") === "funnel" ? "funnel" : "spend"));
 
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
@@ -261,16 +266,30 @@ const AdminWhatsappAnalytics = () => {
                 Conversations Inbox
               </Button>
               <Button
-                variant="default"
+                variant={view === "spend" ? "default" : "ghost"}
                 size="sm"
-                className="text-xs gap-1.5 h-8 font-semibold shadow-sm"
+                onClick={() => setView("spend")}
+                className={`text-xs gap-1.5 h-8 ${view === "spend" ? "font-semibold shadow-sm" : "font-medium"}`}
               >
                 <TrendingUp className="h-3.5 w-3.5" />
                 Analytics & Spend
               </Button>
+              <Button
+                variant={view === "funnel" ? "default" : "ghost"}
+                size="sm"
+                onClick={() => setView("funnel")}
+                className={`text-xs gap-1.5 h-8 ${view === "funnel" ? "font-semibold shadow-sm" : "font-medium"}`}
+              >
+                <Filter className="h-3.5 w-3.5" />
+                Funnel
+              </Button>
             </div>
           </div>
 
+          {view === "funnel" ? (
+            <WhatsappFunnelReport authFetch={authFetch} />
+          ) : (
+          <>
           {/* Timeframe Filter Bar */}
           <div className="flex items-center justify-between gap-3 bg-card p-3 rounded-xl border shadow-sm">
             <div className="flex items-center gap-2 text-xs text-muted-foreground font-medium">
@@ -1099,6 +1118,8 @@ const AdminWhatsappAnalytics = () => {
               </Button>
             </div>
           </div>
+          </>
+          )}
         </div>
 
         {/* Recipient Profile & Notification Audit Dialog */}

@@ -120,7 +120,7 @@ test("settings: question mode, question limit and tap options are validated; the
   r = validateBotSettings({ questions: { mode: "chat", maxQuestions: 50 } });
   assert.equal(r.errors.length, 2);
   assert.equal(r.value.questions.mode, "fixed");
-  assert.equal(r.value.questions.maxQuestions, 8);
+  assert.equal(r.value.questions.maxQuestions, 4, "the default limit is 4 questions");
 });
 
 test("content: the question training is validated, kept with the rest and counted as content", () => {
@@ -341,16 +341,21 @@ test("AI questions: a model error or unreadable answer never breaks the chat (fi
   }
 });
 
-test("AI questions: past the question limit (plus a few turns) the fixed questions take over", async () => {
+test("AI questions: the question limit is a hard one: at it the fixed questions ask only what is required", async () => {
   const llm = scriptedLlm(() => ({ answers: {}, reply: "Tell me more?", done: false }));
   const { say, session } = setup({ llm, content: { ...AI_CONTENT, settings: { questions: { mode: "ai", maxQuestions: 3 } } } });
   await say("I need SEO for my bakery in Pune"); // question 1
-  for (let i = 0; i < 6; i += 1) await say(`answer ${i}`); // questions 2..7
+  for (let i = 0; i < 2; i += 1) await say(`answer ${i}`); // questions 2 and 3
   assert.equal((await session()).step, "q_ai");
-  const out = await say("more");
-  assert.equal(llm.calls.length, 8);
+  let out = await say("answer 2");
+  assert.equal(llm.calls.length, 4, "never another round of the AI's questions");
   assert.match(bodyOf(out.at(-1)), /What does your business do\?/);
   assert.equal((await session()).step, "q_flow");
+  out = await say("Bakery");
+  assert.match(bodyOf(out.at(-1)), /What is your main goal\?/);
+  out = await say("More calls");
+  assert.doesNotMatch(bodyOf(out.at(-1)), /website link/i, "a question that is not required is passed over at the limit");
+  assert.equal(llm.calls.length, 4);
 });
 
 test("AI questions: at the limit with everything required known, the summary comes instead of more questions", async () => {

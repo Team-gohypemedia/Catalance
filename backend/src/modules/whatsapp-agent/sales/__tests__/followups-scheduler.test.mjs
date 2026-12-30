@@ -155,7 +155,7 @@ test("tick: follow-up 1 after the plan (session), follow-up 2 days later by temp
 test("tick: nothing between 21:00 and 9:00 IST; due follow-ups go after 9:00", async () => {
   const w = makeWorld({ clockAt: "2026-12-23T22:00:00" });
   await seed(w.store, { stage: "proposal", projectId: "proj_1", followUpStage: "proposal", followUpCount: 0, nextFollowUpAt: IST("2026-12-23T20:30:00") });
-  assert.deepEqual(await w.scheduler.tick(), { followUps: 0, reminders: 0, noAccept24: 0, noAccept48: 0 });
+  assert.deepEqual(await w.scheduler.tick(), { followUps: 0, reminders: 0, paymentReminders: 0, noAccept24: 0, noAccept48: 0 });
   w.clock.set("2026-12-24T08:59:00");
   assert.equal((await w.scheduler.tick()).followUps, 0);
   w.clock.set("2026-12-24T09:05:00");
