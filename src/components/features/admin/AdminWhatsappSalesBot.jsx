@@ -168,6 +168,10 @@ const STATUS_BADGE = {
 const EMPTY_ROW_FORM = {
   id: "",
   service: "website",
+  // The service in Admin → Services this row prices (its id). The price group above is filled from it.
+  serviceId: "",
+  originalServiceId: "",
+  originalService: "",
   scenario: "",
   low: "",
   high: "",
@@ -281,10 +285,13 @@ const rowToForm = (row) => ({
   includesBasic: (row?.includes?.basic || []).join("\n"),
   includesRecommended: (row?.includes?.recommended || []).join("\n"),
   adSpendNote: typeof row?.adSpendNote === "boolean" ? row.adSpendNote : null,
+  serviceId: row?.serviceId ?? "",
 });
 
-const validateRowForm = (form, rows, editingIndex) => {
+// serviceIds: the ids of Admin → Services (null when they could not be read: the old price groups are used).
+const validateRowForm = (form, rows, editingIndex, { serviceIds = null } = {}) => {
   const errors = [];
+  if (serviceIds && (!form.serviceId || !serviceIds.has(form.serviceId))) errors.push("Pick the service this row prices.");
   const id = String(form.id || "").trim();
   if (!id) errors.push("Row id is required.");
   else if (!/^[A-Za-z0-9_-]+$/.test(id)) errors.push("Row id: letters, digits, _ and - only.");
@@ -315,7 +322,9 @@ const validateRowForm = (form, rows, editingIndex) => {
 const formToRow = (form) => {
   const row = {
     id: String(form.id).trim(),
+    // Empty for a service without rows yet: the server fills it from the service.
     service: form.service,
+    ...(form.serviceId ? { serviceId: form.serviceId } : {}),
     scenario: String(form.scenario).trim(),
     low: Number(form.low),
     high: Number(form.high),
@@ -632,6 +641,8 @@ export default function AdminWhatsappSalesBot() {
   const [defaults, setDefaults] = useState(null);
   const [drafts, setDrafts] = useState(null);
   const [preview, setPreview] = useState({});
+  // Admin → Services and how each saved price row is linked (server: price-links.js describePriceLinks).
+  const [priceLinks, setPriceLinks] = useState(null);
   const [sectionErrors, setSectionErrors] = useState({});
   const [savingKey, setSavingKey] = useState("");
   const [confirm, setConfirm] = useState(null); // { title, description, actionLabel, onConfirm, destructive }
@@ -647,6 +658,7 @@ export default function AdminWhatsappSalesBot() {
       setDrafts(clone(settings));
       setDefaults(json?.data?.defaults || {});
       setPreview(json?.data?.preview || {});
+      setPriceLinks(json?.data?.priceLinks || null);
       setSectionErrors({});
     } catch (error) {
       console.error("Failed to load WhatsApp sales bot settings:", error);
@@ -670,10 +682,11 @@ export default function AdminWhatsappSalesBot() {
 
   const isDirty = (key) => Boolean(drafts && saved && !sameJson(drafts[key], saved[key]));
 
-  const applySaved = (key, value, nextPreview) => {
+  const applySaved = (key, value, nextPreview, nextLinks) => {
     setSaved((current) => ({ ...current, [key]: value }));
     setDrafts((current) => ({ ...current, [key]: clone(value) }));
     if (nextPreview) setPreview(nextPreview);
+    if (nextLinks) setPriceLinks(nextLinks);
     setSectionErrors((current) => ({ ...current, [key]: [] }));
   };
 
@@ -682,7 +695,7 @@ export default function AdminWhatsappSalesBot() {
     try {
       setSavingKey(key);
       const json = await api(`${SALES_ADMIN_API}/settings/${key}`, { method: "PUT", body: { value } });
-      applySaved(key, json?.data?.value ?? value, json?.data?.preview);
+      applySaved(key, json?.data?.value ?? value, json?.data?.preview, json?.data?.priceLinks);
       toast.success("Saved");
     } catch (error) {
       console.error(`Failed to save ${key}:`, error);
@@ -704,7 +717,7 @@ export default function AdminWhatsappSalesBot() {
       destructive: true,
       onConfirm: async () => {
         const json = await api(`${SALES_ADMIN_API}/settings/${key}/reset`, { method: "POST" });
-        applySaved(key, json?.data?.value ?? defaults?.[key], json?.data?.preview);
+        applySaved(key, json?.data?.value ?? defaults?.[key], json?.data?.preview, json?.data?.priceLinks);
         toast.success(`${label} reset to default`);
       },
     });
@@ -736,15 +749,78 @@ export default function AdminWhatsappSalesBot() {
     [saved],
   );
 
-  const openRowDialog = (index) => {
+  // ------ rows ↔ Admin → Services: every row belongs to a service by its id (renaming a service keeps its prices)
+  const linkServices = useMemo(() => {
+    const list = Array.isArray(priceLinks?.services) ? priceLinks.services : [];
+    return [...list].sort((a, b) => Number(b.active) - Number(a.active) || String(a.name).localeCompare(String(b.name)));
+  }, [priceLinks]);
+  const servicesKnown = linkServices.length > 0;
+  const serviceById = useMemo(() => new Map(linkServices.map((service) => [service.id, service])), [linkServices]);
+  const sharedNames = useMemo(() => {
+    const seen = new Map();
+    for (const service of linkServices) seen.set(service.name, (seen.get(service.name) || 0) + 1);
+    return new Set([...seen].filter(([, count]) => count > 1).map(([name]) => name));
+  }, [linkServices]);
+  const serviceLabel = (service) => `${service.name}${sharedNames.has(service.name) ? ` (${service.slug})` : ""}${service.active ? "" : " · off"}`;
+  // How a draft row is linked: "id" (its service), "code" (matched by its old code, as the server said), "missing" (its service was deleted) or "none".
+  const linkOf = useCallback(
+    (row) => {
+      if (row?.serviceId) {
+        const service = serviceById.get(row.serviceId) || null;
+        return { service, state: service ? "id" : "missing" };
+      }
+      const hint = priceLinks?.rows?.[row?.id];
+      const service = hint?.linkedBy === "code" ? serviceById.get(hint.serviceId) || null : null;
+      return { service, state: service ? "code" : "none" };
+    },
+    [serviceById, priceLinks],
+  );
+  const rowLinks = useMemo(() => priceRows.map((row) => linkOf(row)), [priceRows, linkOf]);
+  const servicesWithoutRows = useMemo(() => {
+    if (!servicesKnown) return [];
+    const covered = new Set(rowLinks.map((link) => link.service?.id).filter(Boolean));
+    return linkServices.filter((service) => service.active && !covered.has(service.id));
+  }, [servicesKnown, rowLinks, linkServices]);
+  const rowsByOldCode = servicesKnown ? rowLinks.filter((link) => link.state === "code").length : 0;
+  const rowsWithoutService = servicesKnown ? rowLinks.filter((link) => link.state === "none" || link.state === "missing").length : 0;
+  // Rows of a service switched off in Admin → Services: clients can't pick it, so the bot never offers them.
+  const offServiceNames = servicesKnown
+    ? [...new Set(rowLinks.filter((link) => link.service && !link.service.active).map((link) => link.service.name))]
+    : [];
+  const rowsOnOffService = servicesKnown ? rowLinks.filter((link) => link.service && !link.service.active).length : 0;
+  /**
+   * The price group (the bot's matching rules and payment plan) for a row moved to serviceId: a group
+   * the row keeps when the service has no rows yet or already uses it, else the service's first group,
+   * else "" (the server makes one from the service).
+   */
+  const groupFor = (serviceId, keep = "") => {
+    const groups = priceRows.filter((row, index) => (rowLinks[index]?.service?.id || null) === serviceId).map((row) => row.service).filter(Boolean);
+    if (keep && (!groups.length || groups.includes(keep))) return keep;
+    return groups[0] || "";
+  };
+
+  const linkRowsByService = () => {
+    updateDraft("price_table", {
+      rows: priceRows.map((row, index) => (rowLinks[index]?.state === "code" ? { ...row, serviceId: rowLinks[index].service.id } : row)),
+    });
+    toast.success("Rows linked to their services. Save the price table to keep it.");
+  };
+
+  const openRowDialog = (index, { serviceId = "" } = {}) => {
     setEditingIndex(index);
-    setRowForm(index >= 0 ? rowToForm(priceRows[index]) : { ...EMPTY_ROW_FORM });
+    if (index >= 0) {
+      const row = priceRows[index];
+      const linkedId = row.serviceId || (rowLinks[index]?.state === "code" ? rowLinks[index].service.id : "");
+      setRowForm({ ...rowToForm(row), serviceId: linkedId, originalServiceId: linkedId, originalService: row.service });
+    } else {
+      setRowForm({ ...EMPTY_ROW_FORM, ...(servicesKnown ? { serviceId, service: serviceId ? groupFor(serviceId) : "" } : {}) });
+    }
     setRowFormErrors([]);
     setRowDialogOpen(true);
   };
 
   const applyRowForm = () => {
-    const errors = validateRowForm(rowForm, priceRows, editingIndex);
+    const errors = validateRowForm(rowForm, priceRows, editingIndex, { serviceIds: servicesKnown ? new Set(serviceById.keys()) : null });
     if (errors.length) {
       setRowFormErrors(errors);
       return;
@@ -809,7 +885,7 @@ export default function AdminWhatsappSalesBot() {
           method: "POST",
           body: {},
         });
-        applySaved("price_table", json?.data?.value, json?.data?.preview);
+        applySaved("price_table", json?.data?.value, json?.data?.preview, json?.data?.priceLinks);
         toast.success("Price table restored");
       },
     });
@@ -1086,7 +1162,7 @@ export default function AdminWhatsappSalesBot() {
                 icon={Tags}
                 description="The bot picks a row from the service and what the lead described. Basic ≈ low + 15% of the range, Recommended ≈ high − 15% (rounded), unless you set them. All prices are before 18% GST."
                 {...sectionProps("price_table", "the price table")}
-                footerNote="Built-in row ids (web_business, store_basic, app_both, ...) are used by the bot's matching rules: keep the id when you change a row's prices."
+                footerNote="Each row belongs to a service in Admin → Services, so renaming a service keeps its prices. Built-in row ids (web_business, store_basic, app_both, ...) are used by the bot's matching rules: keep the id when you change a row's prices."
               >
                 <div className="flex justify-end gap-2">
                   <Button variant="outline" size="sm" onClick={() => setHistoryOpen((open) => !open)}>
@@ -1098,6 +1174,60 @@ export default function AdminWhatsappSalesBot() {
                     Add row
                   </Button>
                 </div>
+                {priceLinks && !servicesKnown ? (
+                  <WarningNote>
+                    Admin → Services could not be read just now, so rows show their old service codes. Reload the page before you add or change rows.
+                  </WarningNote>
+                ) : null}
+                {servicesWithoutRows.length ? (
+                  <WarningNote>
+                    <p className="font-medium">
+                      {servicesWithoutRows.length === 1 ? "1 active service has no price row" : `${servicesWithoutRows.length} active services have no price row`}
+                    </p>
+                    <p className="mt-1">
+                      The bot cannot price these: their proposals say “Budget: To be discussed” and no payment link is sent. Add at least one row for each.
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {servicesWithoutRows.map((service) => (
+                        <Button
+                          key={service.id}
+                          variant="outline"
+                          size="sm"
+                          className="h-7 bg-background"
+                          onClick={() => openRowDialog(-1, { serviceId: service.id })}
+                        >
+                          <Plus className="mr-1 h-3.5 w-3.5" />
+                          {serviceLabel(service)}
+                        </Button>
+                      ))}
+                    </div>
+                  </WarningNote>
+                ) : null}
+                {rowsByOldCode ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 p-3 text-sm">
+                    <p>
+                      {rowsByOldCode === 1 ? "1 row is" : `${rowsByOldCode} rows are`} matched to a service by an old code, not by the
+                      service itself. Link {rowsByOldCode === 1 ? "it" : "them"} so renaming a service never breaks its prices, then save.
+                    </p>
+                    <Button variant="outline" size="sm" onClick={linkRowsByService}>
+                      <Link2 className="mr-2 h-4 w-4" />
+                      Link to their services
+                    </Button>
+                  </div>
+                ) : null}
+                {rowsOnOffService ? (
+                  <WarningNote>
+                    {rowsOnOffService === 1 ? "1 row belongs" : `${rowsOnOffService} rows belong`} to {offServiceNames.join(", ")}, switched off in
+                    Admin → Services, so the bot never offers {rowsOnOffService === 1 ? "it" : "them"}. Edit{" "}
+                    {rowsOnOffService === 1 ? "it" : "each"} and pick the active service, then save.
+                  </WarningNote>
+                ) : null}
+                {rowsWithoutService ? (
+                  <WarningNote>
+                    {rowsWithoutService === 1 ? "1 row has" : `${rowsWithoutService} rows have`} no service, so the bot never offers{" "}
+                    {rowsWithoutService === 1 ? "it" : "them"}. Edit {rowsWithoutService === 1 ? "it" : "each"} and pick its service.
+                  </WarningNote>
+                ) : null}
                 {historyOpen ? (
                   <div className="space-y-3 rounded-xl border p-4">
                     <div className="flex items-start justify-between gap-3">
@@ -1172,11 +1302,26 @@ export default function AdminWhatsappSalesBot() {
                         priceRows.map((row, index) => {
                           const unchanged = savedRowsById[row.id] && sameJson(savedRowsById[row.id], row);
                           const offer = unchanged ? preview[row.id] : null;
+                          const link = rowLinks[index] || { service: null, state: "none" };
                           return (
                             <TableRow key={`${row.id}-${index}`}>
                               <TableCell>
-                                <div className="font-medium">{PRICE_SERVICE_LABEL[row.service] || row.service}</div>
-                                <div className="font-mono text-xs text-muted-foreground">{row.id}</div>
+                                <div className="font-medium">
+                                  {link.service ? serviceLabel(link.service) : PRICE_SERVICE_LABEL[row.service] || row.service || "No service"}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-xs text-muted-foreground">{row.id}</span>
+                                  {servicesKnown && link.state === "code" ? (
+                                    <Badge variant="outline" className="border-amber-500/40 text-[10px] text-amber-700 dark:text-amber-300">
+                                      old code
+                                    </Badge>
+                                  ) : null}
+                                  {servicesKnown && (link.state === "none" || link.state === "missing") ? (
+                                    <Badge variant="outline" className="border-red-500/40 text-[10px] text-red-700 dark:text-red-300">
+                                      no service
+                                    </Badge>
+                                  ) : null}
+                                </div>
                               </TableCell>
                               <TableCell className="max-w-xs">{row.scenario}</TableCell>
                               <TableCell className="whitespace-nowrap text-right">
@@ -2035,19 +2180,47 @@ export default function AdminWhatsappSalesBot() {
                 placeholder="web_business"
               />
             </Field>
-            <Field label="Service" htmlFor="row-service">
-              <Select value={rowForm.service} onValueChange={(value) => setRowForm((form) => ({ ...form, service: value }))}>
-                <SelectTrigger id="row-service">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {PRICE_SERVICES.map((service) => (
-                    <SelectItem key={service.value} value={service.value}>
-                      {service.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            <Field
+              label="Service"
+              htmlFor="row-service"
+              hint={servicesKnown ? "From Admin → Services. The row stays with this service when it is renamed." : undefined}
+            >
+              {servicesKnown ? (
+                <Select
+                  value={rowForm.serviceId || ""}
+                  onValueChange={(value) =>
+                    setRowForm((form) => ({
+                      ...form,
+                      serviceId: value,
+                      service: value === form.originalServiceId ? form.originalService : groupFor(value, form.originalService),
+                    }))
+                  }
+                >
+                  <SelectTrigger id="row-service">
+                    <SelectValue placeholder="Pick a service" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {linkServices.map((service) => (
+                      <SelectItem key={service.id} value={service.id}>
+                        {serviceLabel(service)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Select value={rowForm.service} onValueChange={(value) => setRowForm((form) => ({ ...form, service: value }))}>
+                  <SelectTrigger id="row-service">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PRICE_SERVICES.map((service) => (
+                      <SelectItem key={service.value} value={service.value}>
+                        {service.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </Field>
             <Field label="Scenario" htmlFor="row-scenario" className="md:col-span-2">
               <Input

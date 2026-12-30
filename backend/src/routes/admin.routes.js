@@ -41,6 +41,7 @@ import {
 } from "../controllers/admin.controller.js";
 
 import {
+  cancelWhatsappPayLink,
   getWhatsappAnalytics,
   getWhatsappConversations,
   getWhatsappFunnel,
@@ -48,6 +49,7 @@ import {
   getWhatsappMessagesByPhone,
   handBackWhatsappChat,
   listWhatsappTakeovers,
+  resendWhatsappPayLink,
   sendWhatsappReply,
   takeOverWhatsappChat,
 } from "../controllers/adminWhatsapp.controller.js";
@@ -228,6 +230,9 @@ router.get("/services-activity/:sessionId", getServicesActivitySessionDetail);
 router.get("/whatsapp/conversations", getWhatsappConversations);
 router.get("/whatsapp/conversations/:phone", getWhatsappMessagesByPhone);
 router.get("/whatsapp/conversations/:phone/lead", getWhatsappLeadPanel);
+// One proposal's payment link: send it again, or cancel it (never a paid one).
+router.post("/whatsapp/conversations/:phone/payments/:prepaymentId/resend", resendWhatsappPayLink);
+router.post("/whatsapp/conversations/:phone/payments/:prepaymentId/cancel", cancelWhatsappPayLink);
 router.post("/whatsapp/send", sendWhatsappReply);
 router.get("/whatsapp/analytics", getWhatsappAnalytics);
 router.get("/whatsapp/funnel", getWhatsappFunnel);

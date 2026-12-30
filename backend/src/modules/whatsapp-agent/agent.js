@@ -14,7 +14,7 @@ import { MESSAGE_LANGUAGES, createTexts, getMessageEntry } from "./brain/message
 import { detectLanguage, normalizeLanguage } from "./sales/language.js";
 import { ALL_SERVICES as SALES_SERVICES } from "./sales/constants.js";
 import * as salesOptions from "./sales/options-api.js";
-import { installments } from "./sales/pricing.js";
+import { installments, toSalesService } from "./sales/pricing.js";
 import { DEFAULT_CHANGE_ROUNDS } from "./change-rounds.js";
 import { defaultPaymentPlanFor, describePaymentPlan, planOrDefault } from "../projects/service-payment-plan.js";
 import {
@@ -185,6 +185,12 @@ const RELATED_SERVICES = [
   ["branding", "creative_design"],
 ];
 const SALES_PLATFORM_KEY = new Map(SALES_SERVICES.map((service) => [service.key, service.platformKey]));
+const SALES_KEYS = new Set(SALES_SERVICES.map((service) => service.key));
+/** The Sales Bot key of a plan's price row ("app" rows → "app"); null when it has none (a new service's own group). */
+const salesKeyOfPlan = (plan) => {
+  const key = toSalesService(plan?.priceService);
+  return key && SALES_KEYS.has(key) ? key : null;
+};
 
 /** The service a typed message clearly asks for as a new project, or null. */
 export const requestedNewService = (text, services = []) => {
@@ -2377,7 +2383,8 @@ export const createAgent = ({
         projectId,
         plan,
         payStep,
-        salesKey: salesKeyFor(draft.serviceKey),
+        // A service the old code list doesn't know (one made in Admin → Services): the chosen row's price group.
+        salesKey: salesKeyFor(draft.serviceKey) || salesKeyOfPlan(plan),
         serviceKey: draft.serviceKey || null,
         serviceName: draft.serviceName || null,
         business: draft.businessName || null,

@@ -311,6 +311,28 @@ test("resendPayLink: the link again at the proposal; Try again after a failed pa
   assert.equal(await w.salesFlow.resendPayLink(w.turn()), false, "past the proposal");
 });
 
+test("resendPayLink: a link the team cancelled (Inbox → Cancel link) is not remade by the bot; the team is told", async () => {
+  const w = world();
+  await w.start();
+  const row = w.payments.rows.at(-1);
+  row.status = "CANCELLED";
+  row.notes = { cancelledByAdmin: true, cancelledBy: "admin1" };
+  const made = () => w.payments.calls.filter((c) => c[0] === "createLink").length;
+  const madeBefore = made();
+  const before = w.sender.outbox.length;
+  assert.equal(await w.salesFlow.resendPayLink(w.turn()), true);
+  const out = w.sender.outbox.slice(before);
+  assert.equal(bodyOf(out[0]), "Our team will send you the payment link here shortly.");
+  assert.doesNotMatch(bodyOf(out[0]), /didn't go through/, "never 'the payment failed' for a link the team cancelled");
+  assert.equal(made(), madeBefore, "no new link from the bot");
+  assert.ok(w.handoff.calls.some(([name, subject]) => name === "alertTeam" && /team cancelled/.test(subject)));
+
+  // A link Razorpay cancelled on its own (not the team): the bot still makes a fresh one, as before.
+  row.notes = {};
+  assert.equal(await w.salesFlow.resendPayLink(w.turn()), true);
+  assert.equal(made(), madeBefore + 1);
+});
+
 // ---------------------------------------------------------------- talkToHuman
 
 const makeNotify = () => {

@@ -87,7 +87,10 @@ test("validation: unknown keys and bad values are rejected with readable errors"
   assert.equal(lowHigh.ok, false);
   assert.deepEqual(lowHigh.errors[0], { path: "rows.0.high", message: "High must be ≥ low" });
   assert.equal(bad(row({ unit: "week" })).ok, false);
-  assert.equal(bad(row({ service: "cooking" })).ok, false);
+  // Any price group may be used (a service made in Admin → Services gets its own), but only as a code.
+  assert.equal(bad(row({ service: "Cooking classes" })).ok, false);
+  assert.equal(bad(row({ service: "" })).ok, false);
+  assert.equal(bad(row({ service: "cooking" })).ok, true);
   assert.equal(bad(row({ basic: 1500, recommended: 1400 })).ok, false);
   assert.equal(bad(row({ basic: 500 })).ok, false); // outside the row
   assert.equal(bad(row({ scenario: "  " })).ok, false);

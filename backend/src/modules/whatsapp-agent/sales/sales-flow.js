@@ -1866,6 +1866,12 @@ export const createSalesFlow = ({
     try {
       const latest = typeof payments.latestForProject === "function" ? await payments.latestForProject(ctx.lead.projectId) : null;
       if (latest && PAID_STATUSES.has(String(latest.status))) return false;
+      // The team cancelled this link (WhatsApp Inbox → Cancel link): no new one from the bot, the team sends it.
+      if (latest && String(latest.status) === "CANCELLED" && latest.notes && typeof latest.notes === "object" && latest.notes.cancelledByAdmin) {
+        await say(ctx, buildButtons({ body: local("pay_link_later", language), buttons: [talkButton(language)] }));
+        await alertTeam(ctx, "Client asked for a payment link the team cancelled", `Project ${ctx.lead.projectId}: send a new link from the WhatsApp Inbox (Resend link) if it should be paid.`);
+        return true;
+      }
       const failedBefore = Boolean(latest && RETRYABLE_STATUSES.has(String(latest.status)));
       const retryOf = failedBefore ? latest.id : null;
       const user = await resolveUser(ctx);

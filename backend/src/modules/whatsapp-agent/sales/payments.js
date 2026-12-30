@@ -1105,6 +1105,51 @@ export const createPrepaymentService = ({
     return { ok: [S.REFUND_PENDING, S.REFUNDED].includes(current.status), status: current.status, prepayment: current };
   };
 
+  // ---------------------------------------------------------------- admin: Cancel link (WhatsApp Inbox)
+  /**
+   * An open link (CREATED, or FAILED, which may still be paid) is cancelled at Razorpay and marked CANCELLED with who
+   * did it (notes.cancelledByAdmin, cancelledBy). Marked first, so Razorpay's "cancelled" never tells the client the
+   * payment failed. A link Razorpay says is paid is marked paid instead (ALREADY_PAID); one it already closed keeps
+   * Razorpay's status. Paid, applied and refunded links are never touched (NOT_OPEN).
+   */
+  const cancelLink = async ({ prepaymentId, adminId = null } = {}) => {
+    const row = await findById(prepaymentId);
+    if (!row) throw new PrepaymentError("NOT_FOUND", "Payment link not found");
+    if (![S.CREATED, S.FAILED].includes(row.status)) {
+      throw new PrepaymentError("NOT_OPEN", `This link is ${String(row.status).toLowerCase()}, so it can't be cancelled`, { status: row.status });
+    }
+    if (!razorpay?.paymentLink?.cancel) throw new PrepaymentError("RAZORPAY_NOT_CONFIGURED", "Razorpay is not configured");
+    const mark = { superseding: "admin_cancel", cancelledByAdmin: true, cancelledBy: adminId || null, cancelRequestedAt: nowDate().toISOString() };
+    await table.updateMany({ where: { id: row.id }, data: { notes: mergeNotes(row, mark) } });
+    const marked = { ...row, notes: mergeNotes(row, mark) };
+    try {
+      await razorpay.paymentLink.cancel(row.paymentLinkId);
+    } catch (error) {
+      // Paid, expired or cancelled already at Razorpay: take its word (a payment is never dropped).
+      let sync = null;
+      try {
+        sync = await syncFromRazorpay(marked, { via: "admin_cancel" });
+      } catch {
+        sync = null;
+      }
+      const current = (await findById(row.id)) || marked;
+      if (PAID_LIKE_STATUSES.includes(current.status) || sync?.status === S.PAID) {
+        throw new PrepaymentError("ALREADY_PAID", "This link was already paid", { prepaymentId: row.id });
+      }
+      if ([S.EXPIRED, S.CANCELLED].includes(current.status)) return { prepayment: current, status: current.status };
+      // Still open: undo the mark, so a later expiry or failure is handled as usual.
+      await table.updateMany({ where: { id: row.id, status: { in: [S.CREATED, S.FAILED] } }, data: { notes: notesOf(row) } });
+      throw new PrepaymentError("RAZORPAY_ERROR", describeRazorpayError(error));
+    }
+    await table.updateMany({
+      where: { id: row.id, status: { in: [S.CREATED, S.FAILED] } },
+      data: { status: S.CANCELLED, notes: mergeNotes(marked, { superseded: "admin_cancel", supersededAt: nowDate().toISOString() }) },
+    });
+    const fresh = (await findById(row.id)) || { ...marked, status: S.CANCELLED };
+    await addLeadEvent(await findLead(fresh), "prepayment_cancelled", { prepaymentId: row.id, projectId: row.projectId, by: adminId || null });
+    return { prepayment: fresh, status: fresh.status };
+  };
+
   // ---------------------------------------------------------------- reads / listeners
   const latestForProject = async (projectId) =>
     projectId ? (await table.findFirst({ where: { projectId: String(projectId) }, orderBy: { createdAt: "desc" } })) || null : null;
@@ -1141,6 +1186,7 @@ export const createPrepaymentService = ({
     onProposalEvent,
     // additive helpers (admin routes, wiring)
     recheck,
+    cancelLink,
     listPrepayments,
     setTeamAlert: (fn) => {
       teamAlert = typeof fn === "function" ? fn : null;
@@ -1166,6 +1212,7 @@ export const findProjectIdsWithHeldPrepayment = async (prisma, projectIds = []) 
 // ------------------------------------------------------------------ real singleton (lazy)
 const METHOD_NAMES = [
   "createLink",
+  "cancelLink",
   "confirmFromCallback",
   "handleWebhook",
   "applyOnHire",

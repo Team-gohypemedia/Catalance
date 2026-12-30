@@ -615,25 +615,24 @@ export const handBackWhatsappChat = async (req, res, next) => {
 };
 
 // ---------------------------------------------------------------- the lead beside a chat (Inbox)
-// GET /admin/whatsapp/conversations/:phone/lead → { takeover, proposal, payment }
-//   proposal: the proposal the bot made (title, service, options, the option picked, amount)
-//   payment:  the 20% link (sent / paid / failed) and, once a project is paid, its installments
-const PREPAYMENT_STATES = {
-  CREATED: "sent",
-  PAID: "paid",
-  APPLIED: "paid",
-  EXPIRED: "expired",
-  CANCELLED: "cancelled",
-  FAILED: "failed",
-  MISMATCH: "failed",
-  REFUND_PENDING: "refund_pending",
-  REFUNDED: "refunded",
-};
+// GET /admin/whatsapp/conversations/:phone/lead → { takeover, currentProjectId, proposals, proposal }
+//   proposals: every proposal (project) of this client, newest first, each with its own amount, payment links
+//   and status (lead-proposals.js), so a new proposal never shows an older one's payment. proposal: the one the
+//   bot is on now (kept for older screens).
+// POST /admin/whatsapp/conversations/:phone/payments/:prepaymentId/resend | /cancel → that proposal's link
+//   (sales/admin-links.js): sent again (a new one for the same price when it expired), or cancelled at Razorpay.
+const MAX_PROPOSALS = 10;
 
-const optionView = (option) =>
-  option && Number(option.amount) > 0
-    ? { amount: Number(option.amount), unit: option.unit || null, label: option.label || option.title || null }
-    : null;
+/** The agent session and the Sales Bot lead of a number, and the client's account ids. Never throws. */
+const clientOfPhone = async (phone) => {
+  const quiet = (promise) => Promise.resolve(promise).catch(() => null);
+  const [session, lead] = await Promise.all([
+    quiet(prisma.whatsAppAgentSession.findUnique({ where: { phone }, select: { userId: true, step: true, stateJson: true, lastProjectId: true, updatedAt: true } })),
+    quiet(prisma.whatsAppLead.findUnique({ where: { phone } })),
+  ]);
+  const userIds = [...new Set([session?.userId, lead?.userId].filter(Boolean).map(String))];
+  return { session, lead, userIds };
+};
 
 export const getWhatsappLeadPanel = async (req, res, next) => {
   try {
@@ -641,106 +640,89 @@ export const getWhatsappLeadPanel = async (req, res, next) => {
     if (!phone) throw new AppError("That phone number doesn't look right.", 400);
     const quiet = (promise) => Promise.resolve(promise).catch(() => null);
 
-    const [takeoverRow, session, lead] = await Promise.all([
-      quiet(getTakeover(phone)),
-      quiet(prisma.whatsAppAgentSession.findUnique({ where: { phone }, select: { step: true, stateJson: true, lastProjectId: true, updatedAt: true } })),
-      quiet(prisma.whatsAppLead.findUnique({ where: { phone } })),
-    ]);
+    const [takeoverRow, client] = await Promise.all([quiet(getTakeover(phone)), clientOfPhone(phone)]);
+    const { session, lead, userIds } = client;
     const names = await userNames([takeoverRow?.byUserId]);
-
-    // The Bot Control proposal (agent session), else the Sales Bot's (lead).
     const offer = session?.stateJson && typeof session.stateJson === "object" ? session.stateJson.offer || null : null;
-    const leadOptions = lead?.options && typeof lead.options === "object" ? lead.options : null;
-    const projectId = offer?.projectId || lead?.projectId || session?.lastProjectId || null;
-    const project = projectId
-      ? await quiet(
-          prisma.project.findUnique({
-            where: { id: String(projectId) },
-            include: { proposals: { select: { id: true, status: true, amount: true, coverLetter: true } } },
-          })
-        )
-      : null;
+    const currentId = offer?.projectId || lead?.projectId || session?.lastProjectId || null;
 
-    const chosen = offer?.chosen || lead?.chosenOption || null;
-    const options = {
-      recommended: optionView(offer?.plan?.recommended || leadOptions?.recommended),
-      basic: optionView(offer?.plan?.basic || leadOptions?.basic),
-    };
-    const amount = (chosen && options[chosen]?.amount) || lead?.amount || null;
-    const proposal =
-      offer || lead?.projectId || project
-        ? {
-            engine: offer ? "bot_control" : lead ? "sales_bot" : null,
-            projectId: projectId || null,
-            title: project?.title || null,
-            service: offer?.serviceName || project?.serviceType || null,
-            options,
-            chosenOption: chosen,
-            amount,
-            stage: lead?.stage || session?.step || null,
-            projectStatus: project?.status || null,
-            madeAt: offer?.at ? new Date(offer.at) : lead?.createdAt || null,
-          }
-        : null;
-
-    // The 20% links of this number (or of its project), newest first. No link or Razorpay ids.
+    // The links sent to this number or for this client's accounts (newest first).
     const prepayments =
       (await quiet(
         prisma.whatsAppPrepayment.findMany({
-          where: { OR: [{ phone }, ...(projectId ? [{ projectId: String(projectId) }] : [])] },
+          where: { OR: [{ phone }, ...(userIds.length ? [{ userId: { in: userIds } }] : [])] },
           orderBy: { createdAt: "desc" },
-          take: 5,
-          select: { projectId: true, installment: true, status: true, totalAmount: true, baseAmount: true, clientPrice: true, createdAt: true, paidAt: true },
+          take: 100,
+          select: { id: true, projectId: true, installment: true, status: true, totalAmount: true, baseAmount: true, clientPrice: true, shortUrl: true, notes: true, createdAt: true, paidAt: true },
         })
       )) || [];
-
-    let installments = null;
-    if (project) {
-      try {
-        const { resolveProjectPaymentPlan } = await import("../modules/projects/project-payment-plan.js");
-        const plan = resolveProjectPaymentPlan(project);
-        installments = plan?.installments?.length
-          ? {
-              total: plan.totalAmount,
-              paid: plan.paidAmount,
-              summary: plan.planSummary || null,
-              list: plan.installments.map((entry) => ({
-                sequence: entry.sequence,
-                label: entry.label,
-                percentage: entry.percentage,
-                amount: entry.amount,
-                totalWithGst: entry.totalWithGst,
-                status: entry.status,
-              })),
-            }
-          : null;
-      } catch {
-        installments = null;
-      }
+    // The client's proposals: their own projects, and every project the bot or a link names.
+    const pinned = [...new Set([offer?.projectId, lead?.projectId, session?.lastProjectId, ...prepayments.map((row) => row.projectId)].filter(Boolean).map(String))];
+    const where = [...(pinned.length ? [{ id: { in: pinned } }] : []), ...(userIds.length ? [{ ownerId: { in: userIds } }] : [])];
+    const include = { proposals: { select: { id: true, status: true, amount: true } } };
+    let projects = where.length
+      ? (await quiet(prisma.project.findMany({ where: { OR: where }, orderBy: { createdAt: "desc" }, take: MAX_PROPOSALS, include }))) || []
+      : [];
+    if (currentId && !projects.some((project) => project.id === String(currentId))) {
+      const current = await quiet(prisma.project.findUnique({ where: { id: String(currentId) }, include }));
+      if (current) projects = [current, ...projects];
     }
+
+    const [{ buildLeadProposals }, planModule] = await Promise.all([
+      import("../modules/whatsapp-agent/lead-proposals.js"),
+      import("../modules/projects/project-payment-plan.js").catch(() => null),
+    ]);
+    const { currentProjectId, proposals } = buildLeadProposals({
+      session,
+      lead,
+      projects,
+      prepayments,
+      resolvePlan: planModule?.resolveProjectPaymentPlan || null,
+    });
+    const current = proposals.find((entry) => entry.current) || null;
 
     return res.json({
       success: true,
       data: {
         phone,
         takeover: takeoverView(takeoverRow, names),
-        proposal,
-        payment: {
-          prepayments: prepayments.map((row) => ({
-            projectId: row.projectId,
-            installment: row.installment,
-            status: PREPAYMENT_STATES[row.status] || String(row.status || "").toLowerCase(),
-            totalAmount: row.totalAmount,
-            baseAmount: row.baseAmount,
-            clientPrice: row.clientPrice,
-            sentAt: row.createdAt,
-            paidAt: row.paidAt,
-          })),
-          installments,
-        },
+        currentProjectId,
+        proposals,
+        proposal: current
+          ? { ...current, stage: lead?.stage || session?.step || null, projectStatus: current.status }
+          : null,
       },
     });
   } catch (error) {
     next(error);
   }
 };
+
+/** The Inbox's payment actions on the running sales runtime; null when payment links are off on this server. */
+const adminPayLinks = async () => {
+  const sales = await import("../modules/whatsapp-agent/sales/index.js");
+  const runtime = sales.getSalesRuntime?.() || (await sales.loadSalesRuntime?.());
+  if (!runtime?.payments) return null;
+  const { createAdminPayLinks } = await import("../modules/whatsapp-agent/sales/admin-links.js");
+  return createAdminPayLinks({ prisma, payments: runtime.payments, leadStore: runtime.leadStore, sendToLead: runtime.sendToLead, getBotTexts: runtime.getBotTexts });
+};
+
+const payLinkAction = (action) => async (req, res, next) => {
+  try {
+    const phone = toStoredPhone(req.params?.phone);
+    if (!phone) throw new AppError("That phone number doesn't look right.", 400);
+    const links = await adminPayLinks();
+    if (!links) {
+      return res.status(503).json({ success: false, code: "PAYMENTS_OFF", message: "WhatsApp payment links are switched off on this server." });
+    }
+    const { userIds } = await clientOfPhone(phone);
+    const data = await links[action]({ phone, prepaymentId: req.params?.prepaymentId, adminId: req.user?.id || null, userIds });
+    return res.json({ success: true, data });
+  } catch (error) {
+    if (error?.name === "AdminLinkError") return res.status(error.status || 400).json({ success: false, code: error.code, message: error.message });
+    next(error);
+  }
+};
+
+export const resendWhatsappPayLink = payLinkAction("resendLink");
+export const cancelWhatsappPayLink = payLinkAction("cancelLink");

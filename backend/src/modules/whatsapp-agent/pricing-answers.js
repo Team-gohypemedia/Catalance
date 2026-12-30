@@ -88,8 +88,45 @@ const lowerFirst = (text) => {
 
 const gstOf = (table) => (table && !Array.isArray(table) && Number.isFinite(table.gstRate) ? table.gstRate : GST_RATE);
 
-/** The price-table row for a service and what the client said; null when the table has no row for it. */
+const tableRowsOf = (table) => (Array.isArray(table) ? table : Array.isArray(table?.rows) ? table.rows : []);
+/** A table linked to Admin → Services (price-links.js linkPriceTable): each row knows its service's slug. */
+const isLinked = (table) => Boolean(table && !Array.isArray(table) && table.linked);
+/** The rows a linked table has for the service with this slug (Admin → Services id/slug). */
+const linkedRowsFor = (table, serviceId) => {
+  const slug = String(serviceId || "").trim();
+  return slug ? tableRowsOf(table).filter((row) => row && row.serviceSlug === slug) : [];
+};
+
+/**
+ * One row of a service's own rows, by what the client said: the Sales Bot's matching rules for the
+ * rows' price group (website / store / fix words, Android + iPhone, local or full SEO...), else the
+ * service's first row (its default).
+ */
+const pickAmong = (table, rows, text) => {
+  const sub = { gstRate: gstOf(table), rows };
+  const inside = (row) => (row && rows.includes(row) ? row : null);
+  const groups = [...new Set(rows.map((row) => String(row.service || "")))];
+  if (groups.some((group) => WEBSITE_KEYS.has(toKey(group)))) {
+    const guessed = inside(pickRow(sub, { service: null, text }));
+    if (guessed && WEBSITE_KEYS.has(toKey(guessed.service))) return guessed;
+    const site = inside(pickRow(sub, { service: "website", text }));
+    if (site) return site;
+  }
+  const counts = new Map();
+  for (const row of rows) counts.set(row.service, (counts.get(row.service) || 0) + 1);
+  const main = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  return (main && inside(pickRow(sub, { service: toKey(main), text }))) || rows[0];
+};
+
+/**
+ * The price-table row for a service and what the client said; null when the table has no row for it.
+ * A linked table (Admin → Services): only the rows linked to that service. Otherwise the old codes.
+ */
 export const rowFor = (table, { serviceId = null, text = "" } = {}) => {
+  if (serviceId && isLinked(table)) {
+    const own = linkedRowsFor(table, serviceId);
+    return own.length ? pickAmong(table, own, text) : null;
+  }
   const salesKey = salesKeyFor(serviceId);
   if (serviceId && !salesKey) return null; // a website service the price table does not know
   if (!salesKey) return pickRow(table, { service: null, text }); // no service yet: from the words
@@ -154,7 +191,8 @@ export const priceFacts = (table, { serviceId = null } = {}) => {
   const gst = Math.round(gstOf(table) * 100);
   const salesKey = salesKeyFor(serviceId);
   const own = salesKey ? new Set(WEBSITE_KEYS.has(salesKey) ? ["website", "store", "fix"] : [toPriceService(salesKey)]) : new Set();
-  const ordered = [...rows.filter((row) => own.has(row.service)), ...rows.filter((row) => !own.has(row.service))];
+  const isOwn = serviceId && isLinked(table) ? (row) => row.serviceSlug === String(serviceId).trim() : (row) => own.has(row.service);
+  const ordered = [...rows.filter(isOwn), ...rows.filter((row) => !isOwn(row))];
   const lines = ordered.map((row) => {
     const range = { low: row.low, high: Math.max(row.low, row.high), openEnded: Boolean(row.openEnded), unit: row.unit || "one_time" };
     return `- ${row.scenario}: ${formatRange(range, "en")}${row.time ? `, ${lowerFirst(row.time)}` : ""}`;

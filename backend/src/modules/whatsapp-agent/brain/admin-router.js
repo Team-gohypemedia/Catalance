@@ -77,8 +77,8 @@ const userIdOf = (req) => req.user?.id || req.user?.userId || req.user?.sub || n
 
 const defaultGetPlatform = async () => import("../platform.js");
 
-/** The Sales Bot's price table (read only; falls back to the built-in rows). */
-const defaultGetPriceTable = async () => (await import("../sales/settings.js")).getSettingsStore().get("price_table");
+/** The Sales Bot's price table, linked to Admin → Services like the live bot's (read only; falls back to the built-in rows). */
+const defaultGetPriceTable = async () => (await import("../price-links.js")).loadLinkedPriceTable();
 
 /**
  * How the server routes numbers when Settings → Who gets the new bot says "as the server is set up",

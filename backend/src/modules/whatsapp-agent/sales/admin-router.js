@@ -3,8 +3,11 @@
 // requireAdmin middlewares as routes/admin.routes.js (imported on first request, so importing this
 // file in tests does not load config/env.js or the Prisma client).
 //
-//   GET  /settings              → { data: { settings, defaults, preview } }
-//   PUT  /settings/:key {value} → { data: { key, value, preview? } }   (400 { message, errors })
+//   GET  /settings              → { data: { settings, defaults, preview, priceLinks } }
+//   PUT  /settings/:key {value} → { data: { key, value, preview?, priceLinks? } }   (400 { message, errors })
+// priceLinks (../price-links.js describePriceLinks): the services of Admin → Services with their price-row
+// counts, each row's link (by service id, by its old code, to a deleted service) and the active services
+// with no row. A saved row with a serviceId gets its price group from that service.
 //   POST /settings/:key/reset   → { data: { key, value } }
 //   GET  /leads?stage=&q=&limit= → { data: { leads, total, limit } }
 //   GET  /leads/:id             → { data: { lead, events, prepayments } } (last 100 events)
@@ -25,6 +28,7 @@ import { SETTING_KEYS } from "./constants.js";
 import { DEFAULT_SETTINGS, SettingsValidationError, getSettingsStore, isSettingKey, validateSetting } from "./settings.js";
 import { rowPrices } from "./pricing.js";
 import { describeTemplate } from "./wa-templates.js";
+import { describePriceLinks, loadServiceRecords, prepareRowsForSave } from "../price-links.js";
 
 const MAX_LEADS = 200;
 const DEFAULT_LEADS = 50;
@@ -145,8 +149,19 @@ export const createSalesAdminRouter = ({
   versions = defaultVersions,
   listTemplates = defaultListTemplates,
   getHandoff = defaultGetHandoff,
+  // Admin → Services ([{ id, slug, name, active }]); [] when unreadable. Fresh on every admin request.
+  getServices = async () => loadServiceRecords({ prisma: await getPrisma(), force: true }),
 } = {}) => {
   const router = Router();
+  const servicesOrEmpty = async () => {
+    try {
+      const list = await getServices();
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  };
+  const priceLinksOf = async (table, services = null) => describePriceLinks(table, services || (await servicesOrEmpty()));
   const userIdOf = (req) => req.user?.id || req.user?.sub || null;
   /** A copy of the price table as it is now, before it changes (never fails the admin's change). */
   const keepPriceCopy = async (note, userId) => {
@@ -177,7 +192,8 @@ export const createSalesAdminRouter = ({
     "/settings",
     asyncRoute(async (_req, res) => {
       const settings = await getSettings().getAll();
-      res.json({ data: { settings, defaults: DEFAULT_SETTINGS, preview: pricePreview(settings[SETTING_KEYS.PRICE_TABLE]) } });
+      const priceLinks = await priceLinksOf(settings[SETTING_KEYS.PRICE_TABLE]);
+      res.json({ data: { settings, defaults: DEFAULT_SETTINGS, preview: pricePreview(settings[SETTING_KEYS.PRICE_TABLE]), priceLinks } });
     }),
   );
 
@@ -186,12 +202,18 @@ export const createSalesAdminRouter = ({
     asyncRoute(async (req, res) => {
       const { key } = req.params;
       if (!isSettingKey(key)) return sendError(res, 400, "Unknown setting key", [{ path: "key", message: `Unknown setting key "${key}"` }]);
-      const value = req.body?.value;
+      let value = req.body?.value;
       if (!value || typeof value !== "object" || Array.isArray(value)) {
         return sendError(res, 400, "Validation failed", [{ path: "value", message: "Send { value: { ... } }" }]);
       }
+      let services = null;
       try {
         if (key === SETTING_KEYS.PRICE_TABLE) {
+          // Each row's service (Admin → Services): its price group is filled in, a deleted one is refused.
+          services = await servicesOrEmpty();
+          const prepared = prepareRowsForSave(value, services);
+          if (prepared.errors.length) return sendError(res, 400, "Validation failed", prepared.errors);
+          value = prepared.value;
           // Undo: keep the table as it is now, but only for a change that will be saved.
           const check = validateSetting(key, value);
           if (!check.ok) return sendError(res, 400, "Validation failed", check.errors || []);
@@ -199,7 +221,10 @@ export const createSalesAdminRouter = ({
         }
         const saved = await getSettings().set(key, value, { userId: userIdOf(req) });
         const data = { key, value: saved };
-        if (key === SETTING_KEYS.PRICE_TABLE) data.preview = pricePreview(saved);
+        if (key === SETTING_KEYS.PRICE_TABLE) {
+          data.preview = pricePreview(saved);
+          data.priceLinks = await priceLinksOf(saved, services);
+        }
         return res.json({ data });
       } catch (error) {
         if (error instanceof SettingsValidationError || error?.name === "SettingsValidationError") {
@@ -218,7 +243,10 @@ export const createSalesAdminRouter = ({
       if (key === SETTING_KEYS.PRICE_TABLE) await keepPriceCopy("Before reset to defaults", userIdOf(req));
       const value = await getSettings().reset(key);
       const data = { key, value };
-      if (key === SETTING_KEYS.PRICE_TABLE) data.preview = pricePreview(value);
+      if (key === SETTING_KEYS.PRICE_TABLE) {
+        data.preview = pricePreview(value);
+        data.priceLinks = await priceLinksOf(value);
+      }
       return res.json({ data });
     }),
   );
@@ -254,7 +282,7 @@ export const createSalesAdminRouter = ({
       // The table as it is now is kept too, so the restore can be undone.
       await keepPriceCopy("Before restore", userIdOf(req));
       const saved = await getSettings().set(SETTING_KEYS.PRICE_TABLE, version.value, { userId: userIdOf(req) });
-      return res.json({ data: { key: SETTING_KEYS.PRICE_TABLE, value: saved, preview: pricePreview(saved), restoredFrom: version.id } });
+      return res.json({ data: { key: SETTING_KEYS.PRICE_TABLE, value: saved, preview: pricePreview(saved), priceLinks: await priceLinksOf(saved), restoredFrom: version.id } });
     }),
   );
 

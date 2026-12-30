@@ -195,7 +195,20 @@ const priceRow = z
       .min(1, "Row id is required")
       .max(60, "Row id is too long")
       .regex(/^[A-Za-z0-9_-]+$/, "Row id: letters, digits, _ and - only"),
-    service: z.enum(PRICE_SERVICES, { errorMap: () => ({ message: `Service must be one of: ${PRICE_SERVICES.join(", ")}` }) }),
+    // The row's price group: the code the Sales Bot's matching rules use ("website", "app", ...), or a
+    // new service's own (its slug). Filled from the service when the admin picks one (price-links.js).
+    service: z
+      .string({ required_error: "Pick the row's service" })
+      .trim()
+      .regex(/^[a-z0-9_]{1,60}$/, "Service code: lowercase letters, digits and _ only"),
+    // The service in Admin → Services this row prices (Service.id). Unset on older rows: linked by `service`.
+    serviceId: z
+      .string()
+      .trim()
+      .max(60, "Service id is too long")
+      .regex(/^[A-Za-z0-9_-]*$/, "Service id: letters, digits, _ and - only")
+      .optional()
+      .transform((value) => value || undefined),
     scenario: shortText(160, "Scenario").pipe(z.string().min(1, "Scenario is required")),
     low: rupees("Low"),
     high: rupees("High"),
@@ -233,6 +246,7 @@ const priceRow = z
     if (out.recommended == null) delete out.recommended;
     if (!out.includes || (!out.includes.basic.length && !out.includes.recommended.length)) delete out.includes;
     if (typeof out.adSpendNote !== "boolean") delete out.adSpendNote;
+    if (!out.serviceId) delete out.serviceId;
     return out;
   });
 

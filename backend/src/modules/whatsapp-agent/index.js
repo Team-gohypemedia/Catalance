@@ -101,8 +101,11 @@ export const buildWhatsappAgent = async ({ dryRun = false, useLlm = true } = {})
   return { agent, sender, store };
 };
 
-/** The admin's price table; never throws (the settings store falls back to the built-in rows). */
-export const loadPriceTable = async () => (await import("./sales/settings.js")).getSettingsStore().get("price_table");
+/**
+ * The admin's price table, each row linked to its service in Admin → Services (price-links.js), so a
+ * service finds its rows by its id; never throws (the settings store falls back to the built-in rows).
+ */
+export const loadPriceTable = async () => (await import("./price-links.js")).loadLinkedPriceTable();
 
 // One turn at a time per phone: two quick messages from the same person must not load and save
 // the same session concurrently (the later save would drop the earlier turn's changes).
