@@ -4,9 +4,11 @@ import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/app-error.js";
 import { listUsers } from "../modules/users/user.service.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
+import { createChatContactPrivacy } from "../lib/chat-contact-privacy.js";
 import { sendEmail } from "../lib/email-service.js";
 import { env } from "../config/env.js";
 import { syncFreelancerOpenToWorkStatus } from "../lib/freelancer-open-to-work.js";
+import { notifyAiPmExpertChanged } from "../lib/ai-pm-expert-hook.js"; // WS-E
 import {
   resolveUserProfileDetails,
   extractWorkExperienceFromProfileDetails,
@@ -16,6 +18,9 @@ import {
 import { getSopFromTitle } from "../../../src/shared/data/sopTemplates.js";
 import { resolveProjectPaymentPlan } from "../modules/projects/project-payment-plan.js";
 import { paymentPlanSnapshotFor } from "../modules/projects/service-plan-lookup.js";
+import { withCommissionSnapshot } from "../modules/projects/commission.js";
+import { currentCommissionPercent } from "../modules/projects/commission-setting.js";
+import { resolveProposalAmountFromClientPrice } from "../modules/projects/project-pricing.js";
 import {
   buildPhaseOrderMap,
   isTaskPhaseLockedByPayment,
@@ -1251,6 +1256,8 @@ export const getPmProjectMessages = asyncHandler(async (req, res) => {
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     take: 1000,
   });
+  // The PM sees the original text; mark what the client and the expert see as hidden.
+  const hiddenMarks = await createChatContactPrivacy({ prisma }).staffMarks(messages);
 
   res.json({
     data: {
@@ -1266,7 +1273,7 @@ export const getPmProjectMessages = asyncHandler(async (req, res) => {
         service: conversation.service,
         projectTitle: conversation.projectTitle,
       })),
-      messages: messages.map((message) => ({
+      messages: messages.map((message, index) => ({
         id: message.id,
         conversationId: message.conversationId,
         content: message.content,
@@ -1276,6 +1283,7 @@ export const getPmProjectMessages = asyncHandler(async (req, res) => {
             ? "Project Manager"
             : message.senderName || message.senderRole || "User",
         createdAt: toIsoOrNull(message.createdAt),
+        ...hiddenMarks[index],
       })),
     },
   });
@@ -2044,7 +2052,7 @@ export const invitePmFreelancer = asyncHandler(async (req, res) => {
 
   const project = await prisma.project.findUnique({
     where: { id: projectId },
-    select: { id: true, title: true, budget: true },
+    select: { id: true, title: true, budget: true, paymentPlanVersion: true, paymentPlan: true },
   });
 
   const existing = await prisma.proposal.findFirst({
@@ -2063,7 +2071,8 @@ export const invitePmFreelancer = asyncHandler(async (req, res) => {
     data: {
       projectId,
       freelancerId,
-      amount: Number(project?.budget || 0),
+      // The invite carries the expert's offer, never the client's budget (same as the website invites).
+      amount: resolveProposalAmountFromClientPrice(project || {}, Number(project?.budget || 0)),
       coverLetter: message,
       status: "PENDING",
     },
@@ -2239,6 +2248,7 @@ export const replacePmProjectFreelancer = asyncHandler(async (req, res) => {
       : Promise.resolve(null),
     syncFreelancerOpenToWorkStatus(freelancer.id),
   ]);
+  notifyAiPmExpertChanged({ projectId, freelancerId: freelancer.id, userId, reason: "Replaced by the project manager." }); // WS-E
 
   if (project.ownerId) {
     await sendNotificationToUser(project.ownerId, {
@@ -2457,11 +2467,12 @@ export const createPmProjectSetup = asyncHandler(async (req, res) => {
 
   // The payment plan of the service picked as the category (Admin → Services), copied onto the
   // project so later admin edits never change it.
-  const paymentPlanSnapshot = await paymentPlanSnapshotFor({
+  // The commission (Admin → Payout Requests) is copied with it (commission.js).
+  const paymentPlanSnapshot = withCommissionSnapshot(await paymentPlanSnapshotFor({
     prisma,
     serviceSlug: step1.serviceKey || step1.serviceId || category,
     serviceName: category,
-  });
+  }), await currentCommissionPercent());
 
   const project = await prisma.$transaction(async (tx) => {
     const createdProject = await tx.project.create({

@@ -17,6 +17,14 @@ import { createMessenger } from "./messenger.js";
 import { createAiPmEngine } from "./engine.js";
 import { isAiPmEnabled } from "./constants.js";
 import { getLiveAiPmBrain } from "./brain/store.js";
+// WS-A: alerts and operations (live Rules for the messenger, test projects, ops checks, model picker).
+import { resolveAiPmSettings } from "./brain/settings.js";
+import { isTestProject, listTestProjectIds } from "./test-projects.js";
+import { createAiPmOps, withOps } from "./ops-alerts.js";
+import { withLiveModel } from "./model-picker.js";
+import { getRealInstallmentLinkService, getReviewsUrl } from "./payments/real-service.js"; // WS-D
+import { registerAiPmPaymentHook } from "./payments/payment-hook.js"; // WS-D
+import { resolveFrontendUrl } from "../whatsapp-agent/config.js";
 
 export { isAiPmEnabled };
 export { createAiPmEngine };
@@ -26,10 +34,20 @@ let instance = null;
 // The 24-hour customer-service window, with a margin so a message is never sent just as it closes.
 const WHATSAPP_WINDOW_MS = 23.5 * 60 * 60 * 1000;
 
+// WS-A: the published Rules with defaults filled in (the store caches 30 s). Never throws.
+const liveRules = async () => {
+  try {
+    return resolveAiPmSettings((await getLiveAiPmBrain())?.settings);
+  } catch {
+    return resolveAiPmSettings(null);
+  }
+};
+
 const buildDeps = () => {
   const logger = console;
   const now = () => new Date();
-  const llm = createLlmClient({ logger });
+  // WS-A: the AI writing model picked in AI PM Control → Rules (published); "" = the server default.
+  const llm = withLiveModel(createLlmClient({ logger }), async () => (await liveRules()).aiModel);
   const whatsappDryRun = String(process.env.AI_PM_WHATSAPP_DRY_RUN || "").trim().toLowerCase() === "true";
   const waSender = createWhatsappSender({
     prisma,
@@ -106,14 +124,45 @@ const buildDeps = () => {
       sendEmail: (payload) => sendEmail(payload).then(Boolean).catch(() => false),
       notifyUser,
       emitChat,
+      // WS-A: PM alert contacts are read from the live Rules at send time; test projects never reach
+      // their client or expert.
+      getRules: liveRules,
+      isTestProject: (projectId) => isTestProject({ prisma, projectId }),
     }),
     notifyUser,
+    // WS-A: test projects are never started by "Start the AI on all" or auto-start.
+    listTestProjectIds: () => listTestProjectIds({ prisma }),
+    emitChat, // WS-C: a project manager's reply posted in the project chat shows up at once
+    // WS-D: payment points. Razorpay links for the next installment (table project_payment_links; the
+    // client's project page with the website Pay button until the migration runs), the Client reviews
+    // link for the handover (WhatsApp Sales Bot → Links) and the client's project page.
+    payments: () => getRealInstallmentLinkService(),
+    getReviewsUrl,
+    projectPageUrl: (projectId) => `${resolveFrontendUrl()}/client/project/${encodeURIComponent(String(projectId || ""))}`,
   };
 };
 
+// WS-D: every recorded installment (website, payment link) lets the AI PM release the part that waited.
+registerAiPmPaymentHook().catch((error) => console.warn("[AI PM] payment hook not registered:", error?.message || error));
+
 /** The process-wide engine (lazy). */
 export const getAiPm = () => {
-  if (!instance) instance = createAiPmEngine(buildDeps());
+  if (!instance) {
+    const deps = buildDeps();
+    const engine = createAiPmEngine(deps);
+    // WS-A: drafts waiting, past due, failed alerts, test projects and the PM follow-up run after the
+    // engine's own sweep and daily run (ops-alerts.js).
+    const ops = createAiPmOps({
+      prisma,
+      messenger: deps.messenger,
+      getRules: liveRules,
+      pauseProject: (aiProjectId) => engine.pause(aiProjectId, { userId: null }),
+      getTestProjectIds: () => listTestProjectIds({ prisma }),
+      now: deps.now,
+      logger: deps.logger,
+    });
+    instance = withOps(engine, ops);
+  }
   return instance;
 };
 

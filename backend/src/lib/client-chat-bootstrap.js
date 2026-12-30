@@ -7,7 +7,11 @@ import {
   buildProjectChatServiceKey,
   serializeChatMessage,
 } from "./chat-conversation.js";
+import { createChatContactPrivacy } from "./chat-contact-privacy.js";
 import { prisma } from "./prisma.js";
+
+// The client's chat list preview: contact details an expert typed stay hidden here too.
+const chatPrivacy = createChatContactPrivacy({ prisma });
 
 const normalizeText = (value = "") => String(value || "").trim();
 
@@ -447,11 +451,15 @@ export const getClientChatBootstrapData = async (userId) => {
     conversationServices: conversations.map((conversation) => conversation.service),
   });
 
-  const normalizedConversations = conversations.map((conversation) => ({
+  const lastMessages = await chatPrivacy.presentMessages(
+    conversations.map((conversation) =>
+      conversation.messages?.[0] ? serializeChatMessage(conversation.messages[0]) : null,
+    ),
+    { viewerIsStaff: false },
+  );
+  const normalizedConversations = conversations.map((conversation, index) => ({
     ...conversation,
-    lastMessage: conversation.messages?.[0]
-      ? serializeChatMessage(conversation.messages[0])
-      : null,
+    lastMessage: lastMessages[index] || null,
     messageCount: Number(conversation._count?.messages || 0),
   }));
 

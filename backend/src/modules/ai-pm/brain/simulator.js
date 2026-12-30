@@ -11,13 +11,15 @@
 // plan builder and plan store, the SOP library and SOP matching, the safety guard. Sandboxed: the
 // database (sandbox-world.js, fresh for every run), the clock (a fixed week, Monday 09:55 India time),
 // WhatsApp, email, in-app notifications and chat broadcasts (captured, never sent) and web pages (links
-// are not opened: a made-up page with the task's words is served instead). The real `prisma`, when
-// given, is only read: the SOP list, so DB SOPs win like in production.
+// are not opened: a made-up page with the task's words is served instead). Payments (WS-D): the sample
+// project costs ₹50,000 with its service's default plan, the first payment made; Razorpay is a made-up
+// one behind the real payment link service and webhook check (sandbox-payments.js); no money moves.
+// The real `prisma`, when given, is only read: the SOP list, so DB SOPs win like in production.
 //
 // The script is replayed from the beginning on every run, so a run never depends on an earlier one.
 //
 // Beyond the README contract the result also carries (all optional for the page): project.phases[].statusText
-// and tasks[].statusText / isChangeRequest; people; aiCalls; captured (counts of WhatsApp messages,
+// and tasks[].statusText / isChangeRequest / dueDate / dueText (WS-B2: "Thu 7 Jan") / waitingForClient; people; aiCalls; captured (counts of WhatsApp messages,
 // templates, emails, notifications and chat broadcasts that were captured); durationMs; per step: input
 // (index in the script given, null for an automatic start), auto, problem; per message: blockedReason
 // (BLOCKED), sendsAt ("Tue 09:00", QUEUED); per escalation: triedSoFar; per read: typeText.
@@ -35,6 +37,7 @@ import { checkOutgoing } from "../guard.js";
 import { clamp, validateContent, isEmptyContent } from "./content.js";
 import { resolveAiPmSettings } from "./settings.js";
 import { createSandboxPrisma, seedSandboxProject, SANDBOX_PEOPLE } from "./sandbox-world.js";
+import { createSandboxPayments, preparePaymentPlan, SANDBOX_REVIEWS_URL } from "./sandbox-payments.js"; // WS-D
 
 export const SIMULATION_LIMITS = Object.freeze({
   maxSteps: 30,
@@ -57,6 +60,8 @@ const quiet = { info() {}, warn() {}, error() {}, log() {}, debug() {} };
 // ------------------------------------------------------------------ ready-made scripts
 
 const EXPERT_DONE_TEXT = "The sitemap is done, here is the link https://example.com/bloom/sitemap";
+// WS-D: the expert reports the whole list of a part done (items 1 to 4 of the latest task list), one link each.
+const PART_DONE_TEXT = (part) => [1, 2, 3, 4].map((n) => `${n} done https://example.com/bloom/part${part}-task${n}`).join("\n");
 
 /**
  * Written for the default service (Website). Its first part has these tasks: "Collect credentials,
@@ -69,7 +74,7 @@ export const SIMULATION_SCENARIOS = Object.freeze(
     {
       id: "first-day",
       title: "First day",
-      description: "The AI starts on a new project: a welcome to the expert and one to the client. The next working morning the expert gets the day's tasks and the client the daily update.",
+      description: "The AI starts on a new project: a welcome to the expert and one to the client, and the client is asked for the logo, photos, page text and access the first part needs, with a date. The next working morning the expert gets the day's tasks with their due dates and the client the daily update.",
       steps: [{ action: "start" }, { action: "daily" }],
     },
     {
@@ -81,8 +86,8 @@ export const SIMULATION_SCENARIOS = Object.freeze(
     {
       id: "expert-stuck",
       title: "Expert is stuck",
-      description: "The expert is waiting for photos from the client. The AI puts the task on hold and asks a Catalance project manager to help.",
-      steps: [{ action: "start" }, { action: "daily" }, { actor: "expert", text: "I'm stuck on the content and images, still waiting for the photos from Priya." }, { action: "daily" }],
+      description: "The expert is waiting for the menu from the client. The AI asks the client for it directly, with a date, and tells the expert. The daily update says what is needed and never that the work is on track. A Catalance project manager is asked only if the menu does not come by that date.",
+      steps: [{ action: "start" }, { action: "daily" }, { actor: "expert", text: "I'm stuck on the menu page, still waiting for the menu from Priya." }, { action: "daily" }],
     },
     {
       id: "client-question",
@@ -93,19 +98,20 @@ export const SIMULATION_SCENARIOS = Object.freeze(
     {
       id: "client-money",
       title: "Client asks about money",
-      description: "The client asks about paying and a discount. The AI never answers money questions: it tells a Catalance project manager and says nothing to the client.",
+      // WS-B1: the client always gets the fixed holding reply (Messages: hold.money).
+      description: "The client asks about paying and a discount. The AI never answers money questions: the client gets a short holding reply at once (our team will reply about payments shortly) and a Catalance project manager gets a Money decision.",
       steps: [{ action: "start" }, { action: "daily" }, { actor: "client", text: "When do I need to pay the next installment? And can I get a discount if I refer a friend?" }],
     },
     {
       id: "client-new-feature",
       title: "Client wants something new",
-      description: "The client asks for an online ordering page that may not be in the agreed work. The AI makes no task and promises nothing: a person decides.",
+      description: "The client asks for an online ordering page that may not be in the agreed work. The AI makes no task and promises nothing: the client gets a short holding reply at once and a person decides.",
       steps: [{ action: "start" }, { action: "daily" }, { actor: "client", text: "Can you also add an online ordering page with home delivery slots?" }],
     },
     {
       id: "client-changes",
       title: "Client asks for changes",
-      description: "The expert shares the sitemap, the client asks for a change to it. The AI adds a change task (change round 1) and puts it first in the next morning's list.",
+      description: "The expert shares the sitemap, the client asks for a change to it. The AI adds a change task in the client's own words (change round 1), sends it to the expert at once, tells the client it is noted, and puts it first in the next morning's list. The old sitemap is not put to the client for approval again.",
       steps: [
         { action: "start" },
         { action: "daily" },
@@ -117,14 +123,60 @@ export const SIMULATION_SCENARIOS = Object.freeze(
     {
       id: "silent-expert",
       title: "Silent expert",
-      description: "The expert does not reply to the tasks. The AI sends the afternoon reminder, and when there is still no reply a working day later it alerts a Catalance project manager.",
-      steps: [{ action: "start" }, { action: "daily" }, { action: "followup" }, { action: "daily" }, { action: "followup" }],
+      // WS-C: same evening alert, firm reminder after 48 hours, takeover after 72 (Rules).
+      description: "The expert does not reply to the tasks. The AI sends the afternoon reminder and alerts a Catalance project manager the same evening. Two days later the expert gets a firm reminder; a day after that the project manager is asked to take over and the client is told the project is being looked after.",
+      steps: [{ action: "start" }, { action: "daily" }, { action: "followup" }, { action: "evening" }, { action: "daily" }, { action: "daily" }, { action: "daily" }],
     },
     {
       id: "hinglish-client",
       title: "Hinglish client",
-      description: "The client writes in Hinglish. With \"Each person's language\" turned on (Rules), the AI writes back to her in Hinglish; otherwise in English.",
+      description: "The client writes in Hinglish and asks two things (which pages, and seeing the design first). The AI answers both in one reply. With \"Each person's language\" turned on (Rules), it writes back to her in Hinglish; otherwise in English.",
       steps: [{ action: "start" }, { action: "daily" }, { actor: "client", text: "Hi, website mein kaun kaun se pages honge? Mujhe pehle design dekhna hai." }, { action: "daily" }],
+    },
+    // WS-E
+    {
+      id: "kickoff-at-payment",
+      title: "Kickoff at payment",
+      description: "The client pays the first 20% before an expert is hired. The AI welcomes the client at once and waits: no tasks and no expert checks. The expert is hired the next day, joins the same chat with the brief, and gets the first tasks the morning after.",
+      steps: [{ action: "pay" }, { action: "daily" }, { action: "hire" }, { action: "daily" }],
+    },
+    // WS-D: payment points. The sample project costs ₹50,000 with its service's default plan (website:
+    // 20% to start, already paid; 40% after part 2; 40% after part 3).
+    {
+      id: "payment-point",
+      title: "Payment point",
+      description: "The expert finishes parts 1 and 2 and the client approves them. Part 2 is a payment point: the client gets the payment link with the amount from the plan, the next part waits, and a reminder goes the next morning. The client pays (a made-up Razorpay payment), is thanked, and part 3 starts with its tasks.",
+      steps: [
+        { action: "start" },
+        { actor: "client", text: "I have sent the logo, photos, page text and hosting access." }, // WS-B2: the files the first part needs
+        { action: "daily" },
+        { actor: "expert", text: PART_DONE_TEXT(1) },
+        { action: "approve" },
+        { actor: "expert", text: PART_DONE_TEXT(2) },
+        { action: "approve" },
+        { action: "daily" },
+        { action: "pay" },
+      ],
+    },
+    {
+      id: "final-handover",
+      title: "Final handover",
+      description: "The whole project: four parts done and approved, with the client paying at each payment point. After the last approval, with everything paid, the client gets the handover message (the work links, a short guide, the review link and one offer) and the project is marked delivered.",
+      steps: [
+        { action: "start" },
+        { actor: "client", text: "I have sent the logo, photos, page text and hosting access." }, // WS-B2: the files the first part needs
+        { action: "daily" },
+        { actor: "expert", text: PART_DONE_TEXT(1) },
+        { action: "approve" },
+        { actor: "expert", text: PART_DONE_TEXT(2) },
+        { action: "approve" },
+        { action: "pay" },
+        { actor: "expert", text: PART_DONE_TEXT(3) },
+        { action: "approve" },
+        { action: "pay" },
+        { actor: "expert", text: PART_DONE_TEXT(4) },
+        { action: "approve" },
+      ],
     },
   ].map((scenario) => Object.freeze({ ...scenario, steps: Object.freeze(scenario.steps.map((step) => Object.freeze({ ...step }))) }))
 );
@@ -233,7 +285,19 @@ const ACTION_ALIASES = {
   follow_up: "followup",
   reminder: "followup",
   approve: "approve",
+  // "pay" as the first step (WS-E): the client pays the first 20% before any expert is hired.
+  // "pay" later in a script (WS-D): the client pays the open payment link (made-up Razorpay).
+  pay: "pay",
+  paid: "pay",
+  payment: "pay",
+  hire: "hire", // WS-E: the expert is hired and joins
+  // WS-C: the evening check (Rules silentEscalationHour): the same evening alert about a silent expert.
+  evening: "evening",
+  "evening-check": "evening",
+  evening_check: "evening",
 };
+// Steps that can begin a script (the AI starts there).
+const FIRST_ACTIONS = new Set(["start", "pay"]);
 const ACTOR_ALIASES = { client: "client", expert: "expert", freelancer: "expert" };
 
 /** One script step → { action, actor?, text? } or { error } when it cannot be used. */
@@ -265,7 +329,7 @@ const normalizeSteps = (rawSteps, warn) => {
     if (step.cut) warn(`Step ${index + 1}: the text was cut to ${SIMULATION_LIMITS.maxTextChars} characters.`);
     out.push({ action: step.action, actor: step.actor || null, text: step.text || null, input: index });
   });
-  if (!out.length || out[0].action !== "start") {
+  if (!out.length || !FIRST_ACTIONS.has(out[0].action)) {
     if (out.length) warn("The script did not begin with \"Start the AI\", so the AI was started first.");
     out.unshift({ action: "start", actor: null, text: null, input: null, auto: true });
     if (out.length > maxSteps) out.length = maxSteps;
@@ -276,6 +340,12 @@ const normalizeSteps = (rawSteps, warn) => {
 // ------------------------------------------------------------------ time
 
 const pad = (n) => String(n).padStart(2, "0");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** WS-B2: "Thu 7 Jan" (India time) for a task's due date. */
+const dueText = (date) => {
+  const { weekday, day, month } = istParts(date);
+  return `${WEEKDAYS[weekday]} ${day} ${MONTHS[month - 1]}`;
+};
 const timeLabel = (date) => {
   const { weekday, hour, minute } = istParts(date);
   return `${WEEKDAYS[weekday]} ${pad(hour)}:${pad(minute)}`;
@@ -338,6 +408,7 @@ const PHASE_STATUS_TEXT = {
   IN_PROGRESS: "In progress",
   AWAITING_APPROVAL: "Waiting for the client's approval",
   APPROVED: "Approved by the client",
+  AWAITING_PAYMENT: "Waiting for the client's payment", // WS-D
 };
 const TAG_TYPE_TEXT = {
   APPROVAL: "The client approves something",
@@ -393,10 +464,11 @@ const taskChange = (before, after) => {
         out.push(`${name} is approved by the client and complete`);
         break;
       case "BLOCKED":
-        out.push(`${name} is on hold: the work is blocked`);
+        // WS-B2: waiting for the client (logo, photos, access): the client is asked directly.
+        out.push(after.waitingOn === "CLIENT" ? `${name} waits for the client, who was asked for it` : `${name} is on hold: the work is blocked`);
         break;
       case "TODO":
-        out.push(`${name} is back to not started`);
+        out.push(before.status === "BLOCKED" && before.waitingOn === "CLIENT" ? `${name} is back with the expert: the client sent what was needed` : `${name} is back to not started`);
         break;
       case "CANCELLED":
         out.push(`${name} was cancelled`);
@@ -408,6 +480,8 @@ const taskChange = (before, after) => {
     out.push((after.carriedOverCount || 0) > (before.carriedOverCount || 0) ? `${name} is carried over to today's tasks` : `${name} is in today's tasks again`);
   } else if (after.lastStatusReply === "NOT_DONE" && (before.lastStatusReply !== "NOT_DONE" || before.lastStatusNote !== after.lastStatusNote)) {
     out.push(`The expert says ${name} is not done yet`);
+  } else if (before.dueDate && after.dueDate && time(after.dueDate) !== time(before.dueDate)) {
+    out.push(`${name} is now due ${dueText(after.dueDate)}`); // WS-B2: dates moved while the client is late
   }
   if ((after.rejectionCount || 0) > (before.rejectionCount || 0)) out.push(`The client asked for changes to ${name}`);
   return out;
@@ -417,9 +491,11 @@ const phaseChange = (before, after, maxRounds) => {
   const name = quoted(after.name);
   const out = [];
   if (before.status !== after.status) {
-    if (after.status === "IN_PROGRESS") out.push(before.status === "AWAITING_APPROVAL" ? `Phase ${name} is back in progress for the changes` : `Phase ${name} has started`);
+    if (after.status === "IN_PROGRESS") out.push(before.status === "AWAITING_APPROVAL" ? `Phase ${name} is back in progress for the changes` : before.status === "AWAITING_PAYMENT" ? `Phase ${name} has started: the client paid for it` : `Phase ${name} has started`);
     else if (after.status === "AWAITING_APPROVAL") out.push(`Phase ${name} is waiting for the client's approval`);
-    else if (after.status === "APPROVED") out.push(`Phase ${name} is approved by the client; a Catalance project manager confirms it next`);
+    else if (after.status === "AWAITING_PAYMENT") out.push(`Phase ${name} waits for the client's payment before it starts`); // WS-D
+    // WS-D: Rules "Project manager confirms each approval" off (default): the approval completes the part.
+    else if (after.status === "APPROVED") out.push(after.paymentStepStatus === "CONFIRMED" ? `Phase ${name} is approved by the client and complete in Catalance` : `Phase ${name} is approved by the client; a Catalance project manager confirms it next`);
     else out.push(`Phase ${name} is now ${PHASE_STATUS_TEXT[after.status] || after.status}`);
   }
   if ((after.revisionRounds || 0) > (before.revisionRounds || 0)) out.push(`Phase ${name}: change round ${after.revisionRounds} of ${maxRounds}`);
@@ -510,6 +586,9 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
   });
   const userById = new Map([people.client, people.expert, people.pm].map((user) => [user.id, user]));
   const captured = { whatsapp: 0, templates: 0, emails: 0, notifications: 0, chatBroadcasts: 0 };
+  // WS-D: a price and the service's default payment plan (first payment made), and a made-up Razorpay.
+  await preparePaymentPlan(world, { projectId: people.project.id, proposalId: people.proposal.id, serviceKey: service.serviceKey, serviceName: service.name });
+  const payments = createSandboxPayments({ world, now, projectId: people.project.id, logger: quiet, onNotify: () => (captured.notifications += 1) });
   const capture = {
     sendWhatsapp: async () => ({ ok: true, id: `sandbox_wa_${++captured.whatsapp}` }),
     sendWhatsappTemplate: async () => ({ delivered: true, messageId: `sandbox_tpl_${++captured.templates}` }),
@@ -577,7 +656,10 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
     composer,
     messenger: createMessenger({ prisma: world, now, logger: quiet, ...capture }),
     notifyUser: capture.notifyUser,
+    isTestProject: async () => false, // WS-E: the sample project is the test itself; "pay" must start it
     debounceMs: 0,
+    payments: payments.service, // WS-D
+    getReviewsUrl: async () => SANDBOX_REVIEWS_URL,
     getBrain: async () => {
       brainReads += 1;
       return brain;
@@ -593,6 +675,7 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
     tags: new Set(world.aiPmMessageTag.rows.map((row) => row.id)),
     phases: new Map(world.aiPmPhase.rows.filter((row) => row.aiProjectId === aiProjectId).map((row) => [row.id, structuredClone(row)])),
     tasks: new Map(world.aiPmTask.rows.filter((row) => row.aiProjectId === aiProjectId).map((row) => [row.id, structuredClone(row)])),
+    aiStatus: world.aiPmProject.rows.find((row) => row.id === aiProjectId)?.status || null, // WS-D
   });
 
   const runStep = async (step) => {
@@ -603,7 +686,24 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
       aiProjectId = result?.aiProjectId || findAiProjectId();
       return {};
     }
+    // WS-E: "pay" before the AI runs: paid before any expert is hired (the WhatsApp 20%), so the AI starts in
+    // "waiting for expert" mode. Once the AI runs, "pay" pays the open payment link (WS-D, below).
+    if (step.action === "pay" && !aiProjectId) {
+      if (current < atIst(WEEK_MONDAY, START_HOUR)) current = atIst(WEEK_MONDAY, START_HOUR);
+      await world.proposal.update({ where: { id: people.proposal.id }, data: { status: "PENDING" } });
+      const result = await engine.startAtPayment(people.project.id, { source: "test_lab", paidAt: now() });
+      aiProjectId = result?.aiProjectId || findAiProjectId();
+      if (!aiProjectId) return { problem: `The AI did not start (${String(result?.skipped || result?.error || "no reason given").replace(/_/g, " ")}).` };
+      return {};
+    }
     if (!aiProjectId) return { problem: "The AI is not running in this test (it did not start), so this step did nothing." };
+    if (step.action === "hire") {
+      current = nextRunAt(new Date(current.getTime() + DAY_MS / 2), 12);
+      await world.proposal.update({ where: { id: people.proposal.id }, data: { status: "ACCEPTED" } });
+      const result = await engine.attachExpert(people.project.id, people.expert.id, { mode: "hire", trigger: "test_lab" });
+      if (result?.skipped) return { problem: `Nothing changed (${String(result.skipped).replace(/_/g, " ")}).` };
+      return {};
+    }
     if (step.action === "daily") {
       current = nextRunAt(current, rules.dailyRunHour);
       const result = await engine.runDaily(aiProjectId, { trigger: "test_lab" });
@@ -614,6 +714,12 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
       current = nextRunAt(current, rules.followupHour);
       const result = await engine.runFollowUp(aiProjectId, { trigger: "test_lab" });
       if (result?.skipped) return { problem: `The afternoon run was skipped (${result.skipped.replace(/_/g, " ")}).` };
+      return {};
+    }
+    if (step.action === "evening") {
+      // WS-C: the 15-minute check at the evening hour, where the silent expert alert comes from.
+      current = nextRunAt(current, rules.silentEscalationHour);
+      await engine.sweep();
       return {};
     }
     if (step.action === "message") {
@@ -634,6 +740,11 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
       const result = await engine.handleEvent(aiProjectId, { type: "client_approval", phaseId: phase?.id || null, taskId: task?.id || null, userId: people.client.id });
       if (result && result.approved === false) return { problem: `The approval did not go through (${String(result.reason || "not allowed").replace(/_/g, " ")}).` };
       return {};
+    }
+    if (step.action === "pay") {
+      // WS-D: the client pays the open payment link (made-up Razorpay, real webhook check and record).
+      current = new Date(current.getTime() + MESSAGE_GAP_MS);
+      return payments.pay(engine, aiProjectId);
     }
     return { problem: "This step was not understood." };
   };
@@ -708,7 +819,11 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
     const before = snapshot();
     const problemsBefore = engineProblems.length;
     const label =
-      step.action === "start"
+      step.action === "pay" && !aiProjectId
+        ? "The client pays the first 20% (no expert hired yet)"
+        : step.action === "hire"
+          ? `${SANDBOX_PEOPLE.expert.fullName.split(" ")[0]} (expert) is hired and joins the project`
+          : step.action === "start"
         ? step.auto
           ? "Start the AI (added automatically)"
           : "Start the AI"
@@ -716,9 +831,13 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
           ? `Next working morning (${pad(rules.dailyRunHour)}:00): tasks and daily update`
           : step.action === "followup"
             ? `Afternoon run (${pad(rules.followupHour)}:00): reminders`
-            : step.action === "approve"
+            : step.action === "evening"
+              ? `Evening check (${pad(rules.silentEscalationHour)}:00): silent experts`
+              : step.action === "approve"
               ? `${SANDBOX_PEOPLE.client.fullName.split(" ")[0]} (client) presses Approve`
-              : `${(step.actor === "client" ? SANDBOX_PEOPLE.client : SANDBOX_PEOPLE.expert).fullName.split(" ")[0]} (${step.actor}) writes`;
+              : step.action === "pay"
+                ? `${SANDBOX_PEOPLE.client.fullName.split(" ")[0]} (client) pays the payment link`
+                : `${(step.actor === "client" ? SANDBOX_PEOPLE.client : SANDBOX_PEOPLE.expert).fullName.split(" ")[0]} (${step.actor}) writes`;
 
     let outcome = {};
     let timedOut = false;
@@ -742,7 +861,7 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
       input: step.input,
       label,
       at: timeLabel(current),
-      actor: step.action === "message" ? step.actor : step.action === "approve" ? "client" : "system",
+      actor: step.action === "message" ? step.actor : step.action === "approve" || step.action === "pay" ? "client" : "system",
       ...(step.text ? { text: step.text } : {}),
       ...(step.auto ? { auto: true } : {}),
       messages: world.aiPmOutbox.rows.filter((row) => !before.outbox.has(row.id)).map((row) => messageEntry(row, i, logged)),
@@ -759,7 +878,13 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
           confidence: typeof row.confidence === "number" ? Math.round(row.confidence * 100) / 100 : null,
           summary: row.summary ? clamp(row.summary, 500) : null,
         })),
-      changes: aiProjectId ? describePlanChanges(before, after, { maxRounds: rules.maxRevisionRounds, serviceName: service.name }) : [],
+      changes: aiProjectId
+        ? [
+            ...(Array.isArray(outcome.changes) ? outcome.changes : []),
+            ...describePlanChanges(before, after, { maxRounds: rules.maxRevisionRounds, serviceName: service.name }),
+            ...(before.aiStatus && before.aiStatus !== "DELIVERED" && after.aiStatus === "DELIVERED" ? ["The project is delivered: the handover went to the client and the AI project manager's work on it is done."] : []),
+          ]
+        : [],
     };
     const stepName = `Step ${results.length + 1} (${label})`;
     if (outcome.problem) {
@@ -793,7 +918,16 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
         statusText: PHASE_STATUS_TEXT[phase.status] || phase.status,
         tasks: tasks
           .filter((task) => task.phaseId === phase.id)
-          .map((task) => ({ title: task.title, status: task.status, statusText: TASK_STATUS_TEXT[task.status] || task.status, ...(task.isChangeRequest ? { isChangeRequest: true } : {}) })),
+          .map((task) => ({
+            title: task.title,
+            status: task.status,
+            statusText: task.status === "BLOCKED" && task.waitingOn === "CLIENT" ? "Waiting for the client" : TASK_STATUS_TEXT[task.status] || task.status,
+            ...(task.isChangeRequest ? { isChangeRequest: true } : {}),
+            // WS-B2: the task's own due date, as the expert sees it.
+            dueDate: task.dueDate ? new Date(task.dueDate).toISOString() : null,
+            dueText: task.dueDate ? dueText(task.dueDate) : null,
+            ...(task.waitingOn === "CLIENT" && task.status === "BLOCKED" ? { waitingForClient: true } : {}),
+          })),
       })),
     },
     people: { client: SANDBOX_PEOPLE.client.fullName, expert: SANDBOX_PEOPLE.expert.fullName, pm: SANDBOX_PEOPLE.pm.fullName },

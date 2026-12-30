@@ -311,6 +311,12 @@ export const buildPlan = ({ project = {}, sop, startDate, now, progress = null }
         doneDefinition: step.doneDefinition || null,
         typicalDays: Number(step.typicalDays) || 1,
         order,
+        // WS-B2: what the client must send for this step (kept in the plan; the engine reads the live
+        // SOP for running projects, so these are not stored on the task row).
+        ...(typeof step.needsClientInput === "boolean" ? { needsClientInput: step.needsClientInput } : {}),
+        ...(step.clientLabel ? { clientLabel: String(step.clientLabel) } : {}),
+        ...(step.clientAsk ? { clientAsk: String(step.clientAsk) } : {}),
+        ...(Number.isInteger(step.inputDueDays) ? { inputDueDays: step.inputDueDays } : {}),
       };
     };
 

@@ -1591,6 +1591,39 @@ model AiPmBrain {
   @@map("ai_pm_brain_versions")
 }
 
+// AI PM payment links (WS-D, module: src/modules/ai-pm/payments): one Razorpay payment link for a
+// project's next installment, sent to the client at a payment point by the AI PM or by staff. A paid
+// link counts on the project like a website payment (services/project-installment-payment.service.js).
+// Additive only: no foreign keys, nothing existing changes.
+model ProjectPaymentLink {
+  id                String    @id @default(cuid())
+  projectId         String
+  installment       Int // sequence in the project's payment plan (2 = the second payment)
+  installmentKey    String?
+  label             String?
+  percentage        Int?
+  baseAmount        Int // rupees, before GST
+  gstAmount         Int // 18% of baseAmount, rupees
+  totalAmount       Int // baseAmount + gstAmount, rupees: what the link charges
+  referenceId       String    @unique // our reference_id sent to Razorpay ("pin_...", <= 40 chars)
+  razorpayLinkId    String?   @unique // plink_...
+  shortUrl          String?
+  /// CREATED | PAID | CANCELLED | EXPIRED | FAILED
+  status            String    @default("CREATED")
+  expiresAt         DateTime?
+  sentAt            DateTime?
+  paidAt            DateTime?
+  razorpayPaymentId String?   @unique
+  createdById       String?
+  notes             Json      @default("{}") // reminders, who cancelled, record state, Razorpay check results
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([projectId, installment])
+  @@index([status])
+  @@map("project_payment_links")
+}
+
 // ============================================================================
 // WhatsApp sales flow (module: src/modules/whatsapp-agent/sales). Additive only.
 // Spec: "Catalance WhatsApp Bot: Final Spec for Conversions" (23 Dec 2026).
@@ -1738,4 +1771,49 @@ model WhatsAppPrepayment {
   @@index([projectId])
   @@index([status, createdAt])
   @@map("whatsapp_prepayments")
+}
+
+/// A refund to the client, made by an admin or the project's project manager from the project page
+/// (backend/src/modules/projects/refunds). The AI project manager never refunds. The money goes back through
+/// Razorpay. No relation to Project (like WhatsAppPrepayment), so adding the table touches no other model.
+model ProjectRefund {
+  id                String    @id @default(cuid())
+  projectId         String
+  /// Where the client paid: WEBSITE (Razorpay payment on the website) | WHATSAPP_PREPAYMENT (the 20% paid on WhatsApp)
+  source            String
+  /// Our id of the paid record: the Razorpay payment id (WEBSITE) or the WhatsAppPrepayment id
+  paymentRef        String
+  razorpayPaymentId String?
+  razorpayRefundId  String?   @unique
+  /// Refunded to the client, in paise (GST share included)
+  amountPaise       Int
+  /// FULL (everything left on the payment) | PARTIAL
+  kind              String
+  /// Why (the client sees it)
+  reason            String    @db.Text
+  /// CREATING (Razorpay call running, or its answer is being checked) | PENDING | PROCESSED | FAILED
+  status            String    @default("CREATING")
+  idempotencyKey    String    @unique
+  /// "<source>:<paymentRef>" while the Razorpay call runs (one refund of a payment at a time); null afterwards
+  lockKey           String?   @unique
+  requestedById     String
+  /// ADMIN | PROJECT_MANAGER
+  requestedByRole   String
+  /// Rupees taken off Project.spent when this refund completed the full refund of a payment counted in spent
+  spentDelta        Int       @default(0)
+  /// "<source>:<paymentRef>" on the one refund that lowered Project.spent for that payment (never twice)
+  spentKey          String?   @unique
+  spentAppliedAt    DateTime?
+  clientNotifiedAt  DateTime?
+  failureReason     String?   @db.Text
+  processedAt       DateTime?
+  lastCheckedAt     DateTime?
+  notes             Json      @default("{}")
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([projectId, createdAt])
+  @@index([razorpayPaymentId])
+  @@index([status, updatedAt])
+  @@map("project_refunds")
 }

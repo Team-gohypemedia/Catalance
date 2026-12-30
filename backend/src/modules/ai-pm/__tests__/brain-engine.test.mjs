@@ -10,7 +10,7 @@ import { createMessenger } from "../messenger.js";
 import { createAiPmRouter } from "../router.js";
 import { AI_PM_SCHEDULES, startAiPmScheduler } from "../scheduler.js";
 import { atIst, isWorkingHours, nextOpening, resolveWorkHours, workingHoursBetween } from "../clock.js";
-import { evaluateEscalations, fourthRevisionEscalation, overdueAnswerEscalation } from "../escalations.js";
+import { evaluateEscalations, expertSilence, fourthRevisionEscalation, overdueAnswerEscalation } from "../escalations.js";
 import { validateContent } from "../brain/content.js";
 import { resolveAiPmSettings } from "../brain/settings.js";
 import { errorHandler } from "../../../middlewares/error-handler.js";
@@ -459,9 +459,11 @@ test("progress facts and task notes: exactly the built-in English without traini
     ["Step 2 for Business website", null],
     ["Step 3 for Business website", null],
   ]);
-  assert.deepEqual(tuesday.moved, ['"Step 1 for Business website" is ready for your review.', "Your change request was added for the expert (change round 1 of 3)."]);
+  // WS-B1: the change is confirmed to the client right away (CHANGE_CONFIRM), so the update does not
+  // repeat it; the task keeps the client's own words.
+  assert.deepEqual(tuesday.moved, ['"Step 1 for Business website" is ready for your review.']);
   assert.deepEqual(tuesday.reasons, [
-    ["Change: Make the logo bigger", "change asked by the client"],
+    ["Change: Please make the logo bigger", "change asked by the client"],
     ["Step 2 for Business website", "please share the link to the work"],
     ["Step 3 for Business website", "carried over from yesterday"],
     ["Step 4 for Business website", "carried over from yesterday"],
@@ -477,7 +479,7 @@ test("progress facts and task notes: the team's wording from the training", asyn
   const { monday, tuesday, wednesday } = await factScenario(makeWorld({ getBrain }));
   assert.deepEqual(monday.moved, ["Still working on Onboarding (Business website)."]);
   assert.deepEqual(monday.reasons[0], ["Step 4 for Business website", "late, do first"]);
-  assert.deepEqual(tuesday.moved, ["Ready to check: Step 1 for Business website.", "Change noted (round 1/3)."]);
+  assert.deepEqual(tuesday.moved, ["Ready to check: Step 1 for Business website."]); // WS-B1: the change is confirmed on its own
   assert.deepEqual(
     tuesday.reasons.map(([, reason]) => reason),
     ["client asked", "send the link", "from yesterday", "from yesterday"]
@@ -545,10 +547,11 @@ test("maxRevisionRounds 5: rounds 4 and 5 are included, the 6th goes to a person
   assert.match(esc.whatHappened, /\(5 are included\)/);
 });
 
-test("default Rules keep the old revision words: the 4th request, 3 included", () => {
-  const spec = fourthRevisionEscalation({ projectTitle: "Site", message: { id: "m1", content: "x" }, phase: { id: "ph", name: "Design", revisionRounds: 3 } });
-  assert.equal(spec.title, '4th change request on "Design" (Site)');
-  assert.match(spec.whatHappened, /already had 3 change rounds \(3 are included\)\.$/);
+// WS-B1: the 27 Dec fix plan includes 2 change rounds per part by default (was 3).
+test("default Rules: the 3rd request, 2 included", () => {
+  const spec = fourthRevisionEscalation({ projectTitle: "Site", message: { id: "m1", content: "x" }, phase: { id: "ph", name: "Design", revisionRounds: 2 } });
+  assert.equal(spec.title, '3rd change request on "Design" (Site)');
+  assert.match(spec.whatHappened, /already had 2 change rounds \(2 are included\)\.$/);
 });
 
 test("confidence: below the Rules value a message goes to a person", async () => {
@@ -716,7 +719,9 @@ test("escalation thresholds: Rules values change when the AI calls a person; def
   const id2 = await startP1(usual);
   usual.setTime(day("2026-12-25", 19));
   await usual.engine.sweep();
-  assert.ok(!usual.escalations(id2, "WORK_SLIPPING").some((row) => row.dedupeKey.startsWith("late:")), "default: 2 days");
+  // WS-C: one late work decision per project (late:project:<id>) also covers a part that may miss its
+  // date, so only the late tasks are checked here.
+  assert.ok(!usual.escalations(id2, "WORK_SLIPPING").some((row) => /^Work is late on/.test(row.title)), "default: 2 working days");
 
   const sla = makeWorld(brainWith({ answerSlaWorkingHours: 1 }));
   const id3 = await startP1(sla);
@@ -736,22 +741,24 @@ test("escalation thresholds: Rules values change when the AI calls a person; def
   assert.deepEqual(silent.map((spec) => spec.dedupeKey.split(":")[3]), ["2wd", "5d"]);
   assert.match(silent[0].whatHappened, /\(2 working days\)/);
   assert.match(silent[1].whatHappened, /\(5 days\)/);
-  assert.match(defaults.find((spec) => spec.type === "FREELANCER_SILENT").whatHappened, /at least one working day after/);
+  // WS-C: the silent expert is a ladder in decisions.js (expertSilence), not an evaluateEscalations spec.
+  assert.equal(defaults.filter((spec) => spec.type === "FREELANCER_SILENT").length, 0);
 
   const tuned = evaluateEscalations({
     ...base,
-    now: day(WED, 17, 30), // 2 working days after Monday's 17:00 reminder
-    rules: { clientSilentWorkingDays: 1, clientSilentSecondDays: 2, expertSilentWorkingDays: 2 },
+    now: day(WED, 17, 30),
+    rules: { clientSilentWorkingDays: 1, clientSilentSecondDays: 2 },
   });
   const tunedSilent = tuned.filter((spec) => spec.type === "CLIENT_SILENT");
   assert.deepEqual(tunedSilent.map((spec) => spec.dedupeKey.split(":")[3]), ["1wd", "2d"]);
   assert.match(tunedSilent[0].whatHappened, /\(1 working day\)/);
-  assert.match(tuned.find((spec) => spec.type === "FREELANCER_SILENT").whatHappened, /at least 2 working days after/);
-  assert.equal(
-    evaluateEscalations({ ...base, now: day(TUE, 18), rules: { expertSilentWorkingDays: 2 } }).filter((spec) => spec.type === "FREELANCER_SILENT").length,
-    0,
-    "not silent yet after 1 working day"
-  );
+  // The silent expert's hours come from Rules too (firm reminder, takeover).
+  const since = { expertSilentSince: day(MON, 10).toISOString() };
+  const tunedLadder = expertSilence({ settings: since, now: day(TUE, 10), rules: { expertFirmReminderHours: 24, expertTakeoverHours: 48 } });
+  assert.equal(tunedLadder.firm, true);
+  assert.equal(tunedLadder.takeover, false);
+  assert.equal(expertSilence({ settings: since, now: day(TUE, 10) }).firm, false, "default: 48 hours");
+  assert.equal(expertSilence({ settings: since, now: day(WED, 10) }).firm, true);
   assert.equal(overdueAnswerEscalation({ projectTitle: "Site", tag: { id: "t", senderRole: "CLIENT", summary: "x" } }).title, "Question not answered in 2 working hours on Site");
 });
 
@@ -926,11 +933,12 @@ test("scheduler: daily and follow-up tick every hour Mon–Sat and act only at t
     assert.equal(s.count("runDailyAll"), 2, "next day");
     assert.deepEqual(s.calls.find((call) => call.name === "runDailyAll").args[0], { trigger: "schedule" });
 
-    await s.tick("ai-pm-follow-up", day(MON, 16));
+    // WS-C: the afternoon reminder's default hour is 15:00 (was 17:00).
+    await s.tick("ai-pm-follow-up", day(MON, 14));
     assert.equal(s.count("runFollowUpAll"), 0);
-    await s.tick("ai-pm-follow-up", day(MON, 17));
+    await s.tick("ai-pm-follow-up", day(MON, 15));
     assert.equal(s.count("runFollowUpAll"), 1);
-    await s.tick("ai-pm-follow-up", day(MON, 17));
+    await s.tick("ai-pm-follow-up", day(MON, 15));
     assert.equal(s.count("runFollowUpAll"), 1);
   } finally {
     s.handle.stop();

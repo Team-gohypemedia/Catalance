@@ -3,6 +3,7 @@ import isSameDay from "date-fns/isSameDay";
 import isToday from "date-fns/isToday";
 import isYesterday from "date-fns/isYesterday";
 import { extractLabeledLineValue } from "@/shared/lib/labeled-fields";
+import { isSameSentText } from "@/shared/lib/contact-mask";
 import {
   resolveUserDisplayName,
   resolveUserPhoneNumber,
@@ -342,6 +343,15 @@ export const getMessageSignature = (message = {}) =>
     message?.attachment?.url || "",
   ].join("::");
 
+// The server's copy of a message the user just sent: the same text, or the same text with contact
+// details hidden (the server hides phone numbers, emails and outside links from client and expert).
+export const isSameMessageContent = (sent = {}, received = {}) =>
+  getMessageSignature(sent) === getMessageSignature(received) ||
+  (Boolean(received?.contactsHidden) &&
+    (sent?.attachment?.name || "") === (received?.attachment?.name || "") &&
+    (sent?.attachment?.url || "") === (received?.attachment?.url || "") &&
+    isSameSentText(sent?.content, received?.content));
+
 const normalizeName = (value) => String(value || "").trim().toLowerCase();
 
 const matchesCurrentUserName = (message, currentUser) => {
@@ -641,7 +651,12 @@ export const dedupeMessages = (messages = []) => {
   for (const [sigKey, sigMessage] of bySignature.entries()) {
     const hasMatchInIdMessages = finalMessages.some((idMessage) => {
       const idSigKey = `${idMessage?.conversationId || ""}:${idMessage?.senderRole || ""}:${getMessageSignature(idMessage)}`;
-      if (idSigKey !== sigKey) return false;
+      const isHiddenCopy =
+        Boolean(idMessage?.contactsHidden) &&
+        `${idMessage?.conversationId || ""}:${idMessage?.senderRole || ""}` ===
+          `${sigMessage?.conversationId || ""}:${sigMessage?.senderRole || ""}` &&
+        isSameMessageContent(sigMessage, idMessage);
+      if (idSigKey !== sigKey && !isHiddenCopy) return false;
       
       // Check time proximity (within 60 seconds)
       const t1 = new Date(idMessage.createdAt).getTime();

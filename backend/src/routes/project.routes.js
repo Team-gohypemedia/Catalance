@@ -22,6 +22,7 @@ import {
 import { requireAuth } from "../middlewares/require-auth.js";
 import { validateResource } from "../middlewares/validate-resource.js";
 import { createProjectSchema } from "../modules/projects/project.schema.js";
+import { projectRefundsRouter } from "../modules/projects/refunds/refund-router.js";
 import { z } from "zod";
 
 export const projectRouter = Router();
@@ -53,6 +54,8 @@ projectRouter.post("/:id/payments/direct", requireAuth, payProjectInstallment);
 projectRouter.get("/:id/payments/options", requireAuth, getProjectPaymentOptions);
 // Subadmin only: mark the due installment as received without Razorpay.
 projectRouter.post("/:id/payments/manual", requireAuth, recordProjectPaymentWithoutRazorpay);
+// Refunds from the project page (admin or the project's PM): modules/projects/refunds/refund-router.js.
+projectRouter.use("/:id/refunds", projectRefundsRouter);
 projectRouter.post("/:id/pay-upfront/order", requireAuth, createUpfrontPaymentOrder);
 projectRouter.post("/:id/pay-upfront/verify", requireAuth, verifyUpfrontPayment);
 projectRouter.post("/:id/pay-upfront", requireAuth, payUpfront);
@@ -81,5 +84,10 @@ projectRouter.post("/:id/escrow/release", requireAuth, releaseEscrow);
 projectRouter.post("/:id/pause", requireAuth, pauseProject);
 projectRouter.post("/:id/remove-freelancer", requireAuth, removeFreelancer);
 projectRouter.post("/:id/reassign-freelancer", requireAuth, reassignFreelancer);
+
+// WS-E: change the expert (same project, same chat, money split kept), Admin and the project's PM.
+import { changeProjectExpert, listExpertChangeCandidates } from "../controllers/project-expert-change.controller.js";
+projectRouter.get("/:id/change-freelancer/candidates", requireAuth, listExpertChangeCandidates);
+projectRouter.post("/:id/change-freelancer", requireAuth, changeProjectExpert);
 
 

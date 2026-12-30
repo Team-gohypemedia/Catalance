@@ -9,6 +9,7 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/shared/lib/utils";
 import { formatSettingValue, hourLabel } from "./control-utils";
+import { ContactListInput, ModelPicker, UserPicker } from "./AlertContactControls"; // WS-A
 
 // One rule from settingsFields (backend brain/settings.js) with the control for its type.
 
@@ -157,6 +158,14 @@ function Control({ field, value, onChange, id, labelId }) {
         </div>
       );
     }
+    // WS-A: alert contacts and the AI writing model.
+    case "user":
+      return <UserPicker field={field} value={value} onChange={onChange} id={id} labelId={labelId} />;
+    case "phones":
+    case "emails":
+      return <ContactListInput field={field} value={value} onChange={onChange} id={id} labelId={labelId} kind={field.type} />;
+    case "model":
+      return <ModelPicker field={field} value={value} onChange={onChange} id={id} labelId={labelId} />;
     default:
       return <span className="text-sm text-muted-foreground">{formatSettingValue(field, value)}</span>;
   }
@@ -165,7 +174,7 @@ function Control({ field, value, onChange, id, labelId }) {
 export default function SettingControl({ field, value, defaultValue, changed, unpublished, onChange, onReset }) {
   const id = `rule-${field.key}`;
   const labelId = `${id}-label`;
-  const wide = field.type === "channels" || field.type === "number" || field.type === "choice";
+  const wide = field.type === "channels" || field.type === "number" || field.type === "choice" || field.type === "phones" || field.type === "emails"; // WS-A: lists
   return (
     <div className={cn("flex flex-col gap-3 py-4 first:pt-0 last:pb-0", wide ? "lg:flex-row lg:items-center lg:justify-between" : "sm:flex-row sm:items-center sm:justify-between")}>
       <div className="min-w-0 flex-1 space-y-1">

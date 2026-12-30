@@ -30,6 +30,7 @@ import {
   resolveKickoffPercentage,
 } from "@/shared/lib/project-pricing";
 import Zap from "lucide-react/dist/esm/icons/zap";
+import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 
 import FreelancerInfoCard from "./FreelancerInfoCard";
 import ProjectDocumentAvatar from "./ProjectDocumentAvatar";
@@ -183,6 +184,7 @@ const ClientProjectDetailSidebar = ({
                       {message.text}
                     </p>
                   ) : null}
+                  <ContactsHiddenNote message={message} own={isSelf} className="px-0 text-current opacity-80" />
 
                   {message.attachment ? (
                     <div className="mt-2">

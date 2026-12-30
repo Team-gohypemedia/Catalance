@@ -94,6 +94,16 @@ apiRouter.use(
   "/ai-pm/training",
   lazyRouter(async () => (await import("../modules/ai-pm/brain/admin-router.js")).aiPmTrainingRouter, "AI PM training")
 );
+// AI PM payment points (WS-D): the Payments card and the SOP editor's plan note. Before "/ai-pm": the AI PM
+// router strips every money field, and these staff routes show the amounts on purpose.
+apiRouter.use(
+  "/ai-pm/projects/:projectId/payments",
+  lazyRouter(async () => (await import("../modules/ai-pm/payments/payments-router.js")).aiPmProjectPaymentsRouter, "AI PM payments")
+);
+apiRouter.use(
+  "/ai-pm/payments",
+  lazyRouter(async () => (await import("../modules/ai-pm/payments/payments-router.js")).aiPmPaymentPlansRouter, "AI PM payment plans")
+);
 apiRouter.use("/ai-pm", aiPmRouter);
 apiRouter.use("/user-requests", userRequestRouter);
 apiRouter.use("/engagement", freelancerEngagementRouter);

@@ -19,6 +19,13 @@ import Loader from "@/components/common/Loader";
 import { useAuth } from "@/shared/context/AuthContext";
 import { PmShell } from "@/modules/project-manager/components/PmShell";
 import { AiPmEscalationCard } from "@/modules/project-manager/components/AiPmEscalationCard";
+// WS-A
+import { AiPmProjectAlertBanner } from "@/modules/project-manager/components/AiPmProjectAlertBanner";
+import { AiPmTimeline } from "@/modules/project-manager/components/AiPmTimeline";
+import { AiPmChangeRoundSwitch } from "@/modules/project-manager/components/AiPmChangeRoundSwitch";
+import { AiPmExpertWaitingBadge } from "@/modules/project-manager/components/AiPmExpertWaitingBadge"; // WS-E
+import { AiPmDateNoticeToggle } from "@/modules/project-manager/components/AiPmDateNoticeToggle"; // WS-C
+import { AiPmPaymentTracker } from "@/modules/project-manager/components/AiPmPaymentTracker";
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
 import {
   aiPmApi,
@@ -103,6 +110,7 @@ const TaskRow = ({ task, onSave }) => {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({});
+  const [tellClient, setTellClient] = useState(undefined); // WS-C
 
   const startEdit = () => {
     setForm({
@@ -111,6 +119,7 @@ const TaskRow = ({ task, onSave }) => {
       status: task.status || "TODO",
       waitingOn: task.waitingOn || "FREELANCER",
     });
+    setTellClient(undefined);
     setEditing(true);
   };
 
@@ -128,6 +137,7 @@ const TaskRow = ({ task, onSave }) => {
       setEditing(false);
       return;
     }
+    if (patch.dueDate && typeof tellClient === "boolean") patch.tellClient = tellClient; // WS-C
     setSaving(true);
     const ok = await onSave(task.id, patch);
     setSaving(false);
@@ -169,6 +179,7 @@ const TaskRow = ({ task, onSave }) => {
             </select>
           </div>
         </div>
+        <AiPmDateNoticeToggle kind="task" fromDate={toDateInput(task.dueDate)} toDate={form.dueDate} value={tellClient} onChange={setTellClient} />
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={() => setEditing(false)} disabled={saving}>
             Cancel
@@ -198,6 +209,7 @@ const TaskRow = ({ task, onSave }) => {
             {task.carriedOverCount ? ` · Carried over ${task.carriedOverCount}x` : ""}
             {task.completedAt ? ` · Completed ${formatDate(task.completedAt)}` : ""}
           </p>
+          <AiPmChangeRoundSwitch task={task} onSave={onSave} />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant="outline" className={TASK_STATUS_STYLES[task.status] || ""}>
@@ -303,6 +315,7 @@ const AddTaskForm = ({ phaseId, onAdd }) => {
 const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment }) => {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ name: "", dueDate: "" });
+  const [tellClient, setTellClient] = useState(undefined); // WS-C
   const [saving, setSaving] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -322,6 +335,7 @@ const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment
       setEditing(false);
       return;
     }
+    if (patch.dueDate && typeof tellClient === "boolean") patch.tellClient = tellClient; // WS-C
     setSaving(true);
     const ok = await onSavePhase(phase.id, patch);
     setSaving(false);
@@ -356,6 +370,7 @@ const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment
                 {saving ? <Loader size="sm" /> : "Save"}
               </Button>
             </div>
+            <AiPmDateNoticeToggle kind="phase" className="sm:col-span-3" fromDate={toDateInput(phase.dueDate)} toDate={form.dueDate} value={tellClient} onChange={setTellClient} />
           </div>
         ) : (
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -370,6 +385,7 @@ const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment
                   aria-label="Edit phase"
                   onClick={() => {
                     setForm({ name: phase.name || "", dueDate: toDateInput(phase.dueDate) });
+                    setTellClient(undefined);
                     setEditing(true);
                   }}
                 >
@@ -399,7 +415,7 @@ const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment
           </div>
         )}
 
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="space-y-2">
             <p className={LABEL}>Pending ({pending.length})</p>
             {pending.length === 0 ? (
@@ -501,7 +517,10 @@ const MessageLogItem = ({ message }) => {
           <span className="ml-2 text-xs text-muted-foreground">{formatDateTime(message.sentAt || message.scheduledFor || message.createdAt)}</span>
         </span>
         <span className="flex shrink-0 items-center gap-2">
-          <Badge variant="outline">{OUTBOX_STATUS_LABELS[message.status] || message.status}</Badge>
+          {/* WS-A: a partly failed message must not look sent */}
+          <Badge variant="outline" className={message.status === "PARTIAL" ? "bg-amber-100 text-amber-800 border-amber-300" : message.status === "FAILED" ? "bg-rose-100 text-rose-700 border-rose-300" : ""}>
+            {OUTBOX_STATUS_LABELS[message.status] || message.status}
+          </Badge>
           <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
         </span>
       </button>
@@ -743,6 +762,7 @@ const AiPmProjectPage = () => {
         <Badge className="rounded-full border border-primary/20 bg-primary/10 px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-primary">
           {PROJECT_STATUS_LABELS[status] || status}
         </Badge>
+        <AiPmExpertWaitingBadge waiting={"freelancerId" in ai && !ai.freelancerId} />
         {clientName ? <span className="text-xs text-muted-foreground">Client: {clientName}</span> : null}
         {freelancerName ? <span className="text-xs text-muted-foreground">Freelancer: {freelancerName}</span> : null}
         {ai.endDate ? <span className="text-xs text-muted-foreground">Planned end: {formatDate(ai.endDate)}</span> : null}
@@ -762,6 +782,8 @@ const AiPmProjectPage = () => {
           You have taken over this chat. The AI sends nothing until you hand it back. It still keeps the record up to date.
         </div>
       ) : null}
+      {/* WS-A: test project, past due, and messages that did not fully go out (with Retry) */}
+      <AiPmProjectAlertBanner authFetch={authFetch} projectId={projectId} refreshKey={recordResource.data} onChanged={reload} />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-border/60 bg-card p-4">
@@ -807,6 +829,8 @@ const AiPmProjectPage = () => {
           </label>
         </CardContent>
       </Card>
+
+      <AiPmPaymentTracker projectId={projectId} onChanged={reload} />
 
       {openEscalations.length ? (
         <Card className="rounded-3xl border border-amber-300/60 shadow-xs">
@@ -856,7 +880,7 @@ const AiPmProjectPage = () => {
         )}
       </div>
 
-      <div className="grid items-start gap-6 xl:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
         <Card className="rounded-3xl border border-border/60 shadow-xs">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Messages sent</CardTitle>
@@ -896,6 +920,9 @@ const AiPmProjectPage = () => {
           </CardContent>
         </Card>
       </div>
+
+      {/* WS-A: everything that happened on the project, newest first */}
+      <AiPmTimeline authFetch={authFetch} projectId={projectId} refreshKey={recordResource.data} />
 
       {closedEscalations.length ? (
         <Card className="rounded-3xl border border-border/60 shadow-xs">

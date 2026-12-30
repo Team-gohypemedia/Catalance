@@ -1,4 +1,17 @@
 import { prisma } from "../lib/prisma.js";
+import { presentPaymentForFreelancer } from "../modules/projects/freelancer-view.js";
+import { resolveFreelancerPayFromClientPrice } from "../modules/projects/project-pricing.js";
+
+// Who may read payout rows: admins and project managers see them all; an expert sees only their own
+// (their own amount, never the client's amount or the platform fee); a client sees none (the client
+// never sees the expert's share).
+const STAFF_ROLES = new Set(["ADMIN", "PROJECT_MANAGER"]);
+const viewerOf = async (req) => {
+  const userId = req.user?.sub || req.user?.id || null;
+  if (!userId) return { userId: null, isStaff: false };
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+  return { userId, isStaff: STAFF_ROLES.has(String(user?.role || "").toUpperCase()) };
+};
 
 /**
  * Get all payments for a specific project
@@ -6,9 +19,13 @@ import { prisma } from "../lib/prisma.js";
 export const getPaymentsByProject = async (req, res) => {
   try {
     const { projectId } = req.params;
+    const viewer = await viewerOf(req);
+    if (!viewer.userId) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
     
     const payments = await prisma.payment.findMany({
-      where: { projectId },
+      where: viewer.isStaff ? { projectId } : { projectId, freelancerId: viewer.userId },
       orderBy: { createdAt: "desc" },
       include: {
         freelancer: {
@@ -17,7 +34,7 @@ export const getPaymentsByProject = async (req, res) => {
       }
     });
 
-    res.json({ success: true, data: payments });
+    res.json({ success: true, data: viewer.isStaff ? payments : payments.map(presentPaymentForFreelancer) });
   } catch (error) {
     console.error("Error fetching project payments:", error);
     res.status(500).json({ success: false, message: "Failed to fetch payments" });
@@ -30,6 +47,13 @@ export const getPaymentsByProject = async (req, res) => {
 export const getPaymentsByFreelancer = async (req, res) => {
   try {
     const { freelancerId } = req.params;
+    const viewer = await viewerOf(req);
+    if (!viewer.userId) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+    if (!viewer.isStaff && String(freelancerId) !== String(viewer.userId)) {
+      return res.status(403).json({ success: false, message: "You can only see your own payouts" });
+    }
     
     const payments = await prisma.payment.findMany({
       where: { freelancerId },
@@ -41,7 +65,7 @@ export const getPaymentsByFreelancer = async (req, res) => {
       }
     });
 
-    res.json({ success: true, data: payments });
+    res.json({ success: true, data: viewer.isStaff ? payments : payments.map(presentPaymentForFreelancer) });
   } catch (error) {
     console.error("Error fetching freelancer payments:", error);
     res.status(500).json({ success: false, message: "Failed to fetch payments" });
@@ -80,7 +104,8 @@ export const getMyPayments = async (req, res) => {
     res.json({ 
       success: true, 
       data: {
-        payments,
+        // Only the expert's own amount (no client amount, no platform fee).
+        payments: payments.map(presentPaymentForFreelancer),
         totals: {
           paid: totalPaid,
           pending: totalPending
@@ -122,9 +147,11 @@ export const createPayment = async (req, res) => {
       });
     }
 
-    // Calculate platform fee (50%) and freelancer amount (50%)
-    const platformFee = Math.round(amount * 0.5);
-    const freelancerAmount = amount - platformFee;
+    // The expert's share of the client amount by the project's commission (50% unless the project
+    // was made with another commission, see modules/projects/commission.js).
+    const commissionProject = await prisma.project.findUnique({ where: { id: projectId }, select: { paymentPlan: true } }).catch(() => null);
+    const freelancerAmount = resolveFreelancerPayFromClientPrice(amount, commissionProject || {});
+    const platformFee = Math.max(0, Math.round(Number(amount) || 0) - freelancerAmount);
 
     const payment = await prisma.payment.create({
       data: {
@@ -212,9 +239,13 @@ export const updatePaymentStatus = async (req, res) => {
 export const getProjectPaymentSummary = async (req, res) => {
   try {
     const { projectId } = req.params;
+    const viewer = await viewerOf(req);
+    if (!viewer.userId) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
 
     const payments = await prisma.payment.findMany({
-      where: { projectId },
+      where: viewer.isStaff ? { projectId } : { projectId, freelancerId: viewer.userId },
       select: { status: true, freelancerAmount: true }
     });
 

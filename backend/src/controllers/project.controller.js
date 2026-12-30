@@ -9,11 +9,12 @@ import {
   resolveProjectPaymentPlan,
 } from "../modules/projects/project-payment-plan.js";
 import { paymentPlanSnapshotFor } from "../modules/projects/service-plan-lookup.js";
+import { keepCommissionSnapshot, withCommissionSnapshot } from "../modules/projects/commission.js";
+import { currentCommissionPercent } from "../modules/projects/commission-setting.js";
 import {
   QUOTE_PRICING_PLAN_VERSION,
   presentProjectPricingForViewer,
   resolveFreelancerPayFromClientPrice,
-  usesQuotePricing,
 } from "../modules/projects/project-pricing.js";
 import {
   CLIENT_CREATABLE_PROJECT_STATUSES,
@@ -29,6 +30,7 @@ import {
   sendProjectToSelectedFreelancers,
 } from "../services/proposal-auto-send.service.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
+import { notifyAiPmExpertChanged } from "../lib/ai-pm-expert-hook.js"; // WS-E
 import { env } from "../config/env.js";
 import { getRazorpayClient, hasRazorpayCredentials } from "../lib/razorpay.js";
 import {
@@ -58,6 +60,7 @@ import {
   handleProjectPaymentSucceeded,
   sendProjectManagerAssignmentNotifications,
 } from "../services/project-payment-success.service.js";
+import { recordProjectInstallmentPayment } from "../services/project-installment-payment.service.js";
 // Registers the Meta CAPI "Purchase" payment-success hook.
 import "../services/meta-purchase-tracking.service.js";
 import { buildPurchaseTrackingInfo } from "../lib/meta-capi.js";
@@ -1125,12 +1128,14 @@ export const createProject = asyncHandler(async (req, res) => {
 
   // The service's payment plan (Admin → Services) is copied onto the new project, so later admin
   // edits never change its payments. Null only on a Prisma client without the column.
-  const paymentPlanSnapshot = await paymentPlanSnapshotFor({
+  // The commission (Admin → Payout Requests) is copied onto the plan copy too (commission.js), so a
+  // later change of the setting never changes this project.
+  const paymentPlanSnapshot = withCommissionSnapshot(await paymentPlanSnapshotFor({
     prisma,
     serviceId: req.body?.proposalContext?.serviceId || req.body?.proposalContext?.selectedServiceIds?.[0] || null,
     serviceSlug: structuredProposalData.serviceKey || req.body?.serviceKey || null,
     serviceName: structuredProposalData.serviceType || req.body?.serviceType || req.body?.proposalContext?.serviceName || null,
-  });
+  }), await currentCommissionPercent());
 
   const project = await prisma.project.create({
     data: {
@@ -1177,7 +1182,10 @@ export const createProject = asyncHandler(async (req, res) => {
 
   res.status(201).json({
     data: {
-      project: hydrateProjectForResponse(project),
+      project: presentProjectPricingForViewer(hydrateProjectForResponse(project), {
+        viewerId: userId,
+        viewerRole: creatorRole,
+      }),
       proposal: createdProposal,
     },
   });
@@ -1526,6 +1534,10 @@ export const updateProject = asyncHandler(async (req, res) => {
     if (!isAdmin) {
       delete sanitizedUpdates.spent;
     }
+    // The expert never changes the price (they only see their own pay, not the client's budget).
+    if (isAcceptedFreelancer && !isOwner && !isAdmin && !isAssignedPM) {
+      delete sanitizedUpdates.budget;
+    }
 
     if (Object.prototype.hasOwnProperty.call(sanitizedUpdates, "status")) {
       const nextStatus = String(sanitizedUpdates.status || "").toUpperCase();
@@ -1788,7 +1800,7 @@ export const updateProject = asyncHandler(async (req, res) => {
         serviceSlug: hasOwnField(sanitizedUpdates, "serviceKey") ? sanitizedUpdates.serviceKey : existing.serviceKey,
         serviceName: hasOwnField(sanitizedUpdates, "serviceType") ? sanitizedUpdates.serviceType : existing.serviceType,
       });
-      if (nextSnapshot) sanitizedUpdates.paymentPlan = nextSnapshot;
+      if (nextSnapshot) sanitizedUpdates.paymentPlan = keepCommissionSnapshot(nextSnapshot, existing);
     }
 
     console.log("DEBUG: Attempting to update project", id, "with sanitized data:", JSON.stringify(sanitizedUpdates));
@@ -1874,10 +1886,11 @@ export const updateProject = asyncHandler(async (req, res) => {
       }
     }
 
-    const hydratedProject = hydrateProjectForResponse({
+    // Viewer pricing: the client sees client prices only, the expert only their own pay (WS-F4).
+    const hydratedProject = presentProjectPricingForViewer(hydrateProjectForResponse({
       ...project,
       proposals: Array.isArray(existing.proposals) ? existing.proposals : [],
-    });
+    }), { viewerId: userId, viewerRole: user?.role });
 
     res.json({ data: hydratedProject });
   } catch (error) {
@@ -1951,7 +1964,10 @@ export const completeProject = asyncHandler(async (req, res) => {
   const completedProject = await getProjectForResponse(id);
 
   res.json({
-    data: hydrateProjectForResponse(completedProject),
+    data: presentProjectPricingForViewer(hydrateProjectForResponse(completedProject), {
+      viewerId: userId,
+      viewerRole: normalizedActorRole,
+    }),
     message:
       currentStatus === "COMPLETED"
         ? "Project was already completed."
@@ -2087,7 +2103,10 @@ export const requestFreelancerChange = asyncHandler(async (req, res) => {
   const updatedProject = await getProjectForResponse(id);
 
   res.status(201).json({
-    data: hydrateProjectForResponse(updatedProject),
+    data: presentProjectPricingForViewer(hydrateProjectForResponse(updatedProject), {
+      viewerId: userId,
+      viewerRole: user?.role,
+    }),
     message: "Your freelancer change request has been sent to the Project Manager.",
   });
 });
@@ -2190,7 +2209,9 @@ export const submitProjectFreelancerReview = asyncHandler(async (req, res) => {
   }
 
   const refreshedProject = await getProjectForResponse(id);
-  const hydratedProject = hydrateProjectForResponse(refreshedProject);
+  const hydratedProject = presentProjectPricingForViewer(hydrateProjectForResponse(refreshedProject), {
+    viewerId: userId,
+  });
 
   res.status(existingReview ? 200 : 201).json({
     data: {
@@ -2416,35 +2437,37 @@ export const verifyUpfrontPayment = asyncHandler(async (req, res) => {
     throw new AppError("Payment is not completed yet. Please try again.", 400);
   }
 
-  const nextSpentAmount = Math.min(
-    paymentPlan.totalAmount,
-    paymentPlan.paidAmount + installment.amount
-  );
-  const nextStatus =
-    installment.sequence === 1
-      ? "IN_PROGRESS"
-      : nextSpentAmount >= paymentPlan.totalAmount && paymentPlan.completedPhaseCount >= 4
-        ? "COMPLETED"
-        : project.status;
-
-  const updatedProjectRecord = await prisma.project.update({
-    where: { id },
-    data: {
-      spent: nextSpentAmount,
-      status: nextStatus,
+  // Shared with AI PM payment links (services/project-installment-payment.service.js):
+  // spent + status, open-to-work sync, freelancer notification, payment-success hooks.
+  const {
+    nextSpentAmount,
+    nextStatus,
+    updatedProjectRecord,
+    projectManagerAssignment,
+  } = await recordProjectInstallmentPayment({
+    prisma,
+    projectId: id,
+    project,
+    paymentPlan,
+    installment,
+    acceptedProposal,
+    razorpayPaymentId,
+    source: "website",
+    userId,
+    req,
+    deps: {
+      notifyUser: sendNotificationToUser,
+      syncOpenToWork: syncFreelancerOpenToWorkStatus,
+      onPaymentSucceeded: handleProjectPaymentSucceeded,
     },
   });
-
-  if (acceptedProposal?.freelancerId) {
-    await syncFreelancerOpenToWorkStatus(acceptedProposal.freelancerId).catch(() => null);
-  }
 
   const updatedProject = presentProjectPricingForViewer(hydrateProjectForResponse({
     ...project,
     ...updatedProjectRecord,
     spent: nextSpentAmount,
     status: nextStatus,
-  }), { viewerId: userId });
+  }), { viewerId: userId, viewerRole: req.user?.role });
 
   const paymentMessage = buildInstallmentPaidMessage({
     installment,
@@ -2452,44 +2475,6 @@ export const verifyUpfrontPayment = asyncHandler(async (req, res) => {
     totalWithGst: baseAmount + gstAmount,
     projectTitle: project.title,
     verb: "completed",
-  });
-
-  // Freelancers see only their own share (never the client price or GST),
-  // so the client/freelancer price split is not revealed.
-  const freelancerShareAmount = usesQuotePricing(project)
-    ? resolveFreelancerPayFromClientPrice(baseAmount)
-    : baseAmount;
-  const freelancerPaymentMessage =
-    installment.sequence === 1
-      ? `The client has paid for "${project.title}". The project is now active. Your share for this phase: ₹${freelancerShareAmount.toLocaleString()}.`
-      : `The client has paid the next installment for "${project.title}". Your share for this phase: ₹${freelancerShareAmount.toLocaleString()}.`;
-
-  try {
-    await sendNotificationToUser(acceptedProposal.freelancerId, {
-      audience: "freelancer",
-      type: "payment",
-      title: "Client Payment Completed",
-      message: freelancerPaymentMessage,
-      data: {
-        projectId: id,
-        paymentId: razorpayPaymentId,
-        installmentSequence: installment.sequence,
-        freelancerAmount: freelancerShareAmount,
-      },
-    });
-  } catch (notificationError) {
-    console.error("Failed to notify freelancer after payment:", notificationError);
-  }
-
-  // Payment-success side effects: PM assignment + welcome messages + tracking
-  // hooks (registerProjectPaymentSuccessHook). Never throws; idempotent.
-  const projectManagerAssignment = await handleProjectPaymentSucceeded({
-    projectId: id,
-    installmentSequence: installment.sequence,
-    paymentId: razorpayPaymentId,
-    amount: baseAmount + gstAmount,
-    userId,
-    req,
   });
 
   res.json({
@@ -2579,7 +2564,7 @@ export const payUpfront = asyncHandler(async (req, res) => {
     ...updatedProjectRecord,
     spent: nextSpentAmount,
     status: nextStatus,
-  }), { viewerId: userId });
+  }), { viewerId: userId, viewerRole: req.user?.role });
 
   const message = buildInstallmentPaidMessage({
     installment,
@@ -2756,9 +2741,8 @@ export const recordProjectPaymentWithoutRazorpay = asyncHandler(async (req, res)
 
   // Same freelancer message as a Razorpay payment (their share only).
   if (acceptedProposal?.freelancerId) {
-    const freelancerShareAmount = usesQuotePricing(project)
-      ? resolveFreelancerPayFromClientPrice(baseAmount)
-      : baseAmount;
+    // The expert's share of this installment on every project (legacy ones too: never the client amount).
+    const freelancerShareAmount = resolveFreelancerPayFromClientPrice(baseAmount, project);
     try {
       await sendNotificationToUser(acceptedProposal.freelancerId, {
         audience: "freelancer",
@@ -3298,6 +3282,7 @@ export const reassignFreelancer = asyncHandler(async (req, res) => {
       : Promise.resolve(null),
     syncFreelancerOpenToWorkStatus(freelancer.id),
   ]);
+  notifyAiPmExpertChanged({ projectId: id, freelancerId: freelancer.id, userId, reason: "Reassigned by the project manager." }); // WS-E
 
   try {
     await sendNotificationToUser(project.ownerId, {

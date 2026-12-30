@@ -81,10 +81,10 @@ test("evaluateEscalations: distinct dedupe keys, plain words, never changes stat
   assert.equal(new Set(keys).size, keys.length);
   const types = out.map((item) => item.type);
   assert.ok(types.includes("CLIENT_SILENT"));
-  assert.ok(types.includes("WORK_SLIPPING"));
-  assert.ok(types.includes("FREELANCER_SILENT"));
-  assert.ok(keys.some((key) => key.startsWith("late:t2")));
-  assert.ok(keys.some((key) => key.startsWith("pace:ph2")));
+  // WS-C: late work (one decision per project) and the silent expert ladder moved to decisions.js
+  // (lateWorkSignals, expertSilence): evaluateEscalations keeps only the client silence rules.
+  assert.ok(types.every((type) => type === "CLIENT_SILENT"));
+  assert.ok(!keys.some((key) => key.startsWith("late:") || key.startsWith("pace:")));
   assert.equal(out.filter((item) => item.type === "CLIENT_SILENT").length, 2, "a task inside an awaiting phase is covered by the phase rule");
   for (const item of out) {
     assert.ok(item.title && item.whatHappened && item.decisionNeeded);

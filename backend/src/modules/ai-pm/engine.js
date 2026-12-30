@@ -49,10 +49,37 @@ import {
   unclearEscalation,
 } from "./escalations.js";
 import { checkOutgoing } from "./guard.js";
+// WS-B1: holding replies, change confirmations, rework, open-change holds (client-replies.js)
+import {
+  HOLD,
+  applyChangeRoundSwitch,
+  askableParts,
+  carryFacts,
+  changeConfirm,
+  changeForExpert,
+  changeHoldsPhase,
+  changeHoldsTask,
+  changeTaskTitle,
+  countSameFeedback,
+  holdingLine,
+  holdingReply,
+  linkedOriginalsOf,
+  refundEscalation,
+  rememberChange,
+  splitMessageParts,
+  takeCarriedFacts,
+  withHeld,
+} from "./client-replies.js";
+import { isMoneyMessage, isRefundRequest, looksLikeRequest } from "./chat-reader.js";
+import { createExpertFlow } from "./expert-flow.js"; // WS-E: kickoff at payment, the expert joins or changes
+import { isWaitingForExpert } from "./expert-handoff.js";
+import { createDecisions } from "./decisions.js"; // WS-C
+import { createClientInputs } from "./client-inputs.js"; // WS-B2
 import { applyProgressToPlan, progressFromProject } from "./plan-builder.js";
 import { getSopFromTitle } from "../../../../src/shared/data/sopTemplates.js";
 import { resolveProjectPaymentPlan } from "../projects/project-payment-plan.js";
 import { buildPhaseOrderMap, isTaskPhaseLockedByPayment } from "../../../../src/shared/lib/project-verification-gates.js";
+import { createPaymentPoints } from "./payments/payment-points.js"; // WS-D
 
 const DONE_TASK_STATUSES = [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED, TASK_STATUS.COMPLETED];
 const LANGUAGES = ["en", "hi", "hinglish"];
@@ -331,6 +358,7 @@ export const createAiPmEngine = (deps = {}) => {
           primaryObjectives: project.primaryObjectives || [],
           projectOverview: project.projectOverview || null,
           serviceType: project.serviceType || null,
+          serviceKey: aiProject.serviceKey || project.serviceKey || null, // WS-B2: names the project to the client
           proposalJson: stripMoney(project.proposalJson),
           ownerId: project.ownerId,
         }
@@ -349,11 +377,14 @@ export const createAiPmEngine = (deps = {}) => {
       t: createAiPmTexts(liveBrain?.messages),
       now: new Date(nowFn()),
       silent: Boolean(aiProject.takeoverById),
-      moved: [],
+      // WS-B1: the daily update also tells what happened in chat events since the last one.
+      moved: kind === RUN_KIND.DAILY ? takeCarriedFacts(settings) : [],
       lazyLog,
       cursor: aiProject.chatCursorAt ? new Date(aiProject.chatCursorAt) : null,
       run: { kind, trigger, read: {}, changes: [], messages: [], escalations: [] },
       runLogId: null,
+      // WS-B2: what each SOP step needs from the client (client-inputs.js), by sopTaskKey.
+      stepMeta: await clientInputs.loadMeta(aiProject, project, kind),
     };
   };
 
@@ -402,6 +433,7 @@ export const createAiPmEngine = (deps = {}) => {
     let result;
     try {
       result = await fn(ctx);
+      carryFacts(ctx, { skip: ctx.tasks.map((task) => ctx.t("fact.task_ready", { task: task.title })) }); // WS-B1
     } catch (error) {
       failure = error;
       logger.error?.(`[AI PM] ${ctx.run.kind} run failed for ${ctx.aiProject.id}:`, error?.message || error);
@@ -625,10 +657,14 @@ export const createAiPmEngine = (deps = {}) => {
   const currentPhase = (ctx) =>
     ctx.phases.find((phase) => phase.status === PHASE_STATUS.AWAITING_APPROVAL) ||
     ctx.phases.find((phase) => phase.status === PHASE_STATUS.IN_PROGRESS) ||
+    ctx.phases.find((phase) => phase.status === PHASE_STATUS.AWAITING_PAYMENT) ||
     ctx.phases.find((phase) => phase.status === PHASE_STATUS.PENDING) ||
     null;
 
   const personFor = (ctx, role) => (role === SENDER_ROLE.CLIENT ? ctx.client : role === SENDER_ROLE.FREELANCER ? ctx.freelancer : ctx.pm);
+
+  // WS-B2: files and access from the client (client-inputs.js), with the engine's own writes and messages.
+  const clientInputs = createClientInputs({ prisma, sopLibrary, logger, updateTask, updatePhase, sendMessage, compose, raiseEscalation, logChange, taskById, phaseById, tasksOfPhase });
 
   const approvalItemForPhase = (ctx, phase) => {
     const phaseTasks = tasksOfPhase(ctx, phase);
@@ -637,23 +673,25 @@ export const createAiPmEngine = (deps = {}) => {
       name: phase.name,
       link: links[links.length - 1] || null,
       links,
-      whatToCheck: phaseTasks.map((task) => `${task.title}${task.workLink ? ` (${task.workLink})` : ""}`).join("; "),
+      whatToCheck: phaseTasks.map((task) => `${clientInputs.nameOf(ctx, task)}${task.workLink ? ` (${task.workLink})` : ""}`).join("; "), // WS-B2: client labels
     };
   };
 
   const pendingFromClient = (ctx) => {
     const items = [];
+    // WS-B1: nothing with an open client change is put to the client for approval.
     for (const phase of ctx.phases) {
-      if (phase.status === PHASE_STATUS.AWAITING_APPROVAL) items.push({ type: "phase", id: phase.id, ...approvalItemForPhase(ctx, phase) });
+      if (phase.status === PHASE_STATUS.AWAITING_APPROVAL && !changeHoldsPhase(ctx, phase)) items.push({ type: "phase", id: phase.id, ...approvalItemForPhase(ctx, phase) });
     }
     for (const task of ctx.tasks) {
       if (task.status === TASK_STATUS.VERIFIED && task.waitingOn === WAITING_ON.CLIENT) {
         const phase = phaseById(ctx, task.phaseId);
-        if (phase?.status === PHASE_STATUS.AWAITING_APPROVAL) continue;
-        items.push({ type: "task", id: task.id, name: task.title, link: task.workLink, whatToCheck: task.doneDefinition || task.description || task.title });
+        if (phase?.status === PHASE_STATUS.AWAITING_APPROVAL || changeHoldsTask(ctx, task)) continue;
+        // WS-B2: the client label; the expert's "done means" and notes never reach the client.
+        items.push({ type: "task", id: task.id, name: clientInputs.nameOf(ctx, task), link: task.workLink, whatToCheck: null });
       }
       if (task.waitingOn === WAITING_ON.CLIENT && task.status === TASK_STATUS.BLOCKED) {
-        items.push({ type: "input", id: task.id, name: task.title, link: null, whatToCheck: task.lastStatusNote || task.title });
+        items.push({ type: "input", id: task.id, name: clientInputs.nameOf(ctx, task), link: null, whatToCheck: null });
       }
     }
     return items;
@@ -667,23 +705,45 @@ export const createAiPmEngine = (deps = {}) => {
       { status: TASK_STATUS.COMPLETED, waitingOn: WAITING_ON.NONE, clientApprovedAt: ctx.now, completedAt: ctx.now },
       why
     );
-    ctx.moved.push(ctx.t("fact.task_approved", { task: task.title }));
+    ctx.moved.push(ctx.t("fact.task_approved", { task: clientInputs.nameOf(ctx, task) })); // WS-B2: client label
+    // WS-B1: the client approved the changed version, so the work it changed is done too.
+    for (const original of linkedOriginalsOf(ctx, task)) await completeTask(ctx, original, "the client approved its changed version");
   };
+
+  // WS-D: approvals and payment points (payments/payment-points.js). Functions defined further down are
+  // reached through small wrappers, so they are only looked up when a run calls them.
+  const paymentPoints = createPaymentPoints({
+    prisma,
+    getPayments: () => (typeof deps.payments === "function" ? deps.payments() : deps.payments || null),
+    getReviewsUrl: typeof deps.getReviewsUrl === "function" ? deps.getReviewsUrl : undefined,
+    projectPageUrl: typeof deps.projectPageUrl === "function" ? deps.projectPageUrl : undefined,
+    logger,
+    updatePhase: (...args) => updatePhase(...args),
+    sendMessage: (...args) => sendMessage(...args),
+    raiseEscalation: (...args) => raiseEscalation(...args),
+    logChange: (...args) => logChange(...args),
+    languageFor: (...args) => languageFor(...args),
+    planToday: (...args) => planToday(...args),
+    sendDailyTasks: (...args) => sendDailyTasks(...args),
+    markVerified: (options) => markSopTasksVerified({ prisma, ...options }),
+    phaseReadySpec: phaseReadyEscalation,
+  });
 
   const approvePhase = async (ctx, phase, message) => {
     for (const task of tasksOfPhase(ctx, phase)) {
       if ([TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED].includes(task.status)) await completeTask(ctx, task, "client approved the phase");
     }
+    // Rules "Project manager confirms each approval" (off by default): when off, the approval itself
+    // completes the part in Catalance (payment-points.js afterApproval) and no PHASE_READY decision is made.
+    const pmConfirms = ctx.rules?.pmConfirmsApproval === true;
     await updatePhase(
       ctx,
       phase,
-      { status: PHASE_STATUS.APPROVED, clientApprovedAt: ctx.now, paymentStepStatus: PAYMENT_STEP.READY_FOR_PM },
+      { status: PHASE_STATUS.APPROVED, clientApprovedAt: ctx.now, paymentStepStatus: pmConfirms ? PAYMENT_STEP.READY_FOR_PM : PAYMENT_STEP.NONE },
       `client approved in chat (message ${message?.id || "-"})`
     );
     ctx.moved.push(ctx.t("fact.phase_approved", { phase: phase.name }));
-    await raiseEscalation(ctx, phaseReadyEscalation({ projectTitle: ctx.project.title, phase }));
-    const next = ctx.phases.find((item) => item.order > phase.order && item.status === PHASE_STATUS.PENDING);
-    if (next) await updatePhase(ctx, next, { status: PHASE_STATUS.IN_PROGRESS }, "previous phase approved by the client");
+    await paymentPoints.afterApproval(ctx, phase);
   };
 
   /** Phases whose tasks are all verified/completed go to AWAITING_APPROVAL and the client is asked. */
@@ -695,8 +755,10 @@ export const createAiPmEngine = (deps = {}) => {
           await updatePhase(ctx, phase, { status: PHASE_STATUS.AWAITING_APPROVAL, approvalRequestedAt: null }, "all tasks checked");
         }
       }
-      if (phase.status === PHASE_STATUS.AWAITING_APPROVAL && !phase.approvalRequestedAt && !ctx.silent) {
-        const dedupeKey = `approval:phase:${phase.id}:r${phase.revisionRounds || 0}`;
+      if (phase.status === PHASE_STATUS.AWAITING_APPROVAL && !phase.approvalRequestedAt && !ctx.silent && !changeHoldsPhase(ctx, phase)) {
+        // WS-B1: rework uses no change round, so its rounds are counted apart (the reworked part is asked again).
+        const reworks = Number(ctx.settings.reworkRounds?.[phase.id]) || 0;
+        const dedupeKey = `approval:phase:${phase.id}:r${phase.revisionRounds || 0}${reworks ? `w${reworks}` : ""}`;
         // The request for this round may already be in the outbox: a draft waiting for a person, queued
         // for the morning, blocked, failed or discarded. Writing it again (an AI call on every 15-minute
         // sweep) would change nothing, because the messenger returns the first row for the same key. Only
@@ -803,7 +865,7 @@ export const createAiPmEngine = (deps = {}) => {
         };
         if (result === VERIFICATION.VERIFIED) {
           await updateTask(ctx, task, { ...base, status: TASK_STATUS.VERIFIED, waitingOn: WAITING_ON.CLIENT, verifiedAt: ctx.now }, "link opened, work seen");
-          ctx.moved.push(ctx.t("fact.task_ready", { task: task.title }));
+          ctx.moved.push(ctx.t("fact.task_ready", { task: clientInputs.nameOf(ctx, task) })); // WS-B2: client label
           verifiedNow.push(task);
         } else {
           await updateTask(ctx, task, { ...base, status: TASK_STATUS.CLAIMED_DONE, waitingOn: WAITING_ON.FREELANCER }, `link check: ${result}`);
@@ -822,6 +884,8 @@ export const createAiPmEngine = (deps = {}) => {
         );
       } else {
         await updateTask(ctx, task, { lastStatusReply: reply.status, lastStatusNote: note }, "expert says not done");
+        // WS-B2: "not done, waiting for the photos from the client": the client is asked directly.
+        await clientInputs.onExpertWaiting(ctx, { task, text: note || message.content, tag: reply, message });
       }
     }
 
@@ -832,13 +896,14 @@ export const createAiPmEngine = (deps = {}) => {
       const phase = phaseById(ctx, task.phaseId);
       const phaseTasks = phase ? tasksOfPhase(ctx, phase) : [];
       if (phaseTasks.length && phaseTasks.every((item) => DONE_TASK_STATUSES.includes(item.status))) continue;
+      if (changeHoldsTask(ctx, task)) continue; // WS-B1: a client change on it is still open
       const composed = await compose(
         ctx,
         "approvalRequest",
         {
           project: ctx.project,
           client: ctx.client,
-          item: { name: task.title, link: task.workLink, whatToCheck: task.doneDefinition || task.description || task.title },
+          item: { name: clientInputs.nameOf(ctx, task), link: task.workLink, whatToCheck: null }, // WS-B2: no "done means" to the client
         },
         SENDER_ROLE.CLIENT
       );
@@ -870,7 +935,7 @@ export const createAiPmEngine = (deps = {}) => {
     }
     const awaiting = ctx.phases.filter((phase) => phase.status === PHASE_STATUS.AWAITING_APPROVAL);
     if (awaiting.length === 1) return approvePhase(ctx, awaiting[0], message);
-    const verified = ctx.tasks.filter((task) => task.status === TASK_STATUS.VERIFIED && task.waitingOn === WAITING_ON.CLIENT);
+    const verified = ctx.tasks.filter((task) => task.status === TASK_STATUS.VERIFIED && task.waitingOn === WAITING_ON.CLIENT && !changeHoldsTask(ctx, task));
     if (awaiting.length === 0 && verified.length === 1) return completeTask(ctx, verified[0], `client approved (message ${message.id})`);
     if (awaiting.length === 0 && verified.length === 0) return null; // a friendly "looks good" with nothing to approve
     return raiseEscalation(
@@ -879,16 +944,93 @@ export const createAiPmEngine = (deps = {}) => {
     );
   };
 
-  const addChangeTask = async (ctx, phase, { summary, content, messageId, round }) => {
-    const extra = round > ctx.rules.maxRevisionRounds;
-    // Client words go to the expert: amounts, money words and secrets are redacted first.
-    const title = `${extra ? "Extra change (approved by Catalance)" : "Change"}: ${safeQuote(summary || content || "client change request", 140)}`;
+  // ---------------- WS-B1: holding replies, change confirmations, changes sent to the expert ----------------
+  /**
+   * The fixed holding reply ("our team will reply shortly") for a client message a person must decide
+   * on. One per client message at most, and never the same kind again within Rules
+   * holdingReplyGapMinutes. Sent even when client messages are drafts (messenger FIXED_TEXT_KINDS).
+   */
+  const sendHolding = async (ctx, message, kind, extra = {}) => {
+    if (ctx.silent || message?.senderRole !== SENDER_ROLE.CLIENT || !ctx.rules.holdingReplies) return null;
+    ctx.heldMessages = ctx.heldMessages || new Set();
+    if (ctx.heldMessages.has(message.id)) return null;
+    const toUserId = ctx.client?.id || message.senderId || null;
+    const last = ctx.settings.holdingSentAt?.[kind];
+    if (last && ctx.now - new Date(last) < (ctx.rules.holdingReplyGapMinutes || 60) * 60 * 1000) {
+      ctx.run.messages.push({ at: stamp(), kind: OUTBOX_KIND.HOLDING, toRole: SENDER_ROLE.CLIENT, toUserId, hold: kind, skipped: "holding_sent_recently" });
+      return { skipped: "holding_sent_recently" };
+    }
+    const composed = holdingReply({ kind, project: ctx.project, rules: ctx.rules, brain: ctx.brain, language: languageFor(ctx, SENDER_ROLE.CLIENT), ...extra });
+    const result = await sendMessage(ctx, { kind: OUTBOX_KIND.HOLDING, toRole: SENDER_ROLE.CLIENT, toUserId, composed, dedupeKey: `hold:${message.id}` });
+    if (!result?.skipped) {
+      ctx.heldMessages.add(message.id);
+      ctx.settings.holdingSentAt = { ...(ctx.settings.holdingSentAt || {}), [kind]: ctx.now.toISOString() };
+    }
+    return result;
+  };
+
+  /** "Noted. Your change was sent to the expert (change round 1 of 2)" right away, in the client's words. */
+  const sendChangeConfirm = async (ctx, message, { round = null, words, rework = false }) => {
+    if (ctx.silent || message?.senderRole !== SENDER_ROLE.CLIENT) return null;
+    const composed = changeConfirm({ project: ctx.project, round, max: ctx.rules.maxRevisionRounds, words, rework, brain: ctx.brain, language: languageFor(ctx, SENDER_ROLE.CLIENT) });
+    return sendMessage(ctx, {
+      kind: OUTBOX_KIND.CHANGE_CONFIRM,
+      toRole: SENDER_ROLE.CLIENT,
+      toUserId: ctx.client?.id || message.senderId || null,
+      composed,
+      dedupeKey: `change-confirm:${message.id}`,
+    });
+  };
+
+  /**
+   * The change goes to the expert right away (in working hours; otherwise at the next opening), with
+   * the client's own words. It joins the last numbered task list, so "N done" finds it.
+   */
+  const sendChangeToExpert = async (ctx, task, { round, words, about, kind }) => {
+    if (ctx.silent || !ctx.rules.sendChangesRightAway || !ctx.freelancer?.id || !task?.id) return null;
+    const daily = ctx.settings.lastDailyTasks;
+    let number = null;
+    if (Array.isArray(daily?.tasks) && daily.tasks.length && !daily.tasks.some((item) => item.id === task.id)) {
+      number = Math.max(0, ...daily.tasks.map((item) => Number(item.index) || 0)) + 1;
+      ctx.settings.lastDailyTasks = { ...daily, tasks: [...daily.tasks, { id: task.id, index: number, title: task.title }] };
+    }
+    const composed = changeForExpert({
+      project: ctx.project,
+      freelancer: ctx.freelancer,
+      round,
+      max: ctx.rules.maxRevisionRounds,
+      words,
+      about: about?.title || null,
+      rework: kind === "REWORK",
+      extra: kind === "EXTRA",
+      number,
+      brain: ctx.brain,
+      language: languageFor(ctx, SENDER_ROLE.FREELANCER),
+    });
+    return sendMessage(ctx, { kind: OUTBOX_KIND.CHANGE_TASK, toRole: SENDER_ROLE.FREELANCER, toUserId: ctx.freelancer.id, composed, dedupeKey: `change:${task.id}` });
+  };
+
+  /** The work the client wants changed waits for the changed version (not asked for approval again). */
+  const holdOriginal = async (ctx, about) => {
+    if (about && about.status === TASK_STATUS.VERIFIED && about.waitingOn === WAITING_ON.CLIENT) {
+      await updateTask(ctx, about, { waitingOn: WAITING_ON.FREELANCER }, "the client asked for a change; it waits for the changed version");
+    }
+  };
+
+  // `kind`: "ROUND" (one of the included change rounds), "EXTRA" (approved by the PM past the
+  // included rounds) or "REWORK" (work that missed the brief or earlier feedback: no round).
+  // `about`: the task the change is about (null = the whole phase).
+  const addChangeTask = async (ctx, phase, { summary, content, messageId, round, kind = null, about = null }) => {
+    const extra = round != null && round > ctx.rules.maxRevisionRounds;
+    const taskKind = kind === "REWORK" ? "REWORK" : extra ? "EXTRA" : "ROUND";
+    // WS-B1: the client's exact words stay in the title (amounts, money words and secrets redacted).
+    const title = changeTaskTitle({ summary, content, kind: taskKind });
     const fields = {
       title,
       description: safeQuote(content || summary || "", 1500) || null,
       isChangeRequest: true,
-      // An extra round approved by the human PM is stored without a round number.
-      revisionRound: extra ? null : round,
+      // An extra round approved by the human PM and rework are stored without a round number.
+      revisionRound: taskKind === "ROUND" ? round : null,
       sourceMessageId: messageId || null,
       status: TASK_STATUS.TODO,
       waitingOn: WAITING_ON.FREELANCER,
@@ -898,20 +1040,32 @@ export const createAiPmEngine = (deps = {}) => {
     const task = await planStore.addTask(ctx.aiProject.id, phase.id, fields);
     const row = task && task.id ? task : { id: null, aiProjectId: ctx.aiProject.id, phaseId: phase.id, ...fields };
     if (row.id) ctx.tasks.unshift(row);
-    logChange(ctx, { entity: "task", id: row.id, title, created: true, why: `client change request, round ${round}` });
+    logChange(ctx, { entity: "task", id: row.id, title, created: true, why: taskKind === "REWORK" ? "client feedback: rework, no change round" : `client change request, round ${round}` });
+    if (row.id) {
+      rememberChange(ctx.settings, row, { of: about?.id || null, wholePhase: !about, kind: taskKind, messageId: messageId || null, at: ctx.now.toISOString() });
+      await sendChangeToExpert(ctx, row, { round, words: content || summary, about, kind: taskKind });
+    }
     return row;
   };
 
-  const handleChangeRequest = async (ctx, message, tag) => {
+  /** The phase a client change belongs to and the task it is about (only a task of that phase). */
+  const changeTarget = (ctx, tag) => {
     const linked = taskById(ctx, tag.linkedTaskId);
     let phase = linked ? phaseById(ctx, linked.phaseId) : null;
     if (!phase || phase.status === PHASE_STATUS.APPROVED) phase = currentPhase(ctx);
+    const about = linked && phase && linked.phaseId === phase.id && linked.status !== TASK_STATUS.CANCELLED ? linked : null;
+    return { linked, phase, about };
+  };
+
+  const handleChangeRequest = async (ctx, message, tag) => {
+    const { linked, phase, about } = changeTarget(ctx, tag);
     if (!phase) {
-      return raiseEscalation(ctx, unclearEscalation({ projectTitle: ctx.project.title, message, reason: "A change request, but no open phase." }));
+      const held = await sendHolding(ctx, message, HOLD.UNKNOWN);
+      return raiseEscalation(ctx, withHeld(unclearEscalation({ projectTitle: ctx.project.title, message, reason: "A change request, but no open phase." }), held));
     }
     if (linked) {
       await updateTask(ctx, linked, { rejectionCount: (linked.rejectionCount || 0) + 1 }, "client asked for changes");
-      if (linked.rejectionCount >= 2) {
+      if (linked.rejectionCount >= ctx.rules.reworkRoundsBeforeAlert) {
         await raiseEscalation(ctx, qualityEscalation({ projectTitle: ctx.project.title, message, task: linked, reason: "rejected_twice" }));
       }
     }
@@ -923,31 +1077,48 @@ export const createAiPmEngine = (deps = {}) => {
         ...(ctx.settings.pendingChangeRequests || {}),
         [spec.dedupeKey]: { phaseId: phase.id, summary: tag.summary || null, content: String(message.content || "").slice(0, 1500), messageId: message.id },
       };
-      return raiseEscalation(ctx, spec);
+      // WS-B1: the client hears that a person checks the change past the included rounds.
+      const held = await sendHolding(ctx, message, HOLD.OVER_LIMIT, { max: maxRounds });
+      return raiseEscalation(ctx, withHeld(spec, held));
     }
     const round = rounds + 1;
     const patch = { revisionRounds: round };
     if (phase.status === PHASE_STATUS.AWAITING_APPROVAL) Object.assign(patch, { status: PHASE_STATUS.IN_PROGRESS, approvalRequestedAt: null });
     await updatePhase(ctx, phase, patch, `client change request (round ${round} of ${maxRounds})`);
-    await addChangeTask(ctx, phase, { summary: tag.summary, content: message.content, messageId: message.id, round });
-    ctx.moved.push(ctx.t("fact.change_added", { round, max: maxRounds }));
+    await addChangeTask(ctx, phase, { summary: tag.summary, content: message.content, messageId: message.id, round, about });
+    await holdOriginal(ctx, about);
+    // WS-B1: the client is told right away; the daily update repeats it only when that did not go out.
+    const confirm = await sendChangeConfirm(ctx, message, { round, words: message.content });
+    if (!confirm || confirm.skipped) ctx.moved.push(ctx.t("fact.change_added", { round, max: maxRounds }));
   };
 
+  /**
+   * WS-B1: the work does not match the brief or earlier feedback → a rework task with the client's
+   * words (no change round, never charged). The same feedback again (Rules reworkRoundsBeforeAlert
+   * times) or that many rework rounds in the part → a person decides (Quality decision).
+   */
   const handleQuality = async (ctx, message, tag) => {
-    const linked = taskById(ctx, tag.linkedTaskId);
+    const { linked, phase, about } = changeTarget(ctx, tag);
     if (linked) await updateTask(ctx, linked, { rejectionCount: (linked.rejectionCount || 0) + 1 }, "client quality complaint");
-    await raiseEscalation(
-      ctx,
-      qualityEscalation({
-        projectTitle: ctx.project.title,
-        message,
-        task: linked,
-        reason: linked && linked.rejectionCount >= 2 ? "rejected_twice" : "complaint",
-      })
-    );
+    const limit = ctx.rules.reworkRoundsBeforeAlert;
+    const same = phase ? countSameFeedback(ctx.settings, { phaseId: phase.id, taskId: about?.id || null, content: message.content, at: ctx.now.toISOString() }) : 0;
+    const reworks = phase ? Number(ctx.settings.reworkRounds?.[phase.id]) || 0 : 0;
+    if (!phase || same >= limit || reworks >= limit) {
+      const held = await sendHolding(ctx, message, HOLD.UNKNOWN);
+      const spec = qualityEscalation({ projectTitle: ctx.project.title, message, task: linked, reason: linked && linked.rejectionCount >= 2 ? "rejected_twice" : "complaint" });
+      const why = !phase ? "" : same >= limit ? ` The client gave this feedback ${same} times.` : ` This part already had ${reworks} rework rounds.`;
+      return raiseEscalation(ctx, withHeld({ ...spec, whatHappened: `${spec.whatHappened}${why}`, triedSoFar: "The AI did not add another rework task." }, held));
+    }
+    ctx.settings.reworkRounds = { ...(ctx.settings.reworkRounds || {}), [phase.id]: reworks + 1 };
+    if (phase.status === PHASE_STATUS.AWAITING_APPROVAL) {
+      await updatePhase(ctx, phase, { status: PHASE_STATUS.IN_PROGRESS, approvalRequestedAt: null }, "client feedback: rework (no change round)");
+    }
+    await addChangeTask(ctx, phase, { summary: tag.summary, content: message.content, messageId: message.id, round: null, kind: "REWORK", about });
+    await holdOriginal(ctx, about);
+    await sendChangeConfirm(ctx, message, { rework: true, words: message.content });
   };
 
-  const PHASE_WORDS = { PENDING: "not started yet", IN_PROGRESS: "in progress", AWAITING_APPROVAL: "done and waiting for the client's approval", APPROVED: "approved by the client" };
+  const PHASE_WORDS = { PENDING: "not started yet", IN_PROGRESS: "in progress", AWAITING_APPROVAL: "done and waiting for the client's approval", APPROVED: "approved by the client", AWAITING_PAYMENT: "starts soon" };
   const TASK_WORDS = {
     TODO: "not started yet",
     IN_PROGRESS: "in progress",
@@ -971,19 +1142,27 @@ export const createAiPmEngine = (deps = {}) => {
       const waiting = task.status !== TASK_STATUS.COMPLETED && WAITING_WORDS[task.waitingOn] ? `, waiting on ${WAITING_WORDS[task.waitingOn]}` : "";
       facts.push(`Task "${task.title}": ${TASK_WORDS[task.status] || "in progress"}${waiting}.`);
     }
+    // WS-B1: how Catalance works (true for every project), so "can I see it first?" gets an answer.
+    facts.push("Before any part is final, the client is shown it here first to check it, and then approves it or asks for changes.");
     return facts;
   };
 
-  const handleQuestion = async (ctx, message, tagRow) => {
+  // WS-B1: `parts` (the parts of the message that expect a reply) are answered in one reply; the parts
+  // nobody could answer get the "let me check with the team" line and one decision. `decided`: a
+  // person already has a decision about this message (money), so no second one is raised.
+  const handleQuestion = async (ctx, message, tagRow, { parts = null, decided = false } = {}) => {
     if (ctx.silent) return; // a human has taken over: they answer
     const person = personFor(ctx, message.senderRole);
+    const isClient = message.senderRole === SENDER_ROLE.CLIENT;
+    const askParts = parts || askableParts(message.content);
     const answer = await compose(
       ctx,
       "answer",
       {
         project: ctx.project,
         person,
-        question: message.content,
+        question: parts?.length === 1 ? parts[0] : message.content,
+        ...(askParts.length > 1 ? { parts: askParts } : {}),
         role: message.senderRole,
         // Picks the team's service notes. Kept out of `project` so the client label stays as it was.
         serviceKey: ctx.aiProject.serviceKey || null,
@@ -1001,30 +1180,59 @@ export const createAiPmEngine = (deps = {}) => {
     );
     // No answer (not in the sources, or Rules say the AI does not answer questions): a person replies.
     if (!answer) {
+      if (decided) return null;
+      const held = isClient ? await sendHolding(ctx, message, HOLD.UNKNOWN) : null;
       return raiseEscalation(
         ctx,
-        unclearEscalation({
-          projectTitle: ctx.project.title,
-          message,
-          reason: "It is a question the AI cannot answer from the project details.",
-          dedupeKey: `unclear:question:${message.id}`,
-        })
+        withHeld(
+          unclearEscalation({
+            projectTitle: ctx.project.title,
+            message,
+            reason: "It is a question the AI cannot answer from the project details.",
+            dedupeKey: `unclear:question:${message.id}`,
+          }),
+          held
+        )
       );
+    }
+    const unanswered = Array.isArray(answer.trace?.unanswered) ? answer.trace.unanswered.filter(Boolean) : [];
+    let composed = answer;
+    let holdAfter = false;
+    if (unanswered.length && isClient && !decided && ctx.rules.holdingReplies) {
+      // A draft answer waits for a person: the "let me check" line then goes out on its own now.
+      if (ctx.aiProject.clientMessageMode === MESSAGE_MODE.DRAFT) holdAfter = true;
+      else composed = { ...answer, body: `${answer.body}\n\n${holdingLine(HOLD.UNKNOWN, { rules: ctx.rules, brain: ctx.brain, language: answer.language || languageFor(ctx, SENDER_ROLE.CLIENT) }).text}` };
     }
     const result = await sendMessage(ctx, {
       kind: OUTBOX_KIND.ANSWER,
       toRole: message.senderRole,
       toUserId: person?.id || message.senderId,
-      composed: answer,
+      composed,
       dedupeKey: `answer:${message.id}`,
     });
     if (!result?.skipped && tagRow?.id) {
       await prisma.aiPmMessageTag.update({ where: { id: tagRow.id }, data: { answeredAt: ctx.now } });
     }
+    const held = holdAfter ? await sendHolding(ctx, message, HOLD.UNKNOWN) : null;
+    if (unanswered.length && !decided) {
+      const told = composed !== answer || Boolean(held && !held.skipped);
+      await raiseEscalation(ctx, {
+        ...unclearEscalation({
+          projectTitle: ctx.project.title,
+          message,
+          reason: `The AI answered the rest, but could not answer: ${unanswered.map((part) => `"${safeQuote(part, 160)}"`).join("; ")}.`,
+          dedupeKey: `unclear:question:${message.id}`,
+        }),
+        triedSoFar: told ? "Answered the other parts and told the client the team will check this one." : "Answered the other parts.",
+      });
+    }
+    return null;
   };
 
   const handleBlocker = async (ctx, message, tag) => {
     const linked = taskById(ctx, tag.linkedTaskId);
+    // WS-B2: waiting for the client → the client is asked directly with a date; a person only if it does not come.
+    if (await clientInputs.onExpertWaiting(ctx, { task: linked, text: message.content, tag, message })) return;
     if (linked && OPEN_TASK_STATUSES.includes(linked.status)) {
       await updateTask(
         ctx,
@@ -1052,7 +1260,30 @@ export const createAiPmEngine = (deps = {}) => {
       // Tri-state: true / false, or null = "might be outside the proposal, nobody judged it" (the reader
       // returns null for scope candidates when no LLM is available). Unknown scope is never acted on.
       isOutsideScope: raw?.isOutsideScope === true ? true : raw?.isOutsideScope === null && type === TAG_TYPE.CHANGE_REQUEST ? null : false,
+      // WS-B1 contract for WS-B2: the expert waits on the client (chat-reader waitingOnClientOf).
+      ...(raw?.waitingOnClient === true ? { waitingOnClient: true, waitingFor: raw.waitingFor ? safeQuote(raw.waitingFor, 80) : null } : {}),
     };
+  };
+
+  /**
+   * WS-B1: money (payment, price, discount, invoice) → holding reply hold.money and a Money decision;
+   * a refund or cancel ask → hold.refund and a Refund request decision. Other questions in the same
+   * message are still answered (never the money part).
+   */
+  const handleMoney = async (ctx, message) => {
+    const isClient = message.senderRole === SENDER_ROLE.CLIENT;
+    const refund = isClient && isRefundRequest(message.content);
+    const held = isClient ? await sendHolding(ctx, message, refund ? HOLD.REFUND : HOLD.MONEY) : null;
+    const spec = refund
+      ? refundEscalation({ projectTitle: ctx.project.title, message, held: Boolean(held && !held.skipped) })
+      : withHeld(moneyEscalation({ projectTitle: ctx.project.title, message }), held);
+    const row = await raiseEscalation(ctx, spec);
+    if (isClient && !refund && ctx.rules.answerQuestions !== false) {
+      const all = splitMessageParts(message.content);
+      const others = all.filter((part) => !isMoneyMessage(part) && askableParts(part).length);
+      if (others.length && others.length < all.length) await handleQuestion(ctx, message, null, { parts: others, decided: true });
+    }
+    return row;
   };
 
   const handleMessage = async (ctx, message, tag, tagRow) => {
@@ -1061,24 +1292,38 @@ export const createAiPmEngine = (deps = {}) => {
     if (role === SENDER_ROLE.FREELANCER) ctx.settings.freelancerLastMessageAt = at;
     if (role === SENDER_ROLE.CLIENT) ctx.settings.clientLastMessageAt = at;
     if (role !== SENDER_ROLE.CLIENT && role !== SENDER_ROLE.FREELANCER) return; // Catalance staff: record only
+    if (role === SENDER_ROLE.CLIENT) await clientInputs.onClientMessage(ctx, message); // WS-B2: files the client sent
 
-    if (tag.type === TAG_TYPE.MONEY) return raiseEscalation(ctx, moneyEscalation({ projectTitle: ctx.project.title, message }));
+    // WS-B1: the client always gets a short holding reply while a person decides (money, refunds,
+    // something new, messages the AI cannot place); the AI itself still answers none of it.
+    if (tag.type === TAG_TYPE.MONEY) return handleMoney(ctx, message);
 
     const lowConfidence = tag.confidence !== null && tag.confidence < ctx.rules.confidence;
     if (lowConfidence && ![TAG_TYPE.OTHER, TAG_TYPE.STATUS_REPLY].includes(tag.type)) {
+      const held = role === SENDER_ROLE.CLIENT ? await sendHolding(ctx, message, HOLD.UNKNOWN) : null;
       return raiseEscalation(
         ctx,
-        unclearEscalation({ projectTitle: ctx.project.title, message, reason: `The AI is not sure what this means (it looked like ${tag.type}).` })
+        withHeld(unclearEscalation({ projectTitle: ctx.project.title, message, reason: `The AI is not sure what this means (it looked like ${tag.type}).` }), held)
+      );
+    }
+    // WS-B1: a client message the AI could not place that asks for something (it used to be dropped).
+    if (lowConfidence && tag.type === TAG_TYPE.OTHER && role === SENDER_ROLE.CLIENT && looksLikeRequest(message.content)) {
+      const held = await sendHolding(ctx, message, HOLD.UNKNOWN);
+      return raiseEscalation(
+        ctx,
+        withHeld(unclearEscalation({ projectTitle: ctx.project.title, message, reason: "The AI could not tell what the client wants.", dedupeKey: `unclear:other:${message.id}` }), held)
       );
     }
 
     if (tag.type === TAG_TYPE.SCOPE_CHANGE || (tag.isOutsideScope && role === SENDER_ROLE.CLIENT)) {
-      return raiseEscalation(ctx, scopeEscalation({ projectTitle: ctx.project.title, message, summary: tag.summary }));
+      const held = role === SENDER_ROLE.CLIENT ? await sendHolding(ctx, message, HOLD.NEW_REQUEST) : null;
+      return raiseEscalation(ctx, withHeld(scopeEscalation({ projectTitle: ctx.project.title, message, summary: tag.summary }), held));
     }
     // A request for something new ("also add a blog section") that nobody could check against the
     // proposal: the human PM decides; no task, no revision round.
     if (tag.type === TAG_TYPE.CHANGE_REQUEST && tag.isOutsideScope === null && role === SENDER_ROLE.CLIENT) {
-      return raiseEscalation(ctx, scopeEscalation({ projectTitle: ctx.project.title, message, summary: tag.summary, unsure: true }));
+      const held = await sendHolding(ctx, message, HOLD.MAYBE_NEW);
+      return raiseEscalation(ctx, withHeld(scopeEscalation({ projectTitle: ctx.project.title, message, summary: tag.summary, unsure: true }), held));
     }
 
     switch (tag.type) {
@@ -1201,7 +1446,7 @@ export const createAiPmEngine = (deps = {}) => {
   const planToday = (ctx) => {
     const max = ctx.rules.maxDailyTasks;
     const dayStart = atIst(ctx.now, 0);
-    const workable = (task) => [TASK_STATUS.TODO, TASK_STATUS.IN_PROGRESS, TASK_STATUS.CLAIMED_DONE].includes(task.status);
+    const workable = (task) => [TASK_STATUS.TODO, TASK_STATUS.IN_PROGRESS, TASK_STATUS.CLAIMED_DONE].includes(task.status) && !paymentPoints.isHeldTask(ctx, task);
     const activePhaseIds = new Set(
       ctx.phases.filter((phase) => [PHASE_STATUS.IN_PROGRESS, PHASE_STATUS.AWAITING_APPROVAL].includes(phase.status)).map((phase) => phase.id)
     );
@@ -1225,7 +1470,7 @@ export const createAiPmEngine = (deps = {}) => {
     return picked;
   };
 
-  const sendDailyTasks = async (ctx, picked) => {
+  const sendDailyTasks = async (ctx, picked, { dedupeKey = null } = {}) => {
     const dateKey = istDateKey(ctx.now);
     const yesterday = new Set((ctx.settings.lastDailyTasks?.tasks || []).map((item) => item.id));
     const list = picked.map(({ task, reason }, i) => ({
@@ -1237,6 +1482,7 @@ export const createAiPmEngine = (deps = {}) => {
       carriedOver: yesterday.has(task.id),
       isChangeRequest: Boolean(task.isChangeRequest),
       needsLink: task.status === TASK_STATUS.CLAIMED_DONE,
+      dueDate: task.dueDate || null, // WS-B2: shown as "by Thursday" when Rules show due dates
       // Plain words the composer may show next to the task (never a deadline). Catalog texts
       // (AI PM Control → Messages), the built-in English ones without training.
       reason: task.status === TASK_STATUS.CLAIMED_DONE
@@ -1257,6 +1503,8 @@ export const createAiPmEngine = (deps = {}) => {
         project: ctx.project,
         freelancer: ctx.freelancer,
         tasks: list.map(({ planReason: _planReason, ...item }) => item),
+        now: ctx.now, // WS-B2: due dates in plain words, and what the client still has to send
+        waiting: clientInputs.waitingForExpert(ctx),
       },
       SENDER_ROLE.FREELANCER
     );
@@ -1265,7 +1513,7 @@ export const createAiPmEngine = (deps = {}) => {
       toRole: SENDER_ROLE.FREELANCER,
       toUserId: ctx.freelancer?.id,
       composed,
-      dedupeKey: `daily:${dateKey}`,
+      dedupeKey: dedupeKey || `daily:${dateKey}`,
     });
     if (result?.skipped) return result;
     for (const { task } of picked) {
@@ -1286,9 +1534,17 @@ export const createAiPmEngine = (deps = {}) => {
   };
 
   const sendProgress = async (ctx) => {
-    const pending = pendingFromClient(ctx);
+    // WS-B2: what the client must send is said in plain words (waitingFor), and while anything waits for
+    // the client or is on hold the update never says the work is going on as planned.
+    const pending = pendingFromClient(ctx).filter((item) => item.type !== "input");
+    const status = clientInputs.progressArgs(ctx);
     const moved = ctx.moved.slice(0, 6);
-    if (!moved.length && !pending.length) {
+    if (!moved.length && !pending.length && status.askedToday) {
+      // The client was asked for the files this morning: that message says it all.
+      ctx.run.messages.push({ at: stamp(), kind: OUTBOX_KIND.PROGRESS, toRole: SENDER_ROLE.CLIENT, toUserId: ctx.client?.id || null, skipped: "inputs_asked" });
+      return { skipped: "inputs_asked" };
+    }
+    if (!moved.length && !pending.length && !status.blocked) {
       // Nothing moved and nothing waits for the client: Rules decide whether "work is going on" is sent.
       if (!ctx.rules.progressWhenNoNews) {
         ctx.run.messages.push({ at: stamp(), kind: OUTBOX_KIND.PROGRESS, toRole: SENDER_ROLE.CLIENT, toUserId: ctx.client?.id || null, skipped: "no_news" });
@@ -1305,6 +1561,9 @@ export const createAiPmEngine = (deps = {}) => {
         client: ctx.client,
         moved,
         pendingFromClient: pending.map(({ name, link, whatToCheck, type }) => ({ name, link, whatToCheck, type })),
+        waitingFor: status.waitingFor,
+        onHold: status.onHold,
+        blocked: status.blocked,
       },
       SENDER_ROLE.CLIENT
     );
@@ -1318,16 +1577,20 @@ export const createAiPmEngine = (deps = {}) => {
   };
 
   const runStateEscalations = async (ctx) => {
+    // WS-E: no expert yet (paid before the hire): no expert or late-work checks, only the no-expert offer.
+    if (isWaitingForExpert(ctx.aiProject)) return expertFlow.checkWaitingForExpert(ctx);
     const specs = evaluateEscalations({
       aiProject: ctx.aiProject,
       project: ctx.project,
       phases: ctx.phases,
-      tasks: ctx.tasks,
+      tasks: paymentPoints.tasksForEscalations(ctx), // not the tasks of a part that waits for the client's payment
       settings: ctx.settings,
       now: ctx.now,
       rules: ctx.rules, // thresholds from AI PM Control → Rules
     });
     for (const spec of specs) await raiseEscalation(ctx, spec);
+    // WS-C: one late work decision per project, the silent expert ladder, decisions that close themselves.
+    await decisions.checkTiming(ctx);
   };
 
   const checkOverdueAnswers = async (ctx) => {
@@ -1349,7 +1612,9 @@ export const createAiPmEngine = (deps = {}) => {
   const startProject = (projectId, options = {}) => startProjectWith(projectId, options, undefined);
 
   // `preloaded`: the training an operation over several projects (autoStart) already read.
-  const startProjectWith = async (projectId, { userId = null, clientMessageMode, auto = false } = {}, preloaded) => {
+  // WS-E: `allowNoExpert` (start at payment only) starts a paid project with no expert yet in "waiting for
+  // expert" mode; `startedBy` / `paidAt` are kept in the settings (the 48-hour no-expert offer counts from paidAt).
+  const startProjectWith = async (projectId, { userId = null, clientMessageMode, auto = false, allowNoExpert = false, startedBy = null, paidAt = null } = {}, preloaded) => {
     const given = clientMessageMode !== undefined && clientMessageMode !== null && clientMessageMode !== "";
     if (given && !Object.values(MESSAGE_MODE).includes(clientMessageMode)) throw httpError("Invalid clientMessageMode", 400);
     const brain = preloaded !== undefined ? preloaded : await readBrain();
@@ -1363,7 +1628,8 @@ export const createAiPmEngine = (deps = {}) => {
         where: { projectId, status: "ACCEPTED" },
         select: { id: true, freelancerId: true, createdAt: true, updatedAt: true },
       });
-      if (!proposal?.freelancerId) throw httpError("This project has no accepted proposal (no expert) yet.", 400);
+      if (!proposal?.freelancerId && !allowNoExpert) throw httpError("This project has no accepted proposal (no expert) yet.", 400);
+      const waitingForExpert = !proposal?.freelancerId; // WS-E
       // Work already recorded in Catalance (an old project): only the task keys, never money.
       const recorded = await prisma.project.findUnique({
         where: { id: projectId },
@@ -1386,9 +1652,10 @@ export const createAiPmEngine = (deps = {}) => {
       const planTasks = (plan?.phases || []).flatMap((phase) => phase.tasks || []);
       const doneBefore = planTasks.filter((task) => task.status === TASK_STATUS.COMPLETED).length;
       const submittedBefore = planTasks.filter((task) => task.status === TASK_STATUS.CLAIMED_DONE).length;
-      const hiredAt = proposal.updatedAt || proposal.createdAt || null;
+      const hiredAt = proposal?.updatedAt || proposal?.createdAt || null;
       const joining =
-        doneBefore + submittedBefore > 0 || (hiredAt != null && now.getTime() - new Date(hiredAt).getTime() > JOIN_AFTER_MS);
+        !waitingForExpert &&
+        (doneBefore + submittedBefore > 0 || (hiredAt != null && now.getTime() - new Date(hiredAt).getTime() > JOIN_AFTER_MS));
 
       const aiProject = await prisma.aiPmProject.create({
         data: {
@@ -1396,8 +1663,8 @@ export const createAiPmEngine = (deps = {}) => {
           status: PROJECT_STATUS.ACTIVE,
           serviceKey: sop?.serviceKey || null,
           sopSource: sop?.source || null,
-          proposalRef: proposal.id,
-          freelancerId: proposal.freelancerId,
+          proposalRef: proposal?.id || null,
+          freelancerId: proposal?.freelancerId || null,
           clientId: project.ownerId,
           humanPmId,
           startDate: now,
@@ -1410,6 +1677,9 @@ export const createAiPmEngine = (deps = {}) => {
             startedById: userId || null,
             ...(auto ? { autoStarted: true } : {}),
             ...(joining ? { joinedRunningProject: true, recordedBefore: { done: doneBefore, submitted: submittedBefore } } : {}),
+            ...(waitingForExpert ? { waitingForExpert: true } : {}),
+            ...(startedBy ? { startedBy: String(startedBy) } : {}),
+            ...(paidAt ? { paidAt: new Date(paidAt).toISOString() } : {}),
           },
         },
       });
@@ -1435,6 +1705,7 @@ export const createAiPmEngine = (deps = {}) => {
           joining,
           doneBefore,
           submittedBefore,
+          waitingForExpert,
         };
         const why = humanPmFallback ? "no project manager on the project: an admin is the human PM" : auto ? "started automatically" : "started";
         logChange(ctx, { entity: "project", id: aiProject.id, created: true, by: userId || null, why });
@@ -1456,6 +1727,7 @@ export const createAiPmEngine = (deps = {}) => {
           [ctx.freelancer, SENDER_ROLE.FREELANCER],
           [ctx.client, SENDER_ROLE.CLIENT],
         ]) {
+          if (waitingForExpert && role === SENDER_ROLE.FREELANCER) continue; // WS-E: the expert gets a welcome on hire
           const composed = await compose(
             ctx,
             "kickoff",
@@ -1468,6 +1740,9 @@ export const createAiPmEngine = (deps = {}) => {
               joining,
               currentPhase,
               doneBefore: doneBefore > 0,
+              ...(waitingForExpert ? { waitingForExpert: true } : {}), // WS-E: no expert yet
+              // WS-B2: what the client must send first (with the date), and the tasks' due dates.
+              ...(await clientInputs.kickoffArgs(ctx, { role, joining, firstTasks, phase: first })),
             },
             role
           );
@@ -1475,11 +1750,11 @@ export const createAiPmEngine = (deps = {}) => {
             kind: OUTBOX_KIND.KICKOFF,
             toRole: role,
             toUserId: person?.id,
-            composed,
+            composed: waitingForExpert ? expertFlow.addWaitingLine(ctx, composed) : composed,
             dedupeKey: `kickoff:${role.toLowerCase()}`,
           });
         }
-        return { aiProjectId: aiProject.id, phases: ctx.phases.length, tasks: ctx.tasks.length, humanPmId, humanPmFallback, joining, doneBefore };
+        return { aiProjectId: aiProject.id, phases: ctx.phases.length, tasks: ctx.tasks.length, humanPmId, humanPmFallback, joining, doneBefore, waitingForExpert };
       });
     });
   };
@@ -1511,8 +1786,10 @@ export const createAiPmEngine = (deps = {}) => {
     const runningIds = new Set((running || []).map((row) => row.projectId));
     const hired = new Map();
     for (const row of accepted || []) if (row.freelancerId && !hired.has(row.projectId)) hired.set(row.projectId, row);
+    // WS-A: test projects (test-projects.js) are never started by "start all" or auto-start.
+    const testIds = typeof deps.listTestProjectIds === "function" ? new Set(await Promise.resolve(deps.listTestProjectIds()).catch(() => [])) : null;
     const waiting = projects.filter(
-      (project) => !runningIds.has(project.id) && hired.has(project.id) && !(Number(project.progress) >= 100)
+      (project) => !runningIds.has(project.id) && hired.has(project.id) && !(Number(project.progress) >= 100) && !testIds?.has(project.id)
     );
     const userIds = [...new Set(waiting.flatMap((project) => [project.ownerId, hired.get(project.id).freelancerId]).filter(Boolean))];
     const people = userIds.length
@@ -1597,11 +1874,16 @@ export const createAiPmEngine = (deps = {}) => {
           ctx.run.read.pmInstructions = (ctx.settings.pmInstructions || []).map((item) => item.instruction);
           await processInbox(ctx); // 1–4
           await checkPhaseReadiness(ctx);
-          const picked = planToday(ctx); // 5
+          const waiting = isWaitingForExpert(ctx.aiProject); // WS-E: no expert yet: no tasks, no daily update
+          if (!waiting) await paymentPoints.reconcile(ctx, { mode: "daily" }); // WS-D: paid? due? remind?
+          // WS-B2: ask, remind, move dates, alert. Not while the client waits for an expert (WS-E: quiet then;
+          // the files were asked for in the first message and the reminders start once the expert joins).
+          if (!ctx.silent && !waiting) await clientInputs.runDaily(ctx);
+          const picked = waiting ? [] : planToday(ctx); // 5
           ctx.run.read.planned = picked.map(({ task, reason }) => ({ id: task.id, title: task.title, reason }));
           let sent = null;
           if (!ctx.silent && picked.length) sent = await sendDailyTasks(ctx, picked); // 6
-          if (!ctx.silent) await sendProgress(ctx); // 7
+          if (!ctx.silent && !waiting) await sendProgress(ctx); // 7
           await runStateEscalations(ctx); // 9
           return { date: dateKey, planned: picked.length, sent: Boolean(sent && !sent.skipped) };
         },
@@ -1621,6 +1903,7 @@ export const createAiPmEngine = (deps = {}) => {
         const dateKey = istDateKey(ctx.now);
         await processInbox(ctx);
         await checkPhaseReadiness(ctx);
+        await paymentPoints.reconcile(ctx, { mode: "light" }); // WS-D
         // Silence is judged against the previous reminder, before today's reminder goes out.
         await runStateEscalations(ctx);
         let reminded = false;
@@ -1630,9 +1913,9 @@ export const createAiPmEngine = (deps = {}) => {
           const openTasks = (daily.tasks || [])
             .map((item) => taskById(ctx, item.id))
             .filter((task) => task && OPEN_TASK_STATUSES.includes(task.status))
-            .map((task) => ({ id: task.id, title: task.title }));
+            .map((task) => ({ id: task.id, title: task.title, dueDate: task.dueDate || null })); // WS-B2: due date
           if (!replied && openTasks.length) {
-            const composed = await compose(ctx, "reminder", { project: ctx.project, freelancer: ctx.freelancer, openTasks }, SENDER_ROLE.FREELANCER);
+            const composed = await compose(ctx, "reminder", { project: ctx.project, freelancer: ctx.freelancer, openTasks, now: ctx.now }, SENDER_ROLE.FREELANCER);
             const result = await sendMessage(ctx, {
               kind: OUTBOX_KIND.REMINDER,
               toRole: SENDER_ROLE.FREELANCER,
@@ -1695,6 +1978,7 @@ export const createAiPmEngine = (deps = {}) => {
         if (event?.type === "client_approval") return clientButtonApproval(ctx, event);
         await processInbox(ctx);
         await checkPhaseReadiness(ctx);
+        await paymentPoints.reconcile(ctx, { mode: "light" }); // WS-D
         return { read: ctx.run.read.newMessages || 0 };
       });
     });
@@ -1760,6 +2044,7 @@ export const createAiPmEngine = (deps = {}) => {
         await processInbox(ctx);
         await checkOverdueAnswers(ctx);
         await checkPhaseReadiness(ctx);
+        await paymentPoints.reconcile(ctx, { mode: "light" }); // WS-D
         await runStateEscalations(ctx);
         return {};
       });
@@ -1935,7 +2220,22 @@ export const createAiPmEngine = (deps = {}) => {
   const confirmPhasePayment = async (phaseId, options = {}) => {
     const phase = await prisma.aiPmPhase.findUnique({ where: { id: phaseId } });
     if (!phase) throw httpError("Phase not found", 404);
-    return withLock(phase.aiProjectId, () => confirmPhasePaymentUnlocked(phaseId, options));
+    return withLock(phase.aiProjectId, async () => {
+      const result = await confirmPhasePaymentUnlocked(phaseId, options);
+      // WS-D: the confirmed part may make the next payment due (link to the client) or finish the project.
+      if (!result?.alreadyConfirmed) await afterConfirmRun(phase.aiProjectId, phaseId, options.userId);
+      return result;
+    });
+  };
+
+  const afterConfirmRun = async (aiProjectId, phaseId, userId) => {
+    try {
+      const ctx = await loadContext(aiProjectId, { kind: RUN_KIND.PHASE, trigger: `after_confirm:${userId || "-"}`, lazyLog: true });
+      if (ctx.aiProject.status !== PROJECT_STATUS.ACTIVE) return;
+      await runWithLog(ctx, () => paymentPoints.afterPmConfirm(ctx, phaseId));
+    } catch (error) {
+      logger.warn?.("[AI PM] payment step after the confirm failed:", error?.message || error);
+    }
   };
 
   const resolveEscalation = async (escalationId, { decision, instruction = null, userId } = {}) => {
@@ -1977,6 +2277,12 @@ export const createAiPmEngine = (deps = {}) => {
             const result = await confirmPhasePaymentUnlocked(escalation.relatedPhaseId, { userId });
             actions.push("phase_confirmed");
             logChange(ctx, { entity: "phase", id: escalation.relatedPhaseId, action: "confirm_phase", result });
+            // WS-D: the confirmed part may make the next payment due or finish the project.
+            if (!result?.alreadyConfirmed) {
+              await paymentPoints.afterPmConfirm(ctx, escalation.relatedPhaseId).catch((error) => {
+                logChange(ctx, { entity: "payment", action: "after_confirm", error: String(error?.message || error).slice(0, 300) });
+              });
+            }
           } catch (error) {
             actions.push(`phase_confirm_failed: ${error?.message || error}`);
             logChange(ctx, { entity: "phase", id: escalation.relatedPhaseId, action: "confirm_phase", error: String(error?.message || error) });
@@ -1996,6 +2302,11 @@ export const createAiPmEngine = (deps = {}) => {
             ctx.settings.pendingChangeRequests = rest;
             actions.push("change_task_added");
           }
+        } else if (escalation.type === ESCALATION_TYPE.FOURTH_REVISION && ctx.settings.pendingChangeRequests?.[escalation.dedupeKey]) {
+          // WS-B1: decided without an extra round: the part is no longer held for that change.
+          const rest = { ...ctx.settings.pendingChangeRequests };
+          delete rest[escalation.dedupeKey];
+          ctx.settings.pendingChangeRequests = rest;
         }
         if (text) {
           ctx.settings.pmInstructions = [
@@ -2007,6 +2318,26 @@ export const createAiPmEngine = (deps = {}) => {
     });
     return { escalation: updated, actions };
   };
+
+  // ---------------- public: payment points (WS-D) ----------------
+  /** A payment was recorded (link webhook, link check or the website): release the part, thank, hand over. */
+  const checkPayments = (aiProjectId, { trigger = "payment", mode = "paid" } = {}) =>
+    withLock(aiProjectId, async () => {
+      const aiProject = await prisma.aiPmProject.findUnique({ where: { id: aiProjectId } });
+      if (!aiProject) return { skipped: "not_found" };
+      if (aiProject.status !== PROJECT_STATUS.ACTIVE) return { skipped: String(aiProject.status || "").toLowerCase() };
+      const ctx = await loadContext(aiProject, { kind: RUN_KIND.EVENT, trigger: `payments:${trigger}`, lazyLog: true });
+      return runWithLog(ctx, () => paymentPoints.reconcile(ctx, { mode: ["paid", "light", "daily"].includes(mode) ? mode : "paid" }));
+    });
+
+  /** Staff pressed Send link / Resend link on the Payments card. */
+  const sendPaymentLink = (aiProjectId, { sequence = null, userId = null } = {}) =>
+    withLock(aiProjectId, async () => {
+      const aiProject = await prisma.aiPmProject.findUnique({ where: { id: aiProjectId } });
+      if (!aiProject) throw httpError("AI project not found", 404);
+      const ctx = await loadContext(aiProject, { kind: RUN_KIND.MANUAL, trigger: `send_payment_link:${userId || "-"}` });
+      return runWithLog(ctx, () => paymentPoints.sendLinkNow(ctx, { sequence, userId }));
+    });
 
   // ---------------- public: drafts and plan edits by the human PM ----------------
   const manualLog = async (aiProjectId, { userId, action, change, result }) => {
@@ -2068,18 +2399,25 @@ export const createAiPmEngine = (deps = {}) => {
     });
   };
 
-  const editTask = (aiProjectId, taskId, patch = {}, { userId = null } = {}) =>
+  // WS-C: `tellClient` (option, or in the patch) — a due date moved later tells the client (decisions.js).
+  const editTask = (aiProjectId, taskId, patch = {}, { userId = null, tellClient } = {}) =>
     withLock(aiProjectId, async () => {
-      const result = await planStore.applyEdit(aiProjectId, { taskId, patch }, { userId });
-      await manualLog(aiProjectId, { userId, action: "edit_task", change: { entity: "task", id: taskId, set: patch } });
-      return result;
+      const { tellClient: inPatch, ...fields } = patch || {};
+      const before = fields.dueDate !== undefined ? await prisma.aiPmTask.findUnique({ where: { id: taskId } }) : null;
+      const result = await planStore.applyEdit(aiProjectId, { taskId, patch: fields }, { userId });
+      await manualLog(aiProjectId, { userId, action: "edit_task", change: { entity: "task", id: taskId, set: fields } });
+      const clientNotice = before ? await decisions.notifyDateMoved(aiProjectId, { entity: "task", before, tellClient: tellClient ?? inPatch, userId }) : null;
+      return clientNotice ? { ...result, clientNotice } : result;
     });
 
-  const editPhase = (aiProjectId, phaseId, patch = {}, { userId = null } = {}) =>
+  const editPhase = (aiProjectId, phaseId, patch = {}, { userId = null, tellClient } = {}) =>
     withLock(aiProjectId, async () => {
-      const result = await planStore.applyEdit(aiProjectId, { phaseId, patch }, { userId });
-      await manualLog(aiProjectId, { userId, action: "edit_phase", change: { entity: "phase", id: phaseId, set: patch } });
-      return result;
+      const { tellClient: inPatch, ...fields } = patch || {};
+      const before = fields.dueDate !== undefined ? await prisma.aiPmPhase.findUnique({ where: { id: phaseId } }) : null;
+      const result = await planStore.applyEdit(aiProjectId, { phaseId, patch: fields }, { userId });
+      await manualLog(aiProjectId, { userId, action: "edit_phase", change: { entity: "phase", id: phaseId, set: fields } });
+      const clientNotice = before ? await decisions.notifyDateMoved(aiProjectId, { entity: "phase", before, tellClient: tellClient ?? inPatch, userId }) : null;
+      return clientNotice ? { ...result, clientNotice } : result;
     });
 
   const addTask = (aiProjectId, phaseId, fields = {}, { userId = null } = {}) =>
@@ -2088,6 +2426,17 @@ export const createAiPmEngine = (deps = {}) => {
       await manualLog(aiProjectId, { userId, action: "add_task", change: { entity: "task", id: result?.id || null, phaseId, created: true, title: fields.title || null } });
       return result;
     });
+
+  /** WS-B1: the PM switches a client change between "uses a change round" and "rework (no round used)". */
+  const setChangeTaskRound = async (aiProjectId, taskId, { countsAsRound } = {}, { userId = null } = {}) => {
+    if (typeof countsAsRound !== "boolean") throw httpError("countsAsRound must be true or false", 400);
+    const maxRounds = (await getRules()).maxRevisionRounds;
+    return withLock(aiProjectId, async () => {
+      const result = await applyChangeRoundSwitch({ prisma, aiProjectId, taskId, countsAsRound, maxRounds, userId, now: new Date(nowFn()) });
+      if (!result.unchanged) await manualLog(aiProjectId, { userId, action: "change_round", change: result.change });
+      return result;
+    });
+  };
 
   // ---------------- public: record ----------------
   const CLIENT_TASK_WORDS = {
@@ -2104,6 +2453,7 @@ export const createAiPmEngine = (deps = {}) => {
     IN_PROGRESS: "In progress",
     AWAITING_APPROVAL: "Waiting for your approval",
     APPROVED: "Approved",
+    AWAITING_PAYMENT: "Starts after the next payment",
   };
   const CLIENT_PROJECT_WORDS = { ACTIVE: "Active", PAUSED: "On hold", DELIVERED: "Delivered", STOPPED: "Stopped" };
 
@@ -2187,8 +2537,57 @@ export const createAiPmEngine = (deps = {}) => {
     };
   };
 
+  // WS-E: kickoff at payment and the expert joining or changing (expert-flow.js), with this engine's internals.
+  const expertFlow = createExpertFlow({
+    prisma,
+    logger,
+    nowFn,
+    withLock,
+    loadContext,
+    runWithLog,
+    logChange,
+    sendMessage,
+    compose,
+    raiseEscalation,
+    tasksOfPhase,
+    readBrain,
+    rulesOf,
+    startProjectWith,
+    isTestProject: deps.isTestProject,
+    moveChat: deps.moveChat,
+  });
+
+  // ---------------- decisions (WS-C): buttons, bulk close, timing checks (decisions.js) ----------------
+  const decisions = createDecisions({
+    prisma,
+    messenger,
+    logger,
+    nowFn,
+    notifyUser: typeof deps.notifyUser === "function" ? deps.notifyUser : null,
+    emitChat: typeof deps.emitChat === "function" ? deps.emitChat : null,
+    withLock,
+    loadContext,
+    runWithLog,
+    logChange,
+    sendMessage,
+    raiseEscalation,
+    updateTask,
+    updatePhase,
+    assertHumanPm,
+    takeOver,
+    resolveEscalation,
+    readBrain,
+    channelsFor,
+    languageFor,
+    workHoursOf,
+    sendPaymentLink: (ctx, options) => paymentPoints.sendLinkNow(ctx, options), // WS-D: "Remind the client" on a payment decision
+  });
+
   return {
     startProject,
+    startAtPayment: expertFlow.startAtPayment, // WS-E
+    retryStartAtPayment: expertFlow.retryStartAtPayment, // WS-E
+    attachExpert: expertFlow.attachExpert, // WS-E
     listStartable,
     autoStart,
     runDaily,
@@ -2204,13 +2603,20 @@ export const createAiPmEngine = (deps = {}) => {
     setModes,
     resolveEscalation,
     confirmPhasePayment,
+    checkPayments, // WS-D
+    sendPaymentLink, // WS-D
     getRecord,
     sendDraft,
     discardDraft,
     editTask,
     editPhase,
     addTask,
+    setChangeTaskRound, // WS-B1
     getRules,
     messenger,
+    // WS-C
+    escalationAction: decisions.runAction,
+    bulkResolveEscalations: decisions.bulkResolve,
+    decisionActions: decisions.catalog,
   };
 };

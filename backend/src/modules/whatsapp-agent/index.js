@@ -32,9 +32,13 @@ const loadAiPmBridge = async (prisma) => {
     aiPmBridgePromise = (async () => {
       try {
         const { createWhatsappBridge } = await import("../ai-pm/whatsapp-bridge.js");
+        // A WhatsApp reply saved into the project chat: contact details in it are hidden from the client
+        // and the expert in the live copy (staff sockets get the original), like any other chat message.
+        const { createChatContactPrivacy } = await import("../../lib/chat-contact-privacy.js");
+        const chatPrivacy = createChatContactPrivacy({ prisma });
         const emitChat = async (conversationId, message) => {
           const { getIo } = await import("../../lib/socket-manager.js");
-          getIo()?.to(conversationId).emit("chat:message", message);
+          await chatPrivacy.emitToConversation(getIo(), conversationId, message);
         };
         const bridge = createWhatsappBridge({ prisma, emitChat });
         return {

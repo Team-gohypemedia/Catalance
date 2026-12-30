@@ -4,6 +4,7 @@ import { prisma } from "../lib/prisma.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
 import { FREELANCER_PROFILE_SAFE_SELECT } from "../modules/users/freelancer-profile.select.js";
 import { getServicePositiveKeywordsByName } from "../data/service-positive-keywords.js";
+import { freelancerPayForProject, stripBudgetText } from "../modules/projects/freelancer-view.js";
 
 const DEFAULT_PAGE_LIMIT = 20;
 const DEFAULT_MAX_CANDIDATES = 80;
@@ -453,7 +454,11 @@ const mapLiveProjectCardPayload = (project = {}) => {
   const serviceName = resolveLiveProjectServiceName(project, serviceKey || "");
   const subCategory = resolveLiveProjectSubCategory(project);
   const timeline = resolveLiveProjectTimeline(project);
-  const budget = parseBudgetValue(project?.budget) ?? parseBudgetValue(project?.budgetSummary);
+  // Live projects are shown to experts: the budget is the expert's pay (what applying offers them),
+  // never the client's budget (modules/projects/freelancer-view.js). WS-F4
+  const clientBudget = parseBudgetValue(project?.budget) ?? parseBudgetValue(project?.budgetSummary);
+  const expertPay = clientBudget ? freelancerPayForProject({ ...project, budget: clientBudget, proposals: [] }) : 0;
+  const budget = expertPay > 0 ? expertPay : null;
   const proposal = Array.isArray(project?.proposals) ? project.proposals[0] : null;
 
   return {
@@ -463,11 +468,11 @@ const mapLiveProjectCardPayload = (project = {}) => {
     serviceName,
     subCategory: subCategory || null,
     budget,
-    budgetSummary: firstTextValue(project?.budgetSummary) || null,
+    budgetSummary: null,
     timeline: timeline || null,
     duration: firstTextValue(project?.duration) || null,
-    summary: resolveLiveProjectSummary(project),
-    description: firstTextValue(project?.description) || "",
+    summary: stripBudgetText(resolveLiveProjectSummary(project)),
+    description: stripBudgetText(firstTextValue(project?.description) || ""),
     clientName: firstTextValue(project?.clientName) || null,
     companyName: firstTextValue(project?.businessName) || null,
     createdAt: project.createdAt,
@@ -2302,6 +2307,8 @@ export const getMarketplaceLiveProjects = asyncHandler(async (req, res) => {
       platformRequirements: true,
       status: true,
       createdAt: true,
+      paymentPlanVersion: true,
+      paymentPlan: true,
       proposals: {
         where: {
           freelancerId: userId,

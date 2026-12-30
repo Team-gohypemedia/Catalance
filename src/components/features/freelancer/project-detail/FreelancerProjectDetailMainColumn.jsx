@@ -620,9 +620,11 @@ const FreelancerProjectDetailMainColumn = ({
                                     <p className="text-sm font-semibold leading-tight text-foreground sm:text-[15px]">
                                       {milestone.label}
                                     </p>
-                                    <span className="inline-flex items-center rounded-full border border-border/50 bg-background/50 px-2 py-0 text-[10px] font-medium leading-5 text-muted-foreground">
-                                      {milestone.percentage}% of project budget
-                                    </span>
+                                    {milestone.percentage !== null && milestone.percentage !== undefined ? (
+                                      <span className="inline-flex items-center rounded-full border border-border/50 bg-background/50 px-2 py-0 text-[10px] font-medium leading-5 text-muted-foreground">
+                                        {milestone.percentage}% of your pay
+                                      </span>
+                                    ) : null}
                                   </div>
                                   <p className="pt-0.5 text-xs leading-snug text-muted-foreground sm:text-[13px]">
                                     {milestone.note}
@@ -662,7 +664,7 @@ const FreelancerProjectDetailMainColumn = ({
                                     className="mt-1 h-7 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 shadow-sm"
                                   >
                                     <Link
-                                      to={`/freelancer/payments?projectId=${encodeURIComponent(project?.id || "")}&amount=${milestone.amount}`}
+                                      to={`/freelancer/payments?projectId=${encodeURIComponent(project?.id || "")}&amount=${milestone.requestAmount || milestone.amount}`}
                                     >
                                       Request Payout
                                     </Link>

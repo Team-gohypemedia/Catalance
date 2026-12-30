@@ -1,5 +1,42 @@
 import { prisma } from "../lib/prisma.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
+import {
+  checkPayoutRequestLimit,
+  describeRequestParts,
+  loadFreelancerEarnings,
+  loadRequestPartsForAdmin,
+  presentEarningsForFreelancer,
+} from "../modules/projects/payout-earnings.js";
+
+// Payouts are tied to approvals (modules/projects/project-payout-plan.js): a request can never be more
+// than the expert's share of the parts the client approved and paid for, minus what was already
+// requested or paid out. One request at a time per expert (advisory lock, namespace 90213) so two quick
+// clicks can't both pass the check.
+
+class PayoutLimitError extends Error {
+  constructor(message, limit) {
+    super(message);
+    this.name = "PayoutLimitError";
+    this.limit = limit;
+  }
+}
+
+/**
+ * Get the current freelancer's earnings, part by part (what is payable now)
+ */
+export const getMyPayoutEarnings = async (req, res) => {
+  try {
+    const userId = req.user?.id || req.user?.sub;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+    const earnings = await loadFreelancerEarnings({ prisma, freelancerId: userId });
+    res.json({ success: true, data: presentEarningsForFreelancer(earnings) });
+  } catch (error) {
+    console.error("Error fetching payout earnings:", error);
+    res.status(500).json({ success: false, message: "Failed to load your earnings" });
+  }
+};
 
 /**
  * Get saved payment details for current freelancer
@@ -113,27 +150,50 @@ export const createPayoutRequest = async (req, res) => {
       });
     }
 
-    const payoutRequest = await prisma.payoutRequest.create({
-      data: {
-        freelancerId: userId,
-        projectId: projectId || null,
-        amount: numericAmount,
-        notes: notes ? String(notes).trim() : null,
-        upiId: paymentInfo.upiId || null,
-        upiQrCode: paymentInfo.upiQrCode || null,
-        bankName: paymentInfo.bankName || null,
-        accountNumber: paymentInfo.accountNumber || null,
-        ifscCode: paymentInfo.ifscCode || null,
-        accountHolderName: paymentInfo.accountHolderName || null,
-        bankBranch: paymentInfo.bankBranch || null,
-        status: "PENDING"
-      },
-      include: {
-        project: {
-          select: { id: true, title: true }
-        }
+    let payoutRequest;
+    try {
+      payoutRequest = await prisma.$transaction(async (tx) => {
+        // Literal namespace 90213, like proposal-auto-send.service.js: a bound
+        // number could reach Postgres as bigint and miss the (int, int) lock function.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(90213, hashtext(${String(userId)}))`;
+        const earnings = await loadFreelancerEarnings({ prisma: tx, freelancerId: userId });
+        const check = checkPayoutRequestLimit(earnings, { projectId: projectId || null, amount: numericAmount });
+        if (!check.ok) throw new PayoutLimitError(check.message, check.limit);
+        return tx.payoutRequest.create({
+          data: {
+            freelancerId: userId,
+            projectId: projectId || null,
+            amount: numericAmount,
+            notes: notes ? String(notes).trim() : null,
+            upiId: paymentInfo.upiId || null,
+            upiQrCode: paymentInfo.upiQrCode || null,
+            bankName: paymentInfo.bankName || null,
+            accountNumber: paymentInfo.accountNumber || null,
+            ifscCode: paymentInfo.ifscCode || null,
+            accountHolderName: paymentInfo.accountHolderName || null,
+            bankBranch: paymentInfo.bankBranch || null,
+            status: "PENDING"
+          },
+          include: {
+            project: {
+              select: { id: true, title: true }
+            }
+          }
+        });
+      }, { maxWait: 10000, timeout: 20000 });
+    } catch (limitError) {
+      if (limitError instanceof PayoutLimitError) {
+        return res.status(400).json({ success: false, message: limitError.message, data: { payableAmount: limitError.limit } });
       }
-    });
+      throw limitError;
+    }
+
+    try {
+      const earningsAfter = await loadFreelancerEarnings({ prisma, freelancerId: userId });
+      payoutRequest = { ...payoutRequest, parts: describeRequestParts(earningsAfter, payoutRequest.id) };
+    } catch {
+      // the parts are only a label; the request is saved
+    }
 
     // Notify admins about new payout request
     try {
@@ -188,7 +248,16 @@ export const getMyPayoutRequests = async (req, res) => {
       }
     });
 
-    res.json({ success: true, data: requests });
+    // Which part (and approval) each request belongs to.
+    let withParts = requests;
+    try {
+      const earnings = await loadFreelancerEarnings({ prisma, freelancerId: userId });
+      withParts = requests.map((request) => ({ ...request, parts: describeRequestParts(earnings, request.id) }));
+    } catch (partsError) {
+      console.warn("Could not match payout requests to parts:", partsError?.message || partsError);
+    }
+
+    res.json({ success: true, data: withParts });
   } catch (error) {
     console.error("Error fetching my payout requests:", error);
     res.status(500).json({ success: false, message: "Failed to fetch money requests" });
@@ -239,7 +308,20 @@ export const getAdminPayoutRequests = async (req, res) => {
       }
     });
 
-    res.json({ success: true, data: requests });
+    // Which part (and approval) each payout belongs to, and what is payable on the project now.
+    let withParts = requests;
+    try {
+      const partsByRequest = await loadRequestPartsForAdmin({ prisma, requests });
+      withParts = requests.map((request) => ({
+        ...request,
+        parts: partsByRequest.get(request.id)?.parts || [],
+        projectPayable: partsByRequest.get(request.id)?.projectPayable ?? null,
+      }));
+    } catch (partsError) {
+      console.warn("Could not match payout requests to parts:", partsError?.message || partsError);
+    }
+
+    res.json({ success: true, data: withParts });
   } catch (error) {
     console.error("Error fetching admin payout requests:", error);
     res.status(500).json({ success: false, message: "Failed to fetch payout requests" });
@@ -276,6 +358,21 @@ export const updateAdminPayoutRequestStatus = async (req, res) => {
         success: false,
         message: `Invalid status. Must be one of: ${validStatuses.join(", ")}`
       });
+    }
+
+    // A rejected request that is brought back must still fit what is payable on its project now.
+    if (upperStatus !== "REJECTED") {
+      const current = await prisma.payoutRequest.findUnique({
+        where: { id },
+        select: { id: true, status: true, amount: true, projectId: true, freelancerId: true }
+      });
+      if (current && current.status === "REJECTED" && current.projectId) {
+        const earnings = await loadFreelancerEarnings({ prisma, freelancerId: current.freelancerId });
+        const check = checkPayoutRequestLimit(earnings, { projectId: current.projectId, amount: current.amount });
+        if (!check.ok) {
+          return res.status(400).json({ success: false, message: `This request can't be reopened: ${check.message}`, data: { payableAmount: check.limit } });
+        }
+      }
     }
 
     const updateData = {

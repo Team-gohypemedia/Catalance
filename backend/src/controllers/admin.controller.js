@@ -19,6 +19,7 @@ import {
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/app-error.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
+import { createChatContactPrivacy } from "../lib/chat-contact-privacy.js";
 import { sendEmail } from "../lib/email-service.js";
 import { buildFreelancerProfileDetailsObject } from "../modules/users/freelancer-profile-details.mapper.js";
 import { hashPassword } from "../modules/users/password.utils.js";
@@ -1225,6 +1226,8 @@ export const getProjectManagerProjectMessages = asyncHandler(async (req, res) =>
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     take: 1000,
   });
+  // Admins see the original text; mark what the client and the expert see as hidden.
+  const hiddenMarks = await createChatContactPrivacy({ prisma }).staffMarks(messages);
 
   res.json({
     data: {
@@ -1240,7 +1243,7 @@ export const getProjectManagerProjectMessages = asyncHandler(async (req, res) =>
         service: conversation.service,
         projectTitle: conversation.projectTitle,
       })),
-      messages: messages.map((message) => ({
+      messages: messages.map((message, index) => ({
         id: message.id,
         conversationId: message.conversationId,
         content: message.content,
@@ -1252,6 +1255,7 @@ export const getProjectManagerProjectMessages = asyncHandler(async (req, res) =>
               ? message.senderName || "Admin"
               : message.senderName || message.senderRole || "User",
         createdAt: toIsoOrNull(message.createdAt),
+        ...hiddenMarks[index],
       })),
     },
   });
@@ -2110,6 +2114,11 @@ export const getProjectDetails = asyncHandler(async (req, res) => {
       }
     }
   });
+  // Admins see the original text; mark what the client and the expert see as hidden.
+  if (conversation?.messages?.length) {
+    const hiddenMarks = await createChatContactPrivacy({ prisma }).staffMarks(conversation.messages);
+    conversation.messages = conversation.messages.map((message, index) => ({ ...message, ...hiddenMarks[index] }));
+  }
 
   const projectWithDetails = {
     // Adds clientPrice / freelancerPay / platformShare and per-proposal prices.

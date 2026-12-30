@@ -163,10 +163,10 @@ test("starter: every fact passes the safety check and validation, for default an
   const defaults = buildStarterContent();
   const text = JSON.stringify(defaults);
   assert.match(text, /at 10:00 IST/);
-  assert.match(text, /by 17:00 IST/);
+  assert.match(text, /by 15:00 IST/); // WS-C: the afternoon reminder moved from 17:00 to 15:00
   assert.match(text, /between 09:00 and 21:00/);
   assert.match(text, /Monday to Saturday/);
-  assert.match(text, /3 rounds of changes/);
+  assert.match(text, /2 rounds of changes/); // WS-B1: 2 included by default (was 3)
   assert.equal((text.match(/freelanc/gi) || []).length, 1, 'only in the style rule (say "expert", never "freelancer")');
   const changed = JSON.stringify(withStarterContent({ settings: { maxRevisionRounds: 1, dailyRunHour: 9, followupHour: 16 } }).content);
   assert.match(changed, /at 09:00 IST/, "times follow the rules being edited");
@@ -260,7 +260,12 @@ test("teach: applies the AI helper's operations to a copy and lists the changes"
   assert.equal(payload.admin_request, "Make the morning list shorter and friendlier");
   assert.equal(payload.current_training.messages.length, aiPmMessageCatalog().length, "every catalog key");
   assert.equal(payload.current_training.messages.find((entry) => entry.key === "reminder.intro").text, "Hello {name}, reminder for {project}.", "current text");
-  assert.equal(payload.current_training.settings.length, AI_PM_SETTINGS_FIELDS.length, "every settings field");
+  // WS-A: every settings field except the alert contacts (people, phone numbers, emails stay out of the AI).
+  assert.equal(
+    payload.current_training.settings.length,
+    AI_PM_SETTINGS_FIELDS.filter((field) => !["user", "phones", "emails"].includes(field.type)).length,
+    "every settings field but the alert contacts"
+  );
   const hour = payload.current_training.settings.find((entry) => entry.key === "dailyRunHour");
   assert.deepEqual([hour.min, hour.max, hour.current], [7, 14, 10]);
   assert.equal(payload.current_training.settings.find((entry) => entry.key === "aiWriting").current, false);
@@ -365,6 +370,9 @@ test("admin API: GET / has everything the page needs", async () => {
       projects: { running: 2, total: 3 },
       openEscalations: 1,
       drafts: 3,
+      // WS-A: the AI writing model in use (nothing published: the server default).
+      modelInUse: "openai/gpt-4o-mini",
+      modelSource: "server",
     });
   } finally {
     await app.close();

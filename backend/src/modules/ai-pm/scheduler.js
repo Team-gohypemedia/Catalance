@@ -3,7 +3,7 @@
 // The auto-start job does something only while AI_PM_AUTO_START=true (read on every tick).
 //
 // The daily run and the follow-up happen at the hours set in Admin → AI PM Control → Rules
-// (dailyRunHour, followupHour; 10:00 and 17:00 by default). Cron strings are fixed when the server
+// (dailyRunHour, followupHour; 10:00 and 15:00 by default). Cron strings are fixed when the server
 // starts, so both jobs tick at minute 0 of every hour, Monday to Saturday, and act only in the hour the
 // live setting names (read on every tick, so a change needs no restart). Each acts at most once per IST
 // day; runDaily also skips a project that already had today's run.
@@ -20,10 +20,11 @@ import {
 } from "./constants.js";
 import { istDateKey, istParts } from "./clock.js";
 import { resolveAiPmSettings } from "./brain/settings.js";
+import { registerRealAiPmStartHooks } from "./start-hooks.js";
 
 export const AI_PM_SCHEDULES = Object.freeze({
   daily: "0 * * * 1-6", // every hour Mon–Sat; runs in the hour of Rules dailyRunHour (10:00 by default)
-  followUp: "0 * * * 1-6", // every hour Mon–Sat; runs in the hour of Rules followupHour (17:00 by default)
+  followUp: "0 * * * 1-6", // every hour Mon–Sat; runs in the hour of Rules followupHour (15:00 by default)
   sweep: "*/15 * * * *",
   autoStart: "7-59/15 * * * *", // :07 :22 :37 :52, between sweeps
 });
@@ -43,11 +44,15 @@ let started = null;
  */
 export const startAiPmScheduler = async (
   engine = null,
-  { cronImpl = cron, logger = console, env = process.env, now = () => new Date(), getRules = null } = {}
+  { cronImpl = cron, logger = console, env = process.env, now = () => new Date(), getRules = null, registerStartHooks = engine === null } = {}
 ) => {
   if (started) return started;
   const ai = engine || (await import("./index.js")).getAiPm();
   const running = new Set();
+  // WS-E: start at payment and the expert joining on hire (the real engine only; tests pass their own).
+  if (registerStartHooks) {
+    await Promise.resolve(registerRealAiPmStartHooks(ai, { logger })).catch((error) => logger.warn?.("[AI PM] start hooks not registered:", error?.message || error));
+  }
 
   const readRules = async () => {
     try {
@@ -107,6 +112,10 @@ export const startAiPmScheduler = async (
     cronImpl.schedule(
       AI_PM_SCHEDULES.autoStart,
       guarded("auto-start", async () => {
+        // WS-E: payments whose AI start failed are tried again here (every 15 minutes, a few times), auto-start on or off.
+        if (typeof ai.retryStartAtPayment === "function") {
+          await Promise.resolve(ai.retryStartAtPayment()).catch((error) => logger.warn?.("[AI PM] start-at-payment retry failed:", error?.message || error));
+        }
         if (!isAiPmAutoStartEnabled(env) || typeof ai.autoStart !== "function") return null;
         // AI_PM_AUTO_START_CLIENT_MODE wins when it is set; otherwise Rules newProjectClientMode.
         const envMode = String(env.AI_PM_AUTO_START_CLIENT_MODE || "").trim();

@@ -947,7 +947,8 @@ export const createPrepaymentService = ({
 
     // Expert notification: same text and data as verifyUpfrontPayment (installment 1).
     if (freelancerId && typeof hire.notifyUser === "function") {
-      const freelancerShareAmount = usesQuotePricing(project) ? resolveFreelancerPayFromClientPrice(baseAmount) : baseAmount;
+      // The expert's share of the installment on every project (a legacy project too: never the client amount).
+      const freelancerShareAmount = resolveFreelancerPayFromClientPrice(baseAmount, project);
       try {
         await hire.notifyUser(freelancerId, {
           audience: "freelancer",

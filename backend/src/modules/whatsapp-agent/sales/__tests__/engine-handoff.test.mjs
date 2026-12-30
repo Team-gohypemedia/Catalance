@@ -475,7 +475,7 @@ test("a Bot Control lead never restarts the Sales Bot's questions: no New projec
   assert.equal(w.sender.outbox.length, outbox, "no Sales Bot question");
 });
 
-test("change rounds and the Refund Policy link: live from the AI PM training and the frontend URL (fallback 3)", async () => {
+test("change rounds and the Refund Policy link: live from the AI PM training and the frontend URL (fallback 2)", async () => {
   const understander = makeUnderstander({
     "Can I ask for changes?": { intent: "trust", trustKey: "trust.changes" },
     "What is your refund policy?": { intent: "trust", trustKey: "fixed.refund" },
@@ -511,7 +511,8 @@ test("change rounds and the Refund Policy link: live from the AI PM training and
   const down = world({ brainFails: true, understander });
   await down.start();
   ({ out } = await down.tap("Can I ask for changes?"));
-  assert.match(bodyOf(out[0]), /^3 rounds of changes in each phase/, "the AI PM training unavailable → 3");
+  // WS-B1: the AI PM default is 2 change rounds per part (27 Dec fix plan), so the bot promises 2.
+  assert.match(bodyOf(out[0]), /^2 rounds of changes in each phase/, "the AI PM training unavailable → 2");
 });
 
 // ---------------------------------------------------------------- the scheduler with a Bot Control lead (no question fields)

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import AdminLayout from "./AdminLayout";
+import AdminCommissionCard from "./AdminCommissionCard";
 import { AdminTopBar } from "./AdminTopBar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,6 +35,45 @@ const formatDateTime = (value) => {
     hour: "2-digit",
     minute: "2-digit"
   });
+};
+
+const formatDay = (value) => {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+};
+
+// Which part of the payment plan (and which approval) a payout request belongs to.
+const describeRequestPart = (part) => {
+  const label = part?.label || "Part";
+  const share = part?.percentage !== null && part?.percentage !== undefined ? ` (${part.percentage}%)` : "";
+  const approval = part?.isApproved
+    ? `approved${part?.approvedAt ? ` on ${formatDay(part.approvedAt)}` : ""}`
+    : "not approved yet";
+  const paid = part?.isPaidByClient ? "client paid" : "client not paid yet";
+  return `${label}${share}: ${formatINR(part?.amount || 0)}, ${approval}, ${paid}`;
+};
+
+const RequestPartsList = ({ request, className = "" }) => {
+  const parts = Array.isArray(request?.parts) ? request.parts : [];
+  if (!request?.projectId) {
+    return <p className={`text-[11px] text-amber-600 dark:text-amber-400 ${className}`}>No project: an older general request.</p>;
+  }
+  if (!parts.length) {
+    return (
+      <p className={`text-[11px] text-amber-600 dark:text-amber-400 ${className}`}>
+        Not matched to an approved part. Check before paying.
+      </p>
+    );
+  }
+  return (
+    <ul className={`space-y-0.5 text-[11px] text-muted-foreground ${className}`}>
+      {parts.map((part) => (
+        <li key={`${request.id}-${part.sequence}`}>{describeRequestPart(part)}</li>
+      ))}
+    </ul>
+  );
 };
 
 export const AdminPayoutRequestsContent = () => {
@@ -285,6 +325,12 @@ export const AdminPayoutRequestsContent = () => {
                           {req.project?.title || "General Withdrawal"}
                         </p>
                         <p className="text-xs text-muted-foreground">{formatDateTime(req.createdAt)}</p>
+                        <RequestPartsList request={req} className="mt-1 max-w-xs" />
+                        {req.projectId && req.projectPayable !== null && req.projectPayable !== undefined ? (
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            Still payable on this project: {formatINR(req.projectPayable)}
+                          </p>
+                        ) : null}
                         {req.notes && (
                           <p className="mt-1 text-xs italic text-muted-foreground/90 max-w-xs truncate">
                             "{req.notes}"
@@ -516,6 +562,13 @@ export const AdminPayoutRequestsContent = () => {
                 <p><strong className="text-muted-foreground">Email:</strong> {selectedReq.freelancer?.email}</p>
                 <p><strong className="text-muted-foreground">Phone:</strong> {selectedReq.freelancer?.phone || "-"}</p>
                 <p><strong className="text-muted-foreground">Project:</strong> {selectedReq.project?.title || "General"}</p>
+                <div>
+                  <strong className="text-muted-foreground">For:</strong>
+                  <RequestPartsList request={selectedReq} className="mt-1" />
+                </div>
+                {selectedReq.projectId && selectedReq.projectPayable !== null && selectedReq.projectPayable !== undefined ? (
+                  <p><strong className="text-muted-foreground">Still payable on this project:</strong> {formatINR(selectedReq.projectPayable)}</p>
+                ) : null}
                 <p><strong className="text-muted-foreground">Amount:</strong> <span className="font-bold text-emerald-600">{formatINR(selectedReq.amount)}</span></p>
                 <p><strong className="text-muted-foreground">Requested On:</strong> {formatDateTime(selectedReq.createdAt)}</p>
               </div>
@@ -614,6 +667,7 @@ const AdminPayoutRequests = () => {
     <AdminLayout>
       <div className="min-h-screen bg-background p-4 md:p-8 lg:p-10 space-y-6">
         <AdminTopBar label="Payout Requests" />
+        <AdminCommissionCard />
         <AdminPayoutRequestsContent />
       </div>
     </AdminLayout>

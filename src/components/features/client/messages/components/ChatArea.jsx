@@ -36,6 +36,7 @@ import MessageSquare from "lucide-react/dist/esm/icons/message-square";
 import ExternalLink from "lucide-react/dist/esm/icons/external-link";
 import CalendarIcon from "lucide-react/dist/esm/icons/calendar";
 import { cn } from "@/shared/lib/utils";
+import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 import {
   CHAT_EMOJIS,
   formatDayDivider,
@@ -831,6 +832,7 @@ const ChatArea = React.memo(function ChatArea({
                         ) : null}
                       </div>
                     )}
+                    <ContactsHiddenNote message={message} own={ownsMessage} />
                   </div>
                 </div>
               </React.Fragment>

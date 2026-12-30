@@ -10,6 +10,7 @@ import { toast } from "sonner";
 
 import AdminLayout from "./AdminLayout";
 import { AdminTopBar } from "./AdminTopBar";
+import { SopPhasePaymentNote } from "./ai-pm-sops/SopPhasePaymentNote";
 import { useAuth } from "@/shared/context/AuthContext";
 import { aiPmApi } from "@/modules/project-manager/services/ai-pm-api";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +18,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import SopStepClientFields from "./ai-pm-sops/SopStepClientFields";
+import { clientFieldsPayload } from "./ai-pm-sops/sop-client-fields";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -97,7 +100,8 @@ const toPayload = (draft) => ({
         else delete out.doneDefinition;
         if (Number.isFinite(days) && days >= 1) out.typicalDays = Math.min(30, Math.round(days));
         else delete out.typicalDays;
-        return out;
+        delete out.inputDueDays;
+        return { ...out, ...clientFieldsPayload(step) }; // WS-B2: what the step needs from the client
       }),
     };
   }),
@@ -359,6 +363,7 @@ const AdminAiPmSops = () => {
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       </div>
+                      <SopPhasePaymentNote serviceKey={draft.serviceKey} phaseNumber={phaseIndex + 1} phaseCount={draft.phases.length} />
 
                       <div className="space-y-2">
                         {phase.steps.map((step, stepIndex) => (
@@ -389,6 +394,7 @@ const AdminAiPmSops = () => {
                                 <Trash2 className="h-4 w-4" />
                               </Button>
                             </div>
+                            <SopStepClientFields step={step} onChange={(patch) => updateStep(phaseIndex, stepIndex, patch)} />
                           </div>
                         ))}
                         <Button type="button" variant="outline" size="sm" onClick={() => updatePhase(phaseIndex, { steps: [...phase.steps, emptyStep()] })}>
@@ -405,7 +411,8 @@ const AdminAiPmSops = () => {
                 </div>
 
                 <p className="text-xs text-muted-foreground">
-                  Changes apply to projects started after you save. Projects already running keep their plan.
+                  Changes apply to projects started after you save. Projects already running keep their plan; only
+                  &quot;Needs the client&quot; and its words reach them, on their next morning run.
                 </p>
 
                 <div className="flex flex-wrap justify-between gap-2">

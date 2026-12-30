@@ -8,11 +8,52 @@
 
 export const GST_RATE = 0.18;
 export const FREELANCER_SHARE_OF_CLIENT_PRICE = 0.5;
+/** Catalance's commission when a payload carries none (backend modules/projects/commission.js). */
+export const DEFAULT_COMMISSION_PERCENT = 50;
 
 const toAmount = (value) => {
   const numeric = Number(value);
   return Number.isFinite(numeric) ? Math.max(0, Math.round(numeric)) : 0;
 };
+
+/**
+ * The commission a project payload carries (admins get `commissionPercent`; clients and experts never
+ * do), else 50.
+ */
+export const resolveCommissionPercent = (project = {}) => {
+  const value = Number(project?.commissionPercent);
+  return Number.isInteger(value) && value >= 1 && value <= 90 ? value : DEFAULT_COMMISSION_PERCENT;
+};
+
+/** The expert's part of the client price for a payload (0.5 at the default 50%). */
+export const resolveExpertShareRatio = (project = {}) => (100 - resolveCommissionPercent(project)) / 100;
+
+/**
+ * True when the backend already sent the expert's own pay (freelancer-view.js): `budget` is their pay
+ * and plan amounts are their share, so nothing may be halved again.
+ */
+export const isFreelancerViewPayload = (project = {}) => Boolean(project?.freelancerView);
+
+/**
+ * The expert's own pay for a project they see: the backend's `freelancerPay` (their proposal or the
+ * project), else, for an older payload that still carried the client's budget, half of it.
+ */
+export const resolveFreelancerVisiblePay = ({ project = null, proposal = null, legacyBudget = null } = {}) => {
+  for (const candidate of [proposal?.freelancerPay, project?.freelancerPay]) {
+    if (candidate !== undefined && candidate !== null && Number.isFinite(Number(candidate))) {
+      return toAmount(candidate);
+    }
+  }
+  if (isFreelancerViewPayload(project)) return toAmount(project?.budget);
+  const legacy = legacyBudget ?? project?.budget;
+  return Math.round(toAmount(legacy) * FREELANCER_SHARE_OF_CLIENT_PRICE);
+};
+
+/** An installment amount as the expert's share: as is when the plan is already their share, else half. */
+export const resolveInstallmentShareForFreelancer = (paymentPlan = null, amount = 0) =>
+  paymentPlan?.amountsAreFreelancerShare
+    ? toAmount(amount)
+    : Math.round(toAmount(amount) * FREELANCER_SHARE_OF_CLIENT_PRICE);
 
 const findAcceptedProposal = (project = {}) =>
   Array.isArray(project?.proposals)
@@ -30,12 +71,12 @@ export const resolveAdminClientPrice = (project = {}) => {
   return toAmount(project?.budget);
 };
 
-/** Freelancer pay for an admin project payload: half the client price. */
+/** Freelancer pay for an admin project payload: the project's share of the client price (half at 50%). */
 export const resolveAdminFreelancerPay = (project = {}) => {
   if (Number.isFinite(Number(project?.freelancerPay)) && project?.freelancerPay !== null) {
     return toAmount(project.freelancerPay);
   }
-  return Math.round(resolveAdminClientPrice(project) * FREELANCER_SHARE_OF_CLIENT_PRICE);
+  return Math.round(resolveAdminClientPrice(project) * resolveExpertShareRatio(project));
 };
 
 /**
@@ -124,7 +165,13 @@ export const CLIENT_PRICE_MULTIPLIER = 2;
  * freelancer quote, so the client total is 2x that amount.
  */
 export const resolveProposalProjectTotal = (proposal = {}) => {
+  // An expert's payload (freelancer-view.js) carries no client total: there is nothing to compare.
+  if (isFreelancerViewPayload(proposal?.project)) return 0;
   const amount = toAmount(proposal?.amount);
   const version = String(proposal?.project?.paymentPlanVersion || "").toLowerCase();
-  return version === QUOTE_PRICING_PLAN_VERSION ? amount * CLIENT_PRICE_MULTIPLIER : amount;
+  if (version !== QUOTE_PRICING_PLAN_VERSION) return amount;
+  const commission = resolveCommissionPercent(proposal?.project);
+  return commission === DEFAULT_COMMISSION_PERCENT
+    ? amount * CLIENT_PRICE_MULTIPLIER
+    : Math.round((amount * 100) / (100 - commission));
 };

@@ -1,7 +1,13 @@
 // SOP library for the AI project manager (CONTRACTS.md, part A).
 //
 // An AiPmSop row is the editable "how we deliver this service" list:
-//   phases: [{ id, name, order, checklist?, steps: [{ id, title, doneDefinition, typicalDays, description? }] }]
+//   phases: [{ id, name, order, checklist?, steps: [{ id, title, doneDefinition, typicalDays, description?,
+//              needsClientInput?, clientLabel?, clientAsk?, inputDueDays? }] }]
+// WS-B2: needsClientInput marks a step the client must send something for (logo, photos, page text,
+// access). clientLabel names the step in client messages, clientAsk is what the AI asks the client
+// ("Please share {clientAsk} by Wednesday"), inputDueDays how many working days the client gets
+// (default 2). A step saved without these fields gets them from its title (stepClientFields); the
+// built-in seed has hand-written words (client-wording.js).
 // The defaults are seeded from src/shared/data/sopTemplates.js (SOP_TEMPLATES) using THE SAME phase and
 // step ids as the templates, so a library step "1"/"w1" lines up with Project.verifiedTasks key "1-w1".
 // The stage checklists of src/data/sopComplete.json are attached to each phase as extra guidance.
@@ -17,6 +23,13 @@ import { z } from "zod";
 
 import { SOP_TEMPLATES, getSopFromTitle } from "../../../../src/shared/data/sopTemplates.js";
 import { checkOutgoing } from "./guard.js";
+import {
+  DEFAULT_INPUT_DUE_DAYS,
+  clientAskFromTitle,
+  clientInputSeedFor,
+  clientLabelFromTitle,
+  defaultNeedsClientInput,
+} from "./client-wording.js";
 
 const require = createRequire(import.meta.url);
 
@@ -42,6 +55,11 @@ const stepSchema = z.object({
   doneDefinition: z.string().trim().min(1).max(600).optional(),
   typicalDays: z.number().int().min(1).max(30).optional(),
   description: z.string().trim().max(2000).optional().nullable(),
+  // WS-B2: what the client must send for this step (see the top of this file).
+  needsClientInput: z.boolean().optional(),
+  clientLabel: z.string().trim().max(80).optional().nullable(),
+  clientAsk: z.string().trim().max(300).optional().nullable(),
+  inputDueDays: z.number().int().min(1).max(10).optional().nullable(),
 });
 
 const phaseSchema = z.object({
@@ -76,6 +94,18 @@ export const sopInputSchema = z
           });
         }
         stepIds.add(step.id);
+        // WS-B2: these words go to the client, so they must pass the same safety check as every message.
+        for (const field of ["clientLabel", "clientAsk"]) {
+          // Checked alone and as it is sent ("please share <words> by Wednesday").
+          const words = step[field];
+          if (words && !(checkOutgoing(words, { role: "CLIENT" }).ok && checkOutgoing(`Please share ${words} by Wednesday.`, { role: "CLIENT" }).ok)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["phases", pIndex, "steps", sIndex, field],
+              message: "talks about money, prices, payments or passwords: the AI never asks the client for that",
+            });
+          }
+        }
       });
     });
   });
@@ -351,8 +381,76 @@ export const DEFAULT_SOP_CATALOG = Object.freeze([
   },
 ]);
 
+// ---------------------------------------------------------------------------------------------
+// WS-B2: what the client must send for a step
+// ---------------------------------------------------------------------------------------------
+
+const CLIENT_FIELDS = ["needsClientInput", "clientLabel", "clientAsk", "inputDueDays"];
+const cleanWords = (value) => (typeof value === "string" && value.trim() ? value.replace(/\s+/g, " ").trim() : null);
+
+// "<stepId>|<title>" of every built-in step with hand-written client words, so a library SOP seeded
+// before these fields existed still gets them (only for the same step id with the same title).
+const SEED_BY_STEP = (() => {
+  const map = new Map();
+  for (const [templateKey, template] of Object.entries(SOP_TEMPLATES)) {
+    for (const task of template.tasks || []) {
+      const seed = clientInputSeedFor(templateKey, task.id);
+      if (seed) map.set(`${task.id}|${normalizeTitle(cleanStepTitle(task.title))}`, seed);
+    }
+  }
+  return map;
+})();
+
+/**
+ * The client fields of one step: its own values when it has them, else the built-in words of the same
+ * built-in step, else from its title ("Collect…", "Request…", "Gather…" steps need the client).
+ * → { needsClientInput, clientLabel, clientAsk, inputDueDays }
+ */
+export const stepClientFields = (step) => {
+  const title = String(step?.title || "");
+  const seed = SEED_BY_STEP.get(`${step?.id ?? ""}|${normalizeTitle(cleanStepTitle(title))}`) || null;
+  const needsClientInput = typeof step?.needsClientInput === "boolean" ? step.needsClientInput : seed ? true : defaultNeedsClientInput(title);
+  const days = Number(step?.inputDueDays);
+  return {
+    needsClientInput,
+    clientLabel: cleanWords(step?.clientLabel) || seed?.label || (needsClientInput ? clientLabelFromTitle(title) || null : null),
+    clientAsk: cleanWords(step?.clientAsk) || seed?.ask || (needsClientInput ? clientAskFromTitle(title) || null : null),
+    inputDueDays: Number.isInteger(days) && days >= 1 && days <= 10 ? days : DEFAULT_INPUT_DUE_DAYS,
+  };
+};
+
+/** Only the client fields a step really has (no empty ones). */
+const ownClientFields = (source) =>
+  Object.fromEntries(
+    CLIENT_FIELDS.filter((key) => source && typeof source === "object" && source[key] !== undefined && source[key] !== null && source[key] !== "").map((key) => [
+      key,
+      source[key],
+    ]),
+  );
+
+/** The seed's client fields for a built-in step: hand-written for the steps that need the client. */
+const seedClientFields = (templateKey, stepId) => {
+  const seed = clientInputSeedFor(templateKey, stepId);
+  return seed
+    ? { needsClientInput: true, clientLabel: seed.label, clientAsk: seed.ask, inputDueDays: DEFAULT_INPUT_DUE_DAYS }
+    : { needsClientInput: false };
+};
+
+/** A stored SOP row with every step's client fields filled in (what the admin editor shows). */
+const withClientFields = (row) =>
+  row && Array.isArray(row.phases)
+    ? {
+        ...row,
+        phases: row.phases.map((phase) =>
+          phase && Array.isArray(phase.steps)
+            ? { ...phase, steps: phase.steps.map((step) => (step && typeof step === "object" ? { ...step, ...stepClientFields(step) } : step)) }
+            : phase,
+        ),
+      }
+    : row;
+
 /** Converts a template ({ phases:[{id,name}], tasks:[{id,title,phase}] }) into library phases. */
-const templateToPhases = (template, checklists = []) =>
+const templateToPhases = (template, checklists = [], templateKey = null) =>
   (template?.phases || []).map((phase, index) => {
     const phaseId = String(phase.id);
     const steps = (template.tasks || [])
@@ -364,6 +462,7 @@ const templateToPhases = (template, checklists = []) =>
           title,
           doneDefinition: defaultDoneDefinition(title),
           typicalDays: defaultTypicalDays(title),
+          ...seedClientFields(templateKey, task.id),
         };
       });
     const checklist = Array.isArray(checklists[index]) ? checklists[index] : undefined;
@@ -389,7 +488,7 @@ export const getDefaultSops = () => {
       name: entry.name,
       keywords: [...new Set([entry.serviceKey, ...entry.keywords])],
       active: true,
-      phases: templateToPhases(SOP_TEMPLATES[entry.templateKey], checklists),
+      phases: templateToPhases(SOP_TEMPLATES[entry.templateKey], checklists, entry.templateKey),
     };
     sopInputSchema.parse(definition); // defaults must always be valid
     return definition;
@@ -519,6 +618,8 @@ const toStep = (task, phaseId, rawEnrich, { keepTitle }) => {
     doneDefinition: enrich?.doneDefinition || defaultDoneDefinition(title),
     typicalDays: Number.isInteger(enrich?.typicalDays) && enrich.typicalDays > 0 ? enrich.typicalDays : defaultTypicalDays(title),
     description: enrich?.description || null,
+    // WS-B2: the project's own step words first, then the library's, then the built-in ones.
+    ...stepClientFields({ id: task.id, title, ...ownClientFields(enrich), ...ownClientFields(task) }),
   };
 };
 
@@ -664,6 +765,7 @@ export const normalizeSopInput = (input) => {
         doneDefinition: step.doneDefinition || defaultDoneDefinition(step.title),
         typicalDays: step.typicalDays ?? defaultTypicalDays(step.title),
         ...(step.description ? { description: step.description } : {}),
+        ...ownClientFields(step), // WS-B2: only what the admin set; missing ones come from the title
       })),
     })),
   };
@@ -676,12 +778,13 @@ const assertServiceKey = (serviceKey) => {
 };
 
 export const createSopLibrary = ({ prisma, logger = console } = {}) => {
-  const list = async () => prisma.aiPmSop.findMany({ orderBy: { serviceKey: "asc" } });
+  // WS-B2: every step shows its client fields (the stored ones, else from the title); nothing is written.
+  const list = async () => ((await prisma.aiPmSop.findMany({ orderBy: { serviceKey: "asc" } })) || []).map(withClientFields);
 
   const get = async (serviceKey) => {
     const key = String(serviceKey || "").trim();
     if (!key) return null;
-    return (await prisma.aiPmSop.findUnique({ where: { serviceKey: key } })) || null;
+    return withClientFields((await prisma.aiPmSop.findUnique({ where: { serviceKey: key } })) || null);
   };
 
   const upsert = async (serviceKey, input = {}, { userId = null } = {}) => {

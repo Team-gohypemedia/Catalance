@@ -208,9 +208,25 @@ export const formatSettingValue = (field, value) => {
       return (Array.isArray(value) ? value : [])
         .map((item) => field.options?.find((option) => option.value === item)?.label || item)
         .join(", ") || "None";
+    // WS-A: alert contacts and the AI model (numbers shown masked outside the editor).
+    case "user":
+      return value ? field.options?.find((option) => option.value === value)?.label || "A person who is no longer in the list" : "Nobody";
+    case "phones":
+      return (Array.isArray(value) ? value : []).map((item) => maskDigits(item)).join(", ") || "None";
+    case "emails":
+      return (Array.isArray(value) ? value : []).join(", ") || "None";
+    case "model":
+      return field.options?.find((option) => option.value === (value ?? ""))?.label || String(value || "Server default");
     default:
       return String(value ?? "");
   }
+};
+
+/** WS-A: 918882858703 → 91******8703. */
+export const maskDigits = (value) => {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  if (digits.length < 6) return digits ? "******" : "";
+  return `${digits.slice(0, 2)}${"*".repeat(Math.max(2, digits.length - 6))}${digits.slice(-4)}`;
 };
 
 /** The rules that tie settings together (the server refuses the same). */

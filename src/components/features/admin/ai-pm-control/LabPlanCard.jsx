@@ -74,8 +74,16 @@ export default function LabPlanCard({ project, warnings, version = "", defaultOp
                             <span className="mt-px">
                               <TaskIcon status={task.status} />
                             </span>
-                            <span className={cn("min-w-0 flex-1", task.status === "CANCELLED" && "text-muted-foreground line-through")}>{task.title || "Untitled task"}</span>
-                            <span className="shrink-0 text-muted-foreground">{TASK_STATUS[task.status]?.label || humanize(task.status)}</span>
+                            <span className={cn("min-w-0 flex-1", task.status === "CANCELLED" && "text-muted-foreground line-through")}>
+                              {task.title || "Untitled task"}
+                              {/* WS-B2: the task's own due date, as the expert reads it */}
+                              {task.dueText && !TASK_STATUS[task.status]?.done && task.status !== "CANCELLED" ? (
+                                <span className="text-muted-foreground"> · due {task.dueText}</span>
+                              ) : null}
+                            </span>
+                            <span className={cn("shrink-0 text-muted-foreground", task.waitingForClient && "text-amber-600")}>
+                              {task.waitingForClient ? "Waiting for the client" : TASK_STATUS[task.status]?.label || humanize(task.status)}
+                            </span>
                           </li>
                         ))}
                       </ul>

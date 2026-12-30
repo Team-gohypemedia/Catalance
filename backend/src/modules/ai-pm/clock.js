@@ -104,6 +104,44 @@ export const workingDaysBetween = (a, b) => {
 /** Calendar days elapsed (fractional). */
 export const daysBetween = (a, b) => (toDate(b).getTime() - toDate(a).getTime()) / DAY_MS;
 
+/**
+ * Hours elapsed from a to b on working days only: time on a Sunday (IST) is not counted, every other
+ * hour is (fractional, 0 when b <= a). The same days as workingDaysBetween: 48 hours from Saturday
+ * 10:00 is Tuesday 10:00. Used for "the expert has been silent for 48 / 72 hours".
+ */
+export const workingDayHoursBetween = (a, b) => {
+  const start = toDate(a);
+  const end = toDate(b);
+  if (end <= start) return 0;
+  let total = 0;
+  let cursor = start;
+  while (cursor < end) {
+    const nextMidnight = new Date(atIst(cursor, 0).getTime() + DAY_MS);
+    const sliceEnd = nextMidnight < end ? nextMidnight : end;
+    if (isWorkingDay(cursor)) total += (sliceEnd.getTime() - cursor.getTime()) / HOUR_MS;
+    cursor = sliceEnd;
+  }
+  return total;
+};
+
+/** The instant `hours` working-day hours after `value` (inverse of workingDayHoursBetween). */
+export const addWorkingDayHours = (value, hours) => {
+  let cursor = toDate(value);
+  let left = Math.max(0, Number(hours) || 0) * HOUR_MS;
+  while (left > 0) {
+    const nextMidnight = new Date(atIst(cursor, 0).getTime() + DAY_MS);
+    if (!isWorkingDay(cursor)) {
+      cursor = nextMidnight;
+      continue;
+    }
+    const slice = nextMidnight.getTime() - cursor.getTime();
+    if (slice >= left) return new Date(cursor.getTime() + left);
+    left -= slice;
+    cursor = nextMidnight;
+  }
+  return cursor;
+};
+
 /** Working hours (Mon–Sat, 9–21 IST by default) elapsed between a and b, in hours (fractional). */
 export const workingHoursBetween = (a, b, hours) => {
   const { startHour, endHour } = resolveWorkHours(hours);

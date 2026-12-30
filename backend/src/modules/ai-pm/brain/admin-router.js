@@ -15,10 +15,11 @@
 //   POST /starter           { content }                      → { data: { content, changes, skipped } }
 //   POST /simulate          { content? | useLive, steps, serviceKey?, projectTitle?, useAi? }
 //                                                            → { data: SimulationResult }   (simulator.js)
+//   POST /alerts/test       { settings? }                    → { data: { results, person } }  (WS-A, sends a test alert)
 //
 // check, teach, starter and simulate take the editor's content from the request, so they work on
 // unsaved edits and before the migration is applied. Errors: { message, errors?, code? } with
-// 400/404/409/502/503. Nothing here sends a message or writes anything but the training table; the
+// 400/404/409/502/503. Nothing here sends a message (except the test alert) or writes anything but the training table; the
 // real Prisma client is only read (counts, SOP list, the Test lab's plan).
 
 import express, { Router } from "express";
@@ -30,6 +31,10 @@ import { teachAiPm } from "./teach.js";
 import { withStarterContent } from "./starter-content.js";
 import { ESCALATION_STATUS, OUTBOX_STATUS, PROJECT_STATUS, isAiPmAutoStartEnabled, isAiPmEnabled } from "../constants.js";
 import { resolveAgentModel, resolveLlmApiKey } from "../../whatsapp-agent/config.js";
+// WS-A: Alert contacts (staff list, "Send test alert") and the AI writing model picker.
+import { resolveAiPmSettings, validateAiPmSettings } from "./settings.js";
+import { listAlertStaff, plainDeliveryReason } from "../contacts.js";
+import { aiModelOptions, modelInUse, withModel } from "../model-picker.js";
 
 const MAX_STEPS = 30;
 const MAX_STEP_TEXT = 1000;
@@ -37,8 +42,8 @@ const SERVICE_KEY_RE = /^[a-z0-9_]{2,60}$/; // same rule as sop-library.js
 
 /** What training can never change (enforced in code: engine.js, composer.js, guard.js, constants.js). */
 export const LOCKED_RULES = Object.freeze([
-  "The AI project manager never approves a part of the work. The client approves it and a Catalance project manager confirms it.",
-  "It never releases a payment and never talks about money, prices or payments. Those questions always go to the Catalance team.",
+  "The AI project manager never approves a part of the work itself. The client's approval completes a part, unless Rules say a Catalance project manager must confirm each approval.",
+  "At each payment point it sends the client the Catalance payment link for that part, with the fixed texts in Messages and the amount from the project's payment plan. It never discusses discounts, price changes or refunds: those always go to the Catalance team.",
   "It never changes the scope, the price, a deadline or the expert.",
   "It never promises a change of scope, price, deadline or expert.",
   "Every message it writes passes the safety check before it is sent.",
@@ -80,6 +85,40 @@ const defaultSimulate = async (options) => {
 const defaultGetScenarios = async () => {
   const { SIMULATION_SCENARIOS } = await import("./simulator.js");
   return SIMULATION_SCENARIOS;
+};
+
+// WS-A: the real messenger's test alert (the same delivery code as real alerts).
+const defaultSendAlertTest = async (options) => {
+  const { getAiPm } = await import("../index.js");
+  const messenger = getAiPm()?.messenger;
+  if (typeof messenger?.sendAlertTest !== "function") throw Object.assign(new Error("The alert test is not available on this server yet."), { statusCode: 503 });
+  return messenger.sendAlertTest(options);
+};
+const ALERT_TEST_GAP_MS = 30000;
+
+/** WS-A: Rules fields as the page needs them: the staff list for `user` fields, the server model in the model list. */
+export const decorateSettingsFields = (fields, { staff = [], serverModel = "" } = {}) =>
+  fields.map((field) => {
+    if (field.type === "user") return { ...field, options: staff };
+    if (field.type === "model") return { ...field, options: aiModelOptions(serverModel) };
+    return field;
+  });
+
+/** WS-A: one test alert delivery in plain words, with the number or email masked. */
+export const plainAlertTestResult = (delivery = {}) => {
+  const channel = delivery.channel === "EMAIL" ? "Email" : delivery.channel === "WHATSAPP" ? "WhatsApp" : String(delivery.channel || "Message");
+  const who = delivery.recipient?.name || (delivery.recipient?.team ? "team" : "");
+  const to = [who, delivery.to].filter(Boolean).join(" ");
+  if (delivery.ok) {
+    const how = delivery.mode === "template" ? " (as a template, because they have not written to the business number in the last 24 hours)" : "";
+    return { channel: delivery.channel || null, ok: true, to: delivery.to || null, text: `${channel}: sent to ${to || "the contact"}${how}.` };
+  }
+  return {
+    channel: delivery.channel || null,
+    ok: false,
+    to: delivery.to || null,
+    text: `${channel}: not sent${to ? ` to ${to}` : ""}. ${plainDeliveryReason(delivery, { name: delivery.recipient?.name || "" })}`.trim(),
+  };
 };
 
 const asyncRoute = (handler) => (req, res, next) => {
@@ -203,6 +242,7 @@ export const createAiPmTrainingRouter = ({
   getPrisma = defaultGetPrisma,
   simulate = defaultSimulate,
   getScenarios = defaultGetScenarios,
+  sendAlertTest = defaultSendAlertTest, // WS-A
   auth = defaultAuth,
   trainingModel = String(process.env.AI_PM_TRAINING_MODEL || "").trim() || null,
   env = process.env,
@@ -274,11 +314,16 @@ export const createAiPmTrainingRouter = ({
     "/",
     asyncRoute(async (_req, res) => {
       const [services, scenarios, status] = await Promise.all([listServices(), listScenarios(), serverStatus()]);
+      // WS-A: the staff list for "Default project manager" (names and has WhatsApp / email only, never
+      // the numbers) and the model in use (published Rules, else the server default).
+      const [staff, live] = await Promise.all([safely(async () => listAlertStaff({ prisma: await getPrisma() })), liveOrNull()]);
+      status.modelInUse = modelInUse(resolveAiPmSettings(live?.settings), status.model) || null;
+      status.modelSource = resolveAiPmSettings(live?.settings).aiModel ? "rules" : "server";
       const extra = {
         catalog: aiPmMessageCatalog(),
         groups: AI_PM_MESSAGE_GROUPS,
         samples: SAMPLE_VARS,
-        settingsFields: AI_PM_SETTINGS_FIELDS,
+        settingsFields: decorateSettingsFields(AI_PM_SETTINGS_FIELDS, { staff: Array.isArray(staff) ? staff : [], serverModel: status.model || "" }),
         settingsGroups: AI_PM_SETTINGS_GROUPS,
         settingsDefaults: DEFAULT_AI_PM_SETTINGS,
         limits: LIMITS,
@@ -409,7 +454,9 @@ export const createAiPmTrainingRouter = ({
       const { steps, warnings: stepWarnings } = cleanSteps(body.steps);
       const serviceKey = typeof body.serviceKey === "string" && SERVICE_KEY_RE.test(body.serviceKey.trim()) ? body.serviceKey.trim() : null;
       const projectTitle = typeof body.projectTitle === "string" && body.projectTitle.trim() ? body.projectTitle.trim().slice(0, 200) : null;
-      const llm = body.useAi ? await llmOrNull() : null;
+      // WS-A: the Test lab writes with the model of the training it runs with (draft or live Rules).
+      const labModel = resolveAiPmSettings(content?.settings).aiModel;
+      const llm = body.useAi ? withModel(await llmOrNull(), labModel) : null;
       const useAi = Boolean(body.useAi && llm);
       const prisma = await prismaOrNull();
 
@@ -433,7 +480,48 @@ export const createAiPmTrainingRouter = ({
         ...(body.useAi && !useAi ? ["The AI wording was not used: no AI key is configured on this server."] : []),
         ...(body.useLive && !content ? ["Nothing is published yet, so the Test lab ran without training."] : []),
       ];
-      res.json({ data: { ...data, warnings } });
+      let serverModel = "";
+      try {
+        serverModel = resolveAgentModel(env) || "";
+      } catch {
+        serverModel = "";
+      }
+      res.json({ data: { ...data, warnings, ...(useAi ? { model: modelInUse({ aiModel: labModel }, serverModel) } : {}) } });
+    })
+  );
+
+  // WS-A: "Send test alert" (Rules → Alert contacts): one test alert to the default project manager and
+  // every team number and email of the settings sent (the editor's, unsaved edits included), else the
+  // live Rules. Once every 30 seconds per admin. → { data: { results: [{ channel, ok, to, text }], person } }
+  const lastAlertTestAt = new Map();
+  router.post(
+    "/alerts/test",
+    asyncRoute(async (req, res) => {
+      const who = String(userIdOf(req) || "admin");
+      const nowMs = Date.now();
+      if (nowMs - (lastAlertTestAt.get(who) || 0) < ALERT_TEST_GAP_MS) throw httpError(429, "Please wait a few seconds before sending another test alert.");
+      let rules;
+      if (isMap(req.body?.settings)) {
+        const checked = validateAiPmSettings(req.body.settings);
+        const alertErrors = checked.errors.filter((error) => /^"(Default project manager|Team WhatsApp numbers|Team emails)"/.test(error));
+        if (alertErrors.length) throw httpError(400, alertErrors[0], { errors: alertErrors });
+        rules = resolveAiPmSettings(req.body.settings);
+      } else {
+        rules = resolveAiPmSettings((await liveOrNull())?.settings);
+      }
+      if (!rules.alertDefaultPmId && !rules.alertTeamPhones.length && !rules.alertTeamEmails.length) {
+        throw httpError(400, "Choose a default project manager or add a team number or email first.");
+      }
+      lastAlertTestAt.set(who, nowMs);
+      const result = await sendAlertTest({ rules });
+      const deliveries = Array.isArray(result?.deliveries) ? result.deliveries : [];
+      res.json({
+        data: {
+          person: result?.person || null,
+          results: deliveries.map((delivery) => plainAlertTestResult(delivery)),
+          whatsappDryRun: String(env.AI_PM_WHATSAPP_DRY_RUN || "").trim().toLowerCase() === "true",
+        },
+      });
     })
   );
 

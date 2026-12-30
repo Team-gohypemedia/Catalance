@@ -20,3 +20,15 @@ test("scopeEscalation 'unsure' wording does not claim the request is outside the
   assert.match(unsure.whatHappened, /may not be in the approved proposal/);
   assert.equal(unsure.type, "SCOPE_CHANGE");
 });
+
+test("scopeEscalation quotes the client's own words, not the AI's summary of them", () => {
+  const message = { id: "m", content: "Can you also add an online ordering page with home delivery slots?" };
+  const sure = scopeEscalation({ projectTitle: "P", message, summary: "Client requests an online ordering page." });
+  const unsure = scopeEscalation({ projectTitle: "P", message, summary: "Client requests an online ordering page.", unsure: true });
+  for (const esc of [sure, unsure]) {
+    assert.match(esc.whatHappened, /"Can you also add an online ordering page with home delivery slots\?"/);
+    assert.doesNotMatch(esc.whatHappened, /Client requests/);
+  }
+  // No text (an attachment only): the summary is still used.
+  assert.match(scopeEscalation({ projectTitle: "P", message: { id: "m", content: "" }, summary: "Asks for a blog" }).whatHappened, /Asks for a blog/);
+});

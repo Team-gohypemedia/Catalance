@@ -115,7 +115,15 @@ function LiveStatusCard({ status }) {
               <Pill tone={status.enabled ? "success" : "warning"}>{status.enabled ? "On" : "Off on the server"}</Pill>
             </StatusRow>
             <StatusRow label="AI writing">
-              {status.llm ? <span className="font-mono text-xs">{status.model || "On"}</span> : <span className="text-amber-600 dark:text-amber-400">Off: fixed wording only</span>}
+              {status.llm ? (
+                <span className="font-mono text-xs">
+                  {status.modelInUse || status.model || "On"}
+                  {/* WS-A: picked in Rules → How the AI thinks → AI writing model */}
+                  {status.modelSource === "rules" ? <span className="ml-1.5 font-sans text-muted-foreground">(chosen in Rules)</span> : null}
+                </span>
+              ) : (
+                <span className="text-amber-600 dark:text-amber-400">Off: fixed wording only</span>
+              )}
             </StatusRow>
             {status.dryRun ? (
               <StatusRow label="Dry run">
@@ -253,7 +261,7 @@ function LockedRulesCard({ rules }) {
           </ul>
         ) : (
           <p className="text-sm text-muted-foreground">
-            The AI never approves work, releases or discusses a payment, or changes scope, price, deadline or the expert.
+            The AI never approves work by itself, never discusses discounts, price changes or refunds, and never changes scope, price, deadline or the expert.
           </p>
         )}
       </CardContent>

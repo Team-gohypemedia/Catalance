@@ -10,16 +10,20 @@ export const WORK_END_HOUR = 21;
 
 // Daily schedule (IST). The daily task message goes out at 10 am; one follow-up later in the day.
 export const DAILY_RUN_HOUR = 10;
-export const FOLLOWUP_HOUR = 17;
+export const FOLLOWUP_HOUR = 15; // WS-C: "reminder at 3pm" (was 17)
 
 // Policies from the spec.
-export const MAX_REVISION_ROUNDS = 3; // the 4th request escalates and creates no task
+export const MAX_REVISION_ROUNDS = 2; // change rounds included per phase (27 Dec fix plan); one more escalates and creates no task
 export const ANSWER_SLA_WORKING_HOURS = 2;
 export const CLIENT_SILENT_FIRST_ESCALATION_WORKING_DAYS = 2;
 export const CLIENT_SILENT_SECOND_ESCALATION_DAYS = 5; // calendar days
 export const FREELANCER_SILENT_WORKING_DAYS = 1; // after a reminder
 export const TASK_LATE_ESCALATION_DAYS = 2;
 export const MAX_DAILY_TASKS = 5;
+// WS-C: silent expert. Same evening alert at this hour; then hours of silence (Sundays not counted).
+export const SILENT_ESCALATION_HOUR = 19;
+export const EXPERT_FIRM_REMINDER_HOURS = 48;
+export const EXPERT_TAKEOVER_HOURS = 72;
 
 export const AI_PM_SENDER_NAME = "Catalance AI PM";
 
@@ -31,6 +35,7 @@ export const PHASE_STATUS = Object.freeze({
   IN_PROGRESS: "IN_PROGRESS",
   AWAITING_APPROVAL: "AWAITING_APPROVAL",
   APPROVED: "APPROVED",
+  AWAITING_PAYMENT: "AWAITING_PAYMENT", // WS-D: the next part waits for the client's installment; no tasks go out
 });
 
 export const PAYMENT_STEP = Object.freeze({ NONE: "NONE", READY_FOR_PM: "READY_FOR_PM", CONFIRMED: "CONFIRMED" });
@@ -87,6 +92,21 @@ export const OUTBOX_KIND = Object.freeze({
   ANSWER: "ANSWER",
   ASK_LINK: "ASK_LINK",
   NOTE: "NOTE",
+  // WS-B1 (client-replies.js): replies while a person decides, and client changes.
+  HOLDING: "HOLDING", // short fixed holding reply (money, something new, a question the AI cannot answer, refund)
+  CHANGE_CONFIRM: "CHANGE_CONFIRM", // "Noted. Your change was sent to the expert (change round 1 of 2)."
+  CHANGE_TASK: "CHANGE_TASK", // the client's change sent to the expert right away, not only in the next morning's list
+  EXPERT_NOTICE: "EXPERT_NOTICE", // WS-E: fixed client texts about the expert (waiting, joined, changed, none in time)
+  DELAY_NOTICE: "DELAY_NOTICE", // WS-C: fixed delay texts to the client (Messages delay.*)
+  PM_REPLY: "PM_REPLY", // WS-C: a project manager's own words from a decision card (never AI)
+  // WS-B2: fixed texts asking the client for logo, photos, page text, access and the like.
+  INPUT_REQUEST: "INPUT_REQUEST",
+  INPUT_CHASE: "INPUT_CHASE",
+  // WS-D: payment points and the end of the project (fixed, admin-editable texts; amounts computed by code).
+  PAYMENT_REQUEST: "PAYMENT_REQUEST",
+  PAYMENT_REMINDER: "PAYMENT_REMINDER",
+  THANKS: "THANKS",
+  HANDOVER: "HANDOVER",
 });
 
 export const OUTBOX_STATUS = Object.freeze({
@@ -109,7 +129,11 @@ export const ESCALATION_TYPE = Object.freeze({
   UNCLEAR: "UNCLEAR",
   FOURTH_REVISION: "FOURTH_REVISION",
   PHASE_READY: "PHASE_READY", // client approved a phase: human PM confirms it (payment step) in Catalance
+  REFUND_REQUEST: "REFUND_REQUEST", // WS-B1: the client asks for a refund or to cancel; a person decides (the AI never refunds)
+  CLIENT_INPUT_LATE: "CLIENT_INPUT_LATE", // WS-B2: client has not sent files/access after the chases
+  PAYMENT_OVERDUE: "PAYMENT_OVERDUE", // WS-D: the client has not paid after the last reminder
   OTHER: "OTHER",
+  EXPERT_TAKEOVER: "EXPERT_TAKEOVER", // WS-C: expert silent 72 hours: the human PM takes over or replaces the expert
 });
 
 export const ESCALATION_STATUS = Object.freeze({ OPEN: "OPEN", APPROVED: "APPROVED", REJECTED: "REJECTED", RESOLVED: "RESOLVED" });

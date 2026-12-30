@@ -290,7 +290,17 @@ const INTENTIONAL = [
   [new RegExp(`${CHANGE_PREFIX}extra change \\(approved by Catalance\\): New banner on the home page`, "g"), "$1new banner on the home page"],
   [new RegExp(`${CHANGE_PREFIX}change: Instagram bio update`, "g"), "$1instagram bio update"],
 ];
-const withIntentional = (text) => INTENTIONAL.reduce((value, [pattern, to]) => value.replace(pattern, to), text);
+// WS-B2: the Branding project (serviceKey "branding") is now named "your brand" (label.branding), not "your project".
+const INTENTIONAL_BY_CASE = {
+  "en:join:client-nocurrent": [[/keep your project on track/, "keep your brand on track"]],
+  "hi:join:client-nocurrent": [[/आपका प्रोजेक्ट का काम/, "आपका ब्रांड का काम"]],
+  "hinglish:join:client-nocurrent": [[/aapka project ka kaam/, "aapka brand ka kaam"]],
+  "en:approval:bare": [[/for your project is ready/, "for your brand is ready"]],
+  "hi:approval:bare": [[/आपका प्रोजेक्ट के लिए/, "आपका ब्रांड के लिए"]],
+  "hinglish:approval:bare": [[/aapka project ke liye/, "aapka brand ke liye"]],
+};
+const withIntentional = (text, id) =>
+  [...INTENTIONAL, ...(INTENTIONAL_BY_CASE[id] || [])].reduce((value, [pattern, to]) => value.replace(pattern, to), text);
 
 const SYSTEM_NAMES = Object.fromEntries(Object.entries(SYSTEM_PROMPTS).map(([name, text]) => [text, name]));
 
@@ -316,7 +326,7 @@ test("no training: every subject, body and LLM request is byte-identical to befo
     for (const testCase of cases) {
       const recorded = SNAPSHOT[testCase.id];
       assert.ok(recorded, testCase.id);
-      const want = recorded.o ? { s: recorded.o.s, b: withIntentional(recorded.o.b), l: recorded.o.l, p: recorded.o.p } : null;
+      const want = recorded.o ? { s: recorded.o.s, b: withIntentional(recorded.o.b, testCase.id), l: recorded.o.l, p: recorded.o.p } : null;
       if (want && want.b !== recorded.o.b && label === "no brain") changed += 1;
       const { out, requests, result } = await runCase(createComposer, testCase, brain);
       const got = out ? { s: out.subject, b: out.body, l: out.language, p: out.polished } : null;
@@ -333,7 +343,7 @@ test("no training: every subject, body and LLM request is byte-identical to befo
       }
     }
   }
-  assert.equal(changed, 16, "only the cases with a change task changed");
+  assert.equal(changed, 22, "only the cases with a change task changed, and the Branding project's name (WS-B2)");
 });
 
 // ------------------------------------------------------------------ helpers for the new behaviour
@@ -846,4 +856,19 @@ test("style: the AI is told who reads the message, so notes for experts are not 
   assert.match(clientPrompt, /read by the CLIENT \(the customer\), not the expert\. A style note that says it is only for experts or freelancers does not apply/);
   assert.match(expertPrompt, /read by the EXPERT doing the work, not the client\. A style note that says it is only for clients or customers does not apply/);
   assert.match(clientPrompt, /keep the word "AI"/);
+});
+test("approval wording: a part named in Title Case keeps its capitals; a plain name is still lowered", async () => {
+  const composer = createComposer({ logger: { info() {}, warn() {}, error() {} } });
+  const titled = await composer.approvalRequest({ project: PROJECTS.web, client: MEERA, item: { name: "Core Execution & 50% Delivery" } });
+  assert.match(titled.body, /the Core Execution & 50% Delivery/);
+  assert.doesNotMatch(titled.body, /the core Execution/);
+  const plain = await composer.approvalRequest({ project: PROJECTS.web, client: MEERA, item: { name: "Home page design" } });
+  assert.match(plain.body, /the home page design/);
+});
+
+test("kickoff: part names with a comma in them are joined with \"; \" so 4 parts read as 4", async () => {
+  const composer = createComposer({ logger: { info() {}, warn() {}, error() {} } });
+  const phases = [{ name: "Sign-up & Requirements" }, { name: "Core Execution & 50% Delivery" }, { name: "Final Execution & 100% Delivery" }, { name: "QA, Handover & Closure" }];
+  const kickoff = await composer.kickoff({ project: PROJECTS.web, phases, person: MEERA, role: "CLIENT" });
+  assert.match(kickoff.body, /The work has 4 parts: Sign-up & Requirements; Core Execution & 50% Delivery; Final Execution & 100% Delivery; QA, Handover & Closure\./);
 });

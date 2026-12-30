@@ -1,0 +1,711 @@
+// WS-B2: files and access the client must send (logo, photos, page text, website or page access).
+//
+// An SOP step marked "Needs the client" (sop-library.js needsClientInput) becomes a task waiting on the
+// client: status BLOCKED, waitingOn CLIENT, with the date the client was given as its due date. The
+// client is asked directly (in the first message, or with a separate INPUT_REQUEST), reminded with
+// INPUT_CHASE after Rules inputChaseWorkingDays (at most Rules inputMaxChases times), and after that,
+// once the date has passed, the human PM gets a CLIENT_INPUT_LATE decision. While the client is late the
+// expert's next dates in that part move by the working days lost (logged, the expert is told).
+// A client reply with a file, or "sent / shared / uploaded", marks it received: the task goes back to
+// the expert at once and the expert is told. When the expert says they are waiting for the client, the
+// client is asked directly with a date; a person is asked only when it does not come by then.
+//
+// State lives in the project settings (saved with them at the end of every run):
+//   settings.clientInputs = { [id]: { id, source: "sop"|"blocker", taskId, sopTaskKey, label, ask,
+//     status: OPEN|RECEIVED|CLOSED, createdAt, dueAt, firstDueAt, planDueAt, via, askedAt, lastAskedAt,
+//     chases, attempts, escalatedAt, receivedAt, closedWhy } }   (id "t:<taskId>", or "b:<messageId>")
+//   settings.inputShifts = { [phaseId]: working days the part's dates were moved }
+//
+// createClientInputs(helpers) is called inside createAiPmEngine with the engine's own helpers, so every
+// change goes through the same writes, messages, run log and escalations as the rest of the engine.
+
+import {
+  ESCALATION_TYPE,
+  MESSAGE_MODE,
+  OUTBOX_KIND,
+  OUTBOX_STATUS,
+  PHASE_STATUS,
+  SENDER_ROLE,
+  TASK_STATUS,
+  WAITING_ON,
+} from "./constants.js";
+import { addWorkingDays, atIst, istDateKey, isWorkingDay } from "./clock.js";
+import { checkOutgoing } from "./guard.js";
+
+export const DUE_HOUR = 18; // the client is given a working day until 6 pm India time
+const DAY_MS = 24 * 60 * 60 * 1000;
+const META_CACHE_MS = 10 * 60 * 1000;
+const DONE_STATUSES = [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED, TASK_STATUS.COMPLETED, TASK_STATUS.CANCELLED];
+
+const clean = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+const iso = (value) => (value ? new Date(value).toISOString() : null);
+const toDate = (value) => (value ? new Date(value) : null);
+const later = (a, b) => (!a ? b : !b ? a : new Date(a) > new Date(b) ? new Date(a) : new Date(b));
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const DAY_TEXT = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short" });
+/** "Mon, 4 Jan" (India time), for the project manager. */
+const dayText = (value) => (value ? DAY_TEXT.format(new Date(value)) : "");
+const firstName = (person) => clean(typeof person === "string" ? person : person?.fullName || person?.name || "").split(" ")[0] || "";
+
+/** Working days after `from`'s IST day up to and including `to`'s IST day (by date, not by hour). */
+export const workingDayGap = (from, to) => {
+  if (!from || !to) return 0;
+  const end = istDateKey(to);
+  let cursor = atIst(istDateKey(from), 12);
+  let count = 0;
+  for (let i = 0; i < 400; i += 1) {
+    cursor = new Date(cursor.getTime() + DAY_MS);
+    if (istDateKey(cursor) > end) break;
+    if (isWorkingDay(cursor)) count += 1;
+  }
+  return count;
+};
+
+/** 6 pm on the working day `days` working days after `now` (India time). */
+export const inputDueDate = (now, days) => addWorkingDays(atIst(now, DUE_HOUR), Math.max(1, Number(days) || 1));
+
+// ------------------------------------------------------------------ reading messages
+
+// The client says it was sent ("sent", "shared the photos", "uploaded", "bhej diya").
+const SENT_RE =
+  /\b(?:sent|shared|uploaded|attached|emailed|mailed|forwarded|here (?:is|are)|please find|bhej(?:a|e|i)?\s+(?:diya|diye|di|dia|hai|hain)|bhej\s+rahi|share\s+(?:kar\s+)?(?:diya|diye|di|kiya|kar diya)|upload\s+(?:kar\s+)?(?:diya|diye|di|kiya|kar diya)|de\s+(?:diya|diye|di))\b/i;
+// …but not "will send", "not sent yet", "I'll share tomorrow", "nahi bheja".
+const NOT_YET_RE =
+  /(?:\b(?:not|haven'?t|hasn'?t|didn'?t|won'?t|will|shall|going to|gonna|later|tomorrow|soon|nahi|nahin|nhi|baad mein)\b|'ll\b)/i;
+
+const GENERIC_SENT_RE = /^\W*(?:sent|shared|uploaded|done)\W*$|\b(?:them|it|everything|all|files?|details|stuff|sab|saare|sabhi)\b/i;
+
+/** True when a client message says the asked things were sent, or carries a file. */
+export const saysSent = (message) => {
+  if (message?.attachment) return true;
+  const text = String(message?.content || "");
+  return SENT_RE.test(text) && !NOT_YET_RE.test(text);
+};
+
+// What the expert is waiting for → plain words for the client (never money, never "password").
+const ITEM_WORDS = [
+  [/\blogos?\b/i, "your logo"],
+  [/\b(?:photos?|images?|pics?|pictures?|imagery|photographs?)\b/i, "the photos"],
+  [/\b(?:videos?|footage|clips?|raw files?)\b/i, "the videos"],
+  [/\b(?:content|texts?|copy|copies|write[-\s]?ups?|descriptions?|captions?|wording)\b/i, "the page text"],
+  [/\bmenu\b/i, "the menu"],
+  [/\b(?:domain|hosting|cpanel|server|godaddy|hostinger)\b/i, "access to your hosting and domain"],
+  [/\b(?:instagram|facebook|meta|social)\b/i, "access to your social media pages"],
+  [/\b(?:ads? accounts?|ads manager|pixel)\b/i, "access to your ad accounts"],
+  [/\b(?:brand(?:ing)?\s+(?:kit|guide|guidelines|colou?rs|fonts|files|assets)|colou?rs|fonts)\b/i, "your brand colours and fonts"],
+  [/\b(?:access|login|log in|credentials?)\b/i, "the access we need"],
+  [/\b(?:feedback|approval|confirmation|go[-\s]?ahead|answer|reply|response|decision)\b/i, "your feedback"],
+  [/\b(?:details|info|information|documents?|docs?|files?|assets?|materials?|data)\b/i, "the files"],
+];
+const WAIT_WORDS_RE =
+  /\b(?:waiting|wait(?:ing)?\s+(?:for|on)|still\s+need|need(?:s|ed)?|requires?|required|haven'?t\s+(?:got|received)|hasn'?t\s+(?:sent|shared|given)|has\s+not\s+(?:sent|shared|given)|not\s+(?:yet\s+)?(?:received|sent|shared|given)|pending|didn'?t\s+(?:get|receive|send)|yet\s+to\s+(?:receive|get|send|share)|stuck|blocked|can'?t\s+(?:start|continue|proceed)|cannot\s+(?:start|continue|proceed)|chahiye|intezaar|wait\s+kar)\b|\b(?:nahi|nahin|nhi)\s+(?:mila|mile|mili|aaya|aaye|aayi|bheja|bheje|bheji|diya|diye|di)\b/i;
+// Plainly waiting for a thing (enough without naming the client when a thing is named).
+const STRONG_WAIT_RE =
+  /\b(?:waiting\s+(?:for|on)|still\s+(?:need|waiting)|not\s+(?:yet\s+)?received|haven'?t\s+received|yet\s+to\s+(?:receive|get)|didn'?t\s+(?:get|receive))\b|\b(?:nahi|nahin|nhi)\s+(?:mila|mile|mili|aaya|aaye|aayi)\b/i;
+const OTHER_PARTY_RE = /\b(?:catalance|pm|project manager|manager|admin|support team)\b/i;
+const MONEY_WAIT_RE = /\b(?:payments?|paid|pay|invoice|money|amount|advance|installment|instalment|salary|payout)\b/i;
+
+/**
+ * Is the expert waiting for something from the client? → { waiting, items: ["the photos", …] }.
+ * Used when the reader gives no waitingOnClient / waitingFor (chat-reader, WS-B1).
+ */
+/** Does the message name the client ("client", "from her", "unka", the client's first name)? */
+export const namesTheClient = (text, clientName = "") => {
+  const name = clean(clientName);
+  const clientRe = new RegExp(`\\b(?:client|customer|clients|customers|from (?:them|her|him)|unhone|unka|unki${name && name.length > 1 ? `|${escapeRegex(name)}` : ""})\\b`, "i");
+  return clientRe.test(String(text || ""));
+};
+
+export const detectClientWait = (text, { clientName = "" } = {}) => {
+  const value = String(text || "");
+  const items = [...new Set(ITEM_WORDS.filter(([pattern]) => pattern.test(value)).map(([, words]) => words))];
+  if (!value.trim() || MONEY_WAIT_RE.test(value)) return { waiting: false, items: [] };
+  const namesClient = namesTheClient(value, clientName);
+  const waits = WAIT_WORDS_RE.test(value);
+  let waiting = false;
+  if (namesClient && waits) waiting = true;
+  else if (!OTHER_PARTY_RE.test(value) && items.length && STRONG_WAIT_RE.test(value)) waiting = true;
+  // "the access we need" and "the files" are vague: drop them when something clearer was named.
+  const clear = items.filter((item) => !["the access we need", "the files"].includes(item));
+  return { waiting, items: waiting ? (clear.length ? clear : items) : [] };
+};
+
+const joinWords = (list) => (list.length <= 1 ? list[0] || "" : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`);
+const safeForClient = (text) => {
+  const value = clean(text).replace(/[.;:!]+$/, "");
+  const safe = (text) => checkOutgoing(text, { role: SENDER_ROLE.CLIENT }).ok;
+  return value && value.length <= 120 && safe(value) && safe(`Please share ${value} by Wednesday.`) ? value : "";
+};
+
+// ------------------------------------------------------------------ the module
+
+export const createClientInputs = (helpers = {}) => {
+  const {
+    prisma,
+    sopLibrary,
+    logger = console,
+    updateTask,
+    updatePhase,
+    sendMessage,
+    compose,
+    raiseEscalation,
+    logChange,
+    taskById,
+    phaseById,
+    tasksOfPhase,
+  } = helpers;
+
+  // ---------------- what each SOP step needs from the client (the live SOP library) ----------------
+  const metaCache = new Map();
+
+  /**
+   * sopTaskKey → { needsClientInput, clientLabel, clientAsk, inputDueDays } for one project, from the
+   * live SOP library (so an admin's change reaches running projects). Daily and start runs read it fresh,
+   * other runs may use a copy up to 10 minutes old. Never throws: no meta means nothing is asked.
+   */
+  const loadMeta = async (aiProject, project, kind) => {
+    const map = new Map();
+    if (!project || typeof sopLibrary?.resolveForProject !== "function") return map;
+    const cacheKey = aiProject?.id || project.id;
+    const cached = metaCache.get(cacheKey);
+    const fresh = kind === "DAILY" || kind === "START";
+    if (!fresh && cached && Date.now() - cached.at < META_CACHE_MS) return cached.map;
+    try {
+      const sop = await sopLibrary.resolveForProject({
+        id: project.id,
+        title: project.title,
+        serviceKey: project.serviceKey,
+        serviceType: project.serviceType,
+        customSop: project.customSop,
+      });
+      for (const phase of sop?.phases || []) {
+        for (const step of phase?.steps || []) {
+          if (!step?.sopTaskKey) continue;
+          const days = Number(step.inputDueDays);
+          map.set(String(step.sopTaskKey), {
+            needsClientInput: step.needsClientInput === true,
+            clientLabel: clean(step.clientLabel) || null,
+            clientAsk: clean(step.clientAsk) || null,
+            inputDueDays: Number.isInteger(days) && days >= 1 && days <= 10 ? days : 2,
+          });
+        }
+      }
+    } catch (error) {
+      logger.warn?.("[AI PM] could not read what the SOP steps need from the client:", error?.message || error);
+    }
+    if (metaCache.size > 500) metaCache.clear();
+    metaCache.set(cacheKey, { at: Date.now(), map });
+    return map;
+  };
+
+  const metaOf = (ctx, task) => (task?.sopTaskKey && ctx.stepMeta instanceof Map ? ctx.stepMeta.get(String(task.sopTaskKey)) || null : null);
+
+  /** The name a client reads for a task: the SOP step's client label, else its title. */
+  const nameOf = (ctx, task) => clean(metaOf(ctx, task)?.clientLabel) || clean(task?.title) || "the work";
+
+  // ---------------- state ----------------
+  const entriesOf = (ctx) => {
+    if (!ctx.settings.clientInputs || typeof ctx.settings.clientInputs !== "object" || Array.isArray(ctx.settings.clientInputs)) ctx.settings.clientInputs = {};
+    return ctx.settings.clientInputs;
+  };
+  const openEntries = (ctx) => Object.values(entriesOf(ctx)).filter((entry) => entry && entry.status === "OPEN");
+  const itemsOf = (entries) => entries.map((entry) => ({ ask: entry.ask, label: entry.label }));
+  const isWaitingTask = (task) => task?.status === TASK_STATUS.BLOCKED && task?.waitingOn === WAITING_ON.CLIENT;
+
+  const record = (ctx, entry, note) => logChange(ctx, { entity: "client_input", id: entry.id, taskId: entry.taskId || null, label: entry.label, status: entry.status, note });
+
+  const newEntry = (ctx, { id, source, task = null, label, ask, dueAt }) => {
+    const entry = {
+      id,
+      source,
+      taskId: task?.id || null,
+      sopTaskKey: task?.sopTaskKey || null,
+      label,
+      ask,
+      status: "OPEN",
+      createdAt: ctx.now.toISOString(),
+      dueAt: iso(dueAt),
+      firstDueAt: iso(dueAt),
+      planDueAt: iso(task?.dueDate),
+      via: null,
+      askedAt: null,
+      lastAskedAt: null,
+      chases: 0,
+      attempts: 0,
+    };
+    entriesOf(ctx)[id] = entry;
+    return entry;
+  };
+
+  const entryForTask = (ctx, task, meta, dueAt, source = "sop") => {
+    const label = clean(meta?.clientLabel) || clean(task.title);
+    const ask = safeForClient(meta?.clientAsk) || safeForClient(label.charAt(0).toLowerCase() + label.slice(1)) || "the files we need";
+    return newEntry(ctx, { id: `t:${task.id}`, source, task, label, ask, dueAt });
+  };
+
+  /** The task waits for the client: on hold, waiting on the client, due when the client was asked to send it. */
+  const holdTask = async (ctx, task, entry, why) => {
+    if (!task || DONE_STATUSES.includes(task.status)) return;
+    const dueDate = later(task.dueDate, entry.dueAt);
+    await updateTask(ctx, task, { status: TASK_STATUS.BLOCKED, waitingOn: WAITING_ON.CLIENT, dueDate }, why);
+  };
+
+  /** Gives a task back to the expert (received, or nobody could be asked). */
+  const releaseTask = async (ctx, entry, { dueDate, why }) => {
+    const task = taskById(ctx, entry.taskId);
+    if (!task || !isWaitingTask(task)) return;
+    const status = task.lastAssignedAt ? TASK_STATUS.IN_PROGRESS : TASK_STATUS.TODO;
+    await updateTask(ctx, task, { status, waitingOn: WAITING_ON.FREELANCER, ...(dueDate ? { dueDate } : {}) }, why);
+  };
+
+  const close = async (ctx, entry, why) => {
+    entry.status = "CLOSED";
+    entry.closedWhy = why;
+    entry.closedAt = ctx.now.toISOString();
+    await releaseTask(ctx, entry, { dueDate: entry.planDueAt ? new Date(entry.planDueAt) : null, why: `not waiting for the client any more: ${why}` });
+    record(ctx, entry, why);
+  };
+
+  // ---------------- messages ----------------
+  const outboxStatus = (result) => (result?.skipped ? null : result?.outbox?.status || result?.status || null);
+  const reached = (status) => status === OUTBOX_STATUS.SENT || status === OUTBOX_STATUS.PARTIAL;
+
+  /** One message to the client for `entries`. kind "request" | "chase" | "blocked". */
+  const askClient = async (ctx, entries, { kind, dueAt, dedupeKey }) => {
+    const composed = await compose(
+      ctx,
+      "inputRequest",
+      { project: ctx.project, client: ctx.client, expert: ctx.freelancer, items: itemsOf(entries), dueDate: dueAt, now: ctx.now, kind },
+      SENDER_ROLE.CLIENT
+    );
+    const result = await sendMessage(ctx, {
+      kind: kind === "chase" ? OUTBOX_KIND.INPUT_CHASE : OUTBOX_KIND.INPUT_REQUEST,
+      toRole: SENDER_ROLE.CLIENT,
+      toUserId: ctx.client?.id,
+      composed,
+      dedupeKey,
+    });
+    const status = outboxStatus(result);
+    const sentAt = result?.outbox?.sentAt ? new Date(result.outbox.sentAt).toISOString() : ctx.now.toISOString();
+    for (const entry of entries) {
+      entry.dueAt = iso(dueAt) || entry.dueAt;
+      // The first request (or the first ask for what the expert waits for) is the one confirmAsked follows.
+      if (kind === "request" || (kind === "blocked" && !entry.askedAt)) {
+        entry.via = dedupeKey;
+        entry.attempts = (entry.attempts || 0) + 1;
+        if (reached(status)) entry.askedAt = entry.askedAt || sentAt;
+      }
+      if (reached(status) || (kind !== "request" && status)) entry.lastAskedAt = sentAt;
+    }
+    return { result, status, skipped: result?.skipped || (!status ? "not_written" : null) };
+  };
+
+  /** A short note to the expert. kind "asked" | "noted" | "received" | "moved". */
+  const tellExpert = async (ctx, { kind, entries, dueAt = null, tasks = [], dedupeKey }) => {
+    if (!ctx.freelancer?.id || !entries.length) return null;
+    const composed = await compose(
+      ctx,
+      "inputUpdate",
+      { project: ctx.project, freelancer: ctx.freelancer, client: ctx.client, items: itemsOf(entries), dueDate: dueAt, now: ctx.now, kind, tasks },
+      SENDER_ROLE.FREELANCER
+    );
+    return sendMessage(ctx, { kind: OUTBOX_KIND.NOTE, toRole: SENDER_ROLE.FREELANCER, toUserId: ctx.freelancer.id, composed, dedupeKey });
+  };
+
+  // ---------------- the first message (startProject) ----------------
+
+  /** Creates the entries for the first part's client-input steps (once per start). */
+  const planKickoff = async (ctx, phase) => {
+    if (ctx.kickoffInputs) return ctx.kickoffInputs;
+    ctx.kickoffInputs = { entries: [], dueAt: null };
+    if (!phase) return ctx.kickoffInputs;
+    const tasks = tasksOfPhase(ctx, phase).filter((task) => {
+      const meta = metaOf(ctx, task);
+      return meta?.needsClientInput && [TASK_STATUS.TODO, TASK_STATUS.IN_PROGRESS].includes(task.status) && !entriesOf(ctx)[`t:${task.id}`];
+    });
+    if (!tasks.length) return ctx.kickoffInputs;
+    // One date for everything asked in one message: the soonest one.
+    const dueAt = inputDueDate(ctx.now, Math.min(...tasks.map((task) => metaOf(ctx, task)?.inputDueDays || 2)));
+    const entries = [];
+    for (const task of tasks) {
+      const entry = entryForTask(ctx, task, metaOf(ctx, task), dueAt);
+      await holdTask(ctx, task, entry, `waiting for the client: ${entry.label}`);
+      record(ctx, entry, "asked in the first message");
+      entries.push(entry);
+    }
+    ctx.kickoffInputs = { entries, dueAt };
+    return ctx.kickoffInputs;
+  };
+
+  /**
+   * Extra arguments for composer.kickoff (the one call in startProject). For the expert: the first tasks
+   * without the ones waiting for the client, with their due dates, and what the client was asked for. For
+   * the client: what to send first, in the welcome when client messages go out by themselves; when a
+   * person checks client messages first (DRAFT), the welcome waits for them, so the request goes now as
+   * its own fixed message (INPUT_REQUEST). Joining a running project: nothing is asked here (the daily
+   * run asks). Never throws.
+   */
+  const kickoffArgs = async (ctx, { role, joining = false, firstTasks = [], phase = null } = {}) => {
+    const base = { now: ctx.now };
+    const withDue = (list) => (list || []).map((item) => ({ ...item, dueDate: taskById(ctx, item.id)?.dueDate || item.dueDate || null }));
+    try {
+      if (joining || !phase) return { ...base, firstTasks: withDue(firstTasks) };
+      const { entries, dueAt } = await planKickoff(ctx, phase);
+      const asked = new Set(entries.map((entry) => entry.taskId));
+      if (role === SENDER_ROLE.FREELANCER) {
+        return {
+          ...base,
+          firstTasks: withDue(firstTasks.filter((item) => !asked.has(item.id))),
+          clientAsked: entries.length ? { client: ctx.client, items: itemsOf(entries), dueDate: dueAt } : null,
+        };
+      }
+      if (role !== SENDER_ROLE.CLIENT || !entries.length) return base;
+      if (ctx.aiProject.clientMessageMode === MESSAGE_MODE.AUTO) {
+        for (const entry of entries) entry.via = `kickoff:${SENDER_ROLE.CLIENT.toLowerCase()}`;
+        return { ...base, clientInputs: entries.map((entry) => ({ ask: entry.ask, label: entry.label, dueDate: dueAt })) };
+      }
+      await askClient(ctx, entries, { kind: "request", dueAt, dedupeKey: "input:kickoff" });
+      return base;
+    } catch (error) {
+      logger.warn?.("[AI PM] could not prepare the client's first requests:", error?.message || error);
+      return base;
+    }
+  };
+
+  // ---------------- the daily run ----------------
+
+  /** Entries whose task moved on without us (done, cancelled, edited by a person) are closed. */
+  const sync = async (ctx) => {
+    for (const entry of openEntries(ctx)) {
+      if (!entry.taskId) continue;
+      const task = taskById(ctx, entry.taskId);
+      if (!task) await close(ctx, entry, "the task is gone");
+      else if (DONE_STATUSES.includes(task.status)) await close(ctx, entry, "the task is done");
+      else if (task.waitingOn !== WAITING_ON.CLIENT) {
+        entry.status = "CLOSED";
+        entry.closedWhy = "the task was given back to the expert";
+        entry.closedAt = ctx.now.toISOString();
+        record(ctx, entry, entry.closedWhy);
+      }
+    }
+  };
+
+  /** Was the first request delivered? (A welcome or request may wait as a draft or in the queue.) */
+  const confirmAsked = async (ctx) => {
+    const again = [];
+    for (const entry of openEntries(ctx)) {
+      if (entry.askedAt) continue;
+      if (!entry.via) {
+        again.push(entry);
+        continue;
+      }
+      const row = await prisma.aiPmOutbox.findFirst({ where: { aiProjectId: ctx.aiProject.id, dedupeKey: entry.via } });
+      const status = row?.status || null;
+      if (reached(status)) {
+        entry.askedAt = iso(row.sentAt) || ctx.now.toISOString();
+        entry.lastAskedAt = entry.askedAt;
+        record(ctx, entry, "the request reached the client");
+      } else if (status === OUTBOX_STATUS.DRAFT || status === OUTBOX_STATUS.QUEUED) {
+        continue; // a person sends it, or it goes out in the morning
+      } else if (status === OUTBOX_STATUS.DISCARDED || status === OUTBOX_STATUS.BLOCKED) {
+        await close(ctx, entry, status === OUTBOX_STATUS.DISCARDED ? "a person threw the request away" : "the safety check stopped the request");
+      } else if ((entry.attempts || 0) >= 2) {
+        await close(ctx, entry, "the request could not be sent");
+      } else {
+        again.push(entry); // never written (no client, the welcome was skipped) or failed: ask on its own
+      }
+    }
+    return again;
+  };
+
+  /** Client-input steps of the parts in progress that were never asked for (running projects). */
+  const newSteps = async (ctx) => {
+    const created = [];
+    const active = ctx.phases.filter((phase) => phase.status === PHASE_STATUS.IN_PROGRESS);
+    for (const phase of active) {
+      for (const task of tasksOfPhase(ctx, phase)) {
+        const meta = metaOf(ctx, task);
+        if (!meta?.needsClientInput || entriesOf(ctx)[`t:${task.id}`]) continue;
+        const open = [TASK_STATUS.TODO, TASK_STATUS.IN_PROGRESS].includes(task.status) || isWaitingTask(task);
+        if (!open) continue;
+        created.push({ task, meta });
+      }
+    }
+    return created;
+  };
+
+  const requestMissing = async (ctx, again, fresh) => {
+    if (!again.length && !fresh.length) return;
+    const days = fresh.length ? Math.min(...fresh.map(({ meta }) => meta.inputDueDays || 2)) : 2;
+    const dueAt = inputDueDate(ctx.now, days);
+    const created = [];
+    for (const { task, meta } of fresh) {
+      const entry = entryForTask(ctx, task, meta, dueAt);
+      await holdTask(ctx, task, entry, `waiting for the client: ${entry.label}`);
+      created.push(entry);
+    }
+    const entries = [...again, ...created];
+    for (const entry of again) {
+      if (!entry.dueAt || new Date(entry.dueAt) <= ctx.now) entry.dueAt = iso(dueAt);
+      const task = taskById(ctx, entry.taskId);
+      if (task && isWaitingTask(task) && new Date(entry.dueAt) > new Date(task.dueDate || 0)) await updateTask(ctx, task, { dueDate: new Date(entry.dueAt) }, "the client gets a new date");
+    }
+    const due = entries.map((entry) => new Date(entry.dueAt)).sort((a, b) => a - b)[0] || dueAt;
+    const { skipped } = await askClient(ctx, entries, { kind: "request", dueAt: due, dedupeKey: `input:${istDateKey(ctx.now)}:${entries[0].id}` });
+    if (skipped) {
+      for (const entry of entries) await close(ctx, entry, `nobody could be asked (${skipped})`);
+      return;
+    }
+    for (const entry of entries) record(ctx, entry, "asked the client");
+    if (created.length) await tellExpert(ctx, { kind: "asked", entries: created, dueAt: due, dedupeKey: `input-asked:${istDateKey(ctx.now)}:${created[0].id}` });
+  };
+
+  /** Reminders after Rules inputChaseWorkingDays, at most Rules inputMaxChases times. */
+  const chase = async (ctx) => {
+    const days = Math.max(1, Number(ctx.rules?.inputChaseWorkingDays) || 1);
+    const max = Math.max(0, Number(ctx.rules?.inputMaxChases ?? 2));
+    const today = istDateKey(ctx.now);
+    const due = openEntries(ctx).filter(
+      (entry) => entry.askedAt && entry.lastAskedAt && istDateKey(entry.lastAskedAt) !== today && (entry.chases || 0) < max && workingDayGap(entry.lastAskedAt, ctx.now) >= days
+    );
+    if (!due.length) return;
+    const future = due.map((entry) => toDate(entry.dueAt)).filter((date) => date && date > ctx.now).sort((a, b) => a - b)[0];
+    const dueAt = future || inputDueDate(ctx.now, 1);
+    const { skipped } = await askClient(ctx, due, { kind: "chase", dueAt, dedupeKey: `input-chase:${today}:${due[0].id}` });
+    if (skipped) return;
+    for (const entry of due) {
+      entry.chases = (entry.chases || 0) + 1;
+      record(ctx, entry, `reminder ${entry.chases} of ${max}`);
+    }
+  };
+
+  /** After the reminders and the date: one decision for the human PM (each thing is reported once). */
+  const escalateLate = async (ctx) => {
+    const max = Math.max(0, Number(ctx.rules?.inputMaxChases ?? 2));
+    const late = openEntries(ctx).filter(
+      (entry) => !entry.escalatedAt && entry.askedAt && (entry.chases || 0) >= max && entry.dueAt && new Date(entry.dueAt) <= ctx.now
+    );
+    if (!late.length) return;
+    const first = late[0];
+    const task = taskById(ctx, first.taskId);
+    const clientName = firstName(ctx.client) || "The client";
+    const shift = task ? ctx.settings.inputShifts?.[task.phaseId] || 0 : 0;
+    const names = joinWords(late.map((entry) => `"${entry.label}"`));
+    await raiseEscalation(ctx, {
+      type: ESCALATION_TYPE.CLIENT_INPUT_LATE,
+      dedupeKey: `client-input-late:${first.id}`,
+      title: `Client has not sent ${names} on ${ctx.project.title}`,
+      whatHappened: `${clientName} was asked on ${dayText(first.askedAt)} to share ${names} by ${dayText(first.firstDueAt || first.dueAt)}, and has not sent ${late.length === 1 ? "it" : "them"} yet.`,
+      triedSoFar: `Asked once and sent ${Math.max(...late.map((entry) => entry.chases || 0))} reminder(s).${shift ? ` The expert's dates in this part were moved by ${shift} working day(s).` : ""}`,
+      decisionNeeded: "Please call the client, or tell the expert to go ahead without it.",
+      relatedTaskId: first.taskId || null,
+      relatedPhaseId: task?.phaseId || null,
+    });
+    for (const entry of late) {
+      entry.escalatedAt = ctx.now.toISOString();
+      record(ctx, entry, "the project manager was asked to decide");
+    }
+  };
+
+  /** While the client is late, the expert's next dates in that part move by the working days lost. */
+  const shiftDates = async (ctx) => {
+    const late = openEntries(ctx).filter((entry) => entry.askedAt && entry.firstDueAt && istDateKey(entry.firstDueAt) < istDateKey(ctx.now));
+    const byPhase = new Map();
+    for (const entry of late) {
+      const task = taskById(ctx, entry.taskId);
+      if (!task) continue;
+      const delay = workingDayGap(entry.firstDueAt, ctx.now);
+      const current = byPhase.get(task.phaseId) || { delay: 0, entries: [], order: Infinity };
+      current.delay = Math.max(current.delay, delay);
+      current.entries.push(entry);
+      current.order = Math.min(current.order, Number(task.order) || 0);
+      byPhase.set(task.phaseId, current);
+    }
+    if (!ctx.settings.inputShifts || typeof ctx.settings.inputShifts !== "object") ctx.settings.inputShifts = {};
+    for (const [phaseId, { delay, entries, order }] of byPhase) {
+      const done = ctx.settings.inputShifts[phaseId] || 0;
+      const add = delay - done;
+      if (add <= 0) continue;
+      const phase = phaseById(ctx, phaseId);
+      const waitingIds = new Set(entries.map((entry) => entry.taskId));
+      const moved = [];
+      let latest = null;
+      for (const task of phase ? tasksOfPhase(ctx, phase) : []) {
+        if (!task.dueDate || DONE_STATUSES.includes(task.status)) continue;
+        const isWaiting = waitingIds.has(task.id);
+        if (!isWaiting && (Number(task.order) || 0) <= order) continue;
+        if (!isWaiting && isWaitingTask(task)) continue;
+        const dueDate = addWorkingDays(task.dueDate, add);
+        await updateTask(ctx, task, { dueDate }, `the client has not sent ${entries.map((entry) => entry.label).join(", ")}: date moved by ${add} working day(s)`);
+        latest = later(latest, dueDate);
+        if (!isWaiting) moved.push({ title: task.title, dueDate });
+      }
+      if (phase && latest && phase.dueDate && latest > new Date(phase.dueDate)) {
+        await updatePhase(ctx, phase, { dueDate: latest }, "a task moved past the part's date while waiting for the client");
+      }
+      ctx.settings.inputShifts[phaseId] = delay;
+      if (moved.length) await tellExpert(ctx, { kind: "moved", entries, tasks: moved, dedupeKey: `input-moved:${phaseId}:${istDateKey(ctx.now)}` });
+    }
+  };
+
+  /** The daily run (after the chat is read and before the day's tasks). Never throws. */
+  const runDaily = async (ctx) => {
+    try {
+      await sync(ctx);
+      const again = await confirmAsked(ctx);
+      const fresh = await newSteps(ctx);
+      await requestMissing(ctx, again, fresh);
+      await chase(ctx);
+      await shiftDates(ctx);
+      await escalateLate(ctx);
+    } catch (error) {
+      logger.error?.("[AI PM] client inputs step failed:", error?.message || error);
+      logChange(ctx, { entity: "client_input", error: String(error?.message || error) });
+    }
+  };
+
+  // ---------------- chat ----------------
+
+  const wordsOf = (text) => new Set(String(text || "").toLowerCase().match(/[a-z]{4,}/g) || []);
+  const STOP = new Set(["your", "with", "from", "have", "this", "that", "access", "share", "each", "page", "pages", "need", "please", "details", "files"]);
+  const matches = (entry, text) => {
+    const said = wordsOf(text);
+    return [...wordsOf(`${entry.label} ${entry.ask}`)].some((word) => !STOP.has(word) && (said.has(word) || said.has(word.replace(/s$/, ""))));
+  };
+
+  /** A client message: a file, or "sent / shared / uploaded", marks what was asked as received. */
+  const onClientMessage = async (ctx, message) => {
+    try {
+      const open = openEntries(ctx);
+      if (!open.length || !saysSent(message)) return;
+      const named = open.filter((entry) => matches(entry, message.content));
+      // Without a file or a named thing, only a plain "sent them" counts (not "I shared the link with my partner").
+      if (!named.length && !message.attachment && !GENERIC_SENT_RE.test(String(message.content || ""))) return;
+      const received = named.length ? named : open;
+      const dueFloor = addWorkingDays(atIst(ctx.now, DUE_HOUR), 1);
+      for (const entry of received) {
+        entry.status = "RECEIVED";
+        entry.receivedAt = ctx.now.toISOString();
+        entry.receivedMessageId = message.id || null;
+        const task = taskById(ctx, entry.taskId);
+        const shift = task ? ctx.settings.inputShifts?.[task.phaseId] || 0 : 0;
+        const planned = entry.planDueAt ? addWorkingDays(new Date(entry.planDueAt), shift) : null;
+        await releaseTask(ctx, entry, { dueDate: later(planned, dueFloor), why: `the client sent ${entry.label}` });
+        record(ctx, entry, message.attachment ? "the client sent a file" : "the client says it was sent");
+      }
+      await tellExpert(ctx, { kind: "received", entries: received, dedupeKey: `input-received:${message.id || istDateKey(ctx.now)}` });
+    } catch (error) {
+      logger.error?.("[AI PM] could not mark the client's files as received:", error?.message || error);
+    }
+  };
+
+  /**
+   * What the expert is waiting for: from the text first (its words name what was asked, like "the domain
+   * login"), else from the reader's tag (WS-B1) when it says so.
+   */
+  const waitOf = (ctx, { tag, text }) => {
+    const clientName = firstName(ctx.client);
+    const detected = detectClientWait(text, { clientName });
+    if (detected.waiting) return detected;
+    const fromTag = tag?.waitingOnClient === true || (typeof tag?.waitingFor === "string" && tag.waitingFor.trim());
+    if (fromTag) {
+      const named = safeForClient(tag.waitingFor);
+      return { waiting: true, items: named && named !== "client input" ? [named] : [] };
+    }
+    return detected;
+  };
+
+  /**
+   * The expert says they are waiting for the client (a BLOCKER message or a "not done" status reply).
+   * The client is asked directly with a date (or reminded, when it was asked already), the task waits on
+   * the client, and the expert gets a short note. A person is asked only when it does not come by the
+   * date (escalateLate). → true when handled (the caller then raises no blocker alert).
+   */
+  const onExpertWaiting = async (ctx, { task = null, text = "", tag = null, message = null } = {}) => {
+    if (ctx.silent || message?.senderRole !== SENDER_ROLE.FREELANCER || !ctx.client?.id) return false;
+    const wait = waitOf(ctx, { tag, text });
+    if (!wait.waiting) return false;
+    try {
+      const open = openEntries(ctx);
+      const target = task && !DONE_STATUSES.includes(task.status) ? task : null;
+      const own = target ? entriesOf(ctx)[`t:${target.id}`] : null;
+      // Already asked for: the task's own request, else the open requests that name the same things
+      // (all of them when the expert names nothing and no task). Otherwise a new request.
+      let entries = [];
+      if (own?.status === "OPEN") entries = [own];
+      else {
+        const named = wait.items.length ? open.filter((item) => wait.items.some((words) => matches(item, words))) : [];
+        entries = named.length ? named : !target && !wait.items.length ? open : [];
+      }
+      const askWords = joinWords(wait.items);
+      const today = istDateKey(ctx.now);
+      const key = message?.id || today;
+      if (entries.length) {
+        for (const entry of entries) {
+          if (entry.source === "blocker" && safeForClient(askWords)) entry.ask = safeForClient(askWords);
+          const held = taskById(ctx, entry.taskId);
+          if (held) await holdTask(ctx, held, entry, "the expert is waiting for the client");
+        }
+        // Asked on an earlier day: ask again now (counts as a reminder). Asked today or not sent yet: nothing more.
+        const again = entries.filter((entry) => entry.askedAt && istDateKey(entry.lastAskedAt || entry.askedAt) !== today);
+        if (again.length) {
+          const future = again.map((entry) => toDate(entry.dueAt)).filter((date) => date && date > ctx.now).sort((a, b) => a - b)[0];
+          const { skipped } = await askClient(ctx, again, { kind: "blocked", dueAt: future || inputDueDate(ctx.now, 1), dedupeKey: `input:blocked:${key}` });
+          if (!skipped) for (const entry of again) entry.chases = (entry.chases || 0) + 1;
+        }
+        for (const entry of entries) record(ctx, entry, "the expert is waiting for it");
+      } else {
+        const dueAt = inputDueDate(ctx.now, 1);
+        const plain = askWords.replace(/^(?:the|your)\s+/i, "");
+        const label = plain ? plain.charAt(0).toUpperCase() + plain.slice(1) : nameOf(ctx, target);
+        const ask = safeForClient(askWords) || safeForClient(metaOf(ctx, target)?.clientAsk) || "the files we need";
+        const entry = newEntry(ctx, { id: target ? `t:${target.id}` : `b:${key}`, source: "blocker", task: target, label, ask, dueAt });
+        if (target) {
+          await holdTask(ctx, target, entry, "the expert is waiting for the client");
+          if (text) await updateTask(ctx, target, { lastStatusNote: String(tag?.summary || text).slice(0, 1000) }, "what the expert wrote");
+        }
+        const { skipped } = await askClient(ctx, [entry], { kind: "blocked", dueAt, dedupeKey: `input:blocked:${key}` });
+        if (skipped) {
+          await close(ctx, entry, `the client could not be asked (${skipped})`);
+          return false;
+        }
+        record(ctx, entry, "the expert is waiting for it: the client was asked");
+        entries = [entry];
+      }
+      const soonest = entries.map((entry) => toDate(entry.dueAt)).filter(Boolean).sort((a, b) => a - b)[0] || null;
+      await tellExpert(ctx, { kind: "noted", entries, dueAt: soonest, dedupeKey: `input-noted:${key}` });
+      return true;
+    } catch (error) {
+      logger.error?.("[AI PM] could not ask the client for what the expert needs:", error?.message || error);
+      return false;
+    }
+  };
+
+  // ---------------- what other messages say ----------------
+
+  /**
+   * For the daily update: what the client still has to send, what is on hold, and whether the client was
+   * already asked today (then the update is not needed for that alone).
+   */
+  const progressArgs = (ctx) => {
+    const open = openEntries(ctx);
+    const covered = new Set(open.map((entry) => entry.taskId).filter(Boolean));
+    const waitingFor = itemsOf(open);
+    for (const task of ctx.tasks) {
+      if (isWaitingTask(task) && !covered.has(task.id)) waitingFor.push({ ask: nameOf(ctx, task), label: nameOf(ctx, task) });
+    }
+    const onHold = ctx.tasks.filter((task) => task.status === TASK_STATUS.BLOCKED && task.waitingOn !== WAITING_ON.CLIENT).map((task) => nameOf(ctx, task));
+    const askedToday = ctx.run.messages.some(
+      (item) => [OUTBOX_KIND.INPUT_REQUEST, OUTBOX_KIND.INPUT_CHASE].includes(item.kind) && item.toRole === SENDER_ROLE.CLIENT && !item.skipped
+    );
+    return { waitingFor, onHold, blocked: waitingFor.length > 0 || onHold.length > 0, askedToday };
+  };
+
+  /** For the expert's morning list: what the client still has to send. */
+  const waitingForExpert = (ctx) => {
+    const open = openEntries(ctx).filter((entry) => entry.askedAt || entry.via);
+    return open.length ? { client: ctx.client, items: itemsOf(open) } : null;
+  };
+
+  return { loadMeta, nameOf, kickoffArgs, runDaily, onClientMessage, onExpertWaiting, progressArgs, waitingForExpert };
+};

@@ -116,15 +116,27 @@ const PM_ROLES = new Set(["PM", "CATALANCE", "ADMIN", "PROJECT_MANAGER"]);
 
 const matches = (rule, text) => (typeof rule === "function" ? Boolean(rule(text)) : rule.test(text));
 
+// CONTRACT (owner WS-D): `allowMoney: true` is only for the fixed, admin-editable payment texts
+// (payment link, reminder) whose amounts are computed by code. It skips the amount and payment-word
+// rules and nothing else: budget, margin, payout, commission, secrets, card/UPI/bank details and
+// replacing the expert stay blocked.
+const MONEY_OK_REASONS = new Set(["money", "currency_amount"]);
+
 /**
  * @param {string} text the full outgoing text (subject + body)
- * @param {{ role: "CLIENT"|"FREELANCER"|"PM" }} options
+ * @param {{ role: "CLIENT"|"FREELANCER"|"PM", allowMoney?: boolean }} options
+ *   allowMoney: fixed admin texts that may name payments and amounts (holding replies, payment links,
+ *   reminders, the handover) and a project manager's own reply: the payment-word and amount rules are
+ *   skipped; secrets, contact and payment details, budget/payout words and replacement rules still apply.
  * @returns {{ ok: boolean, reasons: string[], text: string }}
  */
-export const checkOutgoing = (text, { role } = {}) => {
+export const checkOutgoing = (text, { role, allowMoney = false } = {}) => {
   const original = typeof text === "string" ? text : String(text ?? "");
   const isPm = PM_ROLES.has(String(role || "").toUpperCase());
   const reasons = [];
+  // CONTRACT (owner WS-D): allowMoney skips ONLY the "money" party rule (fixed payment texts such as
+  // PAYMENT_REQUEST may say "payment"); contact-detail, secret and amount rules still apply.
+  const partyRules = allowMoney ? PARTY_RULES.filter(([reason]) => reason !== "money") : PARTY_RULES;
 
   if (!original.trim()) reasons.push("empty");
 
@@ -135,8 +147,9 @@ export const checkOutgoing = (text, { role } = {}) => {
     if (/[?&#](?:pass(?:word)?|pwd|otp|token|secret|key)=/i.test(link) || /\/\/[^/\s:@]+:[^/\s@]+@/.test(link)) reasons.push("secret");
   }
 
-  const rules = isPm ? ALWAYS_RULES : [...ALWAYS_RULES, ...PARTY_RULES];
+  const rules = isPm ? ALWAYS_RULES : [...ALWAYS_RULES, ...partyRules];
   for (const [reason, rule] of rules) {
+    if (allowMoney === true && MONEY_OK_REASONS.has(reason)) continue;
     if (matches(rule, withoutLinks)) reasons.push(reason);
   }
 
@@ -145,4 +158,4 @@ export const checkOutgoing = (text, { role } = {}) => {
   return { ok: unique.length === 0, reasons: unique, text: isPm ? trimmed : toPlainText(trimmed) };
 };
 
-export const __testables = { ALWAYS_RULES, PARTY_RULES, marginIsMoney };
+export const __testables = { ALWAYS_RULES, PARTY_RULES, marginIsMoney, MONEY_OK_REASONS };

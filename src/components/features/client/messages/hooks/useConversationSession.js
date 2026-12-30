@@ -8,8 +8,8 @@ import {
   getConversationKey,
   getDisplayName,
   getMessagePreview,
-  getMessageSignature,
   getTimestampValue,
+  isSameMessageContent,
   mergePendingIdentity,
   sortMessagesByCreatedAt,
   SERVICE_LABEL,
@@ -125,7 +125,7 @@ const useConversationSession = ({
       const pendingMessage = currentEntry.messages?.find(
         (message) =>
           message.pending &&
-          getMessageSignature(message) === getMessageSignature(incomingMessage),
+          isSameMessageContent(message, incomingMessage),
       );
       const filteredMessages = (currentEntry.messages || EMPTY_ARRAY).filter(
         (message) => {

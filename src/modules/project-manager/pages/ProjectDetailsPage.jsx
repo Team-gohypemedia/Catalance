@@ -44,6 +44,8 @@ import { getSopFromTitle } from "@/shared/data/sopTemplates";
 import { PhaseAccordionItem } from "@/modules/project-manager/components/PhaseAccordionItem";
 import { SopEditorDialog } from "@/modules/project-manager/components/SopEditorDialog";
 import { AiPmStartCard } from "@/modules/project-manager/components/AiPmStartCard";
+import ChangeExpertDialog from "@/components/features/admin/ChangeExpertDialog"; // WS-E
+import { ProjectRefundsCard } from "@/components/features/refunds/ProjectRefundsCard";
 
 const getTaskLeadRole = (phaseId) => {
   const normalizedPhase = String(phaseId || "");
@@ -992,6 +994,7 @@ const ProjectDetailsPage = () => {
                                      Reassign
                                  </Button>
                              </div>
+                             <ChangeExpertDialog projectId={projectId} currentExpert={{ id: freelancerProfile?.id, fullName: freelancerProfile?.freelancerName }} onChanged={() => details.refresh()} className="h-10 w-full rounded-full text-xs font-semibold" />
                         </>
                     ) : (
                         <div className="flex flex-col items-center justify-center py-8 px-4 text-center space-y-3 border border-dashed border-border/60 rounded-2xl bg-muted/20">
@@ -1635,6 +1638,8 @@ const ProjectDetailsPage = () => {
                       </form>
                    </div>
                 </Card>
+
+                <ProjectRefundsCard projectId={projectId} className="rounded-3xl border border-border/60 shadow-xs" />
             </div>
           </div>
         </TabsContent>

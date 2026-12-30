@@ -245,10 +245,14 @@ import {
   getAdminPayoutRequests,
   updateAdminPayoutRequestStatus
 } from "../controllers/payoutRequest.controller.js";
+import { adminCommissionRouter } from "./admin-commission.routes.js";
 
 // Payout Requests Management
 router.get("/payout-requests", getAdminPayoutRequests);
 router.patch("/payout-requests/:id/status", updateAdminPayoutRequestStatus);
+
+// Commission (the share Catalance keeps of each new project): Save, History, Restore. WS-F4
+router.use("/commission", adminCommissionRouter);
 
 // Manual trigger for testing Profile Completion Reminders
 router.all("/trigger-profile-reminders", async (req, res) => {

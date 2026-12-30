@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { cn } from "@/shared/lib/utils";
+import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 
 const POLL_INTERVAL_MS = 10000;
 
@@ -768,6 +769,7 @@ const MessagesPage = () => {
                               return text;
                             })()}
                           </div>
+                          <ContactsHiddenNote message={message} />
                         </div>
                       );
                     })

@@ -24,7 +24,26 @@ const RECENT_HOURS = 18;
 const PENDING_TTL_MS = 30 * 60 * 1000;
 // Two projects whose last task message went out this close together are "still ambiguous".
 const AMBIGUOUS_GAP_MS = 30 * 60 * 1000;
-const CLAIMING_KINDS = [OUTBOX_KIND.DAILY_TASKS, OUTBOX_KIND.REMINDER, OUTBOX_KIND.ASK_LINK, OUTBOX_KIND.APPROVAL_REQUEST];
+const CLAIMING_KINDS = [
+  OUTBOX_KIND.DAILY_TASKS,
+  OUTBOX_KIND.REMINDER,
+  OUTBOX_KIND.ASK_LINK,
+  OUTBOX_KIND.APPROVAL_REQUEST,
+  // WS-B1: a reply to a holding reply, a change confirmation or a change sent to the expert belongs to the project.
+  OUTBOX_KIND.HOLDING,
+  OUTBOX_KIND.CHANGE_CONFIRM,
+  OUTBOX_KIND.CHANGE_TASK,
+  // Every other message the AI PM sends to a client or an expert on WhatsApp: a reply to it belongs to the project.
+  OUTBOX_KIND.EXPERT_NOTICE, // WS-E
+  OUTBOX_KIND.DELAY_NOTICE, // WS-C
+  OUTBOX_KIND.PM_REPLY, // WS-C
+  OUTBOX_KIND.INPUT_REQUEST, // WS-B2
+  OUTBOX_KIND.INPUT_CHASE, // WS-B2
+  OUTBOX_KIND.PAYMENT_REQUEST, // WS-D
+  OUTBOX_KIND.PAYMENT_REMINDER, // WS-D
+  OUTBOX_KIND.HANDOVER, // WS-D
+  OUTBOX_KIND.THANKS, // WS-D
+].filter(Boolean); // kinds another workstream has not added yet are left out
 const USER_SELECT = { id: true, fullName: true, phoneNumber: true, phone: true };
 
 const digits = (value) => String(value ?? "").replace(/\D/g, "");

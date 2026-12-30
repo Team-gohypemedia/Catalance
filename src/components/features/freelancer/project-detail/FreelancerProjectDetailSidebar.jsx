@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/shared/lib/utils";
 import BrainCircuit from "lucide-react/dist/esm/icons/brain-circuit";
 import Sparkles from "lucide-react/dist/esm/icons/sparkles";
+import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 import ClientInfoCard from "./ClientInfoCard";
 
 import GitHubConnectCard from "./GitHubConnectCard";
@@ -191,6 +192,7 @@ const FreelancerProjectDetailSidebar = ({
                         {message.text}
                       </p>
                     ) : null}
+                    <ContactsHiddenNote message={message} own={isSelf} className="px-0 text-current opacity-80" />
 
                     {message.attachment ? (
                       <div className="mt-2">
@@ -356,7 +358,7 @@ const FreelancerProjectDetailSidebar = ({
       <CardHeader className="pb-3">
         <CardTitle className={eyebrowClassName}>Payout Schedule</CardTitle>
         <CardDescription className={subheadingClassName}>
-          4-Phase Payouts: Phase 1 (0%), Phase 2 (20%), Phase 3 (30%), Phase 4 (50%).
+          Your pay, part by part. A part becomes payable when the client approves it and has paid for it.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 pt-0">
@@ -423,9 +425,9 @@ const FreelancerProjectDetailSidebar = ({
                   className="mt-2 h-8 w-full gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 shadow-sm"
                 >
                   <Link
-                    to={`/freelancer/payments?projectId=${encodeURIComponent(project?.id || "")}&amount=${milestone.amount}`}
+                    to={`/freelancer/payments?projectId=${encodeURIComponent(project?.id || "")}&amount=${milestone.requestAmount || milestone.amount}`}
                   >
-                    Request Payout (₹{milestone.amount.toLocaleString()})
+                    Request Payout (₹{(milestone.requestAmount || milestone.amount).toLocaleString()})
                   </Link>
                 </Button>
               ) : null}

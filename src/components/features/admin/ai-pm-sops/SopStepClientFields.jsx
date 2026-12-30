@@ -1,0 +1,67 @@
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { DEFAULT_INPUT_DUE_DAYS } from "./sop-client-fields";
+
+// WS-B2: what one SOP step needs from the client (logo, photos, page text, page access). When "Needs the
+// client" is on, the AI PM asks the client for it directly with a date, reminds them, and tells a
+// Catalance project manager only when it does not come. Saved with the SOP (sop-library.js fields
+// needsClientInput, clientLabel, clientAsk, inputDueDays). Running projects pick up a change on their
+// next morning run.
+
+const LABEL = "text-[10px] font-black uppercase tracking-widest text-slate-500";
+
+export default function SopStepClientFields({ step, onChange }) {
+  const on = step?.needsClientInput === true;
+  return (
+    <div className="space-y-2 border-t border-border/60 pt-2 md:col-span-4">
+      <label className="flex flex-wrap items-center gap-2 text-sm">
+        <Switch checked={on} onCheckedChange={(checked) => onChange({ needsClientInput: checked })} aria-label="Needs the client" />
+        <span className="font-medium">Needs the client</span>
+        <span className="text-xs text-muted-foreground">
+          {on ? "The AI asks the client for this with a date, then reminds them." : "Turn on when the client must send something for this step."}
+        </span>
+      </label>
+      {on ? (
+        <>
+          <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_120px]">
+            <div className="space-y-1">
+              <p className={LABEL}>Client label</p>
+              <Input
+                value={step.clientLabel || ""}
+                maxLength={80}
+                onChange={(e) => onChange({ clientLabel: e.target.value })}
+                placeholder="Logo and photos"
+                className="h-9"
+              />
+            </div>
+            <div className="space-y-1">
+              <p className={LABEL}>What to ask the client</p>
+              <Input
+                value={step.clientAsk || ""}
+                maxLength={300}
+                onChange={(e) => onChange({ clientAsk: e.target.value })}
+                placeholder="your logo and 5 to 10 photos of the shop"
+                className="h-9"
+              />
+            </div>
+            <div className="space-y-1">
+              <p className={LABEL}>Days to send it</p>
+              <Input
+                type="number"
+                min={1}
+                max={10}
+                value={step.inputDueDays ?? DEFAULT_INPUT_DUE_DAYS}
+                onChange={(e) => onChange({ inputDueDays: e.target.value === "" ? "" : Number(e.target.value) })}
+                className="h-9"
+              />
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            The client reads: &quot;Please share {String(step.clientAsk || "").trim() || "your logo and 5 to 10 photos"} by Wednesday.&quot; The client
+            label is the short name the client and the expert see. Never ask for money, prices or passwords here.
+          </p>
+        </>
+      ) : null}
+    </div>
+  );
+}

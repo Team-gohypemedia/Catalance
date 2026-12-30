@@ -17,6 +17,7 @@
 // into a fixed message through training.
 
 import { checkOutgoing } from "../guard.js";
+import { PAYMENT_MESSAGE_GROUPS, PAYMENT_MESSAGES, PAYMENT_SAMPLE_VARS } from "./messages-payments.js"; // WS-D
 
 /** Characters allowed per kind of text. Messages go to the project chat, WhatsApp and email. */
 export const KIND_LIMITS = Object.freeze({
@@ -38,6 +39,8 @@ export const KIND_NAMES = Object.freeze({
 export const AI_PM_MESSAGE_GROUPS = Object.freeze([
   { id: "start", title: "First messages", description: "Sent once when the AI starts a new project: one to the expert, one to the client." },
   { id: "join", title: "Joining a running project", description: "Sent instead of the first messages when the AI takes over a project that was already going." },
+  // WS-E
+  { id: "expert", title: "Waiting for the expert and expert changes", description: "When the client paid before an expert was hired, when the expert joins or is changed, and when no expert joined in time (Rules, Starting a project)." },
   { id: "daily", title: "Daily tasks to the expert", description: "The morning task list (10:00), the afternoon reminder and the request for a work link." },
   { id: "tasks", title: "Task lines", description: "Words put before and after a task in the numbered list." },
   { id: "updates", title: "Daily update to the client", description: "The client's daily update and the facts it lists." },
@@ -45,6 +48,14 @@ export const AI_PM_MESSAGE_GROUPS = Object.freeze([
   { id: "answers", title: "Answers to questions", description: "How an answer to a client's or expert's question starts. The answer itself comes from the project details and your knowledge." },
   { id: "subjects", title: "Email subjects", description: "The subject line of each email. {title} is the project title." },
   { id: "labels", title: "How the project is named to the client", description: "Used in client messages, for example \"today's update on your website\"." },
+  // WS-B1
+  { id: "holding", title: "Replies while a person decides", description: "Sent to the client within minutes when a Catalance person must decide (money, something new, a question the AI cannot answer, a refund). The project manager also gets a decision. Sent even when client messages are drafts." },
+  { id: "changes", title: "Changes and rework", description: "Sent when the client asks for a change: the confirmation to the client and the change sent to the expert right away." },
+  // WS-C
+  { id: "delay", title: "Delays and decisions", description: "Fixed messages sent from a decision: when work is late, when a date moves, when the expert is silent, and reminders a project manager sends to the client." },
+  // WS-B2
+  { id: "inputs", title: "Files and access from the client", description: "Asking the client for the logo, photos, page text or access a step needs (SOP steps marked \"Needs the client\"), the reminders, and what the expert is told." },
+  ...PAYMENT_MESSAGE_GROUPS, // WS-D
 ]);
 
 const m = (key, group, kind, label, text, options = {}) => ({
@@ -56,6 +67,9 @@ const m = (key, group, kind, label, text, options = {}) => ({
   role: options.role || "ANY", // who reads it: FREELANCER (the expert), CLIENT or ANY
   vars: options.vars || [],
   hint: options.hint || "",
+  // A fixed text that may name payments or an amount (holding replies, payment link, reminder): checked with
+  // allowMoney (guard.js, CONTRACT owner WS-D), which skips only the payment-word and amount rules.
+  ...(options.allowMoney ? { allowMoney: true } : {}),
 });
 
 const HOW_IT_WORKS =
@@ -91,10 +105,24 @@ const CATALOG = [
   m("join.client.current", "join", "line", "Client: where the work is", "We are now on part {order} of {count}: {phase}.", { ...C, vars: ["order", "count", "phase"] }),
   m("join.client.approvals", "join", "text", "Client: how approvals work", WHEN_READY, C),
 
+  // ------------------------------------------------------------ waiting for the expert, expert joins or changes (WS-E)
+  m("expert.waiting_client", "expert", "line", "Client welcome: no expert yet", "We are confirming the right expert for {label} now, and I'll tell you here as soon as they join.", { ...C, vars: ["label"], hint: `Added to the client's first message when they paid before an expert was hired. ${LABEL_HINT}` }),
+  m("expert.joined_client", "expert", "text", "Client: the expert has joined", "Hi {name}, {expert} is your expert for {label} and has joined this chat. They can see everything shared here so far, so there is no need to send it again.", { ...C, vars: ["name", "expert", "label"], hint: `Sent in the project chat when the expert is hired. {expert} is the expert's first name. ${LABEL_HINT}` }),
+  m("expert.changed_client", "expert", "text", "Client: another person now works on it", "Hi {name}, {expert} is now working on {label} and has joined this chat. Your plan and the work already done stay as they are.", { ...C, vars: ["name", "expert", "label"], hint: `Sent in the project chat when the Catalance team changes the expert. ${LABEL_HINT}` }),
+  m("expert.none_48h", "expert", "text", "Client: no expert in time", "Hi {name}, we have not been able to confirm an expert for {label} yet. You can ask us to return your 20% in full, or wait a little longer while we keep looking. Someone from our team will call you today to help you decide.", { ...C, vars: ["name", "label"], hint: "Sent once when no expert joined within the hours set in Rules (Starting a project). The project manager gets a refund decision at the same time; a person always does the refund." }),
+  m("expert.change_intro", "expert", "line", "Expert: picking up a running project", "You are picking up {project} from where it is now. The plan and the work done so far stay the same.", { ...E, vars: ["project"], hint: `Added to the welcome of an expert who takes over a project. ${PROJECT_HINT}` }),
+  m("expert.brief_intro", "expert", "line", "Expert: before the client's brief", "About the project, from the client:", { ...E, hint: "The brief and the deliverables follow on the next lines." }),
+  m("expert.done_intro", "expert", "line", "Expert: before the work already done", "Already done on this project:", { ...E, hint: "Only when an expert takes over. The finished tasks follow, one numbered line each." }),
+  m("expert.files_intro", "expert", "line", "Expert: files already shared", "Files the client already shared in this chat: {files}.", { ...E, vars: ["files"], hint: "{files} reads like \"logo.png, menu.pdf\". Only when files were shared before the expert joined." }),
+  m("expert.no_repeat", "expert", "line", "Expert: do not ask again", "Please use these and don't ask the client for them again.", E),
+  m("subject.expert_none", "expert", "subject", "Email subject: no expert in time", "{title}: an update about your expert", { ...C, vars: ["title"] }),
+  m("subject.expert_joined", "expert", "subject", "Email subject: the expert has joined", "{title}: your expert has joined", { ...C, vars: ["title"] }),
+  m("subject.expert_changed", "expert", "subject", "Email subject: another person now works on it", "{title}: an update about your project", { ...C, vars: ["title"] }),
+
   // ------------------------------------------------------------ daily tasks
   m("daily.intro", "daily", "line", "Morning tasks: first line", "Hi {name}, here are today's priority tasks for {project}.", { ...E, vars: ["name", "project"], hint: `${TASKS_AFTER} ${PROJECT_HINT}` }),
   m("daily.ask", "daily", "text", "Morning tasks: what to reply", "Before you finish for the day, reply here for each task: done, partly done or not done (with the reason), and the link to the work.", E),
-  m("reminder.intro", "daily", "line", "Afternoon reminder: first line", "Hi {name}, a quick reminder about today's tasks for {project}.", { ...E, vars: ["name", "project"], hint: `Sent at 17:00 when the expert has not replied. ${TASKS_AFTER}` }),
+  m("reminder.intro", "daily", "line", "Afternoon reminder: first line", "Hi {name}, a quick reminder about today's tasks for {project}.", { ...E, vars: ["name", "project"], hint: `Sent in the afternoon (Rules, 15:00) when the expert has not replied. ${TASKS_AFTER}` }),
   m("reminder.ask", "daily", "text", "Afternoon reminder: what to reply", "Please reply for each task: done, partly done or not done (with the reason), and the link to the work.", E),
   m("asklink.body", "daily", "text", "Asking for the work link", "Hi {name}, thanks for the update on \"{task}\" for {project}. Please share the link to the work so I can check it. Until I can see the work, this task stays open.", { ...E, vars: ["name", "task", "project"], hint: "Sent when the expert says a task is done but shares no link." }),
 
@@ -145,6 +173,69 @@ const CATALOG = [
   m("label.ads", "labels", "label", "Ads and marketing projects", "your ads", C),
   m("label.app", "labels", "label", "App projects", "your app", C),
   m("label.other", "labels", "label", "Any other project", "your project", C),
+
+  // ------------------------------------------------------------ WS-B1: replies while a person decides
+  m("hold.money", "holding", "line", "Client asks about money", "Good question. Our team will reply about payments shortly ({hours}).", { ...C, vars: ["hours"], allowMoney: true, hint: "{hours} reads like \"Mon to Sat, 9am to 9pm\" (the hours in Rules). The project manager gets a Money decision." }),
+  m("hold.new_request", "holding", "line", "Client asks for something new", "Good idea. This isn't in your current plan. Our team will share the price shortly.", { ...C, allowMoney: true, hint: "The project manager gets a decision about the new request. The AI never says a price." }),
+  m("hold.maybe_new", "holding", "line", "Client asks for something that may be new", "Good idea. Our team will check whether this is in your current plan and reply shortly.", { ...C, hint: "Used when nobody could check the request against the agreed work yet. The project manager gets a decision." }),
+  m("hold.unknown", "holding", "line", "A question the AI cannot answer", "Let me check with the team and get back to you today.", { ...C, hint: "Also added at the end of an answer when one part of the client's message could not be answered." }),
+  m("hold.refund", "holding", "line", "Client asks for a refund or to cancel", "Noted. I've passed this to your Catalance project manager, who will reply to you shortly ({hours}).", { ...C, vars: ["hours"], allowMoney: true, hint: "The AI never refunds or cancels. The project manager gets a Refund request decision." }),
+  m("subject.hold", "holding", "subject", "Email subject of a holding reply", "{title}: we got your message", { ...C, vars: ["title"] }),
+
+  // ------------------------------------------------------------ WS-B1: changes and rework
+  m("change.confirm", "changes", "text", "Client: change noted", "Noted. Your change was sent to the expert (change round {round} of {max}): \"{change}\". I'll share the new version with you when it is ready.", { ...C, vars: ["round", "max", "change"], hint: "{change} is the client's own words, shortened. {max} is the change rounds included in each part (Rules)." }),
+  m("change.rework_confirm", "changes", "text", "Client: rework noted", "Noted. The expert will rework this to match your feedback: \"{change}\". This does not use one of your change rounds.", { ...C, vars: ["change"], hint: "Sent when the work did not match the brief or earlier feedback." }),
+  m("change.over_limit", "changes", "text", "Client: no change rounds left", "Noted. This part has already used its {max} included change rounds, so our team will check this change and reply to you shortly ({hours}).", { ...C, vars: ["max", "hours"], hint: "The project manager gets a decision about an extra round." }),
+  m("change.expert_round", "changes", "text", "Expert: a new change from the client", "Hi {name}, the client asked for a change on {project} (change round {round} of {max}). Please do it first.", { ...E, vars: ["name", "project", "round", "max"], hint: `Sent right away (in working hours), not only in the next morning's list. ${PROJECT_HINT}` }),
+  m("change.expert_extra", "changes", "text", "Expert: an extra change approved by Catalance", "Hi {name}, Catalance approved an extra change from the client on {project}. Please do it first.", { ...E, vars: ["name", "project"], hint: PROJECT_HINT }),
+  m("change.expert_rework", "changes", "text", "Expert: rework on earlier feedback", "Hi {name}, the client says this does not match the brief or their feedback yet, so please rework it on {project}. This is rework, not a new change round.", { ...E, vars: ["name", "project"], hint: PROJECT_HINT }),
+  m("change.expert_reply", "changes", "line", "Expert: how to reply (numbered)", "When it is ready, reply here with \"{number} done\" and the link to the new version.", { ...E, vars: ["number"], hint: "{number} is the task's number in today's list." }),
+  m("change.expert_reply_plain", "changes", "line", "Expert: how to reply", "When it is ready, reply here with done and the link to the new version.", E),
+  m("change.expert_words", "changes", "line", "Expert: the client's own words", "The client's words: \"{change}\"", { ...E, vars: ["change"] }),
+  m("change.expert_about", "changes", "line", "Expert: which work it is about", "It is about: {task}.", { ...E, vars: ["task"], hint: "Left out when the change is not about one task." }),
+  m("subject.change", "changes", "subject", "Email subject: change noted (client)", "{title}: your change is noted", { ...C, vars: ["title"] }),
+  m("subject.change_expert", "changes", "subject", "Email subject: a change for the expert", "{title}: a change from the client", { ...E, vars: ["title"] }),
+  // ------------------------------------------------------------ delays and decisions (WS-C)
+  m("delay.handling", "delay", "text", "Client: we're on it", "Hi {name}, we're on it. Your project is being looked after and we'll update you shortly.", { ...C, vars: ["name"], hint: "Sent from a decision (\"Tell the client\") and when the expert has been silent for a long time. Never blames anyone." }),
+  m("delay.new_date", "delay", "text", "Client: a new date", "Hi {name}, a quick update on {label}: {item} will now be ready by {date}. We'll keep you posted.", { ...C, vars: ["name", "label", "item", "date"], hint: "Sent when a project manager moves a date to a later day. {item} reads like \"the Design part\", {date} like \"Friday 8 January\"." }),
+  m("delay.expert_firm", "delay", "text", "Expert: firm reminder", "Hi {name}, we have not heard from you about {project} since {since}. Please reply today with where each task stands, or tell us what is stopping you, so we can help.", { ...E, vars: ["name", "project", "since"], hint: `Sent when the expert has been silent for the hours set in Rules, or from a decision ("Message the expert"). {since} reads like "Tuesday 22 December". ${PROJECT_HINT}` }),
+  m("delay.remind_approval", "delay", "text", "Client: reminder to approve", "Hi {name}, a gentle reminder: {item} for {label} is waiting for your approval. Please take a look and tell us if it is approved or what you would like changed.", { ...C, vars: ["name", "item", "label"], hint: "Sent from a decision about a client who has not approved yet (\"Remind the client\")." }),
+  m("delay.remind_input", "delay", "text", "Client: reminder to send something", "Hi {name}, a gentle reminder: we need {item} from you to keep {label} moving. Please share it here when you can.", { ...C, vars: ["name", "item", "label"], hint: "Sent from a decision about something the client has not sent yet. {item} reads like \"the logo and photos\"." }),
+  m("delay.remind_generic", "delay", "text", "Client: general reminder", "Hi {name}, a gentle reminder about {label}: we are waiting for a reply from you. Please check your messages here when you can.", { ...C, vars: ["name", "label"], hint: "Sent from other decisions when the project manager presses \"Remind the client\"." }),
+  m("delay.subject.client", "delay", "subject", "Email subject: update to the client", "{title}: an update on your project", { ...C, vars: ["title"] }),
+  m("delay.subject.expert", "delay", "subject", "Email subject: firm reminder", "{title}: please reply today", { ...E, vars: ["title"] }),
+  m("delay.subject.reply", "delay", "subject", "Email subject: reply from the project manager", "{title}: a reply from your project manager", { vars: ["title"], hint: "Used when a project manager writes their own reply from a decision." }),
+  // ------------------------------------------------------------ WS-B2: more client labels
+  m("label.branding", "labels", "label", "Branding projects", "your brand", C),
+  m("label.video", "labels", "label", "Video projects", "your videos", C),
+  m("label.creative", "labels", "label", "Design projects", "your designs", C),
+  m("label.writing", "labels", "label", "Writing and content projects", "your content", C),
+  m("label.automation", "labels", "label", "Automation and chatbot projects", "your automation", C),
+  m("label.crm", "labels", "label", "CRM and ERP projects", "your CRM", C),
+  m("label.voice", "labels", "label", "Voice agent projects", "your voice agent", C),
+  m("label.leadgen", "labels", "label", "Lead generation projects", "your lead generation", C),
+  m("label.software", "labels", "label", "Software projects", "your software", C),
+
+  // ------------------------------------------------------------ WS-B2: due dates in task lines
+  m("task.due", "tasks", "label", "After a task: when it is due", "by {due}", { ...E, vars: ["due"], hint: "Added after the task title when Rules show due dates: \"1. Design homepage (by Thursday).\" {due} reads like \"6pm today\", \"Thursday\" or \"3 Jan\"." }),
+  m("task.due_past", "tasks", "label", "After a late task: when it was due", "was due {due}", { ...E, vars: ["due"], hint: "{due} reads like \"yesterday\" or \"on Monday\"." }),
+
+  // ------------------------------------------------------------ WS-B2: files and access from the client
+  m("input.kickoff", "inputs", "line", "First message: what we need from the client", "To get started, please share {items} by {due}. You can send them right here.", { ...C, vars: ["items", "due"], hint: "{items} reads like \"your logo and 5 to 10 photos\" (\"the following\" when the list follows on the next lines). {due} reads like \"Wednesday\"." }),
+  m("input.request", "inputs", "text", "Client: please share", "Hi {name}, to keep {label} moving, please share {items} by {due}. You can send them right here. If you have already sent them, just reply \"sent\".", { ...C, vars: ["name", "label", "items", "due"], hint: "Sent once for each step that needs the client. {items} reads like \"your logo and 5 to 10 photos\"." }),
+  m("input.blocked", "inputs", "text", "Client: the expert is waiting for it", "Hi {name}, {expert} needs {items} from you to keep working on {label}. Please share by {due}, right here.", { ...C, vars: ["name", "expert", "items", "label", "due"], hint: "Sent when the expert says they are waiting for something from the client." }),
+  m("input.chase", "inputs", "text", "Client: reminder", "Hi {name}, a quick reminder: we still need {items} for {label}. Please share by {due}, right here.", { ...C, vars: ["name", "items", "label", "due"], hint: "Rules decide after how many working days and how many times." }),
+  m("input.waiting", "inputs", "line", "Daily update: we are waiting for the client", "We are waiting for {items} from you to continue.", { ...C, vars: ["items"], hint: "Used in the daily update instead of \"work is going on\" while the client has not sent it." }),
+  m("input.expert_asked", "inputs", "line", "Expert: what the client was asked for", "I have asked {client} to share {items} by {due}. I'll tell you as soon as I hear back.", { ...E, vars: ["client", "items", "due"], hint: "Added to the expert's first message." }),
+  m("input.expert_noted", "inputs", "text", "Expert: you are waiting for the client", "Thanks {name}. I have asked {client} for {items} by {due} and will tell you as soon as I hear back. Please carry on with your other tasks meanwhile.", { ...E, vars: ["name", "client", "items", "due"], hint: "Sent when the expert says they are waiting for the client." }),
+  m("input.expert_received", "inputs", "text", "Expert: the client sent it", "Hi {name}, {client} has shared {items} for {project}. Please check them in the project chat and tell me here if anything is missing.", { ...E, vars: ["name", "client", "items", "project"], hint: PROJECT_HINT }),
+  m("input.expert_moved", "inputs", "text", "Expert: dates moved", "Hi {name}, {client} has not sent {items} yet, so I have moved these dates for {project}:", { ...E, vars: ["name", "client", "items", "project"], hint: `${TASKS_AFTER} Each line shows the new date.` }),
+  m("input.daily_waiting", "inputs", "line", "Morning tasks: still waiting for the client", "Still waiting for {client}: {items}. I'll tell you as soon as I hear back.", { ...E, vars: ["client", "items"], hint: "Added after the morning tasks while the client has not sent it." }),
+  m("progress.on_hold", "inputs", "line", "Daily update: work on hold", "{item} is on hold for now while our team sorts it out.", { ...C, vars: ["item"], hint: "When the expert is stuck on something the client does not need to send. Never says the work is on track." }),
+  m("subject.input", "inputs", "subject", "Email subject: please share", "{title}: we need a few things from you", { ...C, vars: ["title"] }),
+  m("subject.input_expert", "inputs", "subject", "Email subject: about the client's files", "{title}: files from the client", { ...E, vars: ["title"] }),
+  // ------------------------------------------------------------ approvals, payment points, handover (WS-D)
+  ...PAYMENT_MESSAGES,
 ];
 
 const BY_KEY = new Map(CATALOG.map((entry) => [entry.key, entry]));
@@ -165,6 +256,19 @@ export const SAMPLE_VARS = Object.freeze({
   link: "https://example.com/preview/home",
   round: "1",
   max: "3",
+  // WS-B1
+  hours: "Mon to Sat, 9am to 9pm",
+  change: "Gallery before Menu, and rename About to Our Story",
+  number: "1",
+  expert: "Arjun", // WS-E (also WS-B2)
+  files: "logo.png, menu.pdf", // WS-E
+  date: "Friday 8 January", // WS-C
+  since: "Tuesday 22 December",
+  // WS-B2
+  items: "your logo and 5 to 10 photos",
+  due: "Wednesday",
+  client: "Priya",
+  ...PAYMENT_SAMPLE_VARS, // WS-D
 });
 
 export const getMessageEntry = (key) => BY_KEY.get(key) || null;
@@ -260,7 +364,7 @@ export const validateMessages = (input) => {
     const filled = fillPlaceholders(text, SAMPLE_VARS);
     const roles = entry.role === "ANY" ? ["CLIENT", "FREELANCER"] : [entry.role];
     for (const role of roles) {
-      const check = checkOutgoing(filled, { role });
+      const check = checkOutgoing(filled, { role, ...(entry.allowMoney ? { allowMoney: true } : {}) });
       if (!check.ok) {
         errors.push(`${name}: talks about ${safetyText(check.reasons)}. The AI project manager never sends that; only the Catalance team does.`);
         break;

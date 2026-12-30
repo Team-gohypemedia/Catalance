@@ -12,7 +12,7 @@
 //                                                  default mode: AI PM Control → Rules)
 //   POST   /projects/:projectId/pause|resume|takeover|handback
 //   PATCH  /projects/:projectId/modes              { clientMessageMode?, freelancerMessageMode? }
-//   PATCH  /projects/:projectId/tasks/:taskId      { title?, description?, doneDefinition?, dueDate?, status?, waitingOn?, order? }
+//   PATCH  /projects/:projectId/tasks/:taskId      { title?, description?, doneDefinition?, dueDate?, status?, waitingOn?, order?, countsAsRound? }
 //   PATCH  /projects/:projectId/phases/:phaseId    { name?, dueDate? }
 //   POST   /projects/:projectId/tasks              { phaseId, title, description?, doneDefinition?, dueDate?, waitingOn? }
 //   POST   /projects/:projectId/run                { kind: "daily" | "followup" | "event" }
@@ -21,6 +21,11 @@
 //   POST   /escalations/:id/resolve                { decision, instruction? }
 //   POST   /phases/:phaseId/confirm-payment
 //   GET    /escalations?status=OPEN                inbox across visible projects
+//   WS-A (ops-router.js): GET /deliveries/failed, POST /outbox/:id/retry, POST /deliveries/retry-all,
+//   POST /projects/bulk, GET /ops/flags, GET /test-projects, GET /projects/:projectId/timeline
+//   (WS-C, decision-routes.js) GET /decision-actions, GET /decisions, GET /workload,
+//   POST /escalations/bulk-resolve { ids, note? }, POST /escalations/:id/action { action, date?, text?, note?,
+//   tellClient?, close? }; task and phase PATCH also take tellClient (a later date tells the client)
 // Admin only (role ADMIN):
 //   GET /sops, GET|PUT|DELETE /sops/:serviceKey, POST /sops/seed { overwrite? }
 // Client (project owner only):
@@ -34,6 +39,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { AppError } from "../../utils/app-error.js";
 import { asyncHandler } from "../../utils/async-handler.js";
+import { registerDecisionRoutes } from "./decision-routes.js"; // WS-C
 import {
   ESCALATION_STATUS,
   MESSAGE_MODE,
@@ -46,6 +52,7 @@ import {
   isAiPmEnabled,
   isAiPmAutoStartEnabled,
 } from "./constants.js";
+import { registerAiPmOpsRoutes } from "./ops-router.js"; // WS-A
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const SERVICE_KEY_PATTERN = /^[a-z0-9_]{2,60}$/; // same rule as sop-library.js
@@ -122,6 +129,8 @@ const taskPatchSchema = z
     status: taskStatusEnum.optional(),
     waitingOn: waitingOnEnum.optional(),
     order: z.number().int().min(0).max(10000).optional(),
+    countsAsRound: z.boolean().optional(), // WS-B1: a client change uses a change round (true) or is rework (false)
+    tellClient: z.boolean().optional(), // WS-C
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, "Nothing to change");
@@ -129,6 +138,7 @@ const phasePatchSchema = z
   .object({
     name: z.string().trim().min(1).max(200).optional(),
     dueDate: dateInput.optional(),
+    tellClient: z.boolean().optional(), // WS-C
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, "Nothing to change");
@@ -496,6 +506,23 @@ export const createAiPmRouter = ({
     })
   );
 
+  // WS-A: failed delivery log, retry, bulk project settings, test projects, list flags and the project
+  // timeline (ops-router.js). Registered before the staff routes: its pre-guards on /outbox/:id/send and
+  // /projects/:projectId/start|resume run first and call next() when they do not apply.
+  registerAiPmOpsRoutes(router, {
+    loadActor,
+    requireStaff,
+    db,
+    engine,
+    visibleWhere,
+    canSeeAiProject,
+    aiProjectAccessSelect,
+    loadScopedRow,
+    loadAiProjectForStaff,
+    send,
+    ensureId,
+  });
+
   // ---- staff ---------------------------------------------------------------------------------------
 
   router.get(
@@ -643,6 +670,7 @@ export const createAiPmRouter = ({
           serviceKey: entry.serviceKey,
           clientName: entry.project?.owner?.fullName || null,
           freelancerName: freelancerNames.get(entry.freelancerId) || null,
+          waitingForExpert: !entry.freelancerId, // WS-E: paid before an expert was hired
           startDate: entry.startDate,
           endDate: entry.endDate,
           clientMessageMode: entry.clientMessageMode,
@@ -816,13 +844,14 @@ export const createAiPmRouter = ({
   );
 
   /** Edits go through the engine when it offers them (so they are run-logged), else the plan store. */
-  const applyEdit = async (aiProjectId, target, patch, userId) => {
+  const applyEdit = async (aiProjectId, target, patch, userId, tellClient) => {
     const facade = await engine();
+    const options = typeof tellClient === "boolean" ? { userId, tellClient } : { userId }; // WS-C
     if (target.taskId && typeof facade.editTask === "function") {
-      return facade.editTask(aiProjectId, target.taskId, patch, { userId });
+      return facade.editTask(aiProjectId, target.taskId, patch, options);
     }
     if (target.phaseId && typeof facade.editPhase === "function") {
-      return facade.editPhase(aiProjectId, target.phaseId, patch, { userId });
+      return facade.editPhase(aiProjectId, target.phaseId, patch, options);
     }
     if (typeof facade.applyEdit === "function") return facade.applyEdit(aiProjectId, { ...target, patch }, { userId });
     return (await planStore()).applyEdit(aiProjectId, { ...target, patch }, { userId });
@@ -834,11 +863,16 @@ export const createAiPmRouter = ({
     asyncHandler(async (req, res) => {
       const { actor, aiProject } = await loadAiProjectForStaff(req);
       const taskId = ensureId(req.params.taskId, "task id");
-      const patch = parseBody(taskPatchSchema, req.body);
+      const { tellClient, ...patch } = parseBody(taskPatchSchema, req.body);
       const client = await db();
       const task = await client.aiPmTask.findFirst({ where: { id: taskId, aiProjectId: aiProject.id }, select: { id: true } });
       if (!task) throw new AppError("Task not found.", 404);
-      const result = await applyEdit(aiProject.id, { taskId }, patch, actor.id);
+      // WS-B1: "new change round" ↔ "rework (no round used)" goes through the engine (phase round count).
+      const { countsAsRound, ...rest } = patch;
+      let switched = null;
+      if (countsAsRound !== undefined) switched = await callEngine("setChangeTaskRound", aiProject.id, taskId, { countsAsRound }, { userId: actor.id });
+      if (!Object.keys(rest).length) return send(res, switched ?? { ok: true });
+      const result = await applyEdit(aiProject.id, { taskId }, rest, actor.id, tellClient);
       return send(res, result ?? { ok: true });
     })
   );
@@ -849,11 +883,11 @@ export const createAiPmRouter = ({
     asyncHandler(async (req, res) => {
       const { actor, aiProject } = await loadAiProjectForStaff(req);
       const phaseId = ensureId(req.params.phaseId, "phase id");
-      const patch = parseBody(phasePatchSchema, req.body);
+      const { tellClient, ...patch } = parseBody(phasePatchSchema, req.body);
       const client = await db();
       const phase = await client.aiPmPhase.findFirst({ where: { id: phaseId, aiProjectId: aiProject.id }, select: { id: true } });
       if (!phase) throw new AppError("Phase not found.", 404);
-      const result = await applyEdit(aiProject.id, { phaseId }, patch, actor.id);
+      const result = await applyEdit(aiProject.id, { phaseId }, patch, actor.id, tellClient);
       return send(res, result ?? { ok: true });
     })
   );
@@ -969,6 +1003,9 @@ export const createAiPmRouter = ({
       return send(res, result ?? { ok: true });
     })
   );
+
+  // WS-C: decisions (buttons per kind, bulk close, the problems queue, the workload card).
+  registerDecisionRoutes(router, { db, loadActor, requireStaff, visibleWhere, canSeeAiProject, loadScopedRow, aiProjectAccessSelect, send, callEngine });
 
   // Engine / library errors that carry a 4xx statusCode (plain Error) become AppErrors, so the
   // shared error handler answers with that status and message instead of a 500.

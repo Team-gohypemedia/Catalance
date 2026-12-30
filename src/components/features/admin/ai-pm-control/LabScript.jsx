@@ -115,7 +115,7 @@ function StepRow({ step, index, count, invalid, onText, onMove, onRemove, onRun 
 
 export default function LabScript({ script, onChange, services, scenarios, llm, hasLive, running, issues, onLoadScenario, onReset, onRun }) {
   const { steps } = script;
-  const hasStart = steps.some((step) => step.kind === "start");
+  const hasStart = steps.some((step) => step.kind === "start" || step.kind === "pay"); // WS-E: "Client pays" also starts the AI
   const StartIcon = STEP_KINDS.start.icon;
   const full = steps.length >= MAX_STEPS;
   const canRun = !running && !issues.length;

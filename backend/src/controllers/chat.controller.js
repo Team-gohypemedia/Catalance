@@ -10,8 +10,16 @@ import {
 } from "../lib/chat-conversation.js";
 import { prisma } from "../lib/prisma.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
+import { createChatContactPrivacy, isStaffRole } from "../lib/chat-contact-privacy.js";
 import { asyncHandler } from "../utils/async-handler.js";
 import { AppError } from "../utils/app-error.js";
+
+// Contact details typed by a client or an expert are hidden from them (staff see the original).
+const chatPrivacy = createChatContactPrivacy({ prisma });
+
+// The signed token's role; without one, the account's role (only looked up when something is hidden).
+const viewerIsStaff = (req) => () =>
+  req.user?.role ? isStaffRole(req.user.role) : chatPrivacy.isStaffUserId(req.user?.sub);
 
 const buildLegacyRecipientIds = (serviceKey = "", senderId = null) => {
   const parts = String(serviceKey || "").split(":");
@@ -134,18 +142,24 @@ export const listUserConversations = asyncHandler(async (req, res) => {
       take: 50,
     });
 
-    const data = allProjectConversations
-      .filter((conversation) => Number(conversation._count?.messages || 0) > 0)
-      .map((conversation) => ({
+    const withMessages = allProjectConversations.filter(
+      (conversation) => Number(conversation._count?.messages || 0) > 0,
+    );
+    const lastMessages = await chatPrivacy.presentMessages(
+      withMessages.map((conversation) =>
+        conversation.messages?.[0] ? serializeChatMessage(conversation.messages[0]) : null,
+      ),
+      { viewerIsStaff: true },
+    );
+    const data = withMessages
+      .map((conversation, index) => ({
         id: conversation.id,
         service: conversation.service,
         createdAt: conversation.createdAt,
         updatedAt: conversation.updatedAt,
         createdById: conversation.createdById,
         projectTitle: conversation.projectTitle || CHAT_SERVICE_LABEL,
-        lastMessage: conversation.messages?.[0]
-          ? serializeChatMessage(conversation.messages[0])
-          : null,
+        lastMessage: lastMessages[index] || null,
         messageCount: Number(conversation._count?.messages || 0),
       }));
 
@@ -235,7 +249,10 @@ export const getConversationMessages = asyncHandler(async (req, res) => {
   res.json({
     data: {
       conversation,
-      messages: messages.map((message) => serializeChatMessage(message)),
+      messages: await chatPrivacy.presentMessages(
+        messages.map((message) => serializeChatMessage(message)),
+        { viewerIsStaff: viewerIsStaff(req) },
+      ),
     },
   });
 });
@@ -365,7 +382,11 @@ export const addConversationMessage = asyncHandler(async (req, res) => {
     }
 
     if (recipientIds.length) {
-      const preview = getChatPreviewText({ content, attachment });
+      // Notifications also go out by email, WhatsApp and push: always the copy with details hidden.
+      const preview = getChatPreviewText({
+        content: await chatPrivacy.partyText(serializeChatMessage(userMessage)),
+        attachment,
+      });
 
       await Promise.all(
         recipientIds
@@ -390,7 +411,9 @@ export const addConversationMessage = asyncHandler(async (req, res) => {
 
   res.status(201).json({
     data: {
-      message: serializeChatMessage(userMessage),
+      message: await chatPrivacy.presentMessage(serializeChatMessage(userMessage), {
+        viewerIsStaff: viewerIsStaff(req),
+      }),
       assistant: null,
     },
   });
@@ -457,6 +480,11 @@ export const getProjectMessages = asyncHandler(async (req, res) => {
     orderBy: { createdAt: "asc" },
     take: 100,
   });
+  // Staff only: the original text, marked where it is hidden from the client and the expert.
+  const presented = await chatPrivacy.presentMessages(
+    messages.map((message) => serializeChatMessage(message)),
+    { viewerIsStaff: true },
+  );
 
   res.json({
     data: {
@@ -465,8 +493,8 @@ export const getProjectMessages = asyncHandler(async (req, res) => {
         service: conversation.service,
         projectTitle: conversation.projectTitle,
       },
-      messages: messages.map((message) => ({
-        ...serializeChatMessage(message),
+      messages: messages.map((message, index) => ({
+        ...presented[index],
         senderName:
           message.senderName ||
           (message.role === "assistant" ? "Cata" : "User"),

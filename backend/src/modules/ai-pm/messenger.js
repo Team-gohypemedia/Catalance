@@ -11,11 +11,44 @@
 // dedupeKey is unique per AI project: a second enqueue with the same key returns the first row.
 // Working hours: 9 to 21 IST unless the caller passes `workHours: { startHour, endHour }` to enqueue /
 // flushDue (the engine passes the hours set in AI PM Control → Rules).
+//
+// WS-A (alerts and operations):
+//   - PM rows are addressed when they are SENT (also on retry): the project's current project manager,
+//     else the AI's human PM (unless that was only the admin fallback), else the Rules "Default project
+//     manager", else the admin fallback (contacts.js). WhatsApp/email go to that person, else to the Rules
+//     team numbers/emails (also when the message to the person fails); "Also send every alert to the
+//     team" copies the team. Each delivery records who it went to, with a masked number.
+//   - Test projects (test-projects.js): nothing is created or sent to their client or expert
+//     ({ skipped: "test_project" }); alerts to the team still go.
+//   - FIXED_TEXT_KINDS (fixed, admin-edited texts) are sent even when client messages are in draft
+//     mode; MONEY_OK_KINDS may name payments (guard option allowMoney).
+//   - retry(outboxId): sends the failed channels of a FAILED / PARTIAL row again (any role).
 
 import { AI_PM_SENDER_NAME, CHANNEL, MESSAGE_MODE, OUTBOX_STATUS, PROJECT_STATUS } from "./constants.js";
 import { isWorkingHours, nextOpening } from "./clock.js";
 import { checkOutgoing } from "./guard.js";
 import { buildText, clamp } from "../whatsapp-agent/whatsapp-payloads.js";
+import { ALERT_USER_SELECT, PM_SOURCE, alertContactsOf, alertTargets, maskEmail, maskPhone, resolvePmPerson } from "./contacts.js";
+
+// Shared contract (see the AI PM fix-plan brief): fixed-text kinds are admin texts, sent even in DRAFT
+// client mode; MONEY_OK_KINDS may contain payment words (checkOutgoing allowMoney).
+export const FIXED_TEXT_KINDS = new Set([
+  "HOLDING",
+  "CHANGE_CONFIRM",
+  "INPUT_REQUEST",
+  "INPUT_CHASE",
+  "PAYMENT_REQUEST",
+  "PAYMENT_REMINDER",
+  "HANDOVER",
+  "THANKS",
+  "DELAY_NOTICE",
+  "EXPERT_NOTICE",
+  "PM_REPLY", // WS-C: a project manager's own words from a decision card (a person wrote them)
+]);
+export const MONEY_OK_KINDS = new Set(["HOLDING", "PAYMENT_REQUEST", "PAYMENT_REMINDER", "HANDOVER", "PM_REPLY"]);
+
+/** Guard options for a message of this kind to this role. */
+export const guardOptionsFor = (kind, role) => (MONEY_OK_KINDS.has(String(kind || "")) ? { role, allowMoney: true } : { role });
 
 export const DEFAULT_CHANNELS = Object.freeze({
   FREELANCER: Object.freeze([CHANNEL.CHAT, CHANNEL.WHATSAPP, CHANNEL.EMAIL]),
@@ -177,8 +210,49 @@ export const createMessenger = ({
   sendEmail = null,
   notifyUser = null,
   emitChat = null,
+  // WS-A: async () => the live Rules (AI PM Control), for the alert contacts. Defaults: no team contacts.
+  getRules = null,
+  // WS-A: async (projectId) => true for a test project (test-projects.js). AiPmProject.settings.isTest
+  // is honoured without it.
+  isTestProject = null,
 } = {}) => {
   const inFlight = new Set();
+
+  /** The live Rules, or null (alerts then use only the people on the project). Never throws. */
+  const rulesNow = async () => {
+    if (typeof getRules !== "function") return null;
+    try {
+      const rules = await getRules();
+      return rules && typeof rules === "object" ? rules : null;
+    } catch (error) {
+      logger.warn?.("[AI PM] could not read the Rules for alert contacts:", error?.message || error);
+      return null;
+    }
+  };
+
+  /** A test project's client and expert never get anything. Never throws. */
+  const isTest = async (aiProject) => {
+    if (aiProject?.settings && typeof aiProject.settings === "object" && aiProject.settings.isTest === true) return true;
+    if (typeof isTestProject !== "function" || !aiProject?.projectId) return false;
+    try {
+      return Boolean(await isTestProject(aiProject.projectId));
+    } catch {
+      return false;
+    }
+  };
+
+  /** AiPmProject.humanPmId follows the project's current project manager, so lists and access match. */
+  const followProjectManager = async (aiProject, resolved) => {
+    if (resolved?.source !== PM_SOURCE.PROJECT_MANAGER || !resolved.user?.id || !aiProject?.id) return;
+    if (aiProject.humanPmId === resolved.user.id) return;
+    try {
+      await prisma.aiPmProject.update({ where: { id: aiProject.id }, data: { humanPmId: resolved.user.id } });
+      logger.info?.(`[AI PM] ${aiProject.id}: alerts and access now follow the project's project manager.`);
+      aiProject.humanPmId = resolved.user.id;
+    } catch (error) {
+      logger.warn?.("[AI PM] could not update the human PM:", error?.message || error);
+    }
+  };
 
   const loadAiProject = async (aiProjectOrId) => {
     const id = typeof aiProjectOrId === "string" ? aiProjectOrId : aiProjectOrId?.id;
@@ -294,31 +368,123 @@ export const createMessenger = ({
     }
   };
 
-  const deliver = async (row, aiProject) => {
+  /**
+   * One channel (WhatsApp or email) of a PM alert: the person, else / also the team (contacts.js).
+   * `skip`: target keys already reached on this channel (a retry). → [delivery]
+   */
+  const sendPmChannel = async ({ channel, row, aiProject, project, person, source, contacts, skip = new Set() }) => {
+    const { primary, team, copyTeam } = alertTargets({ channel, person, source, contacts });
+    const out = [];
+    const sendTo = async (target, extra = {}) => {
+      if (skip.has(target.key)) return { ok: true, skipped: true };
+      const user =
+        channel === CHANNEL.WHATSAPP
+          ? { id: target.userId, fullName: target.team ? "team" : target.name, phoneNumber: target.address, phone: null }
+          : { id: target.userId, fullName: target.name, email: target.address };
+      let result;
+      try {
+        result = channel === CHANNEL.WHATSAPP ? await sendWhatsappChannel({ row, aiProject, project, user }) : await sendEmailChannel({ row, project, user });
+      } catch (error) {
+        result = { channel, ok: false, error: error?.message || "send_failed" };
+      }
+      const delivery = {
+        ...result,
+        to: target.masked,
+        recipient: { userId: target.userId || null, name: target.name, source: target.source, team: target.team },
+        ...extra,
+      };
+      out.push(delivery);
+      return delivery;
+    };
+    if (primary) {
+      const first = await sendTo(primary);
+      if (copyTeam) for (const target of team) await sendTo(target, { copy: true });
+      else if (!first.ok) for (const target of team) await sendTo(target, { fallback: true });
+    } else if (team.length) {
+      for (const target of team) await sendTo(target, { instead: channel === CHANNEL.WHATSAPP ? "no_phone" : "no_email" });
+    } else {
+      out.push({
+        channel,
+        ok: false,
+        error: channel === CHANNEL.WHATSAPP ? "no_phone" : "no_email",
+        recipient: person ? { userId: person.id, name: text(person.fullName) || null, source, team: false } : null,
+      });
+    }
+    return out;
+  };
+
+  /** Keys of the targets an earlier attempt reached, per channel (so a retry never sends twice). */
+  const reachedKeys = (deliveries) => {
+    const map = new Map();
+    for (const delivery of deliveries) {
+      if (!delivery?.ok || !delivery.channel) continue;
+      const key = delivery.recipient?.team ? `team:${delivery.to}` : delivery.recipient?.userId ? `user:${delivery.recipient.userId}` : null;
+      if (!key) continue;
+      if (!map.has(delivery.channel)) map.set(delivery.channel, new Set());
+      map.get(delivery.channel).add(key);
+    }
+    return map;
+  };
+
+  const rowChannels = (row) => (Array.isArray(row.channels) && row.channels.length ? row.channels : DEFAULT_CHANNELS[row.toRole] || []);
+
+  // `retry`: only the channels that failed are sent again; deliveries that worked are kept.
+  const deliver = async (row, aiProject, { retry = false } = {}) => {
     if (inFlight.has(row.id)) return row;
     inFlight.add(row.id);
     try {
       const project = await loadProject(aiProject.projectId);
-      const userId = row.toUserId || recipientId(aiProject, row.toRole, null);
-      const user = userId ? await prisma.user.findUnique({ where: { id: userId }, select: USER_SELECT }).catch(() => null) : null;
-      const channels = Array.isArray(row.channels) && row.channels.length ? row.channels : DEFAULT_CHANNELS[row.toRole] || [];
-      const deliveries = [];
-      for (const channel of channels) {
-        let result;
-        try {
-          if (channel === CHANNEL.CHAT) result = await sendChat({ row, aiProject, project, user });
-          else if (channel === CHANNEL.WHATSAPP) result = await sendWhatsappChannel({ row, aiProject, project, user });
-          else if (channel === CHANNEL.EMAIL) result = await sendEmailChannel({ row, project, user });
-          else result = { channel, ok: false, error: "unknown_channel" };
-        } catch (error) {
-          result = { channel, ok: false, error: error?.message || "send_failed" };
+      const channels = rowChannels(row);
+      const previous = retry && Array.isArray(row.deliveries) ? row.deliveries.filter(Boolean) : [];
+      const kept = previous.filter((delivery) => delivery.ok);
+      const sendChannels = retry ? channels.filter((channel) => !kept.some((d) => d.channel === channel) || previous.some((d) => d.channel === channel && !d.ok)) : channels;
+      const deliveries = [...kept];
+      let user = null;
+      if (row.toRole === "PM") {
+        // Addressed now (WS-A): the current project manager, else the fallbacks, plus the team contacts.
+        const rules = await rulesNow();
+        const resolved = await resolvePmPerson({ prisma, aiProject, rules });
+        user = resolved.user;
+        await followProjectManager(aiProject, resolved);
+        const contacts = alertContactsOf(rules);
+        const skip = reachedKeys(previous);
+        for (const channel of sendChannels) {
+          try {
+            if (channel === CHANNEL.WHATSAPP || channel === CHANNEL.EMAIL) {
+              deliveries.push(...(await sendPmChannel({ channel, row, aiProject, project, person: user, source: resolved.source, contacts, skip: skip.get(channel) || new Set() })));
+            } else if (channel === CHANNEL.CHAT) {
+              deliveries.push(await sendChat({ row, aiProject, project, user }));
+            } else {
+              deliveries.push({ channel, ok: false, error: "unknown_channel" });
+            }
+          } catch (error) {
+            deliveries.push({ channel, ok: false, error: error?.message || "send_failed" });
+          }
         }
-        deliveries.push(result);
+      } else {
+        const userId = row.toUserId || recipientId(aiProject, row.toRole, null);
+        user = userId ? await prisma.user.findUnique({ where: { id: userId }, select: USER_SELECT }).catch(() => null) : null;
+        for (const channel of sendChannels) {
+          let result;
+          try {
+            if (channel === CHANNEL.CHAT) result = await sendChat({ row, aiProject, project, user });
+            else if (channel === CHANNEL.WHATSAPP) result = await sendWhatsappChannel({ row, aiProject, project, user });
+            else if (channel === CHANNEL.EMAIL) result = await sendEmailChannel({ row, project, user });
+            else result = { channel, ok: false, error: "unknown_channel" };
+          } catch (error) {
+            result = { channel, ok: false, error: error?.message || "send_failed" };
+          }
+          // Who it went to, masked (never the full number in the log).
+          const phone = result?.channel === CHANNEL.WHATSAPP ? whatsappNumber(user?.phoneNumber || user?.phone) : "";
+          if (phone) result = { ...result, to: maskPhone(phone) };
+          else if (result?.channel === CHANNEL.EMAIL && user?.email) result = { ...result, to: maskEmail(user.email) };
+          deliveries.push(retry ? { ...result, retry: true } : result);
+        }
       }
       if (!deliveries.length) deliveries.push({ channel: null, ok: false, error: "no_channels" });
 
       // The human PM also gets an in-app notification for escalations and other PM messages.
-      if (row.toRole === "PM" && notifyUser && user?.id) {
+      if (row.toRole === "PM" && notifyUser && user?.id && !retry) {
         await Promise.resolve(
           notifyUser(user.id, {
             type: "ai_pm",
@@ -336,8 +502,10 @@ export const createMessenger = ({
         data: {
           status,
           deliveries,
-          sentAt: status === OUTBOX_STATUS.FAILED ? null : now(),
+          sentAt: status === OUTBOX_STATUS.FAILED ? (retry ? row.sentAt ?? null : null) : (retry && row.sentAt) || now(),
           error: errors.length ? errors.join(" | ") : null,
+          // A PM alert records the person it was addressed to when it went out.
+          ...(row.toRole === "PM" && user?.id && user.id !== row.toUserId ? { toUserId: user.id } : {}),
         },
       });
       if (status !== OUTBOX_STATUS.SENT) logger.warn?.(`[AI PM] Outbox ${row.id} ${status}: ${errors.join(" | ")}`);
@@ -363,6 +531,11 @@ export const createMessenger = ({
     const aiProject = await loadAiProject(aiProjectInput);
     const skip = blockedReason(aiProject);
     if (skip) return { skipped: skip };
+    // WS-A: a test project's client and expert never get a message (the run log says why).
+    if (role !== "PM" && (await isTest(aiProject))) {
+      logger.info?.(`[AI PM] ${kind} to ${role} not sent: ${aiProject.id} is a test project.`);
+      return { skipped: "test_project" };
+    }
 
     if (dedupeKey) {
       const existing = await findByDedupe(aiProject.id, dedupeKey);
@@ -370,8 +543,9 @@ export const createMessenger = ({
     }
 
     const guardRole = role === "PM" ? "PM" : role;
-    const subjectCheck = subject ? checkOutgoing(subject, { role: guardRole }) : { ok: true, reasons: [], text: null };
-    const bodyCheck = checkOutgoing(body, { role: guardRole });
+    const guardOptions = guardOptionsFor(kind, guardRole);
+    const subjectCheck = subject ? checkOutgoing(subject, guardOptions) : { ok: true, reasons: [], text: null };
+    const bodyCheck = checkOutgoing(body, guardOptions);
     const reasons = [...new Set([...subjectCheck.reasons, ...bodyCheck.reasons])];
     const finalChannels = Array.isArray(channels) && channels.length ? [...new Set(channels.map((c) => String(c).toUpperCase()))] : [...DEFAULT_CHANNELS[role]];
     const at = now();
@@ -379,7 +553,8 @@ export const createMessenger = ({
     let status;
     let scheduledFor = null;
     if (reasons.length) status = OUTBOX_STATUS.BLOCKED;
-    else if (role === "CLIENT" && aiProject.clientMessageMode === MESSAGE_MODE.DRAFT) status = OUTBOX_STATUS.DRAFT;
+    // Fixed admin texts (FIXED_TEXT_KINDS) go out even when client messages wait for a person's check.
+    else if (role === "CLIENT" && aiProject.clientMessageMode === MESSAGE_MODE.DRAFT && !FIXED_TEXT_KINDS.has(String(kind || ""))) status = OUTBOX_STATUS.DRAFT;
     else if (role === "FREELANCER" && aiProject.freelancerMessageMode === MESSAGE_MODE.DRAFT) status = OUTBOX_STATUS.DRAFT;
     else if (role !== "PM" && !isWorkingHours(at, workHours)) {
       status = OUTBOX_STATUS.QUEUED;
@@ -433,11 +608,13 @@ export const createMessenger = ({
     // Pause stops every message. A takeover does not stop a human pressing send on a draft.
     if (!aiProject) return { ok: false, error: "missing" };
     if (aiProject.status === PROJECT_STATUS.PAUSED || aiProject.status === PROJECT_STATUS.STOPPED) return { ok: false, skipped: "paused" };
+    if (row.toRole !== "PM" && (await isTest(aiProject))) return { ok: false, error: "test_project" };
 
     const newBody = body === undefined || body === null ? row.body : String(body);
-    const check = checkOutgoing(fullText(row.subject, newBody), { role: row.toRole });
+    const guardOptions = guardOptionsFor(row.kind, row.toRole);
+    const check = checkOutgoing(fullText(row.subject, newBody), guardOptions);
     if (!check.ok) return { ok: false, error: "blocked", reasons: check.reasons };
-    const bodyText = row.toRole === "PM" ? newBody.trim() : checkOutgoing(newBody, { role: row.toRole }).text;
+    const bodyText = row.toRole === "PM" ? newBody.trim() : checkOutgoing(newBody, guardOptions).text;
 
     const claimed = await prisma.aiPmOutbox.updateMany({
       where: { id: row.id, status: OUTBOX_STATUS.DRAFT },
@@ -480,7 +657,12 @@ export const createMessenger = ({
           summary.skipped += 1;
           continue;
         }
-        const check = checkOutgoing(fullText(row.subject, row.body), { role: row.toRole });
+        // WS-A: queued messages of a project marked as a test after they were queued stay unsent.
+        if (row.toRole !== "PM" && (await isTest(aiProject))) {
+          summary.skipped += 1;
+          continue;
+        }
+        const check = checkOutgoing(fullText(row.subject, row.body), guardOptionsFor(row.kind, row.toRole));
         if (!check.ok) {
           await prisma.aiPmOutbox.update({ where: { id: row.id }, data: { status: OUTBOX_STATUS.BLOCKED, error: `Blocked by safety check: ${check.reasons.join(", ")}` } });
           summary.blocked += 1;
@@ -528,7 +710,70 @@ export const createMessenger = ({
     return { deliveries };
   };
 
-  return { enqueue, sendDraft, discard, flushDue, sendTest };
+  /**
+   * WS-A: sends a FAILED or PARTIAL message again (any role), now. PM alerts are addressed again (the
+   * project manager may have changed or got a phone number); only the channels that failed are sent, so
+   * nobody gets a copy twice. The guard runs again.
+   * → { ok, outbox?, status?, error?: "not_found"|"not_failed"|"missing"|"test_project"|"blocked"|"busy", skipped?, reasons? }
+   */
+  const retry = async (outboxId, { userId = null, body = undefined } = {}) => {
+    const found = await prisma.aiPmOutbox.findUnique({ where: { id: outboxId } });
+    if (!found) return { ok: false, error: "not_found" };
+    if (![OUTBOX_STATUS.FAILED, OUTBOX_STATUS.PARTIAL].includes(found.status)) return { ok: false, error: "not_failed", status: found.status };
+    if (inFlight.has(found.id)) return { ok: false, error: "busy" };
+    const aiProject = await loadAiProject(found.aiProjectId);
+    if (!aiProject) return { ok: false, error: "missing" };
+    if (aiProject.status === PROJECT_STATUS.PAUSED || aiProject.status === PROJECT_STATUS.STOPPED) return { ok: false, skipped: "paused" };
+    if (found.toRole !== "PM" && (await isTest(aiProject))) return { ok: false, error: "test_project" };
+    // An edited text is only taken while nothing went out yet (FAILED), so nobody gets two versions.
+    const edited = body !== undefined && body !== null && String(body).trim() && found.status === OUTBOX_STATUS.FAILED ? String(body) : null;
+    const guardOptions = guardOptionsFor(found.kind, found.toRole);
+    const check = checkOutgoing(fullText(found.subject, edited ?? found.body), guardOptions);
+    if (!check.ok) return { ok: false, error: "blocked", reasons: check.reasons };
+    let row = found;
+    if (edited !== null) {
+      const bodyText = found.toRole === "PM" ? edited.trim() : checkOutgoing(edited, guardOptions).text;
+      row = await prisma.aiPmOutbox.update({ where: { id: found.id }, data: { body: bodyText, approvedById: userId || found.approvedById || null } });
+    }
+    const sent = await deliver(row, aiProject, { retry: true });
+    if (sent === row) return { ok: false, error: "busy" };
+    logger.info?.(`[AI PM] Outbox ${row.id} retried${userId ? " by a person" : ""}: ${row.status} -> ${sent.status}`);
+    return { ok: sent.status !== OUTBOX_STATUS.FAILED, outbox: sent, status: sent.status, previousStatus: row.status };
+  };
+
+  /**
+   * WS-A: "Send test alert" (AI PM Control → Rules → Alert contacts): one test alert, through the same
+   * delivery code as real alerts, to the default project manager and every team number and email of
+   * `rules` (the draft's when given, else the live Rules). No outbox row, no project.
+   * → { deliveries: [{ channel, ok, to, recipient, mode?, error? }], person: { id, name } | null }
+   */
+  const sendAlertTest = async ({ rules = null } = {}) => {
+    const effective = rules || (await rulesNow());
+    const contacts = alertContactsOf(effective);
+    let person = null;
+    if (contacts.defaultPmId) {
+      person = await prisma.user.findUnique({ where: { id: contacts.defaultPmId }, select: ALERT_USER_SELECT }).catch(() => null);
+    }
+    const row = {
+      toRole: "PM",
+      subject: "Catalance AI project manager: test alert",
+      body: "This is a test alert from the Catalance AI project manager. Alerts about projects reach you here.",
+    };
+    const aiProject = { id: null, projectId: null };
+    const deliveries = [];
+    for (const channel of [CHANNEL.WHATSAPP, CHANNEL.EMAIL]) {
+      try {
+        deliveries.push(
+          ...(await sendPmChannel({ channel, row, aiProject, project: null, person, source: PM_SOURCE.DEFAULT_PM, contacts: { ...contacts, copyTeam: true } }))
+        );
+      } catch (error) {
+        deliveries.push({ channel, ok: false, error: error?.message || "send_failed" });
+      }
+    }
+    return { deliveries, person: person ? { id: person.id, name: text(person.fullName) || null } : null };
+  };
+
+  return { enqueue, sendDraft, discard, flushDue, sendTest, retry, sendAlertTest };
 };
 
-export const __testables = { statusFromDeliveries, templateLine, escapeHtml, blockedReason };
+export const __testables = { statusFromDeliveries, templateLine, escapeHtml, blockedReason, guardOptionsFor };

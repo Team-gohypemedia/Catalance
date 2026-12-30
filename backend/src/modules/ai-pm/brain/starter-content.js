@@ -37,6 +37,7 @@ export const buildStarterContent = (settings = resolveAiPmSettings({})) => {
   const until = hourText(settings.workEndHour);
   const rounds = plural(settings.maxRevisionRounds, "round", "rounds");
   const whatsappToo = Array.isArray(settings.expertChannels) && settings.expertChannels.includes("WHATSAPP");
+  const pmConfirms = settings.pmConfirmsApproval === true; // WS-D: Rules "Project manager confirms each approval"
 
   // Sources: constants.js (WORKING_DAYS, hours), settings.js (daily list order, reminder), engine.js
   // handleStatusReply (link check, ask for the link, approval request), handleBlocker (task blocked +
@@ -110,7 +111,7 @@ export const buildStarterContent = (settings = resolveAiPmSettings({})) => {
       answer:
         "When a part of the work is ready, I send you a message with a link to look at it. If you are happy with it, " +
         'reply "approved" in the project chat or press Approve on your project page in Catalance. ' +
-        "If something should be different, tell us what to change. A Catalance project manager then confirms each approved part.",
+        `If something should be different, tell us what to change. ${pmConfirms ? "A Catalance project manager then confirms each approved part." : "Your approval completes that part of the work."}`,
     },
     {
       question: "Client: how do I ask for a change?",
@@ -159,7 +160,7 @@ export const buildStarterContent = (settings = resolveAiPmSettings({})) => {
           "Tasks and checks:",
           "- The expert replies for each task: done, partly done or not done (with the reason), and shares the link to the work.",
           "- A task counts as done only after I open its link and see the work, and the client approves it. Without a link, the task stays open.",
-          "- When a part of the work is ready, I ask the client to look at it and approve it in Catalance. A Catalance project manager then confirms it.",
+          `- When a part of the work is ready, I ask the client to look at it and approve it in Catalance. ${pmConfirms ? "A Catalance project manager then confirms it." : "The client's approval completes that part in Catalance."}`,
           "- When something stops the expert, the task is marked as blocked and a Catalance project manager is told at once.",
         ].join("\n"),
         [
@@ -170,7 +171,7 @@ export const buildStarterContent = (settings = resolveAiPmSettings({})) => {
         ].join("\n"),
         [
           "What I never do:",
-          "- I never approve a part of the work myself: the client approves it and a Catalance project manager confirms it.",
+          `- I never approve a part of the work myself: ${pmConfirms ? "the client approves it and a Catalance project manager confirms it." : "only the client's approval completes it."}`,
           "- I never change what is included, the deadline or who works on the project, and I never promise any of these.",
           "- Questions I can't answer from the project details go to a person.",
           "- Billing questions are handled only by the Catalance team.",

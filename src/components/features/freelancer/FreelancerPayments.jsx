@@ -48,6 +48,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/shared/context/AuthContext";
 import { FREELANCER_BUDGET_SHARE, formatINR } from "@/shared/lib/currency";
+import { resolveInstallmentShareForFreelancer } from "@/shared/lib/project-pricing";
+import { describeProjectPayoutParts, findProjectEarnings } from "@/shared/lib/payout-roadmap";
 import { cn } from "@/shared/lib/utils";
 import { toast } from "sonner";
 
@@ -188,8 +190,13 @@ const getProjectPaymentRow = (proposal = {}) => {
   };
 };
 
+const hasOwnPay = (proposal = {}) =>
+  proposal?.freelancerPay !== undefined && proposal?.freelancerPay !== null;
+
 const getFallbackInstallment = (proposal = {}, { isCompleted, awaitingDeposit }) => {
-  const gross = getGrossAmount(proposal);
+  const gross = hasOwnPay(proposal)
+    ? Math.max(0, Math.round(Number(proposal.freelancerPay) || 0))
+    : getGrossAmount(proposal);
   return {
     sequence: 1,
     label: "Project payout",
@@ -209,22 +216,36 @@ const getMilestoneRows = (proposal = {}) => {
   const projectStatus = toUpper(proposal?.project?.status);
   const awaitingDeposit = isAwaitingDeposit(projectStatus);
   const isCompleted = projectStatus === "COMPLETED";
-  const installments =
-    (Array.isArray(proposal?.project?.paymentPlan?.installments) &&
-      proposal.project.paymentPlan.installments.length > 0 &&
-      proposal.project.paymentPlan.installments) ||
-    (Array.isArray(proposal?.paymentPlan?.installments) &&
-      proposal.paymentPlan.installments.length > 0 &&
-      proposal.paymentPlan.installments) ||
-    [getFallbackInstallment(proposal, { isCompleted, awaitingDeposit })];
+  const projectPlan =
+    Array.isArray(proposal?.project?.paymentPlan?.installments) &&
+    proposal.project.paymentPlan.installments.length > 0
+      ? proposal.project.paymentPlan
+      : null;
+  const proposalPlan =
+    !projectPlan &&
+    Array.isArray(proposal?.paymentPlan?.installments) &&
+    proposal.paymentPlan.installments.length > 0
+      ? proposal.paymentPlan
+      : null;
+  const plan = projectPlan || proposalPlan;
+  // The server sends plan amounts as the expert's own share (amountsAreFreelancerShare): never halve them again.
+  const shareOf = (amount) =>
+    plan
+      ? resolveInstallmentShareForFreelancer(plan, amount)
+      : hasOwnPay(proposal)
+        ? Math.max(0, Math.round(Number(amount) || 0))
+        : toShareAmount(amount);
+  const installments = plan
+    ? plan.installments
+    : [getFallbackInstallment(proposal, { isCompleted, awaitingDeposit })];
 
   return installments.map((installment, index) => {
     const grossAmount = Number(installment?.amount) || getGrossAmount(proposal);
-    const shareAmount = toShareAmount(grossAmount);
+    const shareAmount = shareOf(grossAmount);
     const amountPaid = Number(
       installment?.amountPaid ?? (installment?.isPaid ? grossAmount : 0),
     );
-    const paidShare = Math.min(shareAmount, toShareAmount(amountPaid));
+    const paidShare = Math.min(shareAmount, shareOf(amountPaid));
     const isPaid =
       Boolean(installment?.isPaid) || (grossAmount > 0 && amountPaid >= grossAmount);
     const isPending = Boolean(installment?.isDue) || (!isPaid && !awaitingDeposit);
@@ -285,6 +306,36 @@ const getSummaryFromRows = (rows = []) =>
     },
     { ...EMPTY_SUMMARY },
   );
+
+// Payable now / paid out come from the server (GET /payout-requests/earnings): a part is payable
+// once the client has approved it and paid for it.
+const applyEarningsToRow = (row, earningsData) => {
+  const entry = findProjectEarnings(earningsData, row.projectId);
+  if (!entry) return { ...row, payableAmount: 0, paidOutAmount: 0, partLines: [], hasEarnings: false };
+  const share = Math.max(0, Math.round(Number(entry.freelancerTotalShare) || 0)) || row.freelancerShare;
+  const paidOut = Math.max(0, Math.round(Number(entry.paidOutAmount) || 0));
+  const payable = Math.max(0, Math.round(Number(entry.availableAmount) || 0));
+  return {
+    ...row,
+    freelancerShare: share,
+    receivedAmount: paidOut,
+    pendingAmount: Math.max(0, share - paidOut),
+    payableAmount: payable,
+    paidOutAmount: paidOut,
+    partLines: describeProjectPayoutParts(entry),
+    hasEarnings: true,
+  };
+};
+
+const getSummaryFromEarningsRows = (rows = [], earningsData = null) => {
+  const summary = getSummaryFromRows(rows);
+  if (!earningsData) return summary;
+  const payable = rows.reduce((sum, row) => sum + (row.payableAmount || 0), 0);
+  const totalAvailable = Math.max(0, Math.round(Number(earningsData?.totals?.available) || 0));
+  // A general request (no project) counts against the total.
+  summary.availableToWithdraw = Math.min(payable, totalAvailable);
+  return summary;
+};
 
 const buildMonthlyTrend = (rows = []) => {
   const now = new Date();
@@ -515,6 +566,8 @@ const FreelancerPayments = () => {
   const { authFetch, isAuthenticated } = useAuth();
   const [isLoading, setIsLoading] = useState(true);
   const [projectRows, setProjectRows] = useState([]);
+  // GET /payout-requests/earnings: payable now per project, part by part.
+  const [earningsData, setEarningsData] = useState(null);
   const [milestoneRows, setMilestoneRows] = useState([]);
   const [projectFilter, setProjectFilter] = useState(PROJECT_FILTER_ALL_VALUE);
 
@@ -548,15 +601,18 @@ const FreelancerPayments = () => {
     setIsLoading(true);
 
     try {
-      const [proposalsRes, detailsRes, requestsRes] = await Promise.all([
+      const [proposalsRes, detailsRes, requestsRes, earningsRes] = await Promise.all([
         authFetch("/proposals?as=freelancer"),
         authFetch("/payout-requests/details"),
-        authFetch("/payout-requests/request/my")
+        authFetch("/payout-requests/request/my"),
+        authFetch("/payout-requests/earnings").catch(() => null),
       ]);
 
       const proposalsData = await proposalsRes.json().catch(() => null);
       const detailsData = await detailsRes.json().catch(() => null);
       const requestsData = await requestsRes.json().catch(() => null);
+      const earningsJson = earningsRes?.ok ? await earningsRes.json().catch(() => null) : null;
+      setEarningsData(earningsJson?.data || null);
 
       if (proposalsRes.ok && Array.isArray(proposalsData?.data)) {
         const acceptedProposals = proposalsData.data.filter(
@@ -702,6 +758,18 @@ const FreelancerPayments = () => {
       return;
     }
 
+    const selectedProject = paymentProjects.find(
+      (project) => String(project.id) === String(requestForm.projectId),
+    );
+    if (earningsData && selectedProject && amount > selectedProject.payableAmount) {
+      toast.error(
+        selectedProject.payableAmount > 0
+          ? `You can request up to ${formatINR(selectedProject.payableAmount)} on this project right now.`
+          : "Nothing is payable on this project right now. A part becomes payable when the client approves it and has paid for it.",
+      );
+      return;
+    }
+
     setIsSubmittingRequest(true);
 
     try {
@@ -732,25 +800,39 @@ const FreelancerPayments = () => {
     }
   };
 
+  const projectRowsWithEarnings = useMemo(
+    () => (earningsData ? projectRows.map((row) => applyEarningsToRow(row, earningsData)) : projectRows),
+    [earningsData, projectRows],
+  );
+
   const paymentProjects = useMemo(
     () =>
-      projectRows.map((row) => ({
+      projectRowsWithEarnings.map((row) => ({
         id: row.projectId || row.id,
         title: row.projectTitle,
         clientName: row.clientName,
-        availableAmount: row.freelancerShare
+        // What can be requested now: the approved parts the client has paid for.
+        payableAmount: earningsData ? row.payableAmount || 0 : row.freelancerShare,
+        partLines: row.partLines || [],
       })),
-    [projectRows],
+    [earningsData, projectRowsWithEarnings],
+  );
+
+  const selectedRequestProject = useMemo(
+    () =>
+      paymentProjects.find((project) => String(project.id) === String(requestForm.projectId)) ||
+      null,
+    [paymentProjects, requestForm.projectId],
   );
 
   const filteredProjectRows = useMemo(() => {
     if (projectFilter === PROJECT_FILTER_ALL_VALUE) {
-      return projectRows;
+      return projectRowsWithEarnings;
     }
-    return projectRows.filter(
+    return projectRowsWithEarnings.filter(
       (row) => String(row.projectId || row.id) === String(projectFilter),
     );
-  }, [projectFilter, projectRows]);
+  }, [projectFilter, projectRowsWithEarnings]);
 
   const filteredMilestoneRows = useMemo(() => {
     if (projectFilter === PROJECT_FILTER_ALL_VALUE) {
@@ -762,8 +844,8 @@ const FreelancerPayments = () => {
   }, [milestoneRows, projectFilter]);
 
   const summary = useMemo(
-    () => getSummaryFromRows(filteredProjectRows),
-    [filteredProjectRows],
+    () => getSummaryFromEarningsRows(filteredProjectRows, earningsData),
+    [earningsData, filteredProjectRows],
   );
 
   const monthlyTrend = useMemo(
@@ -813,7 +895,7 @@ const FreelancerPayments = () => {
             <PaymentMetricCard
               label="Available Balance"
               value={summary.availableToWithdraw}
-              helper="Total collected share ready for withdrawal request."
+              helper="Approved parts the client has paid for, ready to request."
               icon={CircleDollarSign}
               loading={isLoading}
               tone="success"
@@ -843,7 +925,7 @@ const FreelancerPayments = () => {
                   <div>
                     <h3 className="text-xl font-bold text-foreground">Request Money / Payout</h3>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Submit a payout request to admin for your completed project earnings.
+                      Request your pay for the parts the client has approved and paid for.
                     </p>
                   </div>
                   <button
@@ -867,7 +949,7 @@ const FreelancerPayments = () => {
                         setRequestForm((prev) => ({
                           ...prev,
                           projectId: projId,
-                          amount: proj?.availableAmount ? String(proj.availableAmount) : prev.amount
+                          amount: proj?.payableAmount ? String(proj.payableAmount) : ""
                         }));
                       }}
                       className="w-full h-11 rounded-[12px] border border-border bg-background px-3 text-sm font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
@@ -875,10 +957,22 @@ const FreelancerPayments = () => {
                       <option value="">-- General / Custom Payout --</option>
                       {paymentProjects.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.title} (Earned/Share: Rs.{(p.availableAmount || 0).toLocaleString("en-IN")})
+                          {p.title} (Payable now: Rs.{(p.payableAmount || 0).toLocaleString("en-IN")})
                         </option>
                       ))}
                     </select>
+                    {selectedRequestProject?.partLines?.length ? (
+                      <ul className="mt-2 space-y-1 rounded-[12px] border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
+                        {selectedRequestProject.partLines.map((line) => (
+                          <li
+                            key={line.sequence}
+                            className={cn(line.status === "PAYABLE" && "font-semibold text-emerald-600 dark:text-emerald-400")}
+                          >
+                            {line.summary}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
                   </div>
 
                   <div>
@@ -890,6 +984,7 @@ const FreelancerPayments = () => {
                       <input
                         type="number"
                         min="1"
+                        max={earningsData && selectedRequestProject ? selectedRequestProject.payableAmount || undefined : undefined}
                         required
                         placeholder="e.g. 15000"
                         value={requestForm.amount}
@@ -968,7 +1063,7 @@ const FreelancerPayments = () => {
               <div>
                 <h2 className="text-xl font-bold text-foreground">Project Payment Statuses</h2>
                 <p className="text-xs text-muted-foreground">
-                  Track individual project budgets, freelancer revenue shares, and status.
+                  Your pay on each project and what you can request now.
                 </p>
               </div>
               <Badge className="self-start rounded-full border border-border bg-muted px-3 py-1 text-xs font-medium text-muted-foreground">
@@ -992,8 +1087,8 @@ const FreelancerPayments = () => {
                     <tr className="border-b border-border text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                       <th className="pb-3 pr-4">Project</th>
                       <th className="pb-3 pr-4">Client</th>
-                      <th className="pb-3 pr-4">Gross Budget</th>
-                      <th className="pb-3 pr-4">Freelancer Share (70%)</th>
+                      <th className="pb-3 pr-4">Your Pay</th>
+                      <th className="pb-3 pr-4">Payable Now</th>
                       <th className="pb-3 pr-4">Status</th>
                       <th className="pb-3 text-right">Action</th>
                     </tr>
@@ -1005,9 +1100,18 @@ const FreelancerPayments = () => {
                           {row.projectTitle}
                         </td>
                         <td className="py-4 pr-4 text-muted-foreground">{row.clientName}</td>
-                        <td className="py-4 pr-4 font-medium">{formatINR(row.grossAmount)}</td>
-                        <td className="py-4 pr-4 font-bold text-emerald-600 dark:text-emerald-400">
-                          {formatINR(row.freelancerShare)}
+                        <td className="py-4 pr-4 font-medium">{formatINR(row.freelancerShare)}</td>
+                        <td className="py-4 pr-4">
+                          <p className="font-bold text-emerald-600 dark:text-emerald-400">
+                            {formatINR(earningsData ? row.payableAmount || 0 : row.freelancerShare)}
+                          </p>
+                          {row.partLines?.length ? (
+                            <ul className="mt-1 space-y-0.5 text-[11px] text-muted-foreground">
+                              {row.partLines.map((line) => (
+                                <li key={line.sequence}>{line.summary}</li>
+                              ))}
+                            </ul>
+                          ) : null}
                         </td>
                         <td className="py-4 pr-4">
                           <MilestoneStatusBadge
@@ -1031,9 +1135,10 @@ const FreelancerPayments = () => {
                           <Button
                             size="sm"
                             onClick={() => {
+                              const payable = earningsData ? row.payableAmount || 0 : row.freelancerShare;
                               setRequestForm({
                                 projectId: row.projectId || row.id,
-                                amount: String(row.freelancerShare),
+                                amount: payable > 0 ? String(payable) : "",
                                 notes: `Request payout for ${row.projectTitle}`
                               });
                               setIsRequestModalOpen(true);
@@ -1243,7 +1348,7 @@ const FreelancerPayments = () => {
                     <Send className="size-8 mx-auto mb-2 opacity-40" />
                     No money requests submitted yet.
                     <br />
-                    Use the <strong>"Request Money"</strong> button to request payout when your projects are completed.
+                    Use the <strong>"Request Money"</strong> button when the client approves a part and has paid for it.
                   </div>
                 ) : (
                   <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
@@ -1260,6 +1365,16 @@ const FreelancerPayments = () => {
                             <p className="text-xs text-muted-foreground">
                               Requested on {formatDateLabel(req.createdAt)}
                             </p>
+                            {Array.isArray(req.parts) && req.parts.length > 0 ? (
+                              <p className="text-xs text-muted-foreground">
+                                For{" "}
+                                {req.parts
+                                  .map((part) =>
+                                    `${part.label}${part.approvedAt ? ` (approved ${formatDateLabel(part.approvedAt)})` : ""}`,
+                                  )
+                                  .join(", ")}
+                              </p>
+                            ) : null}
                           </div>
                           <PayoutStatusBadge status={req.status} />
                         </div>

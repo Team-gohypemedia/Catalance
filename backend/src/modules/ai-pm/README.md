@@ -65,12 +65,29 @@ and act at the hour set there, once per day.
 | When | What |
 |---|---|
 | 10:00 | Daily run: read replies and chat, check links, update the record, send today's tasks and the client update |
-| 17:00 | Follow-up: one reminder if the expert has not replied, or a client approval is pending |
-| every 15 min | Send queued messages, answer questions (2 working hours), silence and lateness escalations |
+| 15:00 | Follow-up: one reminder if the expert has not replied, or a client approval is pending |
+| 19:00 | (in the 15 min check) the expert still has not replied: a decision for the PM the same evening |
+| every 15 min | Send queued messages, answer questions (2 working hours), silence and lateness escalations (one late work decision per project, `decisions.js`) |
 | on every new chat message / WhatsApp reply | Read it right away |
 
 Messages to clients and experts go out only 9 am to 9 pm, Monday to Saturday; outside those hours
 they wait. Escalations to the PM go out at once.
+
+## Files and access from the client (`client-inputs.js`)
+
+An SOP step with **Needs the client** on (Admin → AI PM SOPs; the built-in SOPs tick the obvious
+first steps, e.g. website access and the logo, photos and page text) is asked of the client directly:
+in the welcome (client messages on AUTO) or as its own `INPUT_REQUEST`, with a date (6 pm, the step's
+"Days to send it", default 2 working days). The task waits on the client (`BLOCKED`, `waitingOn CLIENT`)
+and is not in the expert's list; the expert is told what was asked. The daily run reminds the client
+(`INPUT_CHASE`) after Rules `inputChaseWorkingDays` (1), at most `inputMaxChases` (2) times; then, once
+the date has passed, one `CLIENT_INPUT_LATE` decision goes to the PM. While the client is late the
+later dates in that part move by the working days lost (logged, the expert is told; the project end
+date is never changed). A client message with a file, or "sent / shared / uploaded", marks it received
+and the expert is told at once. When the expert says they wait for the client, the client is asked
+directly (no blocker alert); a person is asked only when it does not come by the date. Running
+projects read the step fields from the live SOP library, so a step is asked for on the next morning
+run, once ever. State: `settings.clientInputs` and `settings.inputShifts` on the AI project.
 
 ## Training (Admin → AI PM Control)
 

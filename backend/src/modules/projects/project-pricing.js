@@ -11,7 +11,20 @@
  * in Proposal.amount. They keep `paymentPlanVersion = "v1"` (DB default) and
  * are priced exactly as before. New projects are created with
  * QUOTE_PRICING_PLAN_VERSION so the multiplier only applies to them.
+ *
+ * Commission (commission.js): the share Catalance keeps is an admin setting
+ * (50% by default) copied onto each project when it is made. Every helper that
+ * takes a `project` uses that project's percent; a project without a copy, or a
+ * call without a project, is 50% and gives exactly the old numbers
+ * (client price = 2x quote, expert pay = half the client price).
  */
+
+import {
+  DEFAULT_COMMISSION_PERCENT,
+  readProjectCommissionPercent,
+} from "./commission.js";
+// freelancer-view.js imports these helpers too; the cycle is safe (only functions, used at call time).
+import { presentProjectForFreelancer } from "./freelancer-view.js";
 
 export const CLIENT_PRICE_MULTIPLIER = 2;
 export const FREELANCER_SHARE_OF_CLIENT_PRICE = 0.5;
@@ -29,18 +42,33 @@ export const usesQuotePricing = (project = {}) =>
   String(project?.paymentPlanVersion || "").trim().toLowerCase() ===
   QUOTE_PRICING_PLAN_VERSION;
 
-/** Freelancer quote -> price the client pays (before GST). */
-export const toClientPrice = (freelancerQuote) =>
-  toSafeAmount(freelancerQuote) * CLIENT_PRICE_MULTIPLIER;
+// Only a project object picks the commission (pass { commissionPercent } for a bare percent), so a
+// stray second argument (e.g. an array index from .map) can never change a price.
+const commissionFor = (project) =>
+  readProjectCommissionPercent(project && typeof project === "object" ? project : null);
+/** The expert's percent of the client price for a project (50 by default). */
+const expertPercentOf = (project) => 100 - commissionFor(project);
+const isDefaultCommission = (project) => commissionFor(project) === DEFAULT_COMMISSION_PERCENT;
+
+/**
+ * Freelancer quote -> price the client pays (before GST). `project` picks the
+ * commission; without one it is 50% (2x).
+ */
+export const toClientPrice = (freelancerQuote, project = null) =>
+  isDefaultCommission(project)
+    ? toSafeAmount(freelancerQuote) * CLIENT_PRICE_MULTIPLIER
+    : Math.round((toSafeAmount(freelancerQuote) * 100) / expertPercentOf(project));
 
 /** Client price -> the quote offered to / paid to the freelancer. */
-export const toFreelancerQuote = (clientPrice) =>
-  Math.round(toSafeAmount(clientPrice) / CLIENT_PRICE_MULTIPLIER);
+export const toFreelancerQuote = (clientPrice, project = null) =>
+  isDefaultCommission(project)
+    ? Math.round(toSafeAmount(clientPrice) / CLIENT_PRICE_MULTIPLIER)
+    : Math.round((toSafeAmount(clientPrice) * expertPercentOf(project)) / 100);
 
 /** Price the client sees/pays for a given proposal on a given project. */
 export const resolveClientPriceForProposal = (project = {}, proposal = {}) => {
   const amount = toSafeAmount(proposal?.amount);
-  return usesQuotePricing(project) ? toClientPrice(amount) : amount;
+  return usesQuotePricing(project) ? toClientPrice(amount, project) : amount;
 };
 
 /** What the freelancer is paid in total for a given proposal. */
@@ -48,12 +76,17 @@ export const resolveFreelancerPayForProposal = (project = {}, proposal = {}) => 
   const amount = toSafeAmount(proposal?.amount);
   return usesQuotePricing(project)
     ? amount
-    : Math.round(amount * FREELANCER_SHARE_OF_CLIENT_PRICE);
+    : resolveFreelancerPayFromClientPrice(amount, project);
 };
 
-/** Freelancer pay is always half of the client price. */
-export const resolveFreelancerPayFromClientPrice = (clientPrice) =>
-  Math.round(toSafeAmount(clientPrice) * FREELANCER_SHARE_OF_CLIENT_PRICE);
+/**
+ * The expert's share of a client amount (the whole price or one installment):
+ * half of it at the default 50% commission, else the project's share.
+ */
+export const resolveFreelancerPayFromClientPrice = (clientPrice, project = null) =>
+  isDefaultCommission(project)
+    ? Math.round(toSafeAmount(clientPrice) * FREELANCER_SHARE_OF_CLIENT_PRICE)
+    : Math.round((toSafeAmount(clientPrice) * expertPercentOf(project)) / 100);
 
 /**
  * Amount to store on a Proposal when the client price (budget) is the input,
@@ -61,7 +94,15 @@ export const resolveFreelancerPayFromClientPrice = (clientPrice) =>
  * the budget of pending invites.
  */
 export const resolveProposalAmountFromClientPrice = (project = {}, clientPrice) =>
-  usesQuotePricing(project) ? toFreelancerQuote(clientPrice) : toSafeAmount(clientPrice);
+  usesQuotePricing(project) ? toFreelancerQuote(clientPrice, project) : toSafeAmount(clientPrice);
+
+/**
+ * Amount to store on a Proposal when the EXPERT's own pay is the input (an
+ * expert writes or edits their quote: experts only ever see their own pay).
+ * Quote-priced projects store it as is; legacy projects store the client price.
+ */
+export const resolveProposalAmountFromFreelancerPay = (project = {}, freelancerPay) =>
+  usesQuotePricing(project) ? toSafeAmount(freelancerPay) : toClientPrice(freelancerPay, project);
 
 /**
  * Rewrites a proposal so the project owner (client) only ever sees the client
@@ -110,7 +151,14 @@ export const presentProjectPricingForViewer = (
   const isAdminViewer = ["ADMIN", "SUBADMIN"].includes(normalizedRole);
   const isOwnerViewer =
     Boolean(viewerId) && String(project.ownerId || project.owner?.id || "") === String(viewerId);
+  const isStaffViewer = normalizedRole === "PROJECT_MANAGER";
   const proposals = Array.isArray(project.proposals) ? project.proposals : null;
+
+  // Experts (and anyone else who is not the client, an admin or a project manager) only ever see
+  // their own pay: freelancer-view.js removes the client price, spent, the plan amounts, etc.
+  if (!isAdminViewer && !isOwnerViewer && !isStaffViewer) {
+    return presentProjectForFreelancer(project, { viewerId });
+  }
 
   const presentedProposals = proposals
     ? proposals.map((proposal) => {
@@ -143,6 +191,23 @@ export const presentProjectPricingForViewer = (
     next.clientPrice = clientPrice;
     next.freelancerPay = resolveFreelancerPayForProposal(project, acceptedProposal);
     next.platformShare = Math.max(0, clientPrice - next.freelancerPay);
+  }
+
+  if (isAdminViewer) {
+    next.commissionPercent = readProjectCommissionPercent(project);
+  } else if (isOwnerViewer) {
+    // The client never sees the expert's share or the commission.
+    delete next.commissionPercent;
+    delete next.freelancerPay;
+    delete next.platformShare;
+    if (next.paymentPlan && typeof next.paymentPlan === "object" && "freelancerPayAmount" in next.paymentPlan) {
+      next.paymentPlan = { ...next.paymentPlan };
+      delete next.paymentPlan.freelancerPayAmount;
+    }
+    if (next.paymentPlanSnapshot && typeof next.paymentPlanSnapshot === "object" && "commissionPercent" in next.paymentPlanSnapshot) {
+      next.paymentPlanSnapshot = { ...next.paymentPlanSnapshot };
+      delete next.paymentPlanSnapshot.commissionPercent;
+    }
   }
 
   return next;

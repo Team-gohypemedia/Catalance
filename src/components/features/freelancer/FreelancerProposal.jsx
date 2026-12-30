@@ -146,7 +146,7 @@ const resolveProposalServiceType = (proposal = {}) =>
  * Extracts key details (Budget, Timeline) from the proposal text content.
  * This ensures consistency between the card view and the details dialog.
  */
-const extractProposalDetails = (content = "", budgetNum = null, directTimeline = "") => {
+const extractProposalDetails = (content = "", budgetNum = null, directTimeline = "", budgetIsPay = false) => {
   let budget = "Not specified";
   let timeline = "Not specified";
 
@@ -159,7 +159,8 @@ const extractProposalDetails = (content = "", budgetNum = null, directTimeline =
     if (budgetMatch) budget = budgetMatch[1];
   }
 
-  const visibleBudget = getFreelancerVisibleBudgetValue(budget);
+  // budgetIsPay: the backend already sent the expert's own pay (freelancerPay), so it is not halved again.
+  const visibleBudget = budgetIsPay && budgetNum ? Math.round(Number(budgetNum) || 0) : getFreelancerVisibleBudgetValue(budget);
   if (visibleBudget !== null) budget = formatINR(visibleBudget);
 
   const normalizeTimeline = (value) => {
@@ -333,7 +334,8 @@ const mapApiProposal = (proposal = {}) => {
     proposalId: proposal.id
       ? `PRP-${proposal.id.slice(0, 6).toUpperCase()}`
       : `PRP-${Math.floor(Math.random() * 9000 + 1000)}`,
-    budget: proposal.amount ?? proposal.budget ?? null,
+    budget: proposal.freelancerPay ?? proposal.amount ?? proposal.budget ?? null,
+    budgetIsPay: proposal.freelancerPay !== undefined && proposal.freelancerPay !== null,
     timeline: getFirstNonEmptyText(
       proposal.project?.timeline,
       proposal.project?.duration,
@@ -425,6 +427,7 @@ const ProposalRowCard = ({
     proposal.content,
     proposal.budget,
     proposal.timeline,
+    proposal.budgetIsPay,
   );
   const isPendingProposal = proposal.status === "pending" && !isMarketplaceApplication;
   const isProcessing = processingId === proposal.id;
@@ -1295,7 +1298,7 @@ const FreelancerProposalContent = ({ filter = "all" }) => {
                           if (field.key === "projectTitle") val = selectedProposal?.title || "Not set";
                           if (field.key === "clientName") val = selectedProposal?.clientName || "Client";
                           if (field.key === "serviceType") val = selectedProposal?.serviceType || "General";
-                          if (field.key === "budget") val = extractProposalDetails(selectedProposal?.content, selectedProposal?.budget).budget;
+                          if (field.key === "budget") val = extractProposalDetails(selectedProposal?.content, selectedProposal?.budget, "", selectedProposal?.budgetIsPay).budget;
                           if (field.key === "launchTimeline") val = extractProposalDetails(selectedProposal?.content).timeline;
                         }
 

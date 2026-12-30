@@ -11,6 +11,10 @@ import {
   resolveProjectChatRecipientIds,
   serializeChatMessage,
 } from "./chat-conversation.js";
+import { createChatContactPrivacy, staffRoomFor } from "./chat-contact-privacy.js";
+
+// Contact details typed by a client or an expert: hidden copy to them, original to staff sockets.
+const chatPrivacy = createChatContactPrivacy({ prisma });
 
 const normalizeOrigin = (value = "") => value.trim().replace(/\/$/, "");
 const parseOrigins = (value = "") =>
@@ -81,6 +85,7 @@ export const initSocket = (server) => {
     }
 
     const joinedConversations = new Set();
+    const staffConversations = new Set(); // conversations where this socket is staff (gets original text)
     const presenceKeys = new Map(); // conversationId -> userKey
 
     const broadcastPresence = (conversationId) => {
@@ -97,6 +102,8 @@ export const initSocket = (server) => {
       if (!conversationId) return;
 
       socket.leave(conversationId);
+      socket.leave(staffRoomFor(conversationId));
+      staffConversations.delete(conversationId);
       joinedConversations.delete(conversationId);
 
       const set = conversationPresence.get(conversationId);
@@ -142,6 +149,11 @@ export const initSocket = (server) => {
 
         console.log(`[Socket] Joining conversation: ${conversation.id} for service: ${serviceKey}`);
         socket.join(conversation.id);
+        const viewerIsStaff = await chatPrivacy.isStaffUserId(requesterId);
+        if (viewerIsStaff) {
+          socket.join(staffRoomFor(conversation.id));
+          staffConversations.add(conversation.id);
+        }
         socket.emit("chat:joined", { conversationId: conversation.id });
         joinedConversations.add(conversation.id);
 
@@ -162,7 +174,10 @@ export const initSocket = (server) => {
 
           socket.emit(
             "chat:history",
-            history.map((message) => serializeChatMessage(message)),
+            await chatPrivacy.presentMessages(
+              history.map((message) => serializeChatMessage(message)),
+              { viewerIsStaff },
+            ),
           );
         }
       } catch (error) {
@@ -247,6 +262,14 @@ export const initSocket = (server) => {
           });
 
           socket.join(conversation.id);
+          if (
+            !joinedConversations.has(conversation.id) &&
+            !staffConversations.has(conversation.id) &&
+            (await chatPrivacy.isStaffUserId(requesterId))
+          ) {
+            socket.join(staffRoomFor(conversation.id));
+            staffConversations.add(conversation.id);
+          }
 
           const userMessage = await prisma.chatMessage.create({
             data: {
@@ -266,8 +289,9 @@ export const initSocket = (server) => {
             data: { updatedAt: new Date() }
           });
 
-          io.to(conversation.id).emit(
-            "chat:message",
+          await chatPrivacy.emitToConversation(
+            io,
+            conversation.id,
             serializeChatMessage(userMessage)
           );
 
@@ -295,9 +319,11 @@ export const initSocket = (server) => {
             console.log(`[Socket] Notification recipients: ${recipientIds.join(",")}, sender: ${senderId}`);
 
             if (recipientIds.length) {
+              // Push and WhatsApp copies of the notification: always with contact details hidden.
+              const partyContent = await chatPrivacy.partyText(serializeChatMessage(userMessage));
               const preview =
-                typeof content === "string" && content.trim()
-                  ? content.trim()
+                typeof partyContent === "string" && partyContent.trim()
+                  ? partyContent.trim()
                   : attachment?.name || "Sent an attachment";
 
               await Promise.all(

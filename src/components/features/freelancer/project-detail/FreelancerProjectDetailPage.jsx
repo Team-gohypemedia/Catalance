@@ -67,6 +67,7 @@ import isToday from "date-fns/isToday";
 import isYesterday from "date-fns/isYesterday";
 import isSameDay from "date-fns/isSameDay";
 import { formatINR, getFreelancerVisibleBudgetValue } from "@/shared/lib/currency";
+import { buildPayoutRoadmapFromEarnings, findProjectEarnings } from "@/shared/lib/payout-roadmap";
 import { extractStructuredFieldValue } from "@/shared/lib/labeled-fields";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -79,6 +80,7 @@ import FreelancerProjectDetailDialogs from "./FreelancerProjectDetailDialogs";
 import FreelancerProjectDetailHeader from "./FreelancerProjectDetailHeader";
 import FreelancerProjectDetailMainColumn from "./FreelancerProjectDetailMainColumn";
 import FreelancerProjectDetailSidebar from "./FreelancerProjectDetailSidebar";
+import { isSameSentText } from "@/shared/lib/contact-mask";
 import ProjectDetailSkeleton from "./ProjectDetailSkeleton";
 import IDEWorkspaceModal from "./IDEWorkspaceModal";
 
@@ -281,6 +283,8 @@ const FreelancerProjectDetailContent = () => {
     totalPending: 0,
   });
   const [payoutRequestsList, setPayoutRequestsList] = useState([]);
+  // This project's payout parts from /payout-requests/earnings (payable when the client approves a part).
+  const [payoutEarnings, setPayoutEarnings] = useState(null);
   const [aiUsage, setAiUsage] = useState(null);
   const [isAuditingHeader, setIsAuditingHeader] = useState(false);
   const fileInputRef = useRef(null);
@@ -817,6 +821,10 @@ const FreelancerProjectDetailContent = () => {
             progress: normalizedProgress,
             status: match.project.status || match.status || "IN_PROGRESS",
             budget: normalizedBudget,
+            // The backend sends the expert's own pay (freelancerView): never halve it again.
+            freelancerView: Boolean(match.project.freelancerView || (match.freelancerPay !== undefined && match.freelancerPay !== null)),
+            freelancerPay:
+              match.freelancerPay ?? match.project.freelancerPay ?? null,
             currency: match.project.currency || match.currency || "₹",
             spent: Number(match.project.spent || 0),
             manager: match.project.manager, // Map manager details
@@ -870,10 +878,19 @@ const FreelancerProjectDetailContent = () => {
 
     const fetchPayments = async () => {
       try {
-        const [res, reqRes] = await Promise.all([
+        const [res, reqRes, earningsRes] = await Promise.all([
           authFetch(`/payments/project/${project.id}/summary`),
           authFetch(`/payout-requests/request/my`),
+          authFetch(`/payout-requests/earnings`).catch(() => null),
         ]);
+
+        if (earningsRes?.ok) {
+          const earningsData = await earningsRes.json().catch(() => null);
+          setPayoutEarnings(findProjectEarnings(earningsData?.data, project.id));
+        } else {
+          // Older server or an error: the page keeps its previous payout view.
+          setPayoutEarnings(null);
+        }
 
         if (res.ok) {
           const data = await res.json();
@@ -1014,6 +1031,8 @@ const FreelancerProjectDetailContent = () => {
           readAt: msg.readAt,
           attachment: msg.attachment,
           senderName: msg.senderName,
+          contactsHidden: Boolean(msg.contactsHidden),
+          showsOriginal: Boolean(msg.showsOriginal),
         };
       });
 
@@ -1029,7 +1048,15 @@ const FreelancerProjectDetailContent = () => {
 
         const stillPending = pending.filter((p) => {
           const signature = `${p.sender}:${p.text}:${p.attachment?.name || ""}`;
-          return !backendSignatures.has(signature);
+          if (backendSignatures.has(signature)) return false;
+          // The server's copy may have contact details hidden ("[hidden]").
+          return !normalized.some(
+            (m) =>
+              m.contactsHidden &&
+              m.sender === p.sender &&
+              (m.attachment?.name || "") === (p.attachment?.name || "") &&
+              isSameSentText(p.text, m.text),
+          );
         });
         return [...normalized, ...stillPending];
       });
@@ -1448,8 +1475,14 @@ const FreelancerProjectDetailContent = () => {
   };
 
   const totalBudget = useMemo(() => {
+    if (payoutEarnings && Number(payoutEarnings.freelancerTotalShare) > 0) {
+      return Math.round(Number(payoutEarnings.freelancerTotalShare));
+    }
+    if (project?.freelancerView) {
+      return Math.max(0, Math.round(Number(project?.freelancerPay ?? project?.budget) || 0));
+    }
     return getFreelancerVisibleBudgetValue(project?.budget) ?? 0;
-  }, [project]);
+  }, [project, payoutEarnings]);
 
   const paidAmountFromApi = useMemo(
     () => Math.max(0, Number(paymentData?.totalPaid) || 0),
@@ -1457,6 +1490,10 @@ const FreelancerProjectDetailContent = () => {
   );
 
   const paidAmountFromPhase = useMemo(() => {
+    // Real payouts are known from the earnings (parts paid out to the expert): no guessing from phases.
+    if (payoutEarnings) {
+      return Math.max(0, Math.round(Number(payoutEarnings.paidOutAmount) || 0));
+    }
     if (!totalBudget || !Array.isArray(derivedPhases) || derivedPhases.length === 0) {
       return 0;
     }
@@ -1486,7 +1523,7 @@ const FreelancerProjectDetailContent = () => {
     }, 0);
 
     return Math.round((totalBudget * paidPercent) / 100);
-  }, [derivedPhases, totalBudget]);
+  }, [derivedPhases, totalBudget, payoutEarnings]);
 
   const spentBudget = useMemo(() => {
     // Prefer API values, but fall back to phase-derived payout when API summary is stale.
@@ -1521,9 +1558,8 @@ const FreelancerProjectDetailContent = () => {
       extractField("Website type") ||
       project?.title ||
       "Not specified";
-    const budget =
-      extractField("Budget") ||
-      (totalBudget > 0 ? formatINR(totalBudget) : "Not set");
+    // The expert's own pay only: a "Budget" line in the brief would be the client's budget.
+    const budget = totalBudget > 0 ? formatINR(totalBudget) : "Not set";
     const clientName =
       project?.owner?.fullName ||
       project?.client ||
@@ -1681,6 +1717,10 @@ const FreelancerProjectDetailContent = () => {
   }, [project, totalBudget]);
 
   const billingRoadmap = useMemo(() => {
+    // Payouts tied to approvals: each part of the payment plan, payable when the client approves it.
+    const fromEarnings = buildPayoutRoadmapFromEarnings(payoutEarnings);
+    if (fromEarnings) return fromEarnings;
+
     const defaultMilestones = [
       {
         id: "phase-1",
@@ -1758,7 +1798,7 @@ const FreelancerProjectDetailContent = () => {
         requestStatus: matchedPendingRequest?.status || matchedPaidRequest?.status || null,
       };
     });
-  }, [derivedPhases, totalBudget, payoutRequestsList, paidAmountFromApi, project?.id]);
+  }, [derivedPhases, totalBudget, payoutRequestsList, paidAmountFromApi, project?.id, payoutEarnings]);
 
   const pageTitle =
     String(

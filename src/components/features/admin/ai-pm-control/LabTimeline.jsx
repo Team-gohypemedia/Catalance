@@ -12,7 +12,9 @@ const RAIL_TONES = {
   start: "bg-primary text-primary-foreground",
   daily: "bg-amber-400 text-amber-950",
   followup: "bg-orange-400 text-orange-950",
+  evening: "bg-indigo-500 text-white", // WS-C
   approve: "bg-emerald-500 text-white",
+  pay: "bg-violet-500 text-white",
   client: "bg-sky-500 text-white",
   expert: "bg-emerald-600 text-white",
 };

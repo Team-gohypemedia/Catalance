@@ -104,6 +104,7 @@ import ProjectManagerWelcomeCard from "@/components/features/client/ProjectManag
 import AiPmProgressCard from "./AiPmProgressCard";
 import ClientProjectDetailMainColumn from "./ClientProjectDetailMainColumn";
 import ClientProjectDetailSidebar from "./ClientProjectDetailSidebar";
+import { isSameSentText } from "@/shared/lib/contact-mask";
 import ProjectDetailSkeleton from "./ProjectDetailSkeleton";
 import AICodeGeneratorChat from "./AICodeGeneratorChat";
 
@@ -1465,6 +1466,8 @@ const ProjectDashboard = () => {
           readAt: m.readAt,
           attachment: m.attachment,
           senderName: m.senderName,
+          contactsHidden: Boolean(m.contactsHidden),
+          showsOriginal: Boolean(m.showsOriginal),
         };
       });
 
@@ -1511,7 +1514,15 @@ const ProjectDashboard = () => {
 
         const stillPending = pending.filter((p) => {
           const signature = `${p.sender}:${p.text}:${p.attachment?.name || ""}`;
-          return !backendSignatures.has(signature);
+          if (backendSignatures.has(signature)) return false;
+          // The server's copy may have contact details hidden ("[hidden]").
+          return !mergedMessages.some(
+            (m) =>
+              m.contactsHidden &&
+              m.sender === p.sender &&
+              (m.attachment?.name || "") === (p.attachment?.name || "") &&
+              isSameSentText(p.text, m.text),
+          );
         });
         return [...mergedMessages, ...stillPending];
       });

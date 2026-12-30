@@ -8,27 +8,44 @@
 //   validateAiPmSettings(input)    → { stored, errors } (stored = only the changed, valid values)
 //
 // Locked (code only, never a setting): working days (Monday to Saturday), the time zone, messages to
-// the Catalance team, and every money, approval, scope, deadline and expert rule.
+// the Catalance team, and every money, scope, deadline and expert rule. Amounts always come from the
+// project's payment plan (code); Rules only choose whether a person confirms approvals and how many
+// payment reminders go out (WS-D).
 
 import {
   ANSWER_SLA_WORKING_HOURS,
   CLIENT_SILENT_FIRST_ESCALATION_WORKING_DAYS,
   CLIENT_SILENT_SECOND_ESCALATION_DAYS,
   DAILY_RUN_HOUR,
+  EXPERT_FIRM_REMINDER_HOURS,
+  EXPERT_TAKEOVER_HOURS,
   FOLLOWUP_HOUR,
-  FREELANCER_SILENT_WORKING_DAYS,
   MAX_DAILY_TASKS,
   MAX_REVISION_ROUNDS,
+  SILENT_ESCALATION_HOUR,
   TASK_LATE_ESCALATION_DAYS,
   WORK_END_HOUR,
   WORK_START_HOUR,
 } from "../constants.js";
+// WS-A: alert contacts and the AI writing model (validation helpers are pure).
+import { checkEmailList, checkPhoneList, checkUserId } from "../contacts.js";
+import { aiModelOptions } from "../model-picker.js";
 
 export const AI_PM_SETTINGS_GROUPS = Object.freeze([
   { id: "schedule", title: "Working hours and daily rhythm", description: "When the AI sends the morning tasks and the reminder, and the hours messages may go out (India time, Monday to Saturday)." },
   { id: "messages", title: "Messages and language", description: "How and where the AI writes to clients and experts." },
   { id: "ai", title: "How the AI thinks", description: "How much the AI decides on its own and when it asks a person instead." },
   { id: "escalations", title: "When to call a person", description: "When the AI stops and asks the Catalance project manager to step in." },
+  // WS-A
+  { id: "alerts", title: "Alert contacts", description: "Who gets the AI's alerts and decisions on WhatsApp and email. Each project's own project manager always comes first." },
+  // WS-E
+  { id: "start", title: "Starting a project", description: "When the AI starts on a paid project, and what happens while the client waits for an expert." },
+  // WS-C
+  { id: "decisions", title: "Decision buttons", description: "Which buttons the project manager sees on a decision. The other buttons of each decision are always shown." },
+  // WS-B2
+  { id: "inputs", title: "Files and access from the client", description: "How the AI reminds the client about the logo, photos, page text or access a step needs (SOP steps marked \"Needs the client\")." },
+  // WS-D
+  { id: "payments", title: "Approvals and payments", description: "What happens when the client approves a part, and the payment link the client gets at each payment point (amounts come from the project's payment plan, never from the AI)." },
 ]);
 
 const CHANNELS = Object.freeze([
@@ -54,6 +71,8 @@ export const AI_PM_SETTINGS_FIELDS = Object.freeze([
   f("newProjectClientMode", "messages", "choice", "Client messages on new projects", "\"A person checks first\" keeps every client message as a draft until a Catalance project manager sends it. Projects already running keep their own setting.", { default: "DRAFT", options: [{ value: "DRAFT", label: "A person checks first" }, { value: "AUTO", label: "Send automatically" }] }),
   f("expertChannels", "messages", "channels", "Where experts get messages", "At least one. The project chat keeps the full history.", { default: ["CHAT", "WHATSAPP", "EMAIL"], options: CHANNELS }),
   f("clientChannels", "messages", "channels", "Where clients get messages", "At least one.", { default: ["CHAT", "WHATSAPP", "EMAIL"], options: CHANNELS }),
+  // WS-F3: project chat privacy (read by backend/src/lib/chat-contact-privacy.js, not by the engine).
+  f("hideChatContacts", "messages", "boolean", "Hide contact details in the project chat", "Phone numbers, emails, UPI ids, WhatsApp or Telegram links and outside payment links that a client or an expert types in the project chat show as [hidden] to the client and the expert, so the work stays on Catalance. The Catalance team still sees the full message. Messages from the team and the AI are never hidden, and saved messages are never changed.", { default: true }),
 
   // ------------------------------------------------------------ ai
   f("aiWriting", "ai", "boolean", "Let the AI improve the wording", "The AI rewrites the fixed messages in your style (Teach → Style) and in the person's language. Its version is used only when it keeps every task, link and number and passes the safety check; otherwise the fixed message is sent.", { default: true }),
@@ -64,9 +83,40 @@ export const AI_PM_SETTINGS_FIELDS = Object.freeze([
   f("maxRevisionRounds", "escalations", "integer", "Change rounds included in each part", "One more change request than this goes to a person, who decides about an extra round.", { default: MAX_REVISION_ROUNDS, min: 1, max: 10 }),
   f("clientSilentWorkingDays", "escalations", "integer", "Client has not looked at the work after (working days)", "First alert to the project manager.", { default: CLIENT_SILENT_FIRST_ESCALATION_WORKING_DAYS, min: 1, max: 10 }),
   f("clientSilentSecondDays", "escalations", "integer", "Second alert after (calendar days)", "Must be later than the first alert.", { default: CLIENT_SILENT_SECOND_ESCALATION_DAYS, min: 2, max: 30 }),
-  f("expertSilentWorkingDays", "escalations", "integer", "Expert has not replied after the reminder for (working days)", "", { default: FREELANCER_SILENT_WORKING_DAYS, min: 1, max: 5 }),
-  f("taskLateDays", "escalations", "integer", "A task is late enough to report after (days)", "", { default: TASK_LATE_ESCALATION_DAYS, min: 1, max: 14 }),
+  f("taskLateDays", "escalations", "integer", "A task is late enough to report after (working days)", "All late tasks of a project are shown in one decision, which closes by itself when nothing is late any more.", { default: TASK_LATE_ESCALATION_DAYS, min: 1, max: 14 }),
   f("answerSlaWorkingHours", "escalations", "integer", "A question nobody answered goes to a person after (working hours)", "", { default: ANSWER_SLA_WORKING_HOURS, min: 1, max: 12 }),
+
+  // ------------------------------------------------------------ WS-A: alerts, operations, AI model
+  f("alertDefaultPmId", "alerts", "user", "Default project manager", "Gets the alerts of projects that have no project manager assigned. A project's own project manager always gets its alerts first. To let a project manager open a project's page too, assign them in Admin → Projects (Change Project Manager).", { default: "" }),
+  f("alertTeamPhones", "alerts", "phones", "Team WhatsApp numbers", "Alerts go here when the project manager has no WhatsApp number or the message to them fails. Up to 5 numbers with the country code (a 10-digit Indian number gets 91 in front).", { default: [], max: 5 }),
+  f("alertTeamEmails", "alerts", "emails", "Team emails", "Alerts go here when the project manager has no email address. Up to 5.", { default: [], max: 5 }),
+  f("alertCopyTeam", "alerts", "boolean", "Also send every alert to the team", "When on, the team numbers and emails above get a copy of every alert, not only when the project manager cannot be reached.", { default: false }),
+  f("draftAlertHours", "escalations", "integer", "Tell the project manager when a client draft waits longer than (hours)", "Once a day per project, during working hours, with how many drafts wait and the oldest one's age.", { default: 2, min: 1, max: 24 }),
+  f("pastDueAlerts", "escalations", "boolean", "Tell the project manager every day when a project is past its end date", "While the AI still runs a project whose planned end date (or last part's due date) has passed.", { default: true }),
+  f("aiModel", "ai", "model", "AI writing model", "The AI model that reads the chats, writes the messages and checks the work. The Test lab uses the model of the training it runs, so you can compare the draft with the live one before you publish.", { default: "", options: aiModelOptions() }),
+  // ------------------------------------------------------------ WS-B1: client replies and changes
+  f("holdingReplies", "messages", "boolean", "Reply to the client while a person decides", "When a Catalance person must decide (money, something new, a question the AI cannot answer, a refund), the client gets a short holding reply within minutes. The texts are in Messages → Replies while a person decides.", { default: true }),
+  f("holdingReplyGapMinutes", "messages", "integer", "Same kind of holding reply at most once in (minutes)", "When the client sends several messages in a row, one holding reply covers them.", { default: 60, min: 10, max: 480 }),
+  f("sendChangesRightAway", "messages", "boolean", "Send a client's change to the expert right away", "In working hours the expert gets the change at once (outside them at the next opening), and it is also first in the next morning's list. When off, it waits for the morning list.", { default: true }),
+  f("reworkRoundsBeforeAlert", "escalations", "integer", "Rework rounds before a person is asked", "Rework (the work did not match the brief or earlier feedback) never uses the client's change rounds. When the same feedback comes back this many times, or after this many rework rounds in one part, the project manager gets a Quality decision.", { default: 3, min: 1, max: 10 }),
+  // ------------------------------------------------------------ start (WS-E)
+  f("startAtPayment", "start", "boolean", "Start the AI as soon as the client pays the first 20%", "Within minutes of the first payment, on the website or on WhatsApp. If no expert is hired yet, the AI sends the client the welcome and waits for the expert: no tasks and no expert checks until the hire. Test projects, later payments and projects where the AI was paused or stopped are never started.", { default: true }),
+  f("noExpertRefundHours", "start", "integer", "No expert yet after (hours from the payment)", "The client gets the fixed message \"Waiting for the expert: no expert in time\" (they can ask for the 20% back or wait) and the project manager gets a refund decision. The refund itself is always done by a person.", { default: 48, min: 12, max: 168 }),
+  // WS-C: silent expert ladder, client told when a date moves, decision buttons
+  f("silentEscalationHour", "escalations", "hour", "Expert has not replied to the day's tasks by", "The project manager gets a decision the same evening. Must be after the afternoon reminder.", { default: SILENT_ESCALATION_HOUR, min: 13, max: 23 }),
+  f("expertFirmReminderHours", "escalations", "integer", "Firm reminder to a silent expert after (hours)", "Counted from the first task message the expert did not answer, Sundays not counted. The project manager is told too.", { default: EXPERT_FIRM_REMINDER_HOURS, min: 12, max: 120 }),
+  f("expertTakeoverHours", "escalations", "integer", "The project manager takes over a silent expert after (hours)", "The project manager gets a takeover decision and the client is told the project is being looked after (no blame). Must be later than the firm reminder.", { default: EXPERT_TAKEOVER_HOURS, min: 24, max: 240 }),
+  f("tellClientWhenDateMoves", "escalations", "boolean", "Tell the client when a part's date moves later", "When a project manager moves the due date of a part to a later day, the client gets a short note with the new date.", { default: true }),
+  f("showCallExpert", "decisions", "boolean", "Show \"Call the expert\"", "Shows the expert's phone number to the project manager so they can call. Every call press is logged.", { default: true }),
+  f("showReplaceExpert", "decisions", "boolean", "Show \"Replace the expert\"", "Opens the change expert window on the project page.", { default: true }),
+  f("showRefund", "decisions", "boolean", "Show \"Refund\"", "On money and refund decisions: opens the refund window on the project page. People decide every refund.", { default: true }),
+  // ------------------------------------------------------------ WS-B2: files and access from the client
+  f("inputChaseWorkingDays", "inputs", "integer", "Remind the client after (working days)", "Counted from the last time the client was asked. The reminder goes out with the morning run.", { default: 1, min: 1, max: 5 }),
+  f("inputMaxChases", "inputs", "integer", "Reminders before a person is asked", "After this many reminders, and once the date the client was given has passed, the Catalance project manager gets a decision. Meanwhile the expert's dates move by the days lost.", { default: 2, min: 0, max: 5 }),
+  f("expertDueDates", "messages", "boolean", "Show due dates to the expert", "Each task in the morning list, the reminder and the first message shows when it is due, in plain words (\"by 6pm today\", \"by Thursday\"). Only the task's own date is shown; the AI never makes up a date.", { default: true }),
+  // ------------------------------------------------------------ payments (WS-D)
+  f("pmConfirmsApproval", "payments", "boolean", "Project manager confirms each approval", "Off: the client's approval completes the part in Catalance at once and the next payment becomes due. On: a Catalance project manager must press Confirm first (Decisions).", { default: false }),
+  f("paymentReminderDays", "payments", "integer", "Payment reminders before a person is told (days)", "After the payment link, the client gets one reminder each working morning, up to this many. Then the project manager gets a \"Payment not made\" decision.", { default: 5, min: 1, max: 14 }),
 ]);
 
 const BY_KEY = new Map(AI_PM_SETTINGS_FIELDS.map((field) => [field.key, field]));
@@ -110,6 +160,18 @@ const checkField = (field, raw) => {
       }
       return { ok: true, value: field.type === "number" ? Math.round(number * 100) / 100 : number };
     }
+    // WS-A: new control types (SettingControl.jsx renders them).
+    case "user":
+      return checkUserId(raw, field.label);
+    case "phones":
+      return checkPhoneList(raw, field.label);
+    case "emails":
+      return checkEmailList(raw, field.label);
+    case "model": {
+      const allowed = field.options.map((option) => option.value);
+      const value = raw === null || raw === undefined ? "" : String(raw).trim();
+      return allowed.includes(value) ? { ok: true, value } : { ok: false, error: `${name} must be one of: ${field.options.map((option) => option.label).join(", ")}.` };
+    }
     default:
       return { ok: false, error: `${name} cannot be set.` };
   }
@@ -135,6 +197,14 @@ export const resolveAiPmSettings = (stored) => {
   if (resolved.clientSilentSecondDays <= resolved.clientSilentWorkingDays) {
     resolved.clientSilentWorkingDays = DEFAULT_AI_PM_SETTINGS.clientSilentWorkingDays;
     resolved.clientSilentSecondDays = DEFAULT_AI_PM_SETTINGS.clientSilentSecondDays;
+  }
+  // WS-C: the evening alert comes after the afternoon reminder; the takeover after the firm reminder.
+  if (resolved.silentEscalationHour <= resolved.followupHour) {
+    resolved.silentEscalationHour = Math.min(23, Math.max(DEFAULT_AI_PM_SETTINGS.silentEscalationHour, resolved.followupHour + 1));
+  }
+  if (resolved.expertTakeoverHours <= resolved.expertFirmReminderHours) {
+    resolved.expertFirmReminderHours = DEFAULT_AI_PM_SETTINGS.expertFirmReminderHours;
+    resolved.expertTakeoverHours = DEFAULT_AI_PM_SETTINGS.expertTakeoverHours;
   }
   return resolved;
 };
@@ -166,6 +236,13 @@ export const validateAiPmSettings = (input) => {
   }
   if (merged.clientSilentSecondDays <= merged.clientSilentWorkingDays) {
     errors.push("The second alert about a silent client must come later than the first one.");
+  }
+  // WS-C
+  if (merged.silentEscalationHour <= merged.followupHour) {
+    errors.push(`The evening alert about a silent expert (${hourText(merged.silentEscalationHour)}) must come after the afternoon reminder (${hourText(merged.followupHour)}).`);
+  }
+  if (merged.expertTakeoverHours <= merged.expertFirmReminderHours) {
+    errors.push("The project manager takes over a silent expert only after the firm reminder: make the takeover hours larger than the firm reminder hours.");
   }
   return { stored, errors };
 };

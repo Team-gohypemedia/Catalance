@@ -83,7 +83,9 @@ const hourText = (hour) => `${String(hour).padStart(2, "0")}:00`;
 const blocked = (text) => Boolean(clean(text)) && !checkOutgoing(String(text), { role: "CLIENT" }).ok;
 const groupTitle = (id) => AI_PM_MESSAGE_GROUPS.find((group) => group.id === id)?.title || id;
 const messageLabel = (entry) => `${groupTitle(entry.group)}: ${entry.label}`;
-const FIELDS = new Map(AI_PM_SETTINGS_FIELDS.map((field) => [field.key, field]));
+// WS-A: the alert contacts (people, phone numbers, emails) are never sent to the AI helper, nor changed by it.
+const HELPER_FIELDS = AI_PM_SETTINGS_FIELDS.filter((field) => !["user", "phones", "emails"].includes(field.type));
+const FIELDS = new Map(HELPER_FIELDS.map((field) => [field.key, field]));
 
 /** A setting's value as the admin page shows it. */
 export const settingText = (field, value) => {
@@ -142,7 +144,7 @@ const buildPayload = (current, services, request) => {
         ...(entry.vars.length ? { placeholders: entry.vars.map((name) => `{${name}}`) } : {}),
         ...(entry.hint ? { hint: entry.hint } : {}),
       })),
-      settings: AI_PM_SETTINGS_FIELDS.map((field) => ({
+      settings: HELPER_FIELDS.map((field) => ({
         key: field.key,
         label: field.label,
         ...(field.help ? { help: field.help } : {}),

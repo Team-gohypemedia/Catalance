@@ -41,6 +41,8 @@ const createFakeLlm = () => {
       const results = data.messages.map(({ i, role, scopeCandidate, text }) => {
         if (role === "CLIENT" && scopeCandidate) return { i, type: "SCOPE_CHANGE", isOutsideScope: true, confidence: 0.9, summary: "Wants something new." };
         if (text.includes("?")) return { i, type: "QUESTION", needsAnswer: true, confidence: 0.9, summary: "Asks a question." };
+        // A client saying they sent the files is information, not a change (as a real AI reads it).
+        if (role === "CLIENT" && /\b(?:sent|shared|uploaded)\b/i.test(text)) return { i, type: "OTHER", confidence: 0.8, summary: "Sent the files." };
         if (role === "CLIENT") return { i, type: "CHANGE_REQUEST", isOutsideScope: false, confidence: 0.85, summary: text.slice(0, 80) };
         return { i, type: "OTHER", confidence: 0.7, summary: "Other." };
       });
@@ -192,17 +194,19 @@ const TEAM_WEBSITE_SOP = {
 // ---------------------------------------------------------------------------------------------
 
 test("SIMULATION_SCENARIOS: ready scripts with plain titles, starting with start", () => {
-  assert.ok(SIMULATION_SCENARIOS.length >= 6 && SIMULATION_SCENARIOS.length <= 10);
+  assert.ok(SIMULATION_SCENARIOS.length >= 6 && SIMULATION_SCENARIOS.length <= 20); // WS-D: more ready scripts (payment point, final handover)
   const ids = SIMULATION_SCENARIOS.map((item) => item.id);
   assert.equal(new Set(ids).size, ids.length, "ids are unique");
   for (const item of SIMULATION_SCENARIOS) {
     assert.match(item.id, /^[a-z0-9-]+$/);
     assert.ok(item.title && item.title.length < 40, item.id);
     assert.ok(item.description && item.description.length > 40, item.id);
-    assert.deepEqual(item.steps[0], { action: "start" }, item.id);
+    // WS-E: a script may also begin with the client's first payment ("pay": the AI starts before the hire).
+    assert.ok(["start", "pay"].includes(item.steps[0].action) && Object.keys(item.steps[0]).length === 1, item.id);
     assert.ok(item.steps.length <= SIMULATION_LIMITS.maxSteps);
     for (const step of item.steps) {
-      assert.ok(["start", "daily", "followup", "approve"].includes(step.action) || (["client", "expert"].includes(step.actor) && step.text), `${item.id}: ${JSON.stringify(step)}`);
+      // WS-C: "evening" is the evening check (the same evening alert about a silent expert).
+      assert.ok(["start", "pay", "hire", "daily", "followup", "evening", "approve"].includes(step.action) || (["client", "expert"].includes(step.actor) && step.text), `${item.id}: ${JSON.stringify(step)}`);
     }
   }
   assert.ok(Object.isFrozen(SIMULATION_SCENARIOS) && Object.isFrozen(SIMULATION_SCENARIOS[0].steps));
@@ -292,13 +296,17 @@ test("a team-reworded daily intro (content.messages) appears in the morning mess
   if (daily.trace?.overrides) assert.ok(daily.trace.overrides.includes("daily.intro"));
 });
 
-test("a money question goes to a person as MONEY, and the client gets no answer", async () => {
+// WS-B1: the client now always gets the fixed holding reply (never an AI answer about money).
+test("a money question goes to a person as MONEY, and the client gets only the holding reply", async () => {
   for (const useAi of [false, true]) {
     const result = await runAiPmSimulation({ steps: scenario("client-money").steps, useAi, llm: useAi ? createFakeLlm() : null });
     const step = lastStep(result);
     assert.deepEqual(step.reads.map((read) => read.type), ["MONEY"]);
     assert.ok(step.escalations.some((escalation) => escalation.type === "MONEY"), `useAi=${useAi}`);
-    assert.ok(!step.messages.some((message) => message.to === "CLIENT"), "nothing goes to the client");
+    const toClient = step.messages.filter((message) => message.to === "CLIENT");
+    assert.deepEqual(toClient.map((message) => message.kind), ["HOLDING"], "only the holding reply goes to the client");
+    assert.match(toClient[0].body, /^Good question\. Our team will reply about payments shortly \(Mon to Sat, 9am to 9pm\)\.$/);
+    assert.equal(toClient[0].status, "SENT", "sent even though client messages are drafts in the Test lab");
     assert.ok(!allMessages(result).some((message) => message.kind === "ANSWER"));
     const alert = step.messages.find((message) => message.kind === "ESCALATION");
     assert.equal(alert.to, "PM");
@@ -369,32 +377,91 @@ test("expert finishes a task: link checked, client asked, Approve completes it",
   assert.equal(task.status, "COMPLETED");
 });
 
+// WS-B2 (intended change): the website's first part has steps that need the client (access, logo and
+// photos), so the client sends them first; then the expert's list has all four tasks again.
 test("a whole part done: waits for approval, Approve approves it, the next part starts", async () => {
   const steps = [
     { action: "start" },
+    { actor: "client", text: "I have sent the logo, photos, page text and hosting access." },
     { action: "daily" },
     { actor: "expert", text: "1 done https://example.com/bloom/access\n2 done https://example.com/bloom/sitemap\n3 done https://example.com/bloom/content\n4 done https://example.com/bloom/plan" },
     { action: "approve" },
     { action: "daily" },
   ];
   const result = await runAiPmSimulation({ steps });
-  const [, , done, approve, nextDay] = result.steps;
+  const [, sent, , done, approve, nextDay] = result.steps;
+  assert.ok(sent.messages.some((message) => message.kind === "NOTE" && message.to === "FREELANCER" && /has shared/.test(message.body)), "the expert is told at once");
   assert.ok(done.changes.includes("Phase “Onboarding & Requirements” is waiting for the client's approval"), done.changes.join(" | "));
   assert.ok(done.messages.some((message) => message.kind === "APPROVAL_REQUEST" && message.to === "CLIENT"));
   assert.ok(approve.changes.some((change) => /Phase “Onboarding & Requirements” is approved by the client/.test(change)));
   assert.ok(approve.changes.some((change) => /Phase “Core Execution & 50% Delivery” has started/.test(change)));
-  assert.ok(approve.escalations.some((escalation) => escalation.type === "PHASE_READY"));
-  assert.match(nextDay.messages.find((message) => message.kind === "DAILY_TASKS").body, /Setup development environment/);
+  // WS-D: Rules "Project manager confirms each approval" is off by default: the approval completes the part.
+  assert.ok(!approve.escalations.some((escalation) => escalation.type === "PHASE_READY"));
+  assert.ok(approve.changes.includes("Phase “Onboarding & Requirements” is approved by the client and complete in Catalance"), approve.changes.join(" | "));
+  // WS-D: the next part's tasks go to the expert right after the approval; the next morning they are carried over.
+  assert.match(approve.messages.find((message) => message.kind === "DAILY_TASKS").body, /Setup development environment/);
+  assert.match(nextDay.messages.find((message) => message.kind === "DAILY_TASKS").body, /setup development environment/i);
   assert.equal(result.project.phases[0].status, "APPROVED");
   assert.equal(result.project.phases[1].status, "IN_PROGRESS");
 });
 
-test("expert is stuck: the task goes on hold and a person is asked", async () => {
+// WS-B2 (intended change): waiting for the client is not a blocker for a person any more. The client is
+// asked directly with a date, the expert is told, and nobody is told the work is on track.
+test("expert is stuck waiting for the client: the client is asked with a date, no person yet, never 'on track'", async () => {
   const result = await runAiPmSimulation({ steps: scenario("expert-stuck").steps });
   const step = result.steps[2];
   assert.equal(step.reads[0].type, "BLOCKER");
-  assert.ok(step.changes.includes("“Gather required content, images, and media assets” is on hold: the work is blocked"));
-  assert.ok(step.escalations.some((escalation) => /blocked/i.test(escalation.title)));
+  assert.ok(!step.escalations.length, `no person yet: ${JSON.stringify(step.escalations)}`);
+  const ask = step.messages.find((message) => message.kind === "INPUT_REQUEST");
+  assert.ok(ask, JSON.stringify(step.messages));
+  assert.equal(ask.to, "CLIENT");
+  assert.ok(MESSAGE_STATUSES.has(ask.status));
+  assert.match(ask.body, /needs the menu from you/);
+  assert.match(ask.body, /by tomorrow/);
+  const note = step.messages.find((message) => message.kind === "NOTE" && message.to === "FREELANCER");
+  assert.match(note.body, /I have asked Priya for "Menu" by tomorrow/);
+  const nextDay = lastStep(result);
+  assert.ok(!nextDay.messages.some((message) => message.kind === "INPUT_REQUEST"), "not asked twice");
+  // The client hears every morning: the daily update, or (when nothing moved) the reminder for what is still missing.
+  const update = nextDay.messages.find((message) => message.kind === "PROGRESS") || nextDay.messages.find((message) => message.kind === "INPUT_CHASE");
+  assert.ok(update, "the client still hears from us");
+  assert.doesNotMatch(update.body, /on track|as planned/i);
+  assert.match(update.body, /waiting for .*the menu from you|still need .*the menu/);
+  for (const message of allMessages(result).filter((item) => item.to === "CLIENT" && item.kind === "PROGRESS")) assert.doesNotMatch(message.body, /on track|as planned/i);
+});
+
+test("first day: the website client is asked for access, logo and photos with a date; the expert is told", async () => {
+  const result = await runAiPmSimulation({ steps: scenario("first-day").steps });
+  const start = result.steps[0];
+  const ask = start.messages.find((message) => message.kind === "INPUT_REQUEST");
+  assert.ok(ask, JSON.stringify(start.messages.map((message) => message.kind)));
+  assert.equal(ask.to, "CLIENT");
+  assert.match(ask.body, /by Wednesday/);
+  assert.match(ask.body, /1\. Access to your hosting and domain/);
+  assert.match(ask.body, /2\. Your logo, 5 to 10 photos and the text for each page/);
+  const kickoff = start.messages.find((message) => message.kind === "KICKOFF" && message.to === "FREELANCER");
+  assert.match(kickoff.body, /I have asked Priya to share "Website access and brand details" and "Logo, photos and page text" by Wednesday/);
+  assert.match(kickoff.body, /\(by Thursday\)/, "the expert sees the due dates");
+  const waiting = result.project.phases[0].tasks.filter((task) => task.waitingForClient);
+  assert.equal(waiting.length, 2);
+  assert.ok(waiting.every((task) => task.statusText === "Waiting for the client"));
+  assert.ok(result.project.phases[0].tasks.every((task) => typeof task.dueText === "string" && task.dueText));
+});
+
+test("first day: a social media client is asked for page access and brand files", async () => {
+  const services = await listSimulationServices();
+  const social = services.find((service) => /social/i.test(service.key));
+  assert.ok(social, JSON.stringify(services));
+  const result = await runAiPmSimulation({ serviceKey: social.key, steps: scenario("first-day").steps });
+  assert.equal(result.project.serviceKey, social.key);
+  const ask = result.steps[0].messages.find((message) => message.kind === "INPUT_REQUEST");
+  assert.ok(ask, JSON.stringify(result.steps[0].messages.map((message) => message.kind)));
+  assert.equal(ask.to, "CLIENT");
+  assert.match(ask.body, /access to your social media pages/);
+  assert.match(ask.body, /by Wednesday/);
+  assert.doesNotMatch(ask.body, /password|credential|budget/i);
+  const kickoff = result.steps[0].messages.find((message) => message.kind === "KICKOFF" && message.to === "FREELANCER");
+  assert.match(kickoff.body, /I have asked Priya to share "Social page access and brand files" by Wednesday/);
 });
 
 test("client wants something new: no task, a person decides", async () => {
@@ -403,27 +470,71 @@ test("client wants something new: no task, a person decides", async () => {
     const step = lastStep(result);
     assert.ok(step.escalations.some((escalation) => escalation.type === "SCOPE_CHANGE"), `useAi=${useAi}`);
     assert.ok(!step.changes.some((change) => /New task/.test(change)));
-    assert.ok(!step.messages.some((message) => message.to === "CLIENT"));
+    // WS-B1: a holding reply, no promise ("may be new" without AI, "not in your plan" when the AI judged it).
+    const toClient = step.messages.filter((message) => message.to === "CLIENT");
+    assert.deepEqual(toClient.map((message) => message.kind), ["HOLDING"], `useAi=${useAi}`);
+    assert.match(toClient[0].body, useAi ? /^Good idea\. This isn't in your current plan\. Our team will share the price shortly\.$/ : /^Good idea\. Our team will check whether this is in your current plan/);
   }
 });
 
-test("client asks for changes: a change task, change round 1, first in the next list", async () => {
+// WS-B1: the client's exact words, sent to the expert and confirmed to the client right away; 2 rounds
+// included by default; the old sitemap is not put to the client for approval again.
+test("client asks for changes: a change task in the client's words, change round 1, first in the next list", async () => {
   const result = await runAiPmSimulation({ steps: scenario("client-changes").steps });
   const change = result.steps[3];
   assert.equal(change.reads[0].type, "CHANGE_REQUEST");
-  assert.ok(change.changes.some((item) => /^New task for the expert: “Change: Please change the sitemap/.test(item)), change.changes.join(" | "));
-  assert.ok(change.changes.includes("Phase “Onboarding & Requirements”: change round 1 of 3"));
-  const list = lastStep(result).messages.find((message) => message.kind === "DAILY_TASKS").body;
-  assert.match(list.split("\n").find((line) => /^1\./.test(line)), /Client change:/);
+  assert.ok(
+    change.changes.includes("New task for the expert: “Change: Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story” (a change the client asked for)"),
+    change.changes.join(" | ")
+  );
+  assert.ok(change.changes.includes("Phase “Onboarding & Requirements”: change round 1 of 2"));
+  const confirm = change.messages.find((message) => message.kind === "CHANGE_CONFIRM");
+  assert.equal(confirm.to, "CLIENT");
+  assert.equal(confirm.status, "SENT");
+  assert.match(confirm.body, /change round 1 of 2/);
+  assert.match(confirm.body, /Gallery before the Menu page and rename About to Our Story/);
+  const toExpert = change.messages.find((message) => message.kind === "CHANGE_TASK");
+  assert.equal(toExpert.to, "FREELANCER");
+  assert.match(toExpert.body, /The client's words: "Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story"/);
+  const next = lastStep(result);
+  const list = next.messages.find((message) => message.kind === "DAILY_TASKS").body;
+  assert.match(list.split("\n").find((line) => /^1\./.test(line)), /Client change: please change the sitemap: put the Gallery before the Menu page and rename About to Our Story/);
   assert.ok(result.project.phases[0].tasks.some((task) => task.isChangeRequest));
+  // WS-B2: on a morning with only a reminder for the client's files, that reminder replaces the daily update.
+  const update = next.messages.find((message) => message.kind === "PROGRESS");
+  if (update) assert.ok(!/sitemap/i.test(update.body), `the old sitemap is not put up for approval again: ${update.body}`);
+  assert.ok(!next.messages.some((message) => message.kind === "APPROVAL_REQUEST"));
 });
 
-test("silent expert: reminder at 17:00, alert a working day later", async () => {
+// WS-C: reminder at 15:00, alert the same evening (19:00), firm reminder after 48 hours, takeover and a
+// note to the client after 72 hours (was: reminder at 17:00, alert a working day later).
+test("silent expert: reminder at 15:00, alert the same evening, firm reminder, then takeover", async () => {
   const result = await runAiPmSimulation({ steps: scenario("silent-expert").steps });
-  assert.deepEqual(result.steps.map((step) => step.at), ["Mon 10:00", "Tue 10:00", "Tue 17:00", "Wed 10:00", "Wed 17:00"]);
+  assert.deepEqual(result.steps.map((step) => step.at), ["Mon 10:00", "Tue 10:00", "Tue 15:00", "Tue 19:00", "Wed 10:00", "Thu 10:00", "Fri 10:00"]);
+  assert.match(result.steps[3].label, /Evening check \(19:00\)/);
   assert.ok(result.steps[2].messages.some((message) => message.kind === "REMINDER" && message.to === "FREELANCER"));
-  assert.ok(!result.steps[3].escalations.some((escalation) => escalation.type === "FREELANCER_SILENT"));
-  assert.ok(lastStep(result).escalations.some((escalation) => escalation.type === "FREELANCER_SILENT"));
+  assert.ok(!result.steps[2].escalations.some((escalation) => escalation.type === "FREELANCER_SILENT"));
+  const alert = result.steps[3].escalations.find((escalation) => escalation.type === "FREELANCER_SILENT");
+  assert.ok(alert, "the same evening");
+  assert.match(alert.whatHappened, /afternoon reminder/);
+  assert.ok(result.steps[3].messages.some((message) => message.kind === "ESCALATION" && message.to === "PM"));
+  assert.ok(!result.steps[4].escalations.length, "no second alert the next morning");
+  const firm = result.steps[5].messages.find((message) => message.kind === "REMINDER" && message.to === "FREELANCER");
+  assert.ok(firm, "firm reminder after 48 hours");
+  assert.match(firm.body, /have not heard from you/);
+  assert.ok(result.steps[5].messages.some((message) => message.kind === "NOTE" && message.to === "PM"), "the project manager is told");
+  const takeover = lastStep(result).escalations.find((escalation) => escalation.type === "EXPERT_TAKEOVER");
+  assert.ok(takeover, "takeover after 72 hours");
+  const notice = lastStep(result).messages.find((message) => message.kind === "DELAY_NOTICE" && message.to === "CLIENT");
+  assert.ok(notice, "the client is told");
+  assert.match(notice.body, /we're on it/i);
+  assert.doesNotMatch(notice.body, /expert|freelancer|late|silent/i, "no blame");
+});
+
+test("silent expert: a reply before the evening means no alert", async () => {
+  const steps = [{ action: "start" }, { action: "daily" }, { actor: "expert", text: "Working on the sitemap now, will share it by evening." }, { action: "evening" }];
+  const result = await runAiPmSimulation({ steps });
+  assert.ok(!result.steps.some((step) => step.escalations.some((escalation) => escalation.type === "FREELANCER_SILENT")));
 });
 
 test("Hinglish client: with language auto, the client's update is in Hinglish", async (t) => {
@@ -432,10 +543,12 @@ test("Hinglish client: with language auto, the client's update is in Hinglish", 
     t.skip("engine.js does not read the training yet (deps.getBrain has not landed), so language auto cannot work");
     return;
   }
-  const update = lastStep(result).messages.find((message) => message.kind === "PROGRESS");
+  // The client's morning message: the daily update, or the reminder for the files (WS-B2) when nothing moved.
+  const morning = (step) => step.messages.find((message) => message.to === "CLIENT" && ["PROGRESS", "INPUT_CHASE"].includes(message.kind));
+  const update = morning(lastStep(result));
   assert.equal(update.language, "hinglish", update.body);
   const english = await runAiPmSimulation({ steps: scenario("hinglish-client").steps });
-  assert.equal(lastStep(english).messages.find((message) => message.kind === "PROGRESS").language, "en");
+  assert.equal(morning(lastStep(english)).language, "en");
 });
 
 test("the morning and afternoon runs follow the hours in Rules", async () => {

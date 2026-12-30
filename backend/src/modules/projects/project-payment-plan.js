@@ -6,6 +6,7 @@ import {
   usesQuotePricing,
 } from "./project-pricing.js";
 import { describePaymentPlan, validatePaymentPlan } from "./service-payment-plan.js";
+import { readProjectCommissionPercent } from "./commission.js";
 
 export const GST_RATE = 0.18;
 
@@ -130,7 +131,7 @@ export const resolveProjectAmount = (project = {}, acceptedProposal = null) => {
   if (usesQuotePricing(project)) {
     const quote = normalizeProjectAmount(acceptedProposal?.amount);
     if (quote > 0) {
-      return toClientPrice(quote);
+      return toClientPrice(quote, project);
     }
   }
 
@@ -370,7 +371,7 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
       acceptedProposalId: acceptedProposal.id,
       acceptedProposalAmount: totalAmount,
       clientPrice: totalAmount,
-      freelancerPayAmount: resolveFreelancerPayFromClientPrice(totalAmount),
+      freelancerPayAmount: resolveFreelancerPayFromClientPrice(totalAmount, project),
     };
   }
 
@@ -467,7 +468,7 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
     acceptedProposalId: acceptedProposal.id,
     acceptedProposalAmount: totalAmount,
     clientPrice: totalAmount,
-    freelancerPayAmount: resolveFreelancerPayFromClientPrice(totalAmount),
+    freelancerPayAmount: resolveFreelancerPayFromClientPrice(totalAmount, project),
   };
 };
 
@@ -532,8 +533,24 @@ export const hasProjectChatUnlocked = (
 
 // project.paymentPlan becomes the computed plan (installments, what is due); the stored snapshot
 // stays readable as project.paymentPlanSnapshot (null for a legacy project).
-export const attachProjectPaymentPlan = (project) => ({
-  ...project,
-  paymentPlanSnapshot: readProjectPlanSnapshot(project),
-  paymentPlan: resolveProjectPaymentPlan(project),
-});
+// The project's commission (commission.js) rides along on both objects as a NON-enumerable field:
+// pricing code that later reads the API payload (presentProjectPricingForViewer, freelancer-view.js)
+// still finds it, but it is never sent in a response (JSON skips it), so no client or expert sees it.
+// The expert's pay (freelancerPayAmount) is left out of the payload for the same reason.
+const carryCommission = (target, percent) => {
+  if (target && typeof target === "object") {
+    Object.defineProperty(target, "commissionPercent", { value: percent, enumerable: false, configurable: true, writable: true });
+  }
+  return target;
+};
+
+export const attachProjectPaymentPlan = (project) => {
+  const commissionPercent = readProjectCommissionPercent(project);
+  const plan = resolveProjectPaymentPlan(project);
+  if (plan) delete plan.freelancerPayAmount;
+  return {
+    ...project,
+    paymentPlanSnapshot: carryCommission(readProjectPlanSnapshot(project), commissionPercent),
+    paymentPlan: carryCommission(plan, commissionPercent),
+  };
+};

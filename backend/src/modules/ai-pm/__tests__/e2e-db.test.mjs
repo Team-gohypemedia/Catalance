@@ -162,7 +162,8 @@ const scenario = async (t, { mode }) => {
   const verifier = createVerifier({ fetchImpl, lookup, llm, logger: quiet, now });
   const composer = createComposer({ llm, logger: quiet });
   const messenger = createMessenger({ prisma, now, logger: quiet, sendWhatsapp, sendWhatsappTemplate, sendEmail, notifyUser, emitChat });
-  const engine = createAiPmEngine({ prisma, llm, now, logger: quiet, sopLibrary, buildPlan, planStore, chatReader, verifier, composer, messenger, debounceMs: 0 });
+  // WS-D: step 16 checks the PM confirm flow, which is the Rules switch "Project manager confirms each approval" turned on.
+  const engine = createAiPmEngine({ prisma, llm, now, logger: quiet, sopLibrary, buildPlan, planStore, chatReader, verifier, composer, messenger, debounceMs: 0, getBrain: async () => ({ settings: { pmConfirmsApproval: true } }) });
   const bridge = createWhatsappBridge({ prisma, now, logger: quiet, emitChat });
 
   // ------------------------------------------------------------------ seed

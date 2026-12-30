@@ -218,7 +218,7 @@ export const createExpertFinder = ({ prisma, platform = null, frontendUrl = "", 
     prisma.project.findUnique({
       where: { id: projectId },
       select: {
-        id: true, ownerId: true, budget: true, serviceKey: true, paymentPlanVersion: true, status: true,
+        id: true, ownerId: true, budget: true, serviceKey: true, paymentPlanVersion: true, paymentPlan: true, status: true,
         proposals: { select: { freelancerId: true, status: true } },
       },
     });

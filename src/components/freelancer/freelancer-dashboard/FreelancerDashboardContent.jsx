@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Sparkles from "lucide-react/dist/esm/icons/sparkles";
 import {
   resolveFreelancerPayForProposal,
+  resolveInstallmentShareForFreelancer,
   resolveProposalProjectTotal,
 } from "@/shared/lib/project-pricing";
 import Gavel from "lucide-react/dist/esm/icons/gavel";
@@ -1128,7 +1129,8 @@ const freelancerDashboardCurrencyFormatter = new Intl.NumberFormat("en-IN", {
 const formatFreelancerDashboardCurrency = (amount) =>
   freelancerDashboardCurrencyFormatter.format(Number(amount) || 0);
 
-const FREELANCER_SHARE_RATIO = 0.7;
+// The expert's share of a legacy client price (the platform commission is 50% by default).
+const FREELANCER_SHARE_RATIO = 0.5;
 
 // The API sends `freelancerPay` (the freelancer's own quote) for quote-priced
 // projects; older projects fall back to the legacy share of the amount.
@@ -3374,10 +3376,10 @@ export const DashboardContent = ({ _roleOverride, children }) => {
             project?.owner?.name ||
             project?.owner?.companyName ||
             "Client",
-          // Client installments are split 50/50; without one, show the freelancer's pay.
+          // The server sends installments as the expert's own share; without one, show the expert's pay.
           amount: formatFreelancerDashboardCurrency(
             Number(dueInstallment?.amount) > 0
-              ? Math.round(Number(dueInstallment.amount) * 0.5)
+              ? resolveInstallmentShareForFreelancer(project?.paymentPlan, dueInstallment.amount)
               : toProposalFreelancerPay(proposal),
           ),
           statusLabel: dueInstallment?.sequence

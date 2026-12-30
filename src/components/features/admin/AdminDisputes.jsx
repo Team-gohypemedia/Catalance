@@ -22,6 +22,7 @@ import Mail from "lucide-react/dist/esm/icons/mail";
 import Search from "lucide-react/dist/esm/icons/search";
 import ShieldCheck from "lucide-react/dist/esm/icons/shield-check";
 import User from "lucide-react/dist/esm/icons/user";
+import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 import DisputeDetailsDialog from "./DisputeDetailsDialog";
 
 const initialPmFormState = {
@@ -1804,6 +1805,7 @@ const AdminDisputes = () => {
                                         <p className="text-xs text-muted-foreground">{formatDateTime(message.createdAt)}</p>
                                       </div>
                                       <p className="mt-2 text-sm text-muted-foreground whitespace-pre-wrap">{message.content}</p>
+                                      <ContactsHiddenNote message={message} className="px-0" />
                                     </div>
                                   ))
                                 )}

@@ -1,4 +1,4 @@
-import { BellRing, Sunrise } from "lucide-react";
+import { BellRing, Moon, Sunrise } from "lucide-react";
 import { cn } from "@/shared/lib/utils";
 import { hourLabel } from "./control-utils";
 
@@ -50,6 +50,10 @@ export default function DayTimeline({ settings, problems = [] }) {
           />
           <Marker hour={run} icon={Sunrise} label="Morning tasks & updates" tone="border-primary/40 text-foreground" line="bg-primary" side="top" />
           <Marker hour={reminder} icon={BellRing} label="Reminder" tone="border-sky-500/40 text-foreground" line="bg-sky-500" side="bottom" />
+          {/* WS-C: the same evening alert about a silent expert */}
+          {Number.isInteger(settings.silentEscalationHour) ? (
+            <Marker hour={settings.silentEscalationHour} icon={Moon} label="Silent expert alert" tone="border-indigo-500/40 text-foreground" line="bg-indigo-500" side="top" />
+          ) : null}
         </div>
         <div className="relative mt-1 h-4">
           {TICKS.map((hour) => (

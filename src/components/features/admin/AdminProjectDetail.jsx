@@ -24,6 +24,9 @@ import format from "date-fns/format";
 import DisputeDetailsDialog from "./DisputeDetailsDialog";
 import ProposalsListDialog from "./ProposalsListDialog";
 import ProjectDescriptionDialog from "./ProjectDescriptionDialog";
+import ChangeExpertDialog from "./ChangeExpertDialog"; // WS-E
+import { ProjectRefundsCard } from "@/components/features/refunds/ProjectRefundsCard";
+import { AiPmPaymentTracker } from "@/modules/project-manager/components/AiPmPaymentTracker";
 import { SOP_TEMPLATES, getSopFromTitle } from "@/shared/data/sopTemplates";
 import {
   Accordion,
@@ -39,6 +42,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import ShieldCheck from "lucide-react/dist/esm/icons/shield-check";
+import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 import { toast } from "sonner";
 import {
   resolveAdminClientPrice,
@@ -507,6 +511,8 @@ const AdminProjectDetail = () => {
               </CardContent>
             </Card>
 
+            <AiPmPaymentTracker projectId={project.id || id} />
+
             {adminStructuredBriefRows.length > 0 && (
               <Card>
                 <CardHeader>
@@ -790,6 +796,7 @@ const AdminProjectDetail = () => {
                             <p className="whitespace-pre-wrap leading-snug">
                               {msg.content}
                             </p>
+                            <ContactsHiddenNote message={msg} className="px-0" />
                           </div>
                           <span className="text-[10px] text-muted-foreground mt-0.5 px-1">
                             {format(new Date(msg.createdAt), "MMM d, h:mm a")}
@@ -944,6 +951,7 @@ const AdminProjectDetail = () => {
                         Active on Project
                       </span>
                     </div>
+                    <ChangeExpertDialog projectId={project.id} currentExpert={project.freelancer} onChanged={fetchProjectDetails} className="w-full" />
                   </>
                 ) : (
                   <div className="text-center py-4 text-muted-foreground text-sm italic">
@@ -952,6 +960,8 @@ const AdminProjectDetail = () => {
                 )}
               </CardContent>
             </Card>
+
+            <ProjectRefundsCard projectId={project.id} onSpentChange={(spent) => setProject((prev) => ({ ...prev, spent }))} />
           </div>
         </div>
       </div>

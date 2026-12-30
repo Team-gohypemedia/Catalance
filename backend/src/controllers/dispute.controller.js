@@ -2,6 +2,13 @@ import { asyncHandler } from "../utils/async-handler.js";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/app-error.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
+import { presentProjectPricingForViewer } from "../modules/projects/project-pricing.js";
+
+// The client sees client prices only and the expert only their own pay (WS-F4); staff see everything.
+const presentDisputeForViewer = (dispute, user) => {
+  if (!dispute?.project || ["ADMIN", "PROJECT_MANAGER"].includes(String(user?.role || "").toUpperCase())) return dispute;
+  return { ...dispute, project: presentProjectPricingForViewer(dispute.project, { viewerId: user?.id, viewerRole: user?.role }) };
+};
 import {
   findLeastLoadedActiveProjectManager,
   isProjectManagerEligibleForProject,
@@ -213,7 +220,7 @@ export const listDisputes = asyncHandler(async (req, res) => {
     orderBy: { createdAt: 'desc' }
   });
 
-  res.json({ data: disputes });
+  res.json({ data: disputes.map((dispute) => presentDisputeForViewer(dispute, user)) });
 });
 
 export const getDispute = asyncHandler(async (req, res) => {
@@ -238,7 +245,7 @@ export const getDispute = asyncHandler(async (req, res) => {
     throw new AppError("Access denied", 403);
   }
 
-  res.json({ data: dispute });
+  res.json({ data: presentDisputeForViewer(dispute, user) });
 });
 
 export const updateDispute = asyncHandler(async (req, res) => {

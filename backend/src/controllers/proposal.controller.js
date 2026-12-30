@@ -12,9 +12,16 @@ import {
   annotateProposalForFreelancer,
   maskProposalForClient,
   resolveClientPriceForProposal,
+  resolveFreelancerPayForProposal,
   resolveProposalAmountFromClientPrice,
+  resolveProposalAmountFromFreelancerPay,
   usesQuotePricing,
 } from "../modules/projects/project-pricing.js";
+import {
+  presentProjectForFreelancer,
+  stripBudgetText,
+  stripUserSecrets,
+} from "../modules/projects/freelancer-view.js";
 import {
   emitProposalEvent,
   hasProposalEventHooks,
@@ -37,18 +44,50 @@ const presentProposalForViewer = (proposal, viewerId) => {
   const project = proposal.project && typeof proposal.project === "object"
     ? proposal.project
     : {};
+  const hasProject = Boolean(proposal.project && typeof proposal.project === "object");
   const isFreelancerViewer = String(proposal.freelancerId || "") === String(viewerId || "");
   const isOwnerViewer = String(project.ownerId || "") === String(viewerId || "");
 
   if (isFreelancerViewer) {
-    return annotateProposalForFreelancer(project, proposal);
+    // The expert sees only their own pay: amount = their pay, and the project without the client's
+    // budget, payments or price (modules/projects/freelancer-view.js).
+    const annotated = annotateProposalForFreelancer(project, proposal);
+    const pay = resolveFreelancerPayForProposal(project, proposal);
+    return {
+      ...annotated,
+      amount: pay,
+      freelancerPay: pay,
+      // A proposal sent by the client carries their brief: its budget lines are the client's money.
+      ...(typeof annotated.coverLetter === "string" ? { coverLetter: stripBudgetText(annotated.coverLetter) } : {}),
+      freelancer: stripUserSecrets(annotated.freelancer),
+      ...(hasProject ? { project: presentProjectForFreelancer(project, { viewerId, ownProposal: proposal }) } : {}),
+    };
   }
 
   if (isOwnerViewer) {
-    return maskProposalForClient(project, proposal);
+    const masked = maskProposalForClient(project, proposal);
+    return {
+      ...masked,
+      freelancer: stripUserSecrets(masked.freelancer),
+      ...(hasProject ? { project: presentProjectForClient(project) } : {}),
+    };
   }
 
-  return proposal;
+  return {
+    ...proposal,
+    freelancer: stripUserSecrets(proposal.freelancer),
+    ...(hasProject ? { project: { ...project, owner: stripUserSecrets(project.owner) } } : {}),
+  };
+};
+
+/** The client's view of a project row nested in a proposal: no commission copy, no secrets. */
+const presentProjectForClient = (project = {}) => {
+  const next = { ...project, owner: stripUserSecrets(project.owner) };
+  if (next.paymentPlan && typeof next.paymentPlan === "object" && "commissionPercent" in next.paymentPlan) {
+    next.paymentPlan = { ...next.paymentPlan };
+    delete next.paymentPlan.commissionPercent;
+  }
+  return next;
 };
 
 const normalizeAmount = (value) => {
@@ -501,7 +540,7 @@ export const createProposal = asyncHandler(async (req, res) => {
 
   const project = await prisma.project.findUnique({
     where: { id: projectId },
-    select: { ownerId: true, title: true, status: true, paymentPlanVersion: true }
+    select: { ownerId: true, title: true, status: true, paymentPlanVersion: true, paymentPlan: true }
   });
 
   if (!project) {
@@ -519,11 +558,12 @@ export const createProposal = asyncHandler(async (req, res) => {
   const actingFreelancerId = freelancerId || userId;
   const isOwner = project.ownerId === userId;
   const isSelf = actingFreelancerId === userId;
-  // The client works with client prices; the stored amount is the freelancer quote.
+  // The client works with client prices; the stored amount is the freelancer quote. An expert only
+  // ever sees (and so sends) their own pay: on a legacy project that is stored as the client price.
   const storedAmount =
     isOwner && !isSelf
       ? resolveProposalAmountFromClientPrice(project, normalizeAmount(amount))
-      : normalizeAmount(amount);
+      : resolveProposalAmountFromFreelancerPay(project, normalizeAmount(amount));
 
   if (!isOwner && !isSelf) {
     throw new AppError(
@@ -743,6 +783,7 @@ export const updateProposal = asyncHandler(async (req, res) => {
         select: {
           ownerId: true,
           paymentPlanVersion: true,
+          paymentPlan: true,
         },
       },
       freelancer: true,
@@ -777,11 +818,12 @@ export const updateProposal = asyncHandler(async (req, res) => {
   }
 
   if (amount !== undefined) {
-    // Owners edit the client price; freelancers edit their own quote.
+    // Owners edit the client price; freelancers edit their own pay (stored as the client price on a
+    // legacy project, as is on a quote-priced one).
     updates.amount =
       isOwner && !isFreelancer
         ? resolveProposalAmountFromClientPrice(proposal.project, normalizeAmount(amount))
-        : normalizeAmount(amount);
+        : resolveProposalAmountFromFreelancerPay(proposal.project, normalizeAmount(amount));
   }
 
   if (Object.keys(updates).length === 0) {
@@ -807,16 +849,22 @@ export const updateProposal = asyncHandler(async (req, res) => {
 
   if (isOwner && amountChanged && updatedProposal?.freelancerId) {
     try {
+      // The expert is told their own pay, never the client's amount (a legacy proposal stores the client price).
+      const previousPay = resolveFreelancerPayForProposal(proposal.project, proposal);
+      const updatedPay = resolveFreelancerPayForProposal(proposal.project, { amount: updates.amount });
+      const increased = updatedPay >= previousPay;
       await sendNotificationToUser(updatedProposal.freelancerId, {
         audience: "freelancer",
         type: "proposal",
-        title: "Budget Increased",
-        message: `Your proposal for "${updatedProposal?.project?.title || "this project"}" now has a higher budget. Check your proposal section to review the updated amount.`,
+        title: increased ? "Budget Increased" : "Budget Updated",
+        message: increased
+          ? `Your proposal for "${updatedProposal?.project?.title || "this project"}" now has a higher budget. Check your proposal section to review the updated amount.`
+          : `The budget of your proposal for "${updatedProposal?.project?.title || "this project"}" has changed. Check your proposal section to review the updated amount.`,
         data: {
           projectId: updatedProposal?.project?.id || proposal?.projectId || null,
           proposalId: updatedProposal?.id || proposalId,
-          previousAmount: Number(proposal.amount) || 0,
-          updatedAmount: Number(updates.amount) || 0,
+          previousAmount: previousPay,
+          updatedAmount: updatedPay,
         },
       });
     } catch (notificationError) {
@@ -1034,6 +1082,7 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
           status: true,
           spent: true,
           paymentPlanVersion: true,
+          paymentPlan: true,
         },
       }
     }

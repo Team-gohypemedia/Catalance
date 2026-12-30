@@ -3,7 +3,7 @@
 // sent to anyone. See backend/src/modules/ai-pm/brain/README.md, "Test lab".
 
 import { createContext, useContext } from "react";
-import { AlarmClock, CheckCheck, Rocket, Sunrise, UserRound, Wrench } from "lucide-react";
+import { AlarmClock, CheckCheck, CreditCard, Moon, Rocket, Sunrise, UserPlus, UserRound, Wrench } from "lucide-react";
 
 export const CLIENT_NAME = "Priya";
 export const EXPERT_NAME = "Arjun";
@@ -29,11 +29,17 @@ export const STEP_KINDS = Object.freeze({
   client: { label: `${CLIENT_NAME} (client) says…`, short: "Client says…", hint: "A chat message, read right away", icon: UserRound, chat: true },
   expert: { label: `${EXPERT_NAME} (expert) says…`, short: "Expert says…", hint: "A chat message, read right away", icon: Wrench, chat: true },
   daily: { label: "Next working morning", hint: "Tasks to the expert, update to the client", icon: Sunrise, api: { action: "daily" } },
-  followup: { label: "17:00 reminder", hint: "Reminder to an expert who has not replied", icon: AlarmClock, api: { action: "followup" } },
+  followup: { label: "Afternoon reminder", hint: "Reminder to an expert who has not replied", icon: AlarmClock, api: { action: "followup" } },
+  // WS-C: the evening check (Rules) where the same evening alert about a silent expert comes from.
+  evening: { label: "Evening check", hint: "Alerts the project manager about an expert who has not replied", icon: Moon, api: { action: "evening" } },
   approve: { label: "Client approves", hint: "Approves the part waiting for approval", icon: CheckCheck, api: { action: "approve" } },
+  // "pay": as the first step the client pays the first 20% before an expert is hired (WS-E); later the client
+  // pays the open payment link (WS-D, a made-up Razorpay in the lab).
+  pay: { label: "Client pays", hint: "First step: the 20% before an expert is hired. Later: the open payment link (no real money)", icon: CreditCard, api: { action: "pay" } },
+  hire: { label: `${EXPERT_NAME} (expert) is hired`, short: "Expert is hired", hint: "Joins the same chat with the brief", icon: UserPlus, api: { action: "hire" } },
 });
 
-export const ADD_STEP_ORDER = ["client", "expert", "daily", "followup", "approve"];
+export const ADD_STEP_ORDER = ["client", "expert", "daily", "followup", "evening", "approve", "pay", "hire"];
 
 /** Quick ideas under an empty chat step. */
 export const CHAT_IDEAS = Object.freeze({
@@ -71,8 +77,11 @@ export const fromApiSteps = (steps) => (Array.isArray(steps) ? steps.map(fromApi
 export function stepKindOf(step, scriptStep) {
   if ((step.actor === "client" || step.actor === "expert") && step.text) return step.actor;
   const label = step.label.toLowerCase();
+  if (/is hired|joins the project/.test(label)) return "hire"; // WS-E
+  if (/\bpays\b|payment/.test(label)) return "pay"; // WS-E first 20%, WS-D payment link
   if (/approv/.test(label)) return "approve";
-  if (/remind|17:00|follow/.test(label)) return "followup";
+  if (/evening/.test(label)) return "evening"; // WS-C
+  if (/remind|afternoon|17:00|follow/.test(label)) return "followup";
   if (/morning|daily/.test(label)) return "daily";
   if (/start|kick|first/.test(label)) return "start";
   if (scriptStep?.kind && STEP_KINDS[scriptStep.kind]) return scriptStep.kind;
@@ -173,6 +182,16 @@ export const KIND_LABELS = Object.freeze({
   ANSWER: "Answer",
   ASK_LINK: "Asks for the work link",
   NOTE: "Note",
+  // WS-B1
+  HOLDING: "Holding reply (a person will reply)",
+  CHANGE_CONFIRM: "Change noted",
+  CHANGE_TASK: "Change sent to the expert",
+  INPUT_REQUEST: "Asks the client for files",
+  INPUT_CHASE: "Reminds the client for files",
+  PAYMENT_REQUEST: "Payment link",
+  PAYMENT_REMINDER: "Payment reminder",
+  HANDOVER: "Handover",
+  THANKS: "Thank you",
 });
 
 export const kindLabel = (kind) => KIND_LABELS[String(kind || "").toUpperCase()] || humanize(kind);
@@ -201,7 +220,11 @@ export const ESCALATION_LABELS = Object.freeze({
   UNCLEAR: "Unclear message",
   FOURTH_REVISION: "One change round too many",
   PHASE_READY: "Part approved: confirm it",
+  REFUND_REQUEST: "Refund or cancel request", // WS-B1
+  CLIENT_INPUT_LATE: "Client has not sent files",
+  PAYMENT_OVERDUE: "Payment not made",
   OTHER: "Other",
+  EXPERT_TAKEOVER: "Expert silent: take over", // WS-C
 });
 
 export const LANGUAGE_LABELS = Object.freeze({ en: "English", hi: "Hindi", hinglish: "Hinglish" });
@@ -212,6 +235,7 @@ export const PHASE_STATUS = Object.freeze({
   IN_PROGRESS: { label: "In progress", dot: "bg-sky-500" },
   AWAITING_APPROVAL: { label: "Waiting for the client", dot: "bg-amber-500" },
   APPROVED: { label: "Approved", dot: "bg-emerald-500" },
+  AWAITING_PAYMENT: { label: "Waiting for the payment", dot: "bg-violet-500" },
 });
 
 export const TASK_STATUS = Object.freeze({

@@ -139,7 +139,10 @@ export const checkOutgoing = (text, { role }) => ({ ok, reasons: [] , text });
 
 // composer.js — builds the message text for each kind. Short, simple everyday words, names the exact
 // item, in the language the person uses (pass `language: "en"|"hi"|"hinglish"` detected from their last
-// messages). Task messages give today's priorities only and do NOT quote deadlines.
+// messages). Task messages give today's priorities. WS-B2: a task line may show that task's OWN due date in
+// plain words ("(by Thursday)", "(was due yesterday)"), from the plan only, never an invented one, and only
+// while Rules expertDueDates is on (default on). The AI wording step must keep each due text and add no
+// other day or date word (polishProblem dueTexts). Deadline words inside a title are still removed.
 // Deterministic templates (exactly like the spec examples); optional LLM polish/translation whose output
 // must pass guard.js and must keep every task line, else the template is used.
 export const createComposer = ({ llm, logger }) => ({
@@ -151,7 +154,12 @@ export const createComposer = ({ llm, logger }) => ({
   askForLink({ project, freelancer, task }),
   answer({ project, person, question, context }),   // only when the answer is in the sources; else null
   escalation({ project, escalation /* { title, whatHappened, triedSoFar, decisionNeeded } */ }),
+  // WS-B2 (client-inputs.js), fixed texts, never reworded by the AI:
+  inputRequest({ project, client, expert, items /* [{ label, ask }] */, dueDate, now, kind /* request|chase|blocked */ }),
+  inputUpdate({ project, freelancer, client, items, dueDate, now, kind /* asked|noted|received|moved */, tasks }),
 });
+// WS-B2: progress also takes { waitingFor: [{ ask, label }], onHold: [names], blocked }. While blocked it
+// never says "on track" or "going as planned" (and the AI wording step may not add it).
 export const detectLanguage = (texts) => "en" | "hi" | "hinglish";
 
 // messenger.js — queues, drafts, sends and logs. Uses AiPmOutbox for every message.
@@ -229,7 +237,7 @@ export const createAiPmEngine = (deps) => ({
 // Every action is appended to the AiPmRunLog of that run with a timestamp.
 ```
 `scheduler.js`: `startAiPmScheduler(engine)` using `node-cron` with timezone "Asia/Kolkata":
-10:00 Mon–Sat runDaily, 17:00 Mon–Sat runFollowUp, */15 sweep. Called from the existing server start
+10:00 Mon–Sat runDaily, 15:00 Mon–Sat runFollowUp (Rules), */15 sweep. Called from the existing server start
 only when `AI_PM_ENABLED=true` (one guarded line in the bootstrap; nothing else changes).
 `index.js`: real wiring of deps + `getAiPm()` singleton + `notifyAiPmChatMessage(conversationId, messageId)`
 for the chat socket/controller hooks (guarded, fire-and-forget).

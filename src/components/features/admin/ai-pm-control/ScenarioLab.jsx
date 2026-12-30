@@ -256,7 +256,7 @@ export default function ScenarioLab({ content, data, authFetch, apiBase, onOpenT
 
   return (
     <LabContext.Provider value={lab}>
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(300px,370px)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(300px,370px)_minmax(0,1fr)]">
         <aside aria-label="Script" className="rounded-2xl border bg-card p-4 shadow-sm lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
           <LabScript
             script={script}

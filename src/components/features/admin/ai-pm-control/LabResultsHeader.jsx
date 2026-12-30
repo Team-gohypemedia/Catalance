@@ -63,6 +63,14 @@ const timeOf = (ms) => {
   }
 };
 
+// WS-A: the AI writing model the run used (draft vs live when comparing and they differ).
+const labModelText = (record, shown, comparing) => {
+  if (!comparing) return shown?.model || "";
+  const draft = record?.draft?.model || "";
+  const live = record?.live?.model || "";
+  return draft === live ? draft : [draft && `draft ${draft}`, live && `live ${live}`].filter(Boolean).join(", ");
+};
+
 export default function LabResultsHeader({ record, shown, comparing, marks, view, onView, filter, onFilter, stale, running, onRerun }) {
   const stats = runStats(shown);
   const project = shown.project;
@@ -80,7 +88,7 @@ export default function LabResultsHeader({ record, shown, comparing, marks, view
         </div>
         {usedAi ? (
           <Stat icon={Sparkles} tone="bg-violet-500/10 text-violet-700 dark:text-violet-300">
-            Real AI
+            Real AI{labModelText(record, shown, comparing) ? ` · ${labModelText(record, shown, comparing)}` : ""}
           </Stat>
         ) : (
           <Stat icon={FileText} tone="bg-muted text-muted-foreground">

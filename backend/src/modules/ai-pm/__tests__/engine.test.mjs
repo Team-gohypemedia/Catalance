@@ -126,7 +126,8 @@ const createFakePrisma = (clock) => {
 const MON = "2026-12-21"; // Monday
 const day = (key, hour = 10, minute = 0) => atIst(key, hour, minute);
 
-const makeWorld = ({ start = day(MON, 9, 30), realPlan = false } = {}) => {
+// `rules`: AI PM Control Rules for this world (the training's settings), e.g. { pmConfirmsApproval: true }.
+const makeWorld = ({ start = day(MON, 9, 30), realPlan = false, rules = null } = {}) => {
   let current = new Date(start);
   const clock = () => new Date(current);
   const prisma = createFakePrisma(clock);
@@ -311,7 +312,7 @@ const makeWorld = ({ start = day(MON, 9, 30), realPlan = false } = {}) => {
   // realPlan: the real plan builder and plan store (statuses from earlier work are kept).
   const usedBuildPlan = realPlan ? realBuildPlan : buildPlan;
   const usedPlanStore = realPlan ? { ...planStore, savePlan: realCreatePlanStore({ prisma, now: clock }).savePlan } : planStore;
-  const engine = createAiPmEngine({ prisma, sopLibrary, buildPlan: usedBuildPlan, planStore: usedPlanStore, chatReader, verifier, composer, messenger, logger: quiet, now: clock, debounceMs: 0 });
+  const engine = createAiPmEngine({ prisma, sopLibrary, buildPlan: usedBuildPlan, planStore: usedPlanStore, chatReader, verifier, composer, messenger, logger: quiet, now: clock, debounceMs: 0, ...(rules ? { getBrain: async () => ({ settings: rules }) } : {}) });
 
   const outbox = (aiProjectId, filter = {}) => prisma.aiPmOutbox.rows.filter((row) => row.aiProjectId === aiProjectId && Object.entries(filter).every(([k, v]) => row[k] === v));
   const escalations = (aiProjectId, type) => prisma.aiPmEscalation.rows.filter((row) => row.aiProjectId === aiProjectId && (!type || row.type === type));
@@ -459,7 +460,9 @@ test("link that does not show the work stays claimed done; a link that cannot be
   assert.equal(w.outbox(id, { kind: "ESCALATION" })[0].toUserId, "pm_1");
 });
 
-test("change request -> change task at the top of the next task message and revision +1; 4th -> escalation, no task", async () => {
+// WS-B1: the task keeps the client's exact words, the change goes to the expert and is confirmed to
+// the client right away, and 2 rounds are included by default (the 3rd request goes to a person).
+test("change request -> change task at the top of the next task message and revision +1; 3rd -> escalation, no task", async () => {
   const w = makeWorld();
   const id = await startP1(w);
   w.setTime(day(MON, 10));
@@ -470,37 +473,51 @@ test("change request -> change task at the top of the next task message and revi
   await w.engine.handleEvent(id, {});
   assert.equal(w.phases(id)[0].revisionRounds, 1);
   const change = w.tasks(id).find((task) => task.isChangeRequest);
-  assert.equal(change.title, "Change: Make the logo bigger");
+  assert.equal(change.title, "Change: Please make the logo bigger");
   assert.equal(change.revisionRound, 1);
+  const [confirm] = w.outbox(id, { kind: "CHANGE_CONFIRM" });
+  assert.equal(confirm.toUserId, "client_1");
+  assert.match(confirm.body, /change round 1 of 2/);
+  assert.match(confirm.body, /"Please make the logo bigger"/);
+  const [toExpert] = w.outbox(id, { kind: "CHANGE_TASK" });
+  assert.equal(toExpert.toUserId, "fl_1");
+  assert.match(toExpert.body, /The client's words: "Please make the logo bigger"/);
+  assert.match(toExpert.body, /"5 done"/, "joins Monday's list of 4 as number 5");
 
   w.setTime(day("2026-12-22", 10));
   await w.engine.runDaily(id);
   const daily = w.outbox(id, { kind: "DAILY_TASKS" }).find((row) => row.dedupeKey === "daily:2026-12-22");
   const lines = daily.body.split("\n").slice(1);
-  assert.equal(lines[0], "1. Change: Make the logo bigger");
+  assert.match(lines[0], /^1\. Change: Please make the logo bigger/);
   assert.match(lines[1], /\(carried over\)/, "carried-over tasks come next");
   assert.equal(lines.length, 5);
   assert.equal(w.taskByKey(id, "1-w1").carriedOverCount, 1);
 
-  // rounds 2 and 3, then the 4th
-  for (const [n, hour] of [[2, 11], [3, 12], [4, 13]]) {
+  // round 2, then the 3rd request
+  for (const [n, hour] of [[2, 11], [3, 12]]) {
     w.say("p1", "client_1", `change number ${n}`, { type: "CHANGE_REQUEST", summary: `change ${n}` }, day("2026-12-22", hour));
     w.setTime(day("2026-12-22", hour, 1));
     await w.engine.handleEvent(id, {});
   }
-  assert.equal(w.phases(id)[0].revisionRounds, 3);
-  assert.equal(w.tasks(id).filter((task) => task.isChangeRequest).length, 3, "no task for the 4th request");
+  assert.equal(w.phases(id)[0].revisionRounds, 2);
+  assert.equal(w.tasks(id).filter((task) => task.isChangeRequest).length, 2, "no task for the 3rd request");
   const fourth = w.escalations(id, "FOURTH_REVISION");
   assert.equal(fourth.length, 1);
+  const hold = w.outbox(id, { kind: "HOLDING" });
+  assert.equal(hold.length, 1, "the client hears that a person checks the extra change");
+  assert.match(hold[0].body, /already used its 2 included change rounds/);
 
   // PM approves an extra round -> the AI adds the task.
   const result = await w.engine.resolveEscalation(fourth[0].id, { decision: "APPROVED", instruction: "ok one more round", userId: "pm_1" });
   assert.ok(result.actions.includes("change_task_added"));
-  assert.equal(w.tasks(id).filter((task) => task.isChangeRequest).length, 4);
+  assert.equal(w.tasks(id).filter((task) => task.isChangeRequest).length, 3);
+  assert.match(w.tasks(id).filter((task) => task.isChangeRequest).find((task) => task.revisionRound === null).title, /^Extra change \(approved by Catalance\): change 3\. Client's words: "change number 3"$/);
   assert.equal(w.prisma.aiPmProject.rows.find((r) => r.id === id).settings.pmInstructions.at(-1).instruction, "ok one more round");
 });
 
-test("freelancer silent a working day after the reminder -> escalation", async () => {
+// WS-C: the silent expert is escalated the same evening (Rules silentEscalationHour, 19:00), not a
+// working day after the reminder.
+test("freelancer silent: no reply to the day's tasks by the evening -> escalation the same evening", async () => {
   const w = makeWorld();
   const id = await startP1(w);
   w.setTime(day(MON, 10));
@@ -511,15 +528,18 @@ test("freelancer silent a working day after the reminder -> escalation", async (
   assert.equal(w.outbox(id, { kind: "REMINDER", toRole: "FREELANCER" }).length, 1);
   assert.equal(w.escalations(id, "FREELANCER_SILENT").length, 0);
 
-  w.setTime(day("2026-12-22", 10));
-  await w.engine.runDaily(id);
-  assert.equal(w.escalations(id, "FREELANCER_SILENT").length, 0, "not yet a full working day");
-  w.setTime(day("2026-12-22", 17));
-  await w.engine.runFollowUp(id);
+  w.setTime(day(MON, 18, 45));
+  await w.engine.sweep();
+  assert.equal(w.escalations(id, "FREELANCER_SILENT").length, 0, "not before the evening hour");
+  w.setTime(day(MON, 19));
+  await w.engine.sweep();
   const esc = w.escalations(id, "FREELANCER_SILENT");
   assert.equal(esc.length, 1);
   assert.match(esc[0].whatHappened, /reminder/);
   assert.ok(w.outbox(id, { kind: "ESCALATION", toRole: "PM" }).some((row) => row.dedupeKey === `esc:${esc[0].dedupeKey}`));
+  w.setTime(day("2026-12-22", 10));
+  await w.engine.runDaily(id);
+  assert.equal(w.escalations(id, "FREELANCER_SILENT").length, 1, "one alert per silence");
 });
 
 test("a reply after the reminder means no silence escalation", async () => {
@@ -585,8 +605,8 @@ test("all tasks verified -> phase awaiting approval; client silent: escalations 
   assert.equal(w.escalations(id, "CLIENT_SILENT").length, 2, "deduped");
 });
 
-test("client approves the phase -> APPROVED + READY_FOR_PM + PHASE_READY; the AI never touches verifiedTasks; the human PM confirms", async () => {
-  const w = makeWorld();
+test("Rules: PM confirms each approval -> client approves the phase -> APPROVED + READY_FOR_PM + PHASE_READY; the AI never touches verifiedTasks; the human PM confirms", async () => {
+  const w = makeWorld({ rules: { pmConfirmsApproval: true } }); // WS-D: the old flow is the switch turned on
   const id = await startP1(w);
   await verifyWholePhase(w, id);
   w.say("p1", "client_1", "perfect, approved", { type: "APPROVAL" }, day(MON, 18));
@@ -647,6 +667,8 @@ test("outside-scope request -> escalated, no task assigned", async () => {
   assert.equal(w.phases(id)[0].revisionRounds, 0);
 });
 
+// WS-B1: a refund ask is a Refund request decision (was Money); the client gets the fixed holding
+// reply, never an AI answer.
 test("payment / refund message -> escalated and never answered", async () => {
   const w = makeWorld();
   const id = await startP1(w);
@@ -654,10 +676,13 @@ test("payment / refund message -> escalated and never answered", async () => {
   w.say("p1", "client_1", "I want a refund of ₹20,000, when will I get it?", { type: "MONEY", needsAnswer: true }, day(MON, 11));
   w.setTime(day(MON, 11, 1));
   await w.engine.handleEvent(id, {});
-  const esc = w.escalations(id, "MONEY");
+  const esc = w.escalations(id, "REFUND_REQUEST");
   assert.equal(esc.length, 1);
   assert.ok(!/20,000/.test(esc[0].whatHappened), "amounts are redacted in the PM message");
   assert.equal(w.outbox(id, { kind: "ANSWER" }).length, 0);
+  const [hold] = w.outbox(id, { kind: "HOLDING" });
+  assert.match(hold.body, /passed this to your Catalance project manager/);
+  assert.ok(!/20,000/.test(hold.body));
   w.setTime(day(MON, 16));
   await w.engine.sweep();
   assert.equal(w.escalations(id, "UNCLEAR").length, 0, "money tags never wait for an answer");
@@ -749,7 +774,7 @@ test("pause stops all messages until resume; takeover reads and records but send
   w.setTime(day(MON, 17, 5));
   await w.engine.runDaily(id, { trigger: "manual" });
   assert.equal(w.outbox(id, { kind: "DAILY_TASKS" }).length, 1);
-  assert.equal(w.escalations(id, "MONEY").length, 1, "messages from the pause are read after resume");
+  assert.equal(w.escalations(id, "REFUND_REQUEST").length, 1, "messages from the pause are read after resume"); // WS-B1: was MONEY
 
   await w.engine.takeOver(id, { userId: "pm_1" });
   const beforeTakeover = count();
@@ -800,7 +825,7 @@ test("work slipping: task 2 days late -> escalation", async () => {
 });
 
 test("client approve button: verified task -> completed, awaiting phase -> approved + PHASE_READY; anything else refused silently", async () => {
-  const w = makeWorld();
+  const w = makeWorld({ rules: { pmConfirmsApproval: true } }); // WS-D: PHASE_READY only when the PM confirms approvals
   const id = await startP1(w);
   w.setTime(day(MON, 10));
   await w.engine.runDaily(id);

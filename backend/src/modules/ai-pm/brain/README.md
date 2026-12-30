@@ -6,8 +6,9 @@ draft, test it in the sandboxed **Test lab**, then publish. The engine reads onl
 version. Without the table (migration not applied) or without training, the AI PM behaves exactly as
 before.
 
-Locked rules (code only; training can never change them): the AI never approves a phase, releases or
-discusses a payment, changes scope, price, deadline or the expert, or promises any of them. Every
+Locked rules (code only; training can never change them): the AI never approves a phase, discusses a
+payment (it only sends the fixed payment texts with amounts from the plan, WS-D), changes scope, price,
+deadline or the expert, or promises any of them. Every
 outgoing message still goes through `guard.js`. Working days (Mon–Sat), the time zone and messages to
 the Catalance team are not settings.
 
@@ -113,14 +114,17 @@ style is given to the AI together with who reads the message (client, expert or 
 - `prisma` (real) is only read, never written. No outbox row, message, email or notification is real.
 - Steps (replayed from the start on every run):
   `{ action: "start" }` (start the AI, first messages) ·
-  `{ action: "daily" }` (next working morning) · `{ action: "followup" }` (17:00 reminder) ·
+  `{ action: "daily" }` (next working morning) · `{ action: "followup" }` (15:00 reminder) ·
+  `{ action: "evening" }` (the 19:00 check: silent expert alert) ·
   `{ actor: "client"|"expert", text }` (a chat message; read right away) ·
-  `{ action: "approve" }` (the client approves the part waiting for approval).
+  `{ action: "approve" }` (the client approves the part waiting for approval) ·
+  `{ action: "pay" }` (WS-D: the client pays the open payment link, made-up Razorpay; sandbox-payments.js).
 - `SIMULATION_SCENARIOS`: `[{ id, title, description, steps }]` ready-made scripts.
 
 ```js
 SimulationResult = {
-  project: { title, serviceKey, serviceName, phases: [{ name, status, tasks: [{ title, status }] }] },
+  project: { title, serviceKey, serviceName, phases: [{ name, status, tasks: [{ title, status, statusText,
+             dueDate, dueText /* "Thu 7 Jan" */, waitingForClient? /* true while waiting on the client */ }] }] },
   usedAi: boolean,
   steps: [{
     index, label, at: "Mon 10:00", actor: "system"|"client"|"expert", text?,

@@ -56,6 +56,8 @@ import {
 import { resolveUserDisplayName } from "@/shared/lib/user-display";
 import { toast } from "sonner";
 import { cn } from "@/shared/lib/utils";
+import { isSameSentText } from "@/shared/lib/contact-mask";
+import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 
 const SERVICE_LABEL = "Project Chat";
 const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
@@ -1302,6 +1304,7 @@ const ChatArea = ({
                         {renderMessageStatus(message, ownMessage)}
                       </div>
                     ) : null}
+                    <ContactsHiddenNote message={message} own={ownMessage} />
                   </div>
                 </div>
               </React.Fragment>
@@ -2040,7 +2043,8 @@ const FreelancerChatContent = () => {
         const filtered = prev.filter(
           (msg) =>
             !msg.pending ||
-            msg.content !== message?.content ||
+            // The server's copy may have contact details hidden ("[hidden]").
+            !isSameSentText(msg.content, message?.content) ||
             msg.role !== message?.role
         );
         return [...filtered, message];

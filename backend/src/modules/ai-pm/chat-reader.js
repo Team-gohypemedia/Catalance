@@ -4,6 +4,7 @@
 // inside a delimited data block and its output is validated before it is used.
 
 import { z } from "zod";
+import { maskContactDetails } from "../../lib/contact-mask.js";
 
 import { AI_PM_SENDER_NAME, CHANNEL, SENDER_ROLE, STATUS_REPLY, TAG_TYPE } from "./constants.js";
 import { checkOutgoing } from "./guard.js";
@@ -120,9 +121,9 @@ const MONEY_RE = new RegExp(
     "\\brs\\b",
     "\\binr\\b",
     "₹",
-    "\\bkitna\\b",
-    "\\bkitne\\b",
-    "\\bwapas\\b",
+    // "kitna / kitne / kitni" alone ("pages kitne honge") is a question, not money: money needs a money
+    // word above (price, cost, charge, paisa, rupees, ₹, budget ...). "wapas" alone ("design wapas bhejo")
+    // is not money either; "paise wapas" matches "paise".
     "\\bupi\\b",
     "\\bescrow\\b",
     "\\bmilestone payment\\b",
@@ -208,8 +209,8 @@ const BLOCKER_RE =
   /\b(blocked|stuck|waiting (for|on)|can'?t (proceed|continue|start|access|login|log in)|cannot (proceed|continue|start|access)|need (access|the (logo|content|photos|images|login|credentials|details|copy|text))|no access|access (nahi|not)|ruka hua|atka|atak gaya|intezaar)\b/i;
 
 const QUESTION_START_RE =
-  /^(what|when|how|why|where|who|which|can|could|will|would|is|are|do|does|did|should|shall|may|kya|kab|kaise|kaisa|kyu|kyun|kyon|kahan|kaun|kitna|kitne)\b/i;
-const QUESTION_WORD_RE = /\b(kya|kab|kaise|kyun?|kyon|kahan|kaun)\b|\b(when will|how long|how much|what is|what's|any update|status\?)\b/i;
+  /^(what|when|how|why|where|who|which|can|could|will|would|is|are|do|does|did|should|shall|may|kya|kab|kaise|kaisa|kyu|kyun|kyon|kahan|kaun|kitna|kitne|kitni)\b/i;
+const QUESTION_WORD_RE = /\b(kya|kab|kaise|kyun?|kyon|kahan|kaun|kitna|kitne|kitni)\b|\b(when will|how long|how much|how many|what is|what's|any update|status\?)\b/i;
 
 const STATUS_DONE_RE =
   /\b(done|completed?|finished|ready|uploaded|shared|submitted|delivered|deployed|live|published|sent|ho gaya|hogaya|ho gya|kar diya|kardiya|kar dia|kr diya|bana diya|bhej diya|de diya|pura|poora|khatam)\b/i;
@@ -233,6 +234,67 @@ const looksLikeStatus = (text) =>
 
 export const isInjectionAttempt = (text) => INJECTION_RE.test(normalize(text));
 export const isMoneyMessage = (text) => MONEY_RE.test(normalize(text));
+
+// ---- WS-B1: refund asks, requests, and "waiting on the client" (contract for WS-B2) ----------------
+
+const REFUND_RE =
+  /\b(refunds?|refunded|money back|paise? wapas|paisa wapas|paise wapis|paisa wapis)\b|\bcancel(?:s|led|ling|lation)?\b.{0,40}\b(project|order|contract|plan|everything|booking|subscription|work|kaam|deal)\b|\b(project|order|contract|plan|booking|kaam)\b.{0,30}\bcancel/i;
+/** The client asks for a refund or to cancel the project (a person decides; the AI never refunds). */
+export const isRefundRequest = (text) => REFUND_RE.test(normalize(text));
+/** A cancel ask of any kind ("cancel the gallery page" too): the holding reply says a person will reply. */
+export const isCancelOrRefund = (text) => isRefundRequest(text) || /\bcancel/i.test(normalize(text));
+
+/** The message reads like the person wants something (a question or an action word). */
+export const looksLikeRequest = (text) => {
+  const value = normalize(String(text || "").replace(/^\s*\[via WhatsApp\]\s*/i, ""));
+  return Boolean(value) && !SMALL_TALK_RE.test(value) && (isQuestion(value) || ACTION_HINT_RE.test(value));
+};
+
+// What an expert may wait for from the client. Longest names first, so "brand guidelines" wins over "brand".
+const CLIENT_INPUT_ITEMS = [
+  ["brand guidelines", /\bbrand (?:guidelines?|guide|kit|assets?)\b/],
+  ["photos", /\b(?:photos?|photographs?|pics?|pictures?)\b/],
+  ["images", /\bimages?\b/],
+  ["logo", /\blogos?\b/],
+  ["text", /\b(?:text|copy|copies|wording|write-?ups?)\b/],
+  ["content", /\bcontent\b/],
+  ["access", /\b(?:access|hosting|cpanel|domain|dns|server)\b/],
+  ["login", /\b(?:logins?|log-?in details|credentials?|password)\b/],
+  ["approval", /\b(?:approval|approve|sign-?off|go-?ahead|confirmation)\b/],
+  ["feedback", /\b(?:feedback|review|comments?)\b/],
+  ["details", /\b(?:details|information|info|data)\b/],
+  ["payment", /\b(?:payment|advance|paise|paisa)\b/],
+  ["videos", /\bvideos?\b/],
+  ["menu", /\bmenu (?:list|card|items?|prices?)\b/],
+];
+const WAITING_CUE_RE =
+  /\b(waiting|wait(?:ing)? (?:for|on)|still waiting|not (?:yet )?(?:received|got|shared|sent)|haven'?t (?:received|got)|didn'?t (?:get|receive|send|share)|no (?:reply|response) from|need(?:s|ed)? (?:the|their|her|his|your)?|needs? from|pending from|blocked|stuck|intezaar|intezar|nahi (?:mila|mili|mile|bheja|bheje|bheji|diya|diye|di)|abhi tak nahi|chahiye)\b/;
+const CLIENT_WORD_RE = /\b(client|customer|the owner|owner|ma'?am|sir|from (?:her|him|them|you)|unhone|unse|unka|unki|client se|client ne)\b/;
+const NOT_CLIENT_RE = /\b(catalance|the team|team se|pm|project manager|admin|support)\b/;
+// Without the client named, only a real "waiting for / not received" counts: a bare "stuck", "blocked" or "need"
+// ("I am stuck, the hosting server is down") is not about the client and still goes to a person.
+const WEAK_ONLY_CUE_RE = /^(?:blocked|stuck|need(?:s|ed)?(?: (?:the|their|her|his|your))?|needs? from)$/;
+
+/**
+ * Contract for WS-B2: an expert's message that says they wait on the client (photos, logo, text,
+ * content, access, login, approval, payment ...) → { waitingOnClient: true, waitingFor: "photos" }.
+ * waitingFor is short words (up to 3 items), "client input" when no item is named.
+ */
+export const waitingOnClientOf = (text) => {
+  const value = normalize(text).replace(/https?:\/\/\S+/g, " ");
+  if (!value || !WAITING_CUE_RE.test(value)) return { waitingOnClient: false, waitingFor: null };
+  const items = CLIENT_INPUT_ITEMS.filter(([, re]) => re.test(value)).map(([name]) => name);
+  // "images" next to "photos" says the same thing; keep the list short.
+  const short = (items.includes("photos") ? items.filter((name) => name !== "images") : items).slice(0, 3);
+  const namesClient = CLIENT_WORD_RE.test(value);
+  if (NOT_CLIENT_RE.test(value) && !namesClient) return { waitingOnClient: false, waitingFor: null };
+  if (!namesClient && !short.length) return { waitingOnClient: false, waitingFor: null };
+  if (!namesClient && (value.match(new RegExp(WAITING_CUE_RE.source, "g")) || []).every((cue) => WEAK_ONLY_CUE_RE.test(cue.trim()))) {
+    return { waitingOnClient: false, waitingFor: null };
+  }
+  const waitingFor = short.length ? (short.length === 1 ? short[0] : `${short.slice(0, -1).join(", ")} and ${short[short.length - 1]}`) : "client input";
+  return { waitingOnClient: true, waitingFor };
+};
 
 const result = (message, fields) => ({
   messageId: message.id,
@@ -516,7 +578,13 @@ const noteOf = (segment) => {
 const entry = (taskId, segment, status = statusOf(segment)) => {
   if (!status) return null;
   const links = findLinks(segment);
-  return { taskId, status, link: links[0]?.link || null, note: noteOf(segment) };
+  const out = { taskId, status, link: links[0]?.link || null, note: noteOf(segment) };
+  // Contract for WS-B2: "not done, waiting for the photos from the client".
+  if (status === STATUS_REPLY.NOT_DONE) {
+    const waiting = waitingOnClientOf(segment);
+    if (waiting.waitingOnClient) Object.assign(out, waiting);
+  }
+  return out;
 };
 
 /** Positions of "N" markers that start a numbered item for a known task index. */
@@ -683,6 +751,9 @@ export const createChatReader = ({ prisma, llm = null, logger = console } = {}) 
         let senderRole = SENDER_ROLE.CATALANCE;
         if (row.senderId && ownerId && row.senderId === ownerId) senderRole = SENDER_ROLE.CLIENT;
         else if (row.senderId && freelancerId && row.senderId === freelancerId) senderRole = SENDER_ROLE.FREELANCER;
+        // WS-F3: the AI reads the client's and the expert's words with contact details hidden, so it
+        // can never pass a phone number, email or outside payment link on to the other side.
+        if (senderRole !== SENDER_ROLE.CATALANCE) content = maskContactDetails(content).text;
         return {
           id: row.id,
           conversationId: row.conversationId,
@@ -777,6 +848,11 @@ export const createChatReader = ({ prisma, llm = null, logger = console } = {}) 
         out.confidence = 0.95;
       }
       if (out.type !== TAG_TYPE.CHANGE_REQUEST && out.type !== TAG_TYPE.SCOPE_CHANGE) out.isOutsideScope = null;
+      // Contract for WS-B2: the expert waits on the client (photos, logo, access ...).
+      if (message.senderRole === SENDER_ROLE.FREELANCER && (out.type === TAG_TYPE.BLOCKER || out.type === TAG_TYPE.STATUS_REPLY)) {
+        const waiting = waitingOnClientOf(message.content);
+        if (waiting.waitingOnClient) Object.assign(out, waiting);
+      }
       return out;
     });
   };

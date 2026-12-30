@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { BrainCircuit, CalendarClock, Lock, MessagesSquare, RotateCcw, Siren, SlidersHorizontal } from "lucide-react";
+import { BellRing, BrainCircuit, CalendarClock, Lock, MessagesSquare, RotateCcw, Siren, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -16,8 +16,9 @@ import { changedSettingFields, errorTab, resolveSettings, sameValue, settingDefa
 import { Callout, EmptyState, SectionHeading } from "./parts";
 import DayTimeline from "./DayTimeline";
 import SettingControl from "./SettingControl";
+import AlertContactsTools from "./AlertContactsTools"; // WS-A
 
-const GROUP_ICONS = { schedule: CalendarClock, messages: MessagesSquare, ai: BrainCircuit, escalations: Siren };
+const GROUP_ICONS = { schedule: CalendarClock, messages: MessagesSquare, ai: BrainCircuit, escalations: Siren, alerts: BellRing };
 
 export default function RulesTab({ settings, liveSettings, setContent, ctx, errors }) {
   const { fields, settingsGroups, defaults } = ctx;
@@ -111,6 +112,7 @@ export default function RulesTab({ settings, liveSettings, setContent, ctx, erro
                   );
                 })}
               </div>
+              {group.id === "alerts" ? <AlertContactsTools settings={resolved} /> : null}
             </CardContent>
           </Card>
         );
@@ -118,8 +120,9 @@ export default function RulesTab({ settings, liveSettings, setContent, ctx, erro
 
       <p className="flex items-start gap-2 text-xs text-muted-foreground">
         <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        Not settings, on purpose: working days (Monday to Saturday), the time zone, messages to the Catalance team, and every money, approval, scope,
-        deadline and expert rule.
+        Not settings, on purpose: working days (Monday to Saturday), the time zone and messages to the Catalance team. At each payment point the AI
+        sends the client the payment link with fixed texts (Messages) and never discusses discounts, price changes or refunds. A client&apos;s approval
+        completes a part unless &quot;Project manager confirms each approval&quot; is on.
       </p>
 
       <AlertDialog open={confirmReset} onOpenChange={setConfirmReset}>

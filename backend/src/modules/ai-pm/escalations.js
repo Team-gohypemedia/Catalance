@@ -5,24 +5,33 @@
 // Nothing here changes state, sends anything or reads money.
 //
 // Thresholds come from AI PM Control → Rules (the engine passes its resolved settings as `rules`:
-// clientSilentWorkingDays, clientSilentSecondDays, expertSilentWorkingDays, taskLateDays,
-// answerSlaWorkingHours, maxRevisionRounds). Missing values fall back to the constants, so the texts and
-// dedupe keys are exactly the old ones with the default rules.
+// clientSilentWorkingDays, clientSilentSecondDays, taskLateDays, answerSlaWorkingHours,
+// maxRevisionRounds, and for the silent expert followupHour, silentEscalationHour,
+// expertFirmReminderHours, expertTakeoverHours). Missing values fall back to the constants.
+//
+// Timing (WS-C): late work is ONE decision per project (lateWorkSignals + lateWorkEscalation, dedupe
+// late:project:<aiProjectId>) and the silent expert is a ladder counted from the first task message the
+// expert did not answer (expertSilence: same evening alert, firm reminder at 48 hours, takeover at 72).
+// decisions.js stores them, keeps one open at a time and closes them when the problem is gone.
 
 import {
   ANSWER_SLA_WORKING_HOURS,
   CLIENT_SILENT_FIRST_ESCALATION_WORKING_DAYS,
   CLIENT_SILENT_SECOND_ESCALATION_DAYS,
   ESCALATION_TYPE,
+  EXPERT_FIRM_REMINDER_HOURS,
+  EXPERT_TAKEOVER_HOURS,
+  FOLLOWUP_HOUR,
   FREELANCER_SILENT_WORKING_DAYS,
   MAX_REVISION_ROUNDS,
   OPEN_TASK_STATUSES,
   PHASE_STATUS,
+  SILENT_ESCALATION_HOUR,
   TASK_LATE_ESCALATION_DAYS,
   TASK_STATUS,
   WAITING_ON,
 } from "./constants.js";
-import { daysBetween, istDateKey, workingDaysBetween } from "./clock.js";
+import { addWorkingDays, atIst, daysBetween, istDateKey, istParts, isWorkingDay, workingDayHoursBetween, workingDaysBetween } from "./clock.js";
 
 const DONE_TASK_STATUSES = [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED, TASK_STATUS.COMPLETED];
 
@@ -30,10 +39,13 @@ const toTime = (value) => (value ? new Date(value).getTime() : null);
 const isoKey = (value) => (value ? new Date(value).toISOString() : "none");
 
 const positive = (value, fallback) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback);
+const hourOf = (value, fallback) => (Number.isInteger(Number(value)) && Number(value) >= 0 && Number(value) <= 23 ? Number(value) : fallback);
 
 /** The thresholds to use: rules values when given (AI PM Control), else the constants. */
 export const escalationThresholds = (rules = {}) => {
   const source = rules || {};
+  const firm = positive(source.expertFirmReminderHours, EXPERT_FIRM_REMINDER_HOURS);
+  const takeover = positive(source.expertTakeoverHours, EXPERT_TAKEOVER_HOURS);
   return {
     clientSilentWorkingDays: positive(source.clientSilentWorkingDays, CLIENT_SILENT_FIRST_ESCALATION_WORKING_DAYS),
     clientSilentSecondDays: positive(source.clientSilentSecondDays, CLIENT_SILENT_SECOND_ESCALATION_DAYS),
@@ -41,6 +53,11 @@ export const escalationThresholds = (rules = {}) => {
     taskLateDays: positive(source.taskLateDays, TASK_LATE_ESCALATION_DAYS),
     answerSlaWorkingHours: positive(source.answerSlaWorkingHours, ANSWER_SLA_WORKING_HOURS),
     maxRevisionRounds: positive(source.maxRevisionRounds, MAX_REVISION_ROUNDS),
+    followupHour: hourOf(source.followupHour, FOLLOWUP_HOUR),
+    silentEscalationHour: hourOf(source.silentEscalationHour, SILENT_ESCALATION_HOUR),
+    expertFirmReminderHours: firm,
+    // The takeover always comes after the firm reminder.
+    expertTakeoverHours: takeover > firm ? takeover : firm + 24,
   };
 };
 
@@ -83,11 +100,14 @@ const roleWord = (role) => (role === "CLIENT" ? "The client" : role === "FREELAN
 // State rules (checked on every daily run, follow-up and sweep)
 // ---------------------------------------------------------------------------------------------
 
-/** Open (not finished) task whose due date passed at least `lateDays` (default TASK_LATE_ESCALATION_DAYS) ago. */
+/**
+ * Open (not finished) task whose due date passed at least `lateDays` (default TASK_LATE_ESCALATION_DAYS)
+ * working days ago (Sundays are not counted, like every other deadline of the AI PM).
+ */
 export const isTaskLate = (task, now, lateDays = TASK_LATE_ESCALATION_DAYS) =>
   Boolean(task?.dueDate) &&
   OPEN_TASK_STATUSES.includes(task.status) &&
-  daysBetween(task.dueDate, now) >= lateDays;
+  workingDaysBetween(task.dueDate, now) >= lateDays;
 
 /**
  * Will this phase miss its due date at the current pace? Conservative on purpose:
@@ -145,7 +165,10 @@ export const clientSilenceLevel = (
   return levels;
 };
 
-/** Freelancer got a reminder and has written nothing since, for at least `silentWorkingDays` (default 1). */
+/**
+ * Legacy rule (not used by the engine any more, kept for callers): the expert got a reminder and has
+ * written nothing since, for at least `silentWorkingDays`. The engine now uses expertSilence below.
+ */
 export const isFreelancerSilent = ({ lastReminderAt, freelancerLastMessageAt }, now, silentWorkingDays = FREELANCER_SILENT_WORKING_DAYS) => {
   if (!lastReminderAt) return false;
   const reminded = toTime(lastReminderAt);
@@ -154,67 +177,246 @@ export const isFreelancerSilent = ({ lastReminderAt, freelancerLastMessageAt }, 
   return workingDaysBetween(lastReminderAt, now) >= silentWorkingDays;
 };
 
+// ---------------------------------------------------------------------------------------------
+// Late work: one decision per project (WS-C)
+// ---------------------------------------------------------------------------------------------
+
+const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "Thu 24 Dec" (IST) for PM texts. */
+export const shortDate = (value) => {
+  if (!value) return "no date";
+  const { weekday, day, month } = istParts(value);
+  return `${WEEKDAY_NAMES[weekday]} ${day} ${MONTH_NAMES[month - 1]}`;
+};
+/** "Thu 24 Dec, 10:00" (IST). */
+export const shortDateTime = (value) => {
+  if (!value) return "no date";
+  const { hour, minute } = istParts(value);
+  return `${shortDate(value)}, ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+};
+
+/** Phases whose tasks count for late work: the ones being worked on or waiting for the client. */
+export const LATE_WORK_PHASE_STATUSES = Object.freeze([PHASE_STATUS.IN_PROGRESS, PHASE_STATUS.AWAITING_APPROVAL]);
+const LATE_STATUS_WORDS = {
+  TODO: "not started",
+  IN_PROGRESS: "in progress",
+  CLAIMED_DONE: "said done, the work link is not checked yet",
+  BLOCKED: "on hold",
+};
+const MAX_LATE_LINES = 15;
+
+/** Signal keys: a task (or phase) with the due date it was late against, so a moved date is new lateness. */
+export const lateSignalKey = (kind, id, dueDate) => `${kind}:${id}@${isoKey(dueDate)}`;
+
+/**
+ * What is late in one project now. Tasks: open tasks of IN_PROGRESS / AWAITING_APPROVAL phases whose
+ * due date passed at least Rules taskLateDays working days ago. Phases: an IN_PROGRESS phase that will
+ * miss its date at the current pace (or whose date passed with open tasks).
+ * → { tasks: [{ id, title, dueDate, status, waitingOn, phaseId, phaseName, workingDaysLate }],
+ *     phases: [{ id, name, dueDate, open, done, workingDaysLeft, elapsedWorkingDays, reason }], keys: [string] }
+ */
+export const lateWorkSignals = ({ aiProject = null, phases = [], tasks = [], now, rules = {} }) => {
+  const limits = escalationThresholds(rules);
+  const active = new Map(phases.filter((phase) => LATE_WORK_PHASE_STATUSES.includes(phase.status)).map((phase) => [phase.id, phase]));
+  const lateTasks = tasks
+    .filter((task) => active.has(task.phaseId) && isTaskLate(task, now, limits.taskLateDays))
+    .map((task) => ({
+      id: task.id,
+      title: task.title,
+      dueDate: task.dueDate,
+      status: task.status,
+      waitingOn: task.waitingOn || null,
+      phaseId: task.phaseId,
+      phaseName: active.get(task.phaseId)?.name || null,
+      workingDaysLate: workingDaysBetween(task.dueDate, now),
+    }))
+    .sort((a, b) => toTime(a.dueDate) - toTime(b.dueDate));
+  const latePhases = [];
+  for (const phase of phases) {
+    if (phase.status !== PHASE_STATUS.IN_PROGRESS) continue;
+    const phaseTasks = tasks.filter((task) => task.phaseId === phase.id);
+    const pace = phasePace(phase, phaseTasks, now, { phaseStart: phaseStartOf(phase, phaseTasks, aiProject?.startDate) });
+    if (!pace.willMiss) continue;
+    latePhases.push({
+      id: phase.id,
+      name: phase.name,
+      dueDate: phase.dueDate,
+      open: pace.open,
+      done: pace.done,
+      workingDaysLeft: pace.workingDaysLeft,
+      elapsedWorkingDays: pace.elapsedWorkingDays,
+      reason: pace.reason,
+    });
+  }
+  const keys = [
+    ...lateTasks.map((task) => lateSignalKey("task", task.id, task.dueDate)),
+    ...latePhases.map((phase) => lateSignalKey("phase", phase.id, phase.dueDate)),
+  ];
+  return { tasks: lateTasks, phases: latePhases, keys };
+};
+
+/** The project's one late work decision (WORK_SLIPPING), listing every late task and phase. */
+export const lateWorkEscalation = ({ projectTitle, signals, dedupeKey }) => {
+  const title = projectTitle || "this project";
+  const { tasks = [], phases = [] } = signals || {};
+  const lines = [];
+  if (tasks.length) {
+    lines.push(`${tasks.length === 1 ? "This task is" : `These ${tasks.length} tasks are`} late (counted in working days):`);
+    for (const task of tasks.slice(0, MAX_LATE_LINES)) {
+      const state = task.waitingOn === WAITING_ON.CLIENT ? "waiting for the client" : LATE_STATUS_WORDS[task.status] || "open";
+      lines.push(`- "${task.title}" was due on ${shortDate(task.dueDate)}, ${plural(task.workingDaysLate, "working day")} ago (${state}).`);
+    }
+    if (tasks.length > MAX_LATE_LINES) lines.push(`- and ${tasks.length - MAX_LATE_LINES} more.`);
+  }
+  for (const phase of phases) {
+    lines.push(
+      phase.reason === "due_date_passed"
+        ? `"${phase.name}" was due on ${shortDate(phase.dueDate)} and ${plural(phase.open, "task")} ${phase.open === 1 ? "is" : "are"} still open.`
+        : `"${phase.name}" may miss its date (${shortDate(phase.dueDate)}): ${plural(phase.open, "task")} still open, ${plural(phase.workingDaysLeft, "working day")} left, ${phase.done} done in ${plural(phase.elapsedWorkingDays, "working day")}.`
+    );
+  }
+  const first = phases[0];
+  return {
+    type: ESCALATION_TYPE.WORK_SLIPPING,
+    dedupeKey,
+    title: tasks.length ? `Work is late on ${title} (${plural(tasks.length, "task")})` : `"${first?.name || "A part"}" may miss its date on ${title}`,
+    whatHappened: lines.join("\n") || "Work on this project is late.",
+    triedSoFar: "Kept the late tasks at the top of the expert's daily list.",
+    decisionNeeded:
+      "Choose what to do: move the date, tell the client, message or call the expert, or replace the expert. This closes by itself when nothing is late any more.",
+    relatedTaskId: tasks.length === 1 ? tasks[0].id : null,
+    relatedPhaseId: tasks[0]?.phaseId || first?.id || null,
+  };
+};
+
+// ---------------------------------------------------------------------------------------------
+// Silent expert: same evening, firm reminder, takeover (WS-C)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * When the expert's silence started: the first task message they have not answered. Call after each
+ * run with the project's settings; returns the value to keep in settings.expertSilentSince (ISO or null).
+ * The clock starts at a daily task message and stops when the expert writes anything; reminders never
+ * reset it (so a reminder can no longer hide a silence).
+ */
+export const nextExpertSilentSince = (settings = {}) => {
+  const sentAt = toTime(settings?.lastDailyTasks?.sentAt);
+  const lastMessage = toTime(settings?.freelancerLastMessageAt);
+  if (!sentAt || (lastMessage && lastMessage >= sentAt)) return null; // answered the latest task message
+  const since = toTime(settings?.expertSilentSince);
+  if (since && !(lastMessage && lastMessage >= since) && since <= sentAt) return new Date(since).toISOString();
+  return new Date(sentAt).toISOString();
+};
+
+/**
+ * The silence bookkeeping to keep after a run: { expertSilentSince, expertTasksSent }. A second morning
+ * run on the same day (a forced run, the Test lab) rewrites lastDailyTasks.sentAt; expertTasksSent keeps
+ * the first send of that day, so an expert who answered the first message is not counted as silent.
+ */
+export const trackExpertSilence = (settings = {}) => {
+  const daily = settings?.lastDailyTasks;
+  if (!daily?.sentAt) return { expertSilentSince: nextExpertSilentSince(settings), expertTasksSent: null };
+  const seen = settings?.expertTasksSent;
+  const firstAt =
+    seen?.dateKey && seen.dateKey === daily.dateKey && seen.at && toTime(seen.at) <= toTime(daily.sentAt) ? new Date(seen.at).toISOString() : new Date(daily.sentAt).toISOString();
+  return {
+    expertSilentSince: nextExpertSilentSince({ ...settings, lastDailyTasks: { ...daily, sentAt: firstAt } }),
+    expertTasksSent: { dateKey: daily.dateKey || istDateKey(firstAt), at: firstAt },
+  };
+};
+
+/**
+ * The first alert time for a silence that started at `since`: the evening hour of that day (Rules
+ * silentEscalationHour, 19:00) when the tasks went out before the afternoon reminder hour; otherwise the
+ * evening hour of the next working day (the expert first gets a full afternoon).
+ */
+export const silenceAlertAt = (since, rules = {}) => {
+  const limits = escalationThresholds(rules);
+  const start = new Date(since);
+  if (start < atIst(start, limits.followupHour) && isWorkingDay(start)) return atIst(start, limits.silentEscalationHour);
+  return atIst(addWorkingDays(atIst(start, 12), 1), limits.silentEscalationHour);
+};
+
+/**
+ * Where a silence is on its ladder. → null when the expert is not silent, else
+ * { since, sinceKey, hours, alertAt, alert, firm, takeover } (booleans: due now).
+ */
+export const expertSilence = ({ settings = {}, now, rules = {} }) => {
+  const since = settings?.expertSilentSince;
+  if (!since) return null;
+  const limits = escalationThresholds(rules);
+  const hours = workingDayHoursBetween(since, now);
+  const alertAt = silenceAlertAt(since, rules);
+  return {
+    since: new Date(since).toISOString(),
+    sinceKey: istDateKey(since),
+    hours,
+    alertAt: alertAt.toISOString(),
+    alert: new Date(now) >= alertAt,
+    firm: hours >= limits.expertFirmReminderHours,
+    takeover: hours >= limits.expertTakeoverHours,
+    firmHours: limits.expertFirmReminderHours,
+    takeoverHours: limits.expertTakeoverHours,
+  };
+};
+
+/** Same evening alert: the expert has not answered the day's tasks (one per silence). */
+export const freelancerSilentEscalation = ({ projectTitle, silence, reminded = false }) => {
+  const title = projectTitle || "this project";
+  return {
+    type: ESCALATION_TYPE.FREELANCER_SILENT,
+    // A new prefix: older alerts used freelancer-silent:<reminder date>, so keys never collide.
+    dedupeKey: `expert-silent:${silence.sinceKey}`,
+    title: `Expert has not replied on ${title}`,
+    whatHappened: `The expert has not replied to the tasks sent on ${shortDateTime(silence.since)}${reminded ? " or to the afternoon reminder" : ""} and has written nothing since.`,
+    triedSoFar: `Sent the day's tasks${reminded ? " and the afternoon reminder" : ""}.`,
+    decisionNeeded: `Please call or message the expert today. If they cannot go on, replace the expert. Move the due dates or tell the client if the work will be late. Without a reply the AI sends a firm reminder after ${silence.firmHours} hours and asks you to take over after ${silence.takeoverHours} hours (Sundays not counted).`,
+  };
+};
+
+/** 72 hours of silence: the human project manager takes over (or replaces the expert). */
+export const expertTakeoverEscalation = ({ projectTitle, silence }) => {
+  const title = projectTitle || "this project";
+  const hours = Math.floor(silence.hours);
+  return {
+    type: ESCALATION_TYPE.EXPERT_TAKEOVER,
+    dedupeKey: `expert-takeover:${silence.sinceKey}`,
+    title: `Expert silent for ${hours} hours on ${title}: please take over`,
+    whatHappened: `The expert has written nothing since the tasks sent on ${shortDateTime(silence.since)} (${hours} hours, Sundays not counted).`,
+    triedSoFar: "Sent the daily tasks, the afternoon reminders and a firm reminder. The client gets a short note that the project is being looked after, without blaming anyone.",
+    decisionNeeded: "Please take over: call the expert, fix the issue or replace the expert, and move the dates if needed.",
+  };
+};
+
+/** The note the project manager gets with the firm reminder (no decision of its own). */
+export const firmReminderNote = ({ projectTitle, silence }) => {
+  const title = projectTitle || "this project";
+  return {
+    subject: `[Catalance AI PM] Expert still silent on ${title}`,
+    body: [
+      `Project: ${title}`,
+      `The expert has not replied for ${Math.floor(silence.hours)} hours (since ${shortDateTime(silence.since)}, Sundays not counted).`,
+      "The AI sent them a firm reminder.",
+      `If there is still no reply after ${silence.takeoverHours} hours, you will be asked to take over.`,
+    ].join("\n"),
+  };
+};
+
 /**
  * All state-based escalations due now for one project. `state` = { aiProject, project: { title },
  * phases, tasks, settings, now, rules? }. `settings` is the project's own bookkeeping (lastReminderAt...),
  * `rules` the AI PM Control settings (thresholds). Returns specs; dedupe keys make repeated checks harmless.
+ * Only the client silence rules live here; late work and the silent expert are grouped and kept one at a
+ * time by decisions.js (lateWorkSignals, expertSilence above).
  */
-export const evaluateEscalations = ({ aiProject, project, phases = [], tasks = [], settings = {}, now, rules = {} }) => {
+export const evaluateEscalations = ({ phases = [], tasks = [], now, project, rules = {} }) => {
   const out = [];
   const title = project?.title || "this project";
   const limits = escalationThresholds(rules);
   const silence = { firstWorkingDays: limits.clientSilentWorkingDays, secondDays: limits.clientSilentSecondDays };
-  const expertDays = limits.expertSilentWorkingDays;
-
-  // Freelancer silent a working day after the reminder.
-  if (isFreelancerSilent(settings, now, expertDays)) {
-    out.push({
-      type: ESCALATION_TYPE.FREELANCER_SILENT,
-      dedupeKey: `freelancer-silent:${istDateKey(settings.lastReminderAt)}`,
-      title: `Expert has not replied on ${title}`,
-      whatHappened: `The expert did not reply to today's tasks and has written nothing for at least ${expertDays === 1 ? "one working day" : plural(expertDays, "working day")} after the reminder (${istDateKey(settings.lastReminderAt)}).`,
-      triedSoFar: "Sent the daily task message and one reminder in the project chat, WhatsApp and email.",
-      decisionNeeded: "Please call or message the expert. Should the AI keep sending tasks, or pause the project?",
-    });
-  }
-
-  // Tasks two days late.
-  for (const task of tasks) {
-    if (!isTaskLate(task, now, limits.taskLateDays)) continue;
-    out.push({
-      type: ESCALATION_TYPE.WORK_SLIPPING,
-      dedupeKey: `late:${task.id}`,
-      title: `Task is ${Math.floor(daysBetween(task.dueDate, now))} days late on ${title}`,
-      whatHappened: `"${task.title}" was due on ${istDateKey(task.dueDate)} and is still not done (status: ${task.status}).`,
-      triedSoFar: `Kept it at the top of the daily task list${task.carriedOverCount ? ` (carried over ${task.carriedOverCount} times)` : ""}.`,
-      decisionNeeded: "Do you want to talk to the expert, change the due date, or tell the client about a delay?",
-      relatedTaskId: task.id,
-      relatedPhaseId: task.phaseId,
-    });
-  }
 
   for (const phase of phases) {
-    const phaseTasks = tasks.filter((task) => task.phaseId === phase.id);
-
-    // Phase pace.
-    if (phase.status === PHASE_STATUS.IN_PROGRESS) {
-      const pace = phasePace(phase, phaseTasks, now, { phaseStart: phaseStartOf(phase, phaseTasks, aiProject?.startDate) });
-      if (pace.willMiss) {
-        out.push({
-          type: ESCALATION_TYPE.WORK_SLIPPING,
-          dedupeKey: `pace:${phase.id}:${istDateKey(phase.dueDate)}`,
-          title: `"${phase.name}" may miss its date on ${title}`,
-          whatHappened:
-            pace.reason === "due_date_passed"
-              ? `The phase was due on ${istDateKey(phase.dueDate)} and ${pace.open} task(s) are still open.`
-              : `${pace.open} task(s) are still open, ${pace.workingDaysLeft} working day(s) are left before ${istDateKey(phase.dueDate)}, and at the current pace (${pace.done} done in ${pace.elapsedWorkingDays} working days) it will not be finished in time.`,
-          triedSoFar: "Sent the open tasks every working morning in order of priority.",
-          decisionNeeded: "Should the due date move, should the client be told, or do you want to talk to the expert?",
-          relatedPhaseId: phase.id,
-        });
-      }
-    }
-
     // Client silent on a phase approval.
     if (phase.status === PHASE_STATUS.AWAITING_APPROVAL && phase.approvalRequestedAt) {
       for (const level of clientSilenceLevel(phase.approvalRequestedAt, now, silence)) {
@@ -272,8 +474,9 @@ export const scopeEscalation = ({ projectTitle, message, summary, unsure = false
   dedupeKey: `scope:${message.id}`,
   title: `Client asked for something outside the plan on ${projectTitle}`,
   whatHappened: unsure
-    ? `The client asked for something new: "${safeQuote(summary || message.content)}". It may not be in the approved proposal, and the AI could not check this on its own.`
-    : `The client asked: "${safeQuote(summary || message.content)}". This is not in the approved proposal.`,
+    // The client's own words (not the AI's summary of them), so the PM decides on what was really asked.
+    ? `The client asked for something new: "${safeQuote(message.content || summary)}". It may not be in the approved proposal, and the AI could not check this on its own.`
+    : `The client asked: "${safeQuote(message.content || summary)}". This is not in the approved proposal.`,
   triedSoFar: "The AI did not create a task and did not promise anything.",
   decisionNeeded: "Is this a new paid request, or should it be added to the plan? The AI will not change the scope on its own.",
   sourceMessageId: message.id,

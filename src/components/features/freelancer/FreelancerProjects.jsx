@@ -27,7 +27,11 @@ import { useAuth } from "@/shared/context/AuthContext";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { getSopFromTitle } from "@/shared/data/sopTemplates";
 import { formatINR, getFreelancerVisibleBudgetValue } from "@/shared/lib/currency";
-import { isPaymentPlanSettledAndDone } from "@/shared/lib/project-pricing";
+import {
+  isFreelancerViewPayload,
+  isPaymentPlanSettledAndDone,
+  resolveFreelancerVisiblePay,
+} from "@/shared/lib/project-pricing";
 import { extractLabeledLineValue } from "@/shared/lib/labeled-fields";
 import { cn } from "@/shared/lib/utils";
 
@@ -597,7 +601,11 @@ const normalizeFreelancerProjects = (remote = []) => {
     const businessName = resolveProjectBusinessName(project, proposal);
     const serviceType = resolveProjectServiceType(project, proposal);
     const timelineMeta = resolveProjectTimelineMeta(project, proposal);
-    const payoutValue = getFreelancerVisibleBudgetValue(project?.budget ?? proposal?.budget);
+    // The backend now sends the expert's own pay (freelancerView); older payloads carried the client budget.
+    const payoutValue =
+      isFreelancerViewPayload(project) || proposal?.freelancerPay != null
+        ? resolveFreelancerVisiblePay({ project, proposal })
+        : getFreelancerVisibleBudgetValue(project?.budget ?? proposal?.budget);
     const paymentPlan =
       project?.paymentPlan && typeof project.paymentPlan === "object"
         ? project.paymentPlan

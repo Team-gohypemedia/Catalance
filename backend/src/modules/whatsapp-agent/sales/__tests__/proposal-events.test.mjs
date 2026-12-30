@@ -290,7 +290,9 @@ const SCENARIOS = [
   // so the no-hooks baseline comparison skips it; see "expert accepting hires them" below.
   { name: "expert accepts the invite → ACCEPTED (hired)", fn: "updateProposalStatus", user: { id: "exp_1", role: "FREELANCER" }, params: { id: "prop_q" }, body: { status: "ACCEPTED" }, changedSinceBaseline: true },
   { name: "client hires a quoted expert → ACCEPTED", fn: "updateProposalStatus", user: { id: "client_1", role: "CLIENT" }, params: { id: "prop_q2" }, body: { status: "ACCEPTED" } },
-  { name: "expert declines with a reason", fn: "updateProposalStatus", user: { id: "exp_1", role: "FREELANCER" }, params: { id: "prop_q" }, body: { status: "REJECTED", rejectionReasonKey: "custom", rejectionReason: "Too busy" } },
+  // The expert's response changed on purpose after the baseline (WS-F4: experts see only their own pay, never
+  // the client's budget or payments), so only the DB writes are compared for it; see the freelancer view check.
+  { name: "expert declines with a reason", fn: "updateProposalStatus", user: { id: "exp_1", role: "FREELANCER" }, params: { id: "prop_q" }, body: { status: "REJECTED", rejectionReasonKey: "custom", rejectionReason: "Too busy" }, responseChangedSinceBaseline: true },
 ];
 
 test("controller: with no hooks the responses and DB writes equal the original controller", { skip: !canHook && "module.registerHooks unavailable" }, async (t) => {
@@ -307,6 +309,14 @@ test("controller: with no hooks the responses and DB writes equal the original c
     };
     const before = await run(baseController);
     const after = await run(controller);
+    if (scenario.responseChangedSinceBaseline) {
+      assert.deepEqual(after.calls, before.calls, `${scenario.name}: DB writes`);
+      assert.equal(after.out.status, before.out.status, `${scenario.name}: status`);
+      const project = after.out.body?.data?.project;
+      assert.equal(project?.freelancerView, true, `${scenario.name}: expert view`);
+      assert.equal("spent" in (project || {}), false, `${scenario.name}: no client payments`);
+      continue;
+    }
     assert.deepEqual(after, before, scenario.name);
   }
 });
