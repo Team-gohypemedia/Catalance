@@ -47,8 +47,31 @@ export const newRefundKey = (random = Math.random, now = Date.now) => {
 /** Payments that can be refunded now. */
 export const refundablePayments = (overview) =>
   (Array.isArray(overview?.payments) ? overview.payments : []).filter(
-    (payment) => Number(payment?.refundablePaise || 0) >= MIN_REFUND_PAISE && !payment.problem && !payment.inProgress
+    (payment) =>
+      Number(payment?.refundablePaise || 0) >= MIN_REFUND_PAISE && !payment.problem && !payment.amountFromRecords && !payment.inProgress
   );
+
+/**
+ * Why payments can't be refunded here, once per reason: [{ text, details }]. text is the server's plain reason;
+ * details are Razorpay's own words for it (e.g. "The id provided does not exist"), for the admin / PM only.
+ */
+export const paymentProblems = (overview) => {
+  const byText = new Map();
+  for (const payment of Array.isArray(overview?.payments) ? overview.payments : []) {
+    const text = String(payment?.problemText || "").trim();
+    if (!text) continue;
+    if (!byText.has(text)) byText.set(text, []);
+    const detail = String(payment?.problemDetail || "").trim();
+    if (detail && !byText.get(text).includes(detail)) byText.get(text).push(detail);
+  }
+  return [...byText.entries()].map(([text, details]) => ({ text, details }));
+};
+
+/** A payment's amount for the list: "₹11,800", "₹11,800 (our records)" when Razorpay could not confirm it, or "Payment". */
+export const paymentAmountLabel = (payment) => {
+  if (payment?.amountPaise === null || payment?.amountPaise === undefined) return "Payment";
+  return `${formatInrPaise(payment.amountPaise)}${payment.amountFromRecords ? " (our records)" : ""}`;
+};
 
 /**
  * Checks the dialog's fields. mode = "full" | "partial".

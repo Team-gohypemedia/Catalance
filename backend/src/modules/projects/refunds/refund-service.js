@@ -116,6 +116,9 @@ const isUniqueError = (error, field = null) =>
 const PROBLEM_TEXT = Object.freeze({
   razorpay_not_configured: "Razorpay is not set up on the server, so this payment can't be checked or refunded here.",
   razorpay_unavailable: "Razorpay could not be reached. Try again in a minute.",
+  razorpay_not_found:
+    "Razorpay does not have this payment under the keys this server uses (often a test payment checked with live keys, or the other way round). Check the Razorpay keys, or refund it from the Razorpay dashboard.",
+  razorpay_auth_failed: "Razorpay did not accept this server's Razorpay keys, so this payment can't be checked or refunded here. Check the Razorpay keys on the server.",
   not_captured: "Razorpay has not captured this payment yet, so it can't be refunded.",
   no_payment_id: "This WhatsApp payment has no Razorpay payment to refund.",
   unverified: "Razorpay does not show this project on the payment, so it can't be refunded here. Use the Razorpay dashboard.",
@@ -464,7 +467,8 @@ export const createProjectRefundService = ({
       const ledgerPaise = ledgerRefundedPaise(ours);
       const inProgress = ours.some((row) => row.status === S.CREATING);
       const refundablePaise =
-        payment.problem || payment.amountPaise === null || payment.prepaymentStatus === "REFUNDED"
+        // An amount from our records (Razorpay could not be read) is never refundable here.
+        payment.problem || payment.amountFromRecords || payment.amountPaise === null || payment.prepaymentStatus === "REFUNDED"
           ? 0
           : computeRefundablePaise({ amountPaise: payment.amountPaise, razorpayRefundedPaise: payment.razorpayRefundedPaise, ledgerPaise });
       const refundedPaise = Math.max(Math.round(Number(payment.razorpayRefundedPaise || 0)), ledgerPaise);
@@ -481,6 +485,8 @@ export const createProjectRefundService = ({
     installment: payment.installment || null,
     paidAt: payment.paidAt || null,
     amountPaise: payment.amountPaise,
+    // true: amountPaise is our own record (Razorpay could not confirm it), not Razorpay's.
+    amountFromRecords: Boolean(payment.amountFromRecords),
     refundedPaise: payment.refundedPaise,
     ledgerRefundedPaise: payment.ledgerPaise || 0,
     refundablePaise: payment.refundablePaise,
@@ -493,6 +499,8 @@ export const createProjectRefundService = ({
     inProgress: Boolean(payment.inProgress),
     problem: payment.problem || null,
     problemText: problemText(payment.problem),
+    // Razorpay's own short words (e.g. "The id provided does not exist"). Only ADMIN / this project's PM read this.
+    problemDetail: payment.problemDetail || null,
   });
 
   const publicRefund = (row, names) => ({
@@ -579,6 +587,9 @@ export const createProjectRefundService = ({
     );
     const hasExpert = (project.proposals || []).some((proposal) => upper(proposal?.status) === "ACCEPTED");
     const paidPaise = payments.reduce((sum, payment) => sum + Math.max(0, Number(payment.amountPaise || 0)), 0);
+    const fromRecordsPaise = payments
+      .filter((payment) => payment.amountFromRecords)
+      .reduce((sum, payment) => sum + Math.max(0, Number(payment.amountPaise || 0)), 0);
     const refundedPaise = refunds.filter((refund) => refund.status === S.PROCESSED).reduce((sum, refund) => sum + Number(refund.amountPaise || 0), 0);
     const inProgressPaise = refunds
       .filter((refund) => refund.status === S.CREATING || refund.status === S.PENDING)
@@ -591,7 +602,8 @@ export const createProjectRefundService = ({
       razorpayConfigured: typeof razorpay?.payments?.refund === "function",
       payments: payments.map(publicPayment),
       refunds,
-      totals: { paidPaise, refundedPaise, inProgressPaise },
+      // fromRecordsPaise: the part of paidPaise that is our own record, not confirmed by Razorpay.
+      totals: { paidPaise, refundedPaise, inProgressPaise, fromRecordsPaise },
       expertPayouts: await expertPayouts(project.id),
       hints: {
         // The doc's rule: no expert 48 hours after the 20% → full refund. Shown to the team; never automatic here.
@@ -688,7 +700,9 @@ export const createProjectRefundService = ({
     const payments = await buildPayments(project, rows);
     const payment = payments.find((entry) => entry.key === parsed.paymentKey);
     if (!payment) throw new RefundError("PAYMENT_NOT_FOUND", "This payment was not found on the project. Refresh the page.", 404);
-    if (payment.problem) throw new RefundError("PAYMENT_PROBLEM", problemText(payment.problem), 409);
+    if (payment.problem || payment.amountFromRecords) {
+      throw new RefundError("PAYMENT_PROBLEM", problemText(payment.problem) || "Razorpay could not confirm this payment, so it can't be refunded here.", 409);
+    }
     if (payment.inProgress) throw new RefundError("IN_PROGRESS", "Another refund of this payment is still being processed. Wait a minute and refresh.", 409);
     const check = checkRefundAmount({ payment, full: parsed.full, amountPaise: parsed.amountPaise });
     if (!check.ok) throw new RefundError(check.code, check.message, check.code === "BAD_AMOUNT" ? 400 : 409);

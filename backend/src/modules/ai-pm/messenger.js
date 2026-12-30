@@ -261,6 +261,23 @@ export const createMessenger = ({
     return fresh || (typeof aiProjectOrId === "object" ? aiProjectOrId : null);
   };
 
+  /**
+   * The project's own step and part names (written by the team in the SOP or by a person), for the guard:
+   * their "payment" is work, not money talk. Change-request tasks are left out: they quote the client.
+   */
+  const trustedTermsFor = async (aiProjectId) => {
+    if (!aiProjectId) return [];
+    try {
+      const [tasks, phases] = await Promise.all([
+        typeof prisma.aiPmTask?.findMany === "function" ? prisma.aiPmTask.findMany({ where: { aiProjectId: String(aiProjectId) }, select: { title: true, isChangeRequest: true } }) : [],
+        typeof prisma.aiPmPhase?.findMany === "function" ? prisma.aiPmPhase.findMany({ where: { aiProjectId: String(aiProjectId) }, select: { name: true } }) : [],
+      ]);
+      return [...(tasks || []).filter((task) => !task?.isChangeRequest).map((task) => task?.title), ...(phases || []).map((phase) => phase?.name)].filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+
   const loadProject = async (projectId) =>
     projectId ? prisma.project.findUnique({ where: { id: projectId }, select: { id: true, title: true, ownerId: true } }).catch(() => null) : null;
 
@@ -543,7 +560,7 @@ export const createMessenger = ({
     }
 
     const guardRole = role === "PM" ? "PM" : role;
-    const guardOptions = guardOptionsFor(kind, guardRole);
+    const guardOptions = { ...guardOptionsFor(kind, guardRole), trusted: await trustedTermsFor(aiProject.id) };
     const subjectCheck = subject ? checkOutgoing(subject, guardOptions) : { ok: true, reasons: [], text: null };
     const bodyCheck = checkOutgoing(body, guardOptions);
     const reasons = [...new Set([...subjectCheck.reasons, ...bodyCheck.reasons])];
@@ -611,7 +628,7 @@ export const createMessenger = ({
     if (row.toRole !== "PM" && (await isTest(aiProject))) return { ok: false, error: "test_project" };
 
     const newBody = body === undefined || body === null ? row.body : String(body);
-    const guardOptions = guardOptionsFor(row.kind, row.toRole);
+    const guardOptions = { ...guardOptionsFor(row.kind, row.toRole), trusted: await trustedTermsFor(row.aiProjectId) };
     const check = checkOutgoing(fullText(row.subject, newBody), guardOptions);
     if (!check.ok) return { ok: false, error: "blocked", reasons: check.reasons };
     const bodyText = row.toRole === "PM" ? newBody.trim() : checkOutgoing(newBody, guardOptions).text;
@@ -662,7 +679,7 @@ export const createMessenger = ({
           summary.skipped += 1;
           continue;
         }
-        const check = checkOutgoing(fullText(row.subject, row.body), guardOptionsFor(row.kind, row.toRole));
+        const check = checkOutgoing(fullText(row.subject, row.body), { ...guardOptionsFor(row.kind, row.toRole), trusted: await trustedTermsFor(row.aiProjectId) });
         if (!check.ok) {
           await prisma.aiPmOutbox.update({ where: { id: row.id }, data: { status: OUTBOX_STATUS.BLOCKED, error: `Blocked by safety check: ${check.reasons.join(", ")}` } });
           summary.blocked += 1;
@@ -727,7 +744,7 @@ export const createMessenger = ({
     if (found.toRole !== "PM" && (await isTest(aiProject))) return { ok: false, error: "test_project" };
     // An edited text is only taken while nothing went out yet (FAILED), so nobody gets two versions.
     const edited = body !== undefined && body !== null && String(body).trim() && found.status === OUTBOX_STATUS.FAILED ? String(body) : null;
-    const guardOptions = guardOptionsFor(found.kind, found.toRole);
+    const guardOptions = { ...guardOptionsFor(found.kind, found.toRole), trusted: await trustedTermsFor(found.aiProjectId) };
     const check = checkOutgoing(fullText(found.subject, edited ?? found.body), guardOptions);
     if (!check.ok) return { ok: false, error: "blocked", reasons: check.reasons };
     let row = found;

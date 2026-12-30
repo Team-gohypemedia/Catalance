@@ -60,7 +60,7 @@ test("Final handover: every part approved and paid, the handover goes to the cli
   const last = result.steps[result.steps.length - 1];
   const handover = last.messages.find((message) => message.kind === "HANDOVER" && message.to === "CLIENT");
   assert.ok(handover, "the handover message");
-  assert.match(handover.body, /^Hi Priya, your website is complete\./);
+  assert.match(handover.body, /^Hi Priya, the work on your website is complete\./);
   assert.match(handover.body, /https:\/\/example\.com\/bloom\/part4-task1/);
   assert.ok(handover.body.includes(SANDBOX_REVIEWS_URL));
   assert.match(handover.body, /SEO for your new website/);

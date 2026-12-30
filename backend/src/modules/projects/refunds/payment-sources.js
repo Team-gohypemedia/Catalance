@@ -36,11 +36,51 @@
 //  * @property {string} refundMode       REFUND_MODE value
 //  * @property {boolean} fullOnly
 //  * @property {string|null} problem     why it cannot be refunded now (not_captured, razorpay_not_configured, ...)
+//  * @property {string|null} problemDetail  Razorpay's own short words when it refused the lookup (staff only)
+//  * @property {boolean} amountFromRecords amountPaise is OUR record (Razorpay could not be read): never refundable here
 //  */
 
+import { gstFor, resolveProjectPaymentPlan } from "../project-payment-plan.js";
 import { REFUND_MODE, REFUND_SOURCE, SOURCE_LABELS, baseShareOfPayment, deriveBaseFromTotal, notesOf, paymentKeyOf, rupeesToPaise } from "./refund-math.js";
 
 const RAZORPAY_PAYMENT_ID = /^pay_[A-Za-z0-9]{2,40}$/;
+
+// The payment could not be read from Razorpay: the amount (if any) is our own record and nothing is refunded here.
+const LOOKUP_PROBLEMS = Object.freeze(["razorpay_not_configured", "razorpay_unavailable", "razorpay_not_found", "razorpay_auth_failed"]);
+export const isLookupProblem = (problem) => LOOKUP_PROBLEMS.includes(String(problem || ""));
+
+/**
+ * Why Razorpay's payments.fetch failed. The SDK throws { statusCode, error: { code, description } } when Razorpay
+ * answered, and a plain Error when it never answered (network, timeout).
+ *   401 / 403            → "razorpay_auth_failed" (Razorpay refused this server's keys)
+ *   other 4xx (not 408 / 429), e.g. 400 "The id provided does not exist"
+ *                        → "razorpay_not_found" (no such payment under these keys: often test vs live keys)
+ *   5xx, 408, 429, no answer → "razorpay_unavailable" (try again later)
+ */
+export const classifyRazorpayLookupError = (error) => {
+  const status = Number(error?.statusCode);
+  if (Number.isFinite(status) && status > 0) {
+    if (status === 401 || status === 403) return "razorpay_auth_failed";
+    if (status >= 400 && status < 500 && status !== 408 && status !== 429) return "razorpay_not_found";
+    return "razorpay_unavailable";
+  }
+  const code = String(error?.error?.code || "").toUpperCase();
+  const description = String(error?.error?.description || "");
+  if (code === "BAD_REQUEST_ERROR" || /does not exist/i.test(description)) return "razorpay_not_found";
+  return "razorpay_unavailable";
+};
+
+/** Razorpay's own description of the error, short and plain, never a key. null when Razorpay did not answer. */
+export const razorpayLookupDetail = (error) => {
+  const description = error?.error?.description;
+  if (!description) return null;
+  const text = String(description)
+    .replace(/\brzp_(?:live|test)_[A-Za-z0-9]+/gi, "[key]")
+    .replace(/[<>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text ? text.slice(0, 200) : null;
+};
 const WHATSAPP_HELD_STATUSES = Object.freeze(["PAID", "MISMATCH", "REFUND_PENDING"]);
 const WHATSAPP_LISTED_STATUSES = Object.freeze([...WHATSAPP_HELD_STATUSES, "APPLIED", "REFUNDED"]);
 
@@ -91,16 +131,25 @@ export const describeRazorpayPayment = async ({
     fullOnly: false,
     razorpayStatus: null,
     problem: null,
+    problemDetail: null,
+    amountFromRecords: false,
   };
-  if (!razorpay?.payments?.fetch) return { ...entry, problem: "razorpay_not_configured" };
+  // Razorpay could not be read: keep our recorded amount (if any), marked as ours; never refundable here.
+  const unread = (problem, problemDetail = null) => ({ ...entry, problem, problemDetail, amountFromRecords: entry.amountPaise !== null });
+  if (!razorpay?.payments?.fetch) return unread("razorpay_not_configured");
   let payment;
   try {
     payment = await razorpay.payments.fetch(razorpayPaymentId);
   } catch (error) {
-    logger?.warn?.("[refunds] Razorpay payment lookup failed:", error?.error?.description || error?.message || error);
-    return { ...entry, problem: "razorpay_unavailable" };
+    const problem = classifyRazorpayLookupError(error);
+    const detail = razorpayLookupDetail(error);
+    logger?.warn?.(
+      `[refunds] Razorpay payment lookup failed (${problem}${error?.statusCode ? `, HTTP ${error.statusCode}` : ""}) for ${razorpayPaymentId}:`,
+      detail || error?.message || error
+    );
+    return unread(problem, detail);
   }
-  if (!payment || String(payment.id || "") !== String(razorpayPaymentId)) return { ...entry, problem: "razorpay_unavailable" };
+  if (!payment || String(payment.id || "") !== String(razorpayPaymentId)) return unread("razorpay_unavailable");
 
   let notesProjectId = projectIdInNotes(payment.notes);
   let orderNotes = {};
@@ -209,6 +258,33 @@ export const whatsappPrepaymentSource = Object.freeze({
   },
 });
 
+/**
+ * What the website charges per installment of this project, from our payment plan (as verifyUpfrontPayment charges
+ * it: base + GST): sequence → { base, totalPaise }. Empty when the plan can't be read.
+ */
+const recordedInstallmentAmounts = async ({ prisma, project, logger }) => {
+  try {
+    if (typeof prisma?.project?.findUnique !== "function") return new Map();
+    const row = await prisma.project.findUnique({ where: { id: String(project.id) } });
+    if (!row) return new Map();
+    const proposals = Array.isArray(row.proposals)
+      ? row.proposals
+      : typeof prisma.proposal?.findMany === "function"
+        ? await prisma.proposal.findMany({ where: { projectId: String(row.id), status: "ACCEPTED" } })
+        : [];
+    const plan = resolveProjectPaymentPlan({ ...row, proposals: Array.isArray(proposals) ? proposals : [] });
+    const out = new Map();
+    for (const installment of plan?.installments || []) {
+      const base = Math.round(Number(installment?.amount) || 0);
+      if (base > 0) out.set(Number(installment.sequence), { base, totalPaise: rupeesToPaise(base + gstFor(base)) });
+    }
+    return out;
+  } catch (error) {
+    logger?.warn?.("[refunds] payment plan not read for recorded amounts:", error?.message || error);
+    return new Map();
+  }
+};
+
 export const websiteCheckoutSource = Object.freeze({
   source: REFUND_SOURCE.WEBSITE,
   async list({ prisma, razorpay, project, logger }) {
@@ -227,7 +303,7 @@ export const websiteCheckoutSource = Object.freeze({
       if (String(data.projectId || "") !== String(project.id) || !RAZORPAY_PAYMENT_ID.test(paymentId) || found.has(paymentId)) continue;
       found.set(paymentId, { paymentId, installment: data.installmentSequence, paidAt: row.createdAt });
     }
-    return Promise.all(
+    const described = await Promise.all(
       [...found.values()].map((entry) =>
         describeRazorpayPayment({
           razorpay,
@@ -243,6 +319,15 @@ export const websiteCheckoutSource = Object.freeze({
         })
       )
     );
+    // Razorpay could not be read: show what the website charged for that installment (our payment plan) instead of
+    // nothing, marked as our record. Still not refundable (the problem stays).
+    const unread = described.filter((entry) => isLookupProblem(entry.problem) && entry.amountPaise === null && entry.installment);
+    if (!unread.length) return described;
+    const recorded = await recordedInstallmentAmounts({ prisma, project, logger });
+    return described.map((entry) => {
+      const amounts = unread.includes(entry) ? recorded.get(Number(entry.installment)) : null;
+      return amounts ? { ...entry, amountPaise: amounts.totalPaise, baseAmount: amounts.base, amountFromRecords: true } : entry;
+    });
   },
 });
 

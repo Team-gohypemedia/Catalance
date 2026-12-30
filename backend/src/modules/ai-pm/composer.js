@@ -509,6 +509,10 @@ const INPUT_LOCAL = {
     hi: ({ name, items, label, due }) => `नमस्ते ${name}, एक छोटी सी याद: ${label} के लिए हमें अभी भी ${items} चाहिए। कृपया ${due} तक यहीं भेजें।`,
     hinglish: ({ name, items, label, due }) => `Hi ${name}, ek chhota sa reminder: ${label} ke liye humein abhi bhi ${items} chahiye. Please ${due} tak yahin bhejein.`,
   },
+  received: {
+    hi: ({ name, expert, items }) => `धन्यवाद ${name}। मैंने ${expert} को बता दिया है कि आपने ${items} भेज दिया है। वे इसे देखकर यहीं बताएँगे अगर कुछ और चाहिए।`,
+    hinglish: ({ name, expert, items }) => `Thanks ${name}. Maine ${expert} ko bata diya hai ki aapne ${items} bhej diya hai. Wo check karke yahin batayenge agar kuch aur chahiye.`,
+  },
   waiting: {
     hi: ({ items }) => `आगे बढ़ने के लिए हम आपसे ${items} का इंतज़ार कर रहे हैं।`,
     hinglish: ({ items }) => `Aage badhne ke liye hum aapse ${items} ka wait kar rahe hain.`,
@@ -695,7 +699,8 @@ export const polishProblem = (template, polished, { role, taskTitles = [], dueTe
   const text = String(polished || "").trim();
   if (!text) return "the AI reply was empty";
   if (text.length > Math.max(base.length * 2 + 200, 400)) return "too long";
-  const safety = checkOutgoing(text, { role });
+  // The task titles come from the plan: their "payment" is work (see guard.js "trusted").
+  const safety = checkOutgoing(text, { role, trusted: taskTitles });
   if (!safety.ok) return `failed the safety check (${safety.reasons.join(", ")})`;
   if (role !== "PM" && /\bfreelanc/i.test(text)) return "used the word freelancer";
   if (/\bAI\b/.test(base) && !/\bAI\b/.test(text)) return "left out that the message comes from the AI";
@@ -721,8 +726,15 @@ export const polishProblem = (template, polished, { role, taskTitles = [], dueTe
     for (const word of dateWordsIn(text)) if (!allowedDates.has(word)) return "a new date was added";
   }
   if (blocked && ON_TRACK_RE.test(text) && !ON_TRACK_RE.test(base)) return "said the work is on track while some work waits";
+  // A deadline the plan does not have ("please finish today" next to a task due 13 Jan) contradicts the dates.
+  if (URGENCY_RE.test(text) && !URGENCY_RE.test(base)) return "added a deadline that is not in the plan";
+  // A made-up placeholder ("[link]", "[date]", "[name]") would reach the person as it is.
+  for (const placeholder of text.match(PLACEHOLDER_RE) || []) if (!base.includes(placeholder)) return `added a placeholder (${placeholder})`;
   return null;
 };
+const URGENCY_RE =
+  /\b(?:finish(?:ed)? (?:it |this |them |these |everything )?(?:by )?today|(?:by|before) (?:today|tonight|the end of (?:the )?day|end of (?:the )?day|eod)|today itself|right away|immediately|asap|urgent(?:ly)?|aaj hi|aaj tak)\b/i;
+const PLACEHOLDER_RE = /\[[^\]\n]{1,40}\]|\{[a-z_]{1,30}\}/gi;
 
 /** True when the polished text keeps every task line, link and number and passes the guard. */
 export const isValidPolish = (template, polished, options = {}) => polishProblem(template, polished, options) === null;
@@ -1039,8 +1051,8 @@ export const createComposer = ({ llm = null, logger = console, polish = true, no
       due: askDue(dueDate, at, language2),
       expert: firstName(expert) === "there" ? { en: "our expert", hi: "हमारे एक्सपर्ट", hinglish: "hamare expert" }[language2] : firstName(expert),
     });
-    const key = { request: "input.request", chase: "input.chase", blocked: "input.blocked" }[kind] || "input.request";
-    const local = INPUT_LOCAL[{ request: "request", chase: "chase", blocked: "blocked" }[kind] || "request"];
+    const key = { request: "input.request", chase: "input.chase", blocked: "input.blocked", received: "input.received" }[kind] || "input.request";
+    const local = INPUT_LOCAL[{ request: "request", chase: "chase", blocked: "blocked", received: "received" }[kind] || "request"];
     const text = w.line(key, () => vars("en"), () => local[lang](vars(lang)));
     return fixedMessage({ subjectKey: "subject.input", project, parts: [text, ...(kind === "request" ? ask.lines : [])], language: lang, w });
   };
@@ -1149,7 +1161,7 @@ export const createComposer = ({ llm = null, logger = console, polish = true, no
     }
     askParts.forEach((part, i) => {
       if (!answers[i]) answers[i] = ruleAnswerFor(part, { deliverables: context?.deliverables, language: lang });
-      if (answers[i] && !checkOutgoing(answers[i], { role: recipientRole }).ok) answers[i] = null;
+      if (answers[i] && (!checkOutgoing(answers[i], { role: recipientRole }).ok || (answers[i].match(PLACEHOLDER_RE) || []).length)) answers[i] = null;
     });
     const answered = [...new Set(answers.filter(Boolean).map((text) => sentence(text)))];
     if (!answered.length) return null;
@@ -1213,7 +1225,8 @@ export const createComposer = ({ llm = null, logger = console, polish = true, no
             ],
           });
           const parsed = answerSchema.safeParse(parseJson(reply?.content));
-          if (parsed.success && parsed.data.answerable && clean(parsed.data.answer)) {
+          // An answer with a made-up placeholder ("[link]") is not used.
+          if (parsed.success && parsed.data.answerable && clean(parsed.data.answer) && !(clean(parsed.data.answer).match(PLACEHOLDER_RE) || []).length) {
             text = clean(parsed.data.answer);
             used = "ai";
             knowledge = knowledgeRefs(picked);

@@ -119,6 +119,8 @@ export const normalizeAiPmRecord = (record) => {
     outbox: asArray(record.outbox),
     runLogs: asArray(record.runLogs || record.runs),
     summary: record.summary || null,
+    // The Rules limit of change rounds per part (null: not sent by an older server).
+    changeRoundsIncluded: Number.isInteger(Number(record.changeRoundsIncluded)) && Number(record.changeRoundsIncluded) > 0 ? Number(record.changeRoundsIncluded) : null,
   };
 };
 

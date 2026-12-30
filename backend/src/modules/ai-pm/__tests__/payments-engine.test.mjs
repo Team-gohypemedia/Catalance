@@ -163,7 +163,8 @@ test("Rules off (default): the client's approval completes the part in Catalance
   assert.deepEqual([...w.project().verifiedTasks].sort(), sopKeysOf(w, one), "the same keys as the PM's Confirm");
   assert.equal(w.escalations("PHASE_READY").length, 0);
   assert.equal(two.status, "IN_PROGRESS");
-  const thanks = w.outbox({ kind: "THANKS", toRole: "CLIENT" });
+  // The client also gets a thank-you when they send their files (dedupeKey input-thanks:…): not counted here.
+  const thanks = w.outbox({ kind: "THANKS", toRole: "CLIENT" }).filter((row) => !String(row.dedupeKey || "").startsWith("input-thanks:"));
   assert.equal(thanks.length, 1);
   assert.equal(thanks[0].status, "SENT", "a fixed text is sent even when client messages are drafts");
   assert.match(thanks[0].body, /^Thank you for approving "Sign-up & Requirements"|^Thank you for approving "Onboarding & Requirements"/);
@@ -406,7 +407,7 @@ test("final handover: after the last approval with everything paid, the handover
   assert.equal(handover.status, "SENT");
   assert.equal(handover.dedupeKey, "handover:client");
   assert.equal(handover.subject, "Bloom Bakery website: your project is complete");
-  assert.match(handover.body, /^Hi Priya, your website is complete\. Thank you for working with Catalance!/);
+  assert.match(handover.body, /^Hi Priya, the work on your website is complete\. Thank you for working with Catalance!/);
   assert.match(handover.body, /Your final files and links:\nhttps:\/\/example\.com\/bloom\/part4-task1/);
   assert.match(handover.body, /A short guide:/);
   assert.ok(handover.body.includes(SANDBOX_REVIEWS_URL));

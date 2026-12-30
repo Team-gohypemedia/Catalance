@@ -21,19 +21,27 @@ export default function SopStepClientFields({ step, onChange }) {
           {on ? "The AI asks the client for this with a date, then reminds them." : "Turn on when the client must send something for this step."}
         </span>
       </label>
+      {/* Every step: the short name the client reads instead of the team's step name. */}
+      <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
+        <div className="space-y-1">
+          <p className={LABEL}>Client label</p>
+          <Input
+            value={step.clientLabel || ""}
+            maxLength={80}
+            onChange={(e) => onChange({ clientLabel: e.target.value })}
+            placeholder={on ? "Logo and photos" : "Sitemap (list of pages)"}
+            className="h-9"
+            aria-label="Client label"
+          />
+        </div>
+        <p className="self-end pb-2 text-xs text-muted-foreground">
+          The short name the client sees for this step in updates and approvals, for example &quot;Sitemap&quot; instead of
+          &quot;Agree the sitemap with the client&quot;. Empty: the step name is used.
+        </p>
+      </div>
       {on ? (
         <>
-          <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_120px]">
-            <div className="space-y-1">
-              <p className={LABEL}>Client label</p>
-              <Input
-                value={step.clientLabel || ""}
-                maxLength={80}
-                onChange={(e) => onChange({ clientLabel: e.target.value })}
-                placeholder="Logo and photos"
-                className="h-9"
-              />
-            </div>
+          <div className="grid gap-2 md:grid-cols-[minmax(0,1.4fr)_120px]">
             <div className="space-y-1">
               <p className={LABEL}>What to ask the client</p>
               <Input
@@ -57,8 +65,8 @@ export default function SopStepClientFields({ step, onChange }) {
             </div>
           </div>
           <p className="text-xs text-muted-foreground">
-            The client reads: &quot;Please share {String(step.clientAsk || "").trim() || "your logo and 5 to 10 photos"} by Wednesday.&quot; The client
-            label is the short name the client and the expert see. Never ask for money, prices or passwords here.
+            The client reads: &quot;Please share {String(step.clientAsk || "").trim() || "your logo and 5 to 10 photos"} by Wednesday.&quot; Never
+            ask for money, prices or passwords here.
           </p>
         </>
       ) : null}

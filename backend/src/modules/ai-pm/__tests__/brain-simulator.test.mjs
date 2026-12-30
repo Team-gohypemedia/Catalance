@@ -367,7 +367,7 @@ test("expert finishes a task: link checked, client asked, Approve completes it",
   const ask = done.messages.find((message) => message.kind === "APPROVAL_REQUEST");
   assert.equal(ask.to, "CLIENT");
   assert.equal(ask.status, "DRAFT");
-  assert.match(ask.body, /https:\/\/example\.com\/bloom\/sitemap/);
+  assert.match(ask.body, /https:\/\/example\.com\/bloom\/task1/);
   assert.equal(approve.actor, "client");
   assert.ok(approve.changes.includes("“Review client proposal and define website sitemap” is approved by the client and complete"));
   assert.equal(nextDay.at, "Wed 10:00");

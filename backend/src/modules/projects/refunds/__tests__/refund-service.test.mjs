@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createProjectRefundService, parseRefundInput, resolveRefundRole } from "../refund-service.js";
 import { STALE_LOCK_MS } from "../refund-math.js";
+import { classifyRazorpayLookupError, razorpayLookupDetail } from "../payment-sources.js";
 import { createClock, createNotifier, createPrisma, createRazorpay, signWebhook, silentLogger } from "./refund-fakes.helper.mjs";
 
 const SECRET = "whsec_test";
@@ -507,4 +508,102 @@ test("without Razorpay keys nothing can be refunded and the reason is shown", as
 
 test("a server without the project_refunds table answers 503 (not ready), never crashes", () => {
   assert.throws(() => createProjectRefundService({ prisma: {} }), (error) => error.code === "NOT_READY" && error.status === 503);
+});
+
+// The live bug: Razorpay answered "The id provided does not exist" (e.g. a test payment looked up with live keys) and the
+// card said "could not be reached", "Paid ₹0".
+const BILLED_PROJECT = {
+  id: "p1",
+  title: "Cleclo website",
+  ownerId: "client_1",
+  managerId: "pm_1",
+  spent: 10000,
+  budget: 50000,
+  status: "IN_PROGRESS",
+  proposals: [{ id: "prop_1", status: "ACCEPTED", freelancerId: "fl_1" }],
+};
+
+test("Razorpay says the payment does not exist: razorpay_not_found, our recorded amount shown, never refunded", async () => {
+  const rz = createRazorpay({ payments: {}, orders: {} });
+  const { service } = setup({ rz, world: { projects: [structuredClone(BILLED_PROJECT)] } });
+  const overview = await service.getOverview({ projectId: "p1", userId: "admin_1" });
+  assert.equal(overview.payments.length, 1);
+  const [payment] = overview.payments;
+  assert.equal(payment.problem, "razorpay_not_found");
+  assert.match(payment.problemText, /test payment checked with live keys/);
+  assert.doesNotMatch(payment.problemText, /could not be reached/);
+  assert.equal(payment.problemDetail, "The id provided does not exist");
+  assert.equal(payment.amountPaise, 1180000, "part 1 of the plan: 10,000 + GST");
+  assert.equal(payment.amountFromRecords, true);
+  assert.equal(payment.refundablePaise, 0);
+  assert.equal(overview.totals.paidPaise, 1180000);
+  assert.equal(overview.totals.fromRecordsPaise, 1180000);
+  await rejects(refund(service, { paymentKey: WEB_KEY, full: true }), "PAYMENT_PROBLEM", 409);
+  await rejects(refund(service, { paymentKey: WEB_KEY, amount: "100" }), "PAYMENT_PROBLEM", 409);
+  assert.equal(rz.calls.refund.length, 0, "never asks Razorpay to refund a payment it could not read");
+});
+
+test("Razorpay not reachable (network): razorpay_unavailable, our recorded amount shown, not refundable", async () => {
+  const rz = createRazorpay();
+  rz.behaviour.fetchFails = true;
+  const { service } = setup({ rz, world: { projects: [structuredClone(BILLED_PROJECT)] } });
+  const overview = await service.getOverview({ projectId: "p1", userId: "pm_1" });
+  const [payment] = overview.payments;
+  assert.equal(payment.problem, "razorpay_unavailable");
+  assert.match(payment.problemText, /could not be reached/);
+  assert.equal(payment.problemDetail, null);
+  assert.equal(payment.amountPaise, 1180000);
+  assert.equal(payment.amountFromRecords, true);
+  assert.equal(payment.refundablePaise, 0);
+  await rejects(refund(service, { paymentKey: WEB_KEY, full: true }), "PAYMENT_PROBLEM", 409);
+  assert.equal(rz.calls.refund.length, 0);
+  // Razorpay back: confirmed by Razorpay again, refundable.
+  rz.behaviour.fetchFails = false;
+  const again = (await service.getOverview({ projectId: "p1", userId: "pm_1" })).payments[0];
+  assert.equal(again.problem, null);
+  assert.equal(again.amountFromRecords, false);
+  assert.equal(again.refundablePaise, 1180000);
+});
+
+test("lookup failed and no plan to read: the amount stays unknown (not ₹0 from a guess), not refundable", async () => {
+  const rz = createRazorpay({ payments: {}, orders: {} });
+  const { service } = setup({ rz });
+  const overview = await service.getOverview({ projectId: "p1", userId: "admin_1" });
+  assert.equal(overview.payments[0].problem, "razorpay_not_found");
+  assert.equal(overview.payments[0].amountPaise, null);
+  assert.equal(overview.payments[0].amountFromRecords, false);
+  assert.equal(overview.payments[0].refundablePaise, 0);
+});
+
+test("WhatsApp 20% applied at the hire, Razorpay lookup refused: the prepayment row's amount, marked as ours, not refundable", async () => {
+  const world = {
+    notifications: [],
+    prepayments: [
+      { id: "pp_1", projectId: "p1", status: "APPLIED", razorpayPaymentId: "pay_wa1", totalAmount: 11800, baseAmount: 10000, installment: 1, paidAt: new Date(), createdAt: new Date(), notes: {} },
+    ],
+  };
+  const rz = createRazorpay({ payments: {}, orders: {} });
+  const { service } = setup({ world, rz });
+  const overview = await service.getOverview({ projectId: "p1", userId: "admin_1" });
+  const [payment] = overview.payments;
+  assert.equal(payment.problem, "razorpay_not_found");
+  assert.equal(payment.amountPaise, 1180000);
+  assert.equal(payment.amountFromRecords, true);
+  assert.equal(payment.refundablePaise, 0);
+  await rejects(refund(service, { paymentKey: "WHATSAPP_PREPAYMENT:pp_1", full: true }), "PAYMENT_PROBLEM", 409);
+  assert.equal(rz.calls.refund.length, 0);
+});
+
+test("Razorpay lookup errors: not found vs keys refused vs not reachable; Razorpay's words kept short, never a key", () => {
+  assert.equal(classifyRazorpayLookupError({ statusCode: 400, error: { code: "BAD_REQUEST_ERROR", description: "The id provided does not exist" } }), "razorpay_not_found");
+  assert.equal(classifyRazorpayLookupError({ statusCode: 404, error: {} }), "razorpay_not_found");
+  assert.equal(classifyRazorpayLookupError({ error: { code: "BAD_REQUEST_ERROR", description: "The id provided does not exist" } }), "razorpay_not_found");
+  assert.equal(classifyRazorpayLookupError({ statusCode: 401, error: { code: "BAD_REQUEST_ERROR", description: "Authentication failed" } }), "razorpay_auth_failed");
+  assert.equal(classifyRazorpayLookupError({ statusCode: 429, error: { description: "Too many requests" } }), "razorpay_unavailable");
+  assert.equal(classifyRazorpayLookupError({ statusCode: 502, error: { code: "SERVER_ERROR" } }), "razorpay_unavailable");
+  assert.equal(classifyRazorpayLookupError(new TypeError("Cannot read properties of undefined (reading 'status')")), "razorpay_unavailable");
+  assert.equal(classifyRazorpayLookupError(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })), "razorpay_unavailable");
+  assert.equal(razorpayLookupDetail(new Error("network down")), null);
+  assert.equal(razorpayLookupDetail({ error: { description: "Key rzp_live_AbC123xyz is not valid <b>now</b>" } }), "Key [key] is not valid bnow/b");
+  assert.equal(razorpayLookupDetail({ error: { description: "x".repeat(500) } }).length, 200);
 });

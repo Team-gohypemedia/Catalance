@@ -6,6 +6,8 @@ import {
   formatInrPaise,
   newRefundKey,
   parseRupeesToPaise,
+  paymentAmountLabel,
+  paymentProblems,
   projectRefundsApi,
   refundablePayments,
   validateRefundForm,
@@ -79,4 +81,26 @@ test("api: the right paths and methods; server messages become errors with the s
     ["GET /projects/p%201/refunds", "POST /projects/p1/refunds", "POST /projects/p1/refunds/sync"]
   );
   assert.equal(calls[1].body, JSON.stringify({ paymentKey: "x" }));
+});
+
+test("payments Razorpay could not read: one line per reason with Razorpay's words, our amount marked, never refundable", () => {
+  const notFound = "Razorpay does not have this payment under the keys this server uses.";
+  const overview = {
+    payments: [
+      { key: "WEBSITE:pay_1", amountPaise: 1180000, amountFromRecords: true, refundablePaise: 0, problem: "razorpay_not_found", problemText: notFound, problemDetail: "The id provided does not exist" },
+      { key: "WEBSITE:pay_2", amountPaise: 1652000, amountFromRecords: true, refundablePaise: 1652000, problem: "razorpay_not_found", problemText: notFound, problemDetail: "The id provided does not exist" },
+      { key: "WEBSITE:pay_3", amountPaise: null, refundablePaise: 0, problem: "razorpay_unavailable", problemText: "Razorpay could not be reached.", problemDetail: null },
+      { key: "WEBSITE:pay_4", amountPaise: 590000, amountFromRecords: false, refundablePaise: 590000, problem: null, problemText: null },
+    ],
+  };
+  assert.deepEqual(paymentProblems(overview), [
+    { text: notFound, details: ["The id provided does not exist"] },
+    { text: "Razorpay could not be reached.", details: [] },
+  ]);
+  assert.deepEqual(paymentProblems(null), []);
+  assert.equal(paymentAmountLabel(overview.payments[0]), "₹11,800 (our records)");
+  assert.equal(paymentAmountLabel(overview.payments[2]), "Payment");
+  assert.equal(paymentAmountLabel(overview.payments[3]), "₹5,900");
+  // From our records is never refundable, even if an amount says so.
+  assert.deepEqual(refundablePayments(overview).map((payment) => payment.key), ["WEBSITE:pay_4"]);
 });

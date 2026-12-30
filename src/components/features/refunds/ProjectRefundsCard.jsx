@@ -6,7 +6,14 @@ import RefreshCw from "lucide-react/dist/esm/icons/refresh-cw";
 import AlertTriangle from "lucide-react/dist/esm/icons/alert-triangle";
 import { toast } from "sonner";
 import { useAuth } from "@/shared/context/AuthContext";
-import { REFUND_STATUS_LABELS, formatInrPaise, projectRefundsApi, refundablePayments } from "@/shared/lib/project-refunds";
+import {
+  REFUND_STATUS_LABELS,
+  formatInrPaise,
+  paymentAmountLabel,
+  paymentProblems,
+  projectRefundsApi,
+  refundablePayments,
+} from "@/shared/lib/project-refunds";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -135,7 +142,9 @@ export const ProjectRefundsCard = ({ projectId, onSpentChange, className = "" })
   const refunds = overview.refunds || [];
   const canRefundNow = refundablePayments(overview).length > 0;
   const unfinished = refunds.some((refund) => refund.status === "CREATING" || refund.status === "PENDING");
-  const problems = [...new Set(payments.map((payment) => payment.problemText).filter(Boolean))];
+  const problems = paymentProblems(overview);
+  const paidPaise = Number(overview.totals?.paidPaise || 0);
+  const fromRecordsPaise = Number(overview.totals?.fromRecordsPaise || 0);
   const shown = showAll ? refunds : refunds.slice(0, HISTORY_PREVIEW);
   const released = Number(overview.expertPayouts?.payments || 0) + Number(overview.expertPayouts?.payoutRequests || 0);
 
@@ -150,7 +159,9 @@ export const ProjectRefundsCard = ({ projectId, onSpentChange, className = "" })
             <div>
               <h3 className="text-base font-semibold text-foreground">Refunds</h3>
               <p className="text-xs text-muted-foreground">
-                Paid {formatInrPaise(overview.totals?.paidPaise)} · Refunded {formatInrPaise(overview.totals?.refundedPaise)}
+                Paid {formatInrPaise(paidPaise)}
+                {fromRecordsPaise > 0 ? (fromRecordsPaise >= paidPaise ? " (our records)" : ` (${formatInrPaise(fromRecordsPaise)} from our records)`) : ""}
+                {" · "}Refunded {formatInrPaise(overview.totals?.refundedPaise)}
                 {Number(overview.totals?.inProgressPaise || 0) > 0 ? ` · Processing ${formatInrPaise(overview.totals.inProgressPaise)}` : ""}
               </p>
             </div>
@@ -174,11 +185,21 @@ export const ProjectRefundsCard = ({ projectId, onSpentChange, className = "" })
             No expert is assigned 48 hours after the payment. Our rule: the 20% is refunded in full.
           </p>
         )}
-        {problems.map((text) => (
-          <p key={text} className="text-xs text-muted-foreground">
-            {text}
-          </p>
+        {problems.map(({ text, details }) => (
+          <div key={text} className="space-y-0.5 text-xs text-muted-foreground">
+            <p>{text}</p>
+            {details.map((detail) => (
+              <p key={detail} className="text-[11px]">
+                Razorpay said: {detail}
+              </p>
+            ))}
+          </div>
         ))}
+        {fromRecordsPaise > 0 && (
+          <p className="text-[11px] text-muted-foreground">
+            {"Amounts marked \"our records\" come from Catalance's own payment records. Razorpay did not confirm them, so they can't be refunded here."}
+          </p>
+        )}
         {payments.length === 0 && <p className="text-xs text-muted-foreground">No online payment on this project yet.</p>}
         {payments.length > 0 && (
           <div className="space-y-1">
@@ -186,7 +207,7 @@ export const ProjectRefundsCard = ({ projectId, onSpentChange, className = "" })
               <div key={payment.key} className="flex items-center justify-between gap-2 text-xs">
                 <span className="truncate text-muted-foreground">
                   {[
-                    payment.amountPaise === null ? "Payment" : formatInrPaise(payment.amountPaise),
+                    paymentAmountLabel(payment),
                     payment.installment ? `Part ${payment.installment}` : null,
                     payment.sourceLabel,
                   ]

@@ -39,6 +39,7 @@ import {
   couldNotOpenEscalation,
   evaluateEscalations,
   fourthRevisionEscalation,
+  lateWorkSignals,
   moneyEscalation,
   overdueAnswerEscalation,
   parseInstruction,
@@ -1020,6 +1021,7 @@ export const createAiPmEngine = (deps = {}) => {
   // `kind`: "ROUND" (one of the included change rounds), "EXTRA" (approved by the PM past the
   // included rounds) or "REWORK" (work that missed the brief or earlier feedback: no round).
   // `about`: the task the change is about (null = the whole phase).
+  const CHANGE_DUE_HOUR = 18;
   const addChangeTask = async (ctx, phase, { summary, content, messageId, round, kind = null, about = null }) => {
     const extra = round != null && round > ctx.rules.maxRevisionRounds;
     const taskKind = kind === "REWORK" ? "REWORK" : extra ? "EXTRA" : "ROUND";
@@ -1035,7 +1037,9 @@ export const createAiPmEngine = (deps = {}) => {
       status: TASK_STATUS.TODO,
       waitingOn: WAITING_ON.FREELANCER,
       order: 0,
-      dueDate: addWorkingDays(ctx.now, 1),
+      // A normal working deadline: the end of the next working day (6 pm India time), like the plan's tasks,
+      // not "the same minute tomorrow" (which read as "by 10:20am today" in the next morning's list).
+      dueDate: addWorkingDays(atIst(ctx.now, CHANGE_DUE_HOUR), 1),
     };
     const task = await planStore.addTask(ctx.aiProject.id, phase.id, fields);
     const row = task && task.id ? task : { id: null, aiProjectId: ctx.aiProject.id, phaseId: phase.id, ...fields };
@@ -1286,17 +1290,30 @@ export const createAiPmEngine = (deps = {}) => {
     return row;
   };
 
+  /** An approval tag that names other work waiting for the client (not the steps the client just sent). */
+  const namesReadyWork = (ctx, tag, receivedInputs) => {
+    if (tag.type !== TAG_TYPE.APPROVAL) return false;
+    const linked = taskById(ctx, tag.linkedTaskId);
+    if (!linked || receivedInputs.some((entry) => entry.taskId === linked.id)) return false;
+    const phase = phaseById(ctx, linked.phaseId);
+    return phase?.status === PHASE_STATUS.AWAITING_APPROVAL || [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED].includes(linked.status);
+  };
+
   const handleMessage = async (ctx, message, tag, tagRow) => {
     const role = message.senderRole;
     const at = new Date(message.createdAt).toISOString();
     if (role === SENDER_ROLE.FREELANCER) ctx.settings.freelancerLastMessageAt = at;
     if (role === SENDER_ROLE.CLIENT) ctx.settings.clientLastMessageAt = at;
     if (role !== SENDER_ROLE.CLIENT && role !== SENDER_ROLE.FREELANCER) return; // Catalance staff: record only
-    if (role === SENDER_ROLE.CLIENT) await clientInputs.onClientMessage(ctx, message); // WS-B2: files the client sent
+    const receivedInputs = role === SENDER_ROLE.CLIENT ? (await clientInputs.onClientMessage(ctx, message)) || [] : []; // WS-B2: files the client sent
 
     // WS-B1: the client always gets a short holding reply while a person decides (money, refunds,
     // something new, messages the AI cannot place); the AI itself still answers none of it.
     if (tag.type === TAG_TYPE.MONEY) return handleMoney(ctx, message);
+
+    // The client said they sent what was asked (the expert is told, the client is thanked). The reader often
+    // calls "I have sent everything" an approval: it approves nothing, unless it names work that is ready.
+    if (receivedInputs.length && [TAG_TYPE.APPROVAL, TAG_TYPE.OTHER, TAG_TYPE.STATUS_REPLY].includes(tag.type) && !namesReadyWork(ctx, tag, receivedInputs)) return null;
 
     const lowConfidence = tag.confidence !== null && tag.confidence < ctx.rules.confidence;
     if (lowConfidence && ![TAG_TYPE.OTHER, TAG_TYPE.STATUS_REPLY].includes(tag.type)) {
@@ -1533,12 +1550,27 @@ export const createAiPmEngine = (deps = {}) => {
     return result;
   };
 
+  /** The expert has not answered the tasks since an earlier day, or a task or part is late. */
+  const workIsBehind = (ctx) => {
+    const since = ctx.settings?.expertSilentSince;
+    if (since && istDateKey(since) < istDateKey(ctx.now)) return true;
+    try {
+      const late = lateWorkSignals({ aiProject: ctx.aiProject, phases: ctx.phases, tasks: ctx.tasks, now: ctx.now, rules: ctx.rules });
+      return late.tasks.length > 0 || late.phases.length > 0;
+    } catch {
+      return false;
+    }
+  };
+
   const sendProgress = async (ctx) => {
     // WS-B2: what the client must send is said in plain words (waitingFor), and while anything waits for
     // the client or is on hold the update never says the work is going on as planned.
     const pending = pendingFromClient(ctx).filter((item) => item.type !== "input");
     const status = clientInputs.progressArgs(ctx);
     const moved = ctx.moved.slice(0, 6);
+    // Never "on track" while the expert has not answered since an earlier day or work is late: the AI
+    // wording is told the work waits, and a day with no news says the team is checking the work.
+    const behind = workIsBehind(ctx);
     if (!moved.length && !pending.length && status.askedToday) {
       // The client was asked for the files this morning: that message says it all.
       ctx.run.messages.push({ at: stamp(), kind: OUTBOX_KIND.PROGRESS, toRole: SENDER_ROLE.CLIENT, toUserId: ctx.client?.id || null, skipped: "inputs_asked" });
@@ -1551,7 +1583,7 @@ export const createAiPmEngine = (deps = {}) => {
         return { skipped: "no_news" };
       }
       const inProgress = ctx.phases.find((phase) => phase.status === PHASE_STATUS.IN_PROGRESS);
-      if (inProgress) moved.push(ctx.t("fact.phase_ongoing", { phase: inProgress.name }));
+      if (inProgress) moved.push(ctx.t(behind ? "fact.phase_checking" : "fact.phase_ongoing", { phase: inProgress.name }));
     }
     const composed = await compose(
       ctx,
@@ -1563,7 +1595,7 @@ export const createAiPmEngine = (deps = {}) => {
         pendingFromClient: pending.map(({ name, link, whatToCheck, type }) => ({ name, link, whatToCheck, type })),
         waitingFor: status.waitingFor,
         onHold: status.onHold,
-        blocked: status.blocked,
+        blocked: status.blocked || behind,
       },
       SENDER_ROLE.CLIENT
     );
@@ -2534,6 +2566,14 @@ export const createAiPmEngine = (deps = {}) => {
       outbox: outbox || [],
       runLogs: runLogs || [],
       tags: tags || [],
+      // The live Rules limit (AI PM Control → Rules → "Change rounds included in each part"), for "Changes used x of y".
+      changeRoundsIncluded: await (async () => {
+        try {
+          return rulesOf(await readBrain()).maxRevisionRounds;
+        } catch {
+          return null;
+        }
+      })(),
     };
   };
 

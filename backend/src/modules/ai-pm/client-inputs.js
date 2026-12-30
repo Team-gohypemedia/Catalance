@@ -139,6 +139,9 @@ const safeForClient = (text) => {
 
 // ------------------------------------------------------------------ the module
 
+const CLIENT_TAIL_RE = /\s+(?:together\s+)?(?:with|for|from|by)\s+(?:the\s+)?client\s*[.!]?\s*$/i;
+export const withoutClientTail = (title) => String(title || "").replace(CLIENT_TAIL_RE, "").trim();
+
 export const createClientInputs = (helpers = {}) => {
   const {
     prisma,
@@ -201,7 +204,9 @@ export const createClientInputs = (helpers = {}) => {
   const metaOf = (ctx, task) => (task?.sopTaskKey && ctx.stepMeta instanceof Map ? ctx.stepMeta.get(String(task.sopTaskKey)) || null : null);
 
   /** The name a client reads for a task: the SOP step's client label, else its title. */
-  const nameOf = (ctx, task) => clean(metaOf(ctx, task)?.clientLabel) || clean(task?.title) || "the work";
+  // Without a client label, a step name written for the team ("Agree the sitemap with the client") loses its
+  // "with the client" ending: the client reads "Agree the sitemap".
+  const nameOf = (ctx, task) => clean(metaOf(ctx, task)?.clientLabel) || withoutClientTail(clean(task?.title)) || clean(task?.title) || "the work";
 
   // ---------------- state ----------------
   const entriesOf = (ctx) => {
@@ -298,6 +303,21 @@ export const createClientInputs = (helpers = {}) => {
       if (reached(status) || (kind !== "request" && status)) entry.lastAskedAt = sentAt;
     }
     return { result, status, skipped: result?.skipped || (!status ? "not_written" : null) };
+  };
+
+  /**
+   * The client said they sent what was asked: a short reply that the expert has it (fixed text, so it goes
+   * out even when client messages are drafts). Not when a person has taken over: they answer.
+   */
+  const thankClient = async (ctx, entries, { dedupeKey }) => {
+    if (ctx.silent || !ctx.client?.id || !entries.length) return null;
+    const composed = await compose(
+      ctx,
+      "inputRequest",
+      { project: ctx.project, client: ctx.client, expert: ctx.freelancer, items: itemsOf(entries), now: ctx.now, kind: "received" },
+      SENDER_ROLE.CLIENT
+    );
+    return sendMessage(ctx, { kind: OUTBOX_KIND.THANKS, toRole: SENDER_ROLE.CLIENT, toUserId: ctx.client.id, composed, dedupeKey });
   };
 
   /** A short note to the expert. kind "asked" | "noted" | "received" | "moved". */
@@ -574,13 +594,14 @@ export const createClientInputs = (helpers = {}) => {
   };
 
   /** A client message: a file, or "sent / shared / uploaded", marks what was asked as received. */
+  /** → the entries marked received ([] when the message sent nothing that was asked for). */
   const onClientMessage = async (ctx, message) => {
     try {
       const open = openEntries(ctx);
-      if (!open.length || !saysSent(message)) return;
+      if (!open.length || !saysSent(message)) return [];
       const named = open.filter((entry) => matches(entry, message.content));
       // Without a file or a named thing, only a plain "sent them" counts (not "I shared the link with my partner").
-      if (!named.length && !message.attachment && !GENERIC_SENT_RE.test(String(message.content || ""))) return;
+      if (!named.length && !message.attachment && !GENERIC_SENT_RE.test(String(message.content || ""))) return [];
       const received = named.length ? named : open;
       const dueFloor = addWorkingDays(atIst(ctx.now, DUE_HOUR), 1);
       for (const entry of received) {
@@ -593,9 +614,12 @@ export const createClientInputs = (helpers = {}) => {
         await releaseTask(ctx, entry, { dueDate: later(planned, dueFloor), why: `the client sent ${entry.label}` });
         record(ctx, entry, message.attachment ? "the client sent a file" : "the client says it was sent");
       }
-      await tellExpert(ctx, { kind: "received", entries: received, dedupeKey: `input-received:${message.id || istDateKey(ctx.now)}` });
+      const note = await tellExpert(ctx, { kind: "received", entries: received, dedupeKey: `input-received:${message.id || istDateKey(ctx.now)}` });
+      if (note && !note.skipped) await thankClient(ctx, received, { dedupeKey: `input-thanks:${message.id || istDateKey(ctx.now)}` });
+      return received;
     } catch (error) {
       logger.error?.("[AI PM] could not mark the client's files as received:", error?.message || error);
+      return [];
     }
   };
 

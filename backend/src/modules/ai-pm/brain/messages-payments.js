@@ -57,7 +57,7 @@ export const PAYMENT_MESSAGES = Object.freeze([
   entry("subject.thanks", "subjects", "subject", "Thank you after an approval", "{title}: thank you", { vars: ["title"] }),
 
   // ------------------------------------------------------------ handover
-  entry("handover.intro", "handover", "text", "Client: the work is complete", "Hi {name}, {label} is complete. Thank you for working with Catalance!", { ...C, vars: ["name", "label"] }),
+  entry("handover.intro", "handover", "text", "Client: the work is complete", "Hi {name}, the work on {label} is complete. Thank you for working with Catalance!", { ...C, vars: ["name", "label"] }),
   entry("handover.files", "handover", "text", "Client: the final files and links", "Your final files and links:\n{links}", { ...C, vars: ["links"], hint: "{links} is one link per line, from the work the expert shared." }),
   entry("handover.files_none", "handover", "line", "Client: no links were shared", "Your Catalance project manager will share the final files with you.", C),
   entry("handover.guide", "handover", "text", "Client: a short guide", "A short guide: keep these links safe, and check everything once more on your phone and your computer. If anything needs a small fix, just reply here.", C),

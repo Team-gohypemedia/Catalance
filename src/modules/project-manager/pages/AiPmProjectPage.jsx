@@ -312,7 +312,7 @@ const AddTaskForm = ({ phaseId, onAdd }) => {
 
 // ---- phases ---------------------------------------------------------------------------------------------
 
-const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment }) => {
+const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment, roundsIncluded = 2 }) => {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ name: "", dueDate: "" });
   const [tellClient, setTellClient] = useState(undefined); // WS-C
@@ -394,7 +394,8 @@ const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment
               </div>
               <p className="text-xs text-muted-foreground">
                 {phase.dueDate ? `Due ${formatDate(phase.dueDate)}` : "No due date"} · {completed.length} of {tasks.length} completed ·
-                Changes used {Math.min(revisions, 3)} of 3{revisions > 3 ? ` (+${revisions - 3} more asked)` : ""}
+                Changes used {Math.min(revisions, roundsIncluded)} of {roundsIncluded}
+                {revisions > roundsIncluded ? ` (+${revisions - roundsIncluded} more asked)` : ""}
                 {cancelledCount ? ` · ${cancelledCount} cancelled` : ""}
               </p>
             </div>
@@ -875,6 +876,7 @@ const AiPmProjectPage = () => {
               onSavePhase={savePhase}
               onAddTask={addTask}
               onConfirmPayment={confirmPayment}
+              roundsIncluded={record.changeRoundsIncluded || 2}
             />
           ))
         )}

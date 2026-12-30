@@ -59,7 +59,10 @@ const quiet = { info() {}, warn() {}, error() {}, log() {}, debug() {} };
 
 // ------------------------------------------------------------------ ready-made scripts
 
-const EXPERT_DONE_TEXT = "The sitemap is done, here is the link https://example.com/bloom/sitemap";
+// The first task of the morning list, by its number, so the script works for every service (not only Website).
+const EXPERT_DONE_TEXT = "1 done, here is the link https://example.com/bloom/task1";
+// The client sends what the first part needs, in words that fit every service.
+const CLIENT_SENT_TEXT = "I have sent everything you asked for: the files and the access.";
 // WS-D: the expert reports the whole list of a part done (items 1 to 4 of the latest task list), one link each.
 const PART_DONE_TEXT = (part) => [1, 2, 3, 4].map((n) => `${n} done https://example.com/bloom/part${part}-task${n}`).join("\n");
 
@@ -80,7 +83,7 @@ export const SIMULATION_SCENARIOS = Object.freeze(
     {
       id: "expert-finishes-task",
       title: "Expert finishes a task",
-      description: "The expert says the sitemap is done and shares a link. The AI checks it, asks the client to look at it, the client presses Approve, and the next morning's list moves on.",
+      description: "The expert says the first task of the day is done and shares a link. The AI checks it, asks the client to look at it, the client presses Approve, and the next morning's list moves on.",
       steps: [{ action: "start" }, { action: "daily" }, { actor: "expert", text: EXPERT_DONE_TEXT }, { action: "approve" }, { action: "daily" }],
     },
     {
@@ -111,7 +114,7 @@ export const SIMULATION_SCENARIOS = Object.freeze(
     {
       id: "client-changes",
       title: "Client asks for changes",
-      description: "The expert shares the sitemap, the client asks for a change to it. The AI adds a change task in the client's own words (change round 1), sends it to the expert at once, tells the client it is noted, and puts it first in the next morning's list. The old sitemap is not put to the client for approval again.",
+      description: "The expert shares the first task, the client asks for a change to it. The AI adds a change task in the client's own words (change round 1), sends it to the expert at once, tells the client it is noted, and puts it first in the next morning's list. The old sitemap is not put to the client for approval again.",
       steps: [
         { action: "start" },
         { action: "daily" },
@@ -148,7 +151,7 @@ export const SIMULATION_SCENARIOS = Object.freeze(
       description: "The expert finishes parts 1 and 2 and the client approves them. Part 2 is a payment point: the client gets the payment link with the amount from the plan, the next part waits, and a reminder goes the next morning. The client pays (a made-up Razorpay payment), is thanked, and part 3 starts with its tasks.",
       steps: [
         { action: "start" },
-        { actor: "client", text: "I have sent the logo, photos, page text and hosting access." }, // WS-B2: the files the first part needs
+        { actor: "client", text: CLIENT_SENT_TEXT }, // WS-B2: the files the first part needs
         { action: "daily" },
         { actor: "expert", text: PART_DONE_TEXT(1) },
         { action: "approve" },
@@ -164,7 +167,7 @@ export const SIMULATION_SCENARIOS = Object.freeze(
       description: "The whole project: four parts done and approved, with the client paying at each payment point. After the last approval, with everything paid, the client gets the handover message (the work links, a short guide, the review link and one offer) and the project is marked delivered.",
       steps: [
         { action: "start" },
-        { actor: "client", text: "I have sent the logo, photos, page text and hosting access." }, // WS-B2: the files the first part needs
+        { actor: "client", text: CLIENT_SENT_TEXT }, // WS-B2: the files the first part needs
         { action: "daily" },
         { actor: "expert", text: PART_DONE_TEXT(1) },
         { action: "approve" },

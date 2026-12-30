@@ -116,6 +116,18 @@ const PM_ROLES = new Set(["PM", "CATALANCE", "ADMIN", "PROJECT_MANAGER"]);
 
 const matches = (rule, text) => (typeof rule === "function" ? Boolean(rule(text)) : rule.test(text));
 
+// Words from the project's own plan (SOP step and part names, written by the Catalance team): a "payment"
+// there is work ("Add contact form, WhatsApp button and payments if agreed"), not money talk. Only the
+// money-word rules skip them; amounts, secrets, contact and payment details are checked on the whole text.
+const escapeRe = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, (char) => `\\${char}`);
+const withoutTrusted = (text, trusted) => {
+  if (!Array.isArray(trusted) || !trusted.length) return text;
+  let value = text;
+  const terms = [...new Set(trusted.map((term) => String(term || "").replace(/\s+/g, " ").trim()).filter((term) => term.length >= 4))].sort((a, b) => b.length - a.length);
+  for (const term of terms.slice(0, 300)) value = value.replace(new RegExp(escapeRe(term).replace(/ /g, "\\s+"), "gi"), " ");
+  return value;
+};
+
 // CONTRACT (owner WS-D): `allowMoney: true` is only for the fixed, admin-editable payment texts
 // (payment link, reminder) whose amounts are computed by code. It skips the amount and payment-word
 // rules and nothing else: budget, margin, payout, commission, secrets, card/UPI/bank details and
@@ -124,13 +136,14 @@ const MONEY_OK_REASONS = new Set(["money", "currency_amount"]);
 
 /**
  * @param {string} text the full outgoing text (subject + body)
- * @param {{ role: "CLIENT"|"FREELANCER"|"PM", allowMoney?: boolean }} options
+ * @param {{ role: "CLIENT"|"FREELANCER"|"PM", allowMoney?: boolean, trusted?: string[] }} options
+ *   trusted: the project's own step and part names (never client words): the money-word rules ignore them.
  *   allowMoney: fixed admin texts that may name payments and amounts (holding replies, payment links,
  *   reminders, the handover) and a project manager's own reply: the payment-word and amount rules are
  *   skipped; secrets, contact and payment details, budget/payout words and replacement rules still apply.
  * @returns {{ ok: boolean, reasons: string[], text: string }}
  */
-export const checkOutgoing = (text, { role, allowMoney = false } = {}) => {
+export const checkOutgoing = (text, { role, allowMoney = false, trusted = null } = {}) => {
   const original = typeof text === "string" ? text : String(text ?? "");
   const isPm = PM_ROLES.has(String(role || "").toUpperCase());
   const reasons = [];
@@ -148,9 +161,10 @@ export const checkOutgoing = (text, { role, allowMoney = false } = {}) => {
   }
 
   const rules = isPm ? ALWAYS_RULES : [...ALWAYS_RULES, ...partyRules];
+  const forMoneyWords = withoutTrusted(withoutLinks, trusted);
   for (const [reason, rule] of rules) {
     if (allowMoney === true && MONEY_OK_REASONS.has(reason)) continue;
-    if (matches(rule, withoutLinks)) reasons.push(reason);
+    if (matches(rule, reason === "money" ? forMoneyWords : withoutLinks)) reasons.push(reason);
   }
 
   const unique = [...new Set(reasons)];
