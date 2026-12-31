@@ -172,6 +172,45 @@ router.post("/project-managers/:userId/projects/:projectId/finalize-handover", f
 router.get("/project-managers/:userId/projects/:projectId/details", getProjectManagerProjectDetails);
 router.get("/project-managers/:userId/projects/:projectId/messages", getProjectManagerProjectMessages);
 router.post("/project-managers/:userId/projects/:projectId/messages", sendProjectManagerProjectMessage);
+// round 4 (D): projects and accounts in admin. Before GET /projects/:projectId so /projects/expert-options is not
+// read as a project id. Delete / cancel (single and bulk, reason, 7-day restore), create a project (internal or
+// not), bulk change of project manager, voided (test) payments; accounts: delete (soft), test flag, Open to Work
+// switch, team member as expert, duplicates and merge.
+import {
+  bulkChangeProjectManager,
+  createAdminProject,
+  getAdminProjectPayments,
+  listAdminProjectExpertOptions,
+  removeAdminProjects,
+  restoreAdminProject,
+  undoAdminProjectPaymentVoid,
+  voidAdminProjectPayment,
+} from "../controllers/admin-projects.controller.js";
+import {
+  addTeamExpertAccount,
+  deleteUserAccount,
+  listDuplicateAccounts,
+  mergeUserAccounts,
+  previewAccountMerge,
+  setUserOpenToWork,
+  setUserTestAccount,
+} from "../controllers/admin-accounts.controller.js";
+router.get("/projects/expert-options", listAdminProjectExpertOptions);
+router.post("/projects", createAdminProject);
+router.post("/projects/remove", removeAdminProjects);
+router.post("/projects/bulk-manager", bulkChangeProjectManager);
+router.post("/projects/:projectId/restore", restoreAdminProject);
+router.get("/projects/:projectId/payments", getAdminProjectPayments);
+router.post("/projects/:projectId/payments/void", voidAdminProjectPayment);
+router.post("/projects/:projectId/payments/voids/:voidId/undo", undoAdminProjectPaymentVoid);
+router.post("/users/:userId/delete-account", deleteUserAccount);
+router.patch("/users/:userId/test-account", setUserTestAccount);
+router.patch("/users/:userId/open-to-work", setUserOpenToWork);
+router.post("/team-experts", addTeamExpertAccount);
+router.get("/accounts/duplicates", listDuplicateAccounts);
+router.get("/accounts/merge-preview", previewAccountMerge);
+router.post("/accounts/merge", mergeUserAccounts);
+
 router.get("/projects", getProjects);
 router.get("/projects/:projectId", getProjectDetails);
 router.patch("/users/:userId/role", updateUserRole);
@@ -253,6 +292,36 @@ router.patch("/payout-requests/:id/status", updateAdminPayoutRequestStatus);
 
 // Commission (the share Catalance keeps of each new project): Save, History, Restore. WS-F4
 router.use("/commission", adminCommissionRouter);
+
+// round 4 (C2): "Project manager per service" + "Max active projects per manager" (Save, History, Restore).
+import { adminPmSettingsRouter } from "./admin-pm-settings.routes.js";
+router.use("/pm-settings", adminPmSettingsRouter);
+
+// round 4 (E1): "Website content" (hero texts, projects-delivered badge, testimonials, website chat style): Save, History, Restore.
+import { adminSiteContentRouter } from "./site-content.routes.js";
+router.use("/site-content", adminSiteContentRouter);
+
+// round 4 (C1): expert review (approve / reject with reason, KYC), "Profile needed before approval",
+// "Expert matching rules" (+ why each expert was shown) and the internal team: Save, History, Restore.
+import { adminExpertsRouter } from "./admin-experts.routes.js";
+router.use("/experts", adminExpertsRouter);
+
+// round 4 (B2): WhatsApp Inbox leads and test numbers: archive / restore a chat, reset a test number, void a 20% record.
+import {
+  archiveWhatsappChat,
+  listArchivedWhatsappChats,
+  resetWhatsappNumber,
+  voidWhatsappPrepayment
+} from "../controllers/adminWhatsappLeads.controller.js";
+router.get("/whatsapp/archived", listArchivedWhatsappChats);
+router.post("/whatsapp/conversations/:phone/archive", archiveWhatsappChat);
+router.post("/whatsapp/conversations/:phone/reset", resetWhatsappNumber);
+router.post("/whatsapp/conversations/:phone/payments/:prepaymentId/void", voidWhatsappPrepayment);
+
+// round 4 (E2): Emails (on/off, words, merged repeats, test), AI cost and budget, contact inquiry status /
+// reply / settings, the Problems queue, the project timeline. Routes listed in admin-ops.routes.js.
+import { adminOpsRouter } from "./admin-ops.routes.js";
+router.use(adminOpsRouter);
 
 // Manual trigger for testing Profile Completion Reminders
 router.all("/trigger-profile-reminders", async (req, res) => {

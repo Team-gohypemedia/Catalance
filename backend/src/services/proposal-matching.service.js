@@ -5,11 +5,13 @@ import {
   OPEN_TO_WORK_MIN_ACTIVE_PROJECT_COUNT,
 } from "../lib/freelancer-open-to-work.js";
 import { listUsers } from "../modules/users/user.service.js";
+import { isApprovedExpert } from "../modules/experts/approval.js";
 import {
   buildProjectMatchingSeed,
   listCompletedProjectsForMatching,
 } from "./completed-projects.service.js";
 import { generateProposalMatchInsights } from "./ai.service.js";
+import { SERVICE_ALIAS_MAP } from "../lib/service-aliases.js";
 
 const DEFAULT_MATCH_LIMIT = 20;
 const DEFAULT_MIN_RESULTS = 5;
@@ -35,51 +37,8 @@ const MATCH_SCORE_MAX_RAW =
   8 + // rating
   10; // recency
 
-// Each group is one service; the first entry is the key freelancer profiles use. The catalog ids
-// and names (Admin → Services) are listed too, so a single-service project such as
-// { serviceKey: "website_uiux", serviceType: "Website Development" } resolves to ONE service instead
-// of looking like a multi-service agency request that no freelancer can satisfy.
-const SERVICE_EQUIVALENCE_GROUPS = Object.freeze([
-  [
-    "web_development",
-    "website_development",
-    "web_dev",
-    "web_design_development",
-    "website_uiux",
-    "website_ui_ux",
-    "website_ui_ux_design",
-    "website_ui_ux_design_2d_3d",
-  ],
-  [
-    "app_development",
-    "app_dev",
-    "mobile_app_development",
-    "android_app_development",
-    "ios_app_development",
-    "app_development_android_ios_cross_platform",
-  ],
-  ["seo", "search_engine_optimization", "seo_gmb"],
-  ["social_media_marketing", "smm", "social_media_marketing_organic"],
-  ["paid_advertising", "paid_advertising_performance", "performance_marketing", "paid_ads"],
-  ["crm_erp", "crm_erp_integrated_solutions", "crm_erp_solutions", "crm_and_erp"],
-  ["writing_content", "content_writing", "writing_and_content"],
-  ["creative_design", "creative_and_design"],
-  ["software_development", "software_development_web_saas_custom_systems"],
-  ["lead_generation", "outbound_lead_generation"],
-  ["ui_ux_design", "ux_ui_design", "product_design"],
-  ["graphic_design", "branding", "brand_design", "branding_kit"],
-  ["video_editing", "video_production"],
-  ["cgi_video_services", "cgi_videos", "3d_animation_cgi_videos_vfx", "3d_animation", "vfx"],
-  ["3d_modeling", "modeling_3d", "3d_modelling"],
-]);
-
-const SERVICE_ALIAS_MAP = SERVICE_EQUIVALENCE_GROUPS.reduce((accumulator, group) => {
-  const canonical = group[0];
-  group.forEach((value) => {
-    accumulator[value] = canonical;
-  });
-  return accumulator;
-}, {});
+// The service groups (one service each, first entry = the key freelancer profiles use) live in
+// lib/service-aliases.js, shared with project manager eligibility and "Project manager per service".
 
 const SERVICE_HIERARCHY = Object.freeze({});
 
@@ -2361,24 +2320,17 @@ const loadFreelancerPoolForServiceKeys = async ({ serviceKeys = [] } = {}) => {
       .map((serviceKey) => normalizeServiceSignal(serviceKey))
       .filter(Boolean),
   );
-  const [activeFreelancers, pendingFreelancers] = await Promise.all([
-    listUsers({
-      role: "FREELANCER",
-      status: "ACTIVE",
-      onboardingComplete: "true",
-      serviceKeys: normalizedServiceKeys,
-    }),
-    listUsers({
-      role: "FREELANCER",
-      status: "PENDING_APPROVAL",
-      onboardingComplete: "true",
-      serviceKeys: normalizedServiceKeys,
-    }),
-  ]);
+  // Round 4 approval gate: only approved experts (ACTIVE + onboarding complete, experts/approval.js)
+  // are matched. PENDING_APPROVAL experts get no new work.
+  const activeFreelancers = await listUsers({
+    role: "FREELANCER",
+    status: "ACTIVE",
+    onboardingComplete: "true",
+    serviceKeys: normalizedServiceKeys,
+  });
 
   return mergeFreelancerCollections([
-    Array.isArray(activeFreelancers) ? activeFreelancers : [],
-    Array.isArray(pendingFreelancers) ? pendingFreelancers : [],
+    Array.isArray(activeFreelancers) ? activeFreelancers.filter((user) => isApprovedExpert(user)) : [],
   ]);
 };
 

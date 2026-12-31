@@ -554,9 +554,10 @@ test("scope: an admin is the lead and sees every project (or one PM's); a PM onl
   assert.deepEqual(await resolveViewerScope(db, "admin1", "pm1"), { viewerId: "admin1", isLead: true, managerId: "pm1", all: false });
   assert.deepEqual(await resolveViewerScope(db, "both", ["pm1", "x"]), { viewerId: "both", isLead: true, managerId: "pm1", all: false });
   assert.deepEqual(await resolveViewerScope(db, "pm1", "pm2"), { viewerId: "pm1", isLead: false, managerId: "pm1", all: false });
-  assert.deepEqual(scopeWhere({ all: true }), {});
-  assert.deepEqual(scopeWhere({ managerId: "pm1" }), { managerId: "pm1" });
-  assert.deepEqual(scopeWhere({}), { managerId: "__none__" });
+  // round 4 (D): deleted projects are never in a PM's list
+  assert.deepEqual(scopeWhere({ all: true }), { deletedAt: null });
+  assert.deepEqual(scopeWhere({ managerId: "pm1" }), { managerId: "pm1", deletedAt: null });
+  assert.deepEqual(scopeWhere({}), { managerId: "__none__", deletedAt: null });
   assert.equal(canViewProject({ viewerId: "pm1", isLead: false }, { managerId: "pm1" }), true);
   assert.equal(canViewProject({ viewerId: "pm1", isLead: false }, { managerId: "pm2" }), false);
   assert.equal(canViewProject({ viewerId: "admin1", isLead: true }, { managerId: "pm2" }), true);
@@ -692,7 +693,7 @@ test("loader: one query per table whatever the number of projects, and nothing w
   }
   assert.ok(!names.includes("user.findMany"), "the AI's human PM is the project's PM: no extra name lookup");
   const projectCall = calls.find((call) => call.name === "project.findMany");
-  assert.deepEqual(projectCall.args.where, { managerId: "pm1", status: { in: ["IN_PROGRESS"] } });
+  assert.deepEqual(projectCall.args.where, { deletedAt: null, managerId: "pm1", status: { in: ["IN_PROGRESS"] } });
   const draftCall = calls.find((call) => call.name === "aiPmOutbox.groupBy");
   assert.equal(draftCall.args.where.status, "DRAFT", "drafts are DRAFT rows only");
 });

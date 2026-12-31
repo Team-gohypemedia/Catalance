@@ -28,8 +28,10 @@ import {
 } from "../modules/projects/project-pricing.js";
 import { resolveProjectPayoutPlan } from "../modules/projects/project-payout-plan.js";
 import { stripUserSecrets } from "../modules/projects/freelancer-view.js";
+import { describeLimit, getMaxActiveProjects, isCountAtCapacity } from "../modules/projects/pm-capacity.js";
 import { loadChatStats, loadProjectHealth, resolveViewerScope, scopeWhere } from "../modules/projects/project-health.js";
 import { atIst, istDateKey, istParts } from "../modules/ai-pm/clock.js";
+import { APPROVED_FREELANCER_WHERE, isApprovedExpert } from "../modules/experts/approval.js";
 import {
   SENDER_KIND,
   chatPeople,
@@ -66,7 +68,9 @@ export const __resetPmModuleDepsForTests = () => {
 };
 
 const PM_ROLE = "PROJECT_MANAGER";
-const MAX_ACTIVE_PROJECTS = 10;
+// Project cards on the dashboard Overview (the Projects page lists them all). The max active projects per
+// manager is the admin setting in modules/projects/pm-capacity.js (getMaxActiveProjects).
+const DASHBOARD_PROJECT_CARDS = 10;
 const NON_ACTIVE_PROJECT_STATUSES = ["COMPLETED", "PAUSED"];
 const MEETING_SCOPES = ["CLIENT", "FREELANCER", "BOTH"];
 const MEETING_PLATFORMS = ["ZOOM", "GOOGLE_MEET", "INTERNAL"];
@@ -95,11 +99,8 @@ const IST_TIME_ZONE = "Asia/Kolkata";
 // An approved expert: the same rule as Admin → Freelancer onboarding "Approved"
 // (adminFreelancerOnboarding.controller.js resolveSubmissionStatus: onboarding done and account ACTIVE;
 // the approve action sets exactly these). PENDING_APPROVAL experts are not approved yet.
-const APPROVED_EXPERT_WHERE = Object.freeze({
-  OR: [{ role: "FREELANCER" }, { roles: { has: "FREELANCER" } }],
-  status: "ACTIVE",
-  onboardingComplete: true,
-});
+// Round 4: the one shared rule lives in modules/experts/approval.js.
+const APPROVED_EXPERT_WHERE = APPROVED_FREELANCER_WHERE;
 
 const normalizeText = (value) => String(value || "").trim();
 const asObject = (value) =>
@@ -422,10 +423,7 @@ const upperList = (values) =>
   (Array.isArray(values) ? values : []).map((entry) => normalizeText(entry).toUpperCase()).filter(Boolean);
 
 /** Same rule as APPROVED_EXPERT_WHERE, for a user row already loaded. */
-const isApprovedExpertRecord = (user = {}) =>
-  hasFreelancerRole(user) &&
-  normalizeText(user?.status).toUpperCase() === "ACTIVE" &&
-  user?.onboardingComplete === true;
+const isApprovedExpertRecord = (user = {}) => hasFreelancerRole(user) && isApprovedExpert(user);
 
 /** An active admin (primary role or extra role), the same roles requirePm lets in as ADMIN. */
 const isActiveAdminRecord = (user = {}) =>
@@ -1224,7 +1222,7 @@ export const getPmDashboardSummary = asyncHandler(async (req, res) => {
       milestoneApprovals: { select: { phase: true } },
     },
     orderBy: { updatedAt: "desc" },
-    take: MAX_ACTIVE_PROJECTS,
+    take: DASHBOARD_PROJECT_CARDS,
   });
 
   const meetings = await db.appointment.findMany({
@@ -1311,6 +1309,7 @@ export const getPmDashboardSummary = asyncHandler(async (req, res) => {
   );
 
   const activeCount = await db.project.count({ where: activeWhere });
+  const capacityLimit = await getMaxActiveProjects(db);
 
   const issueTotals = healthEntries.reduce(
     (sum, entry) => ({
@@ -1332,8 +1331,8 @@ export const getPmDashboardSummary = asyncHandler(async (req, res) => {
       },
       projectCapacity: {
         used: activeCount,
-        limit: MAX_ACTIVE_PROJECTS,
-        canTakeMore: activeCount < MAX_ACTIVE_PROJECTS,
+        limit: capacityLimit,
+        canTakeMore: !isCountAtCapacity(activeCount, capacityLimit),
       },
       projects: cards,
       upcomingMeetings: meetings.map((meeting) => serializeMeeting(meeting)),
@@ -2003,6 +2002,7 @@ export const listPmConversations = asyncHandler(async (req, res) => {
 
   const where = {
     ...(isLead ? {} : { managerId: String(userId) }),
+    deletedAt: null, // round 4 (D): deleted / cancelled projects are left out
     // Finished projects only for "All". Paused ones are always read: the attention counts include them.
     ...(filter === "all" ? {} : { status: { not: "COMPLETED" } }),
     ...(q
@@ -2497,7 +2497,7 @@ const sendMeetingInAppNotification = async ({ userId, type, payload, meetingId }
 const sendMeetingEmail = async ({ to, email, party }) => {
   if (!to) return false;
   try {
-    const sent = await deps.sendEmail({ to, ...email });
+    const sent = await deps.sendEmail({ to, ...email, emailKey: "pm.meeting" }); // round 4 (E2): Admin → Emails
     if (!sent) console.warn(`[PM meetings] meeting email to the ${party} (${maskEmailAddress(to)}) was not sent.`);
     return sent === true;
   } catch (error) {
@@ -3560,8 +3560,9 @@ export const createPmProjectSetup = asyncHandler(async (req, res) => {
     },
   });
 
-  if (activeCount >= MAX_ACTIVE_PROJECTS) {
-    throw new AppError("Assigned PM already has maximum active projects (10).", 403);
+  const capacityLimit = await getMaxActiveProjects(db);
+  if (isCountAtCapacity(activeCount, capacityLimit)) {
+    throw new AppError(`Assigned PM already has maximum active projects (${describeLimit(capacityLimit)}).`, 403);
   }
 
   const setupMeta = {
@@ -3780,6 +3781,7 @@ export const updatePmProjectSop = asyncHandler(async (req, res) => {
             sendEmail({
               to: freelancerEmail,
               subject: `Project Timeline Updated: ${fullProject.title}`,
+              emailKey: "expert.sop_updated", // round 4 (E2)
               title: "Project Timeline Updated",
               html: `
                 <p>Hi ${freelancerName},</p>
@@ -4720,6 +4722,7 @@ const loadExportProjects = (db, { managerId, from, to }) =>
   db.project.findMany({
     where: {
       managerId,
+      deletedAt: null, // round 4 (D)
       ...(to ? { createdAt: { lte: to } } : {}),
       ...(from ? { updatedAt: { gte: from } } : {}),
     },

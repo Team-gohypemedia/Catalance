@@ -140,6 +140,12 @@ function MessageField({ entry, value, reworded, unpublished, problems, onSet, on
         </p>
       ))}
       {entry.hint ? <p className="text-xs text-muted-foreground">{entry.hint}</p> : null}
+      {/* round 4: change rounds have "No limit" by default, so a round number in a text is dropped when sent */}
+      {/\{(?:round|max)\}/.test(value) ? (
+        <p className="text-xs font-medium text-amber-600">
+          This text uses {"{round}"} or {"{max}"}. With Rules → &quot;Change rounds included in each part&quot; on &quot;No limit&quot;, they are left out of the sent message (with the words around them in brackets). Clients should not be told a number of rounds.
+        </p>
+      ) : null}
       {reworded ? (
         <p className="whitespace-pre-wrap wrap-break-word text-xs text-muted-foreground">
           <span className="font-medium">Built-in:</span> {entry.text}

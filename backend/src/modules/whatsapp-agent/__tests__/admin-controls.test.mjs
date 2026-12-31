@@ -177,6 +177,10 @@ test("review: yes in English, Hinglish and Hindi, the button texts typed, and 'n
   }
 });
 
+// Round 4 (B1): after the questions, the one price with [Accept ₹X] (the old summary's "Prepare my
+// proposal" only for work without a price).
+const atPrice = (entry) => buttonIds(entry).some((id) => id === "wa_gen" || id.startsWith("wa_accept:"));
+
 /** A client at the summary of a website project (no service questions: description, then timeline). */
 const toSummary = async (run) => {
   await run.say("", "wa_svc:website_uiux");
@@ -184,13 +188,16 @@ const toSummary = async (run) => {
   return run.say("", "wa_tl:t1");
 };
 
-test("review: a change round that changed nothing goes to the proposal; a long 'no changes' too", async () => {
+test("review: a change round that changed nothing gets only the price and Accept again (round 4); a long 'no changes' goes ahead", async () => {
   let run = setup();
   let out = await toSummary(run);
-  assert.ok(out.some((entry) => buttonIds(entry).includes("wa_gen")));
+  assert.ok(out.some((entry) => atPrice(entry)));
   assert.equal((await run.session()).draft.timeline, "2 weeks");
   out = await run.say("in 2 weeks");
-  assert.equal(run.platform.box.created.length, 1, "the same summary is not shown again");
+  assert.equal(run.platform.box.created.length, 0, "nothing goes ahead without Accept");
+  assert.equal(out.length, 1);
+  assert.doesNotMatch(bodyOf(out[0]), /What's included/, "the same summary is not shown again");
+  assert.ok(atPrice(out[0]), "the price with [Accept ₹X]");
 
   run = setup();
   await toSummary(run);
@@ -201,7 +208,7 @@ test("review: a change round that changed nothing goes to the proposal; a long '
   await toSummary(run);
   out = await run.say("make it 1 month");
   assert.equal(run.platform.box.created.length, 0, "a real change shows the summary again");
-  assert.ok(out.some((entry) => buttonIds(entry).includes("wa_gen")));
+  assert.ok(out.some((entry) => atPrice(entry)));
   assert.match(allText(out), /1 month/);
 });
 
@@ -265,7 +272,7 @@ test("questions: a Hinglish timeline in the description means no timeline button
   const run = setup();
   await run.say("", "wa_svc:website_uiux");
   const out = await run.say("Bakery ke liye online store chahiye, cake order aur payment ke saath, do hafte mein chahiye");
-  assert.ok(out.some((entry) => buttonIds(entry).includes("wa_gen")), "straight to the summary");
+  assert.ok(out.some((entry) => atPrice(entry)), "straight to the summary");
   assert.ok(!out.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_tl:"))));
   assert.equal((await run.session()).draft.timeline, "2 weeks");
 });
@@ -275,11 +282,11 @@ test("questions: at most 4 questions (timeline buttons included); questions that
   const run = setup({ platform: makePlatform({ flows: { website_uiux: { name: "Web Development", questions } } }) });
   const asked = [];
   let out = await run.say("", "wa_svc:website_uiux");
-  for (let turn = 0; turn < 8 && !out.some((entry) => buttonIds(entry).includes("wa_gen")); turn += 1) {
+  for (let turn = 0; turn < 8 && !out.some((entry) => atPrice(entry)); turn += 1) {
     asked.push(bodyOf(out.at(-1)));
     out = await run.say(turn === 3 ? "" : `answer ${turn + 1}`, turn === 3 ? "wa_tl:t2" : null);
   }
-  assert.ok(out.some((entry) => buttonIds(entry).includes("wa_gen")), "the summary");
+  assert.ok(out.some((entry) => atPrice(entry)), "the summary");
   assert.equal(asked.length, 4, asked.join(" | "));
   assert.match(asked[3], /when|timeline/i, "the last place is kept for the timeline");
   assert.ok(!asked.some((text) => /Question number [4-6]/.test(text)));
@@ -295,11 +302,11 @@ test("questions: a required question is still asked at the limit; 'Timeline need
   const run = setup({ content, platform: makePlatform({ flows: { website_uiux: { name: "Web Development", questions } } }) });
   let out = await run.say("", "wa_svc:website_uiux");
   const asked = [bodyOf(out.at(-1))];
-  for (let i = 0; i < 6 && !out.some((entry) => buttonIds(entry).includes("wa_gen")); i += 1) {
+  for (let i = 0; i < 6 && !out.some((entry) => atPrice(entry)); i += 1) {
     out = await run.say(`answer ${i + 1}`);
-    if (!out.some((entry) => buttonIds(entry).includes("wa_gen"))) asked.push(bodyOf(out.at(-1)));
+    if (!out.some((entry) => atPrice(entry))) asked.push(bodyOf(out.at(-1)));
   }
-  assert.ok(out.some((entry) => buttonIds(entry).includes("wa_gen")));
+  assert.ok(out.some((entry) => atPrice(entry)));
   assert.equal(asked.length, 5, asked.join(" | "));
   assert.match(asked.at(-1), /The required one\?/);
   assert.ok(!asked.some((text) => /Question number 5|timeline/i.test(text)));
@@ -358,10 +365,9 @@ test("options: fitted to the client by one model call with their answers; the pr
     },
   };
   const run = setup({ llm });
-  await toSummary(run);
-  const out = await run.say("", "wa_gen");
+  const out = await toSummary(run);
   const tailor = calls.filter((prompt) => /Write the two short/.test(prompt));
-  assert.equal(tailor.length, 1);
+  assert.ok(tailor.length >= 1, "the list of what's included is fitted (one call per language shown)");
   assert.match(tailor[0], /cake ordering/, "what the client asked for");
   const card = allText(out);
   assert.match(card, /₹[\d,]+/, "the table's prices");

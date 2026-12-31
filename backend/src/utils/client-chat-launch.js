@@ -279,7 +279,7 @@ export const CLIENT_LANGUAGE_MIRROR_RULE =
 // ---------------------------------------------------------------------------
 
 export const CATA_OPENING_MESSAGE =
-  "Hi! I'm CATA. Answer a few quick questions and get your free proposal. What's your business called?";
+  "Hi! I'm Cata. Answer a few quick questions and get your free proposal. What's your business called?";
 
 const TRUST_REPLIES = {
   english:
@@ -354,6 +354,7 @@ export const isClientHiddenQuestion = (question = {}) =>
 export const CLIENT_CHAT_LAUNCH_RULES = [
   CLIENT_LANGUAGE_MIRROR_RULE,
   "NEVER ask the same question twice. If the client already answered something (even indirectly or earlier in the chat), use that answer and move on.",
+  "NAME: you are Cata (write it exactly so). Read the client's requirement first; ask the business or brand name only after it, and only if the client has not given it.",
   "NEVER ask about tech stack: no frontend framework, backend, database, hosting, server or programming-language questions. The team picks these internally.",
   "NEVER ask whether the client is part of / works at / is affiliated with a famous company or platform team (e.g. Google, Instagram). Accept the business name they give.",
   `BUDGET: offer exactly these choices: ${CLIENT_BUDGET_CHIP_LABELS.join(" | ")}. Never treat ages, counts or durations (e.g. "I'm 25", "5 pages", "10 products", "3 years") as a budget.`,

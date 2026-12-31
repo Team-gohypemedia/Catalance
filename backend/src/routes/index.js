@@ -110,6 +110,11 @@ apiRouter.use("/engagement", freelancerEngagementRouter);
 apiRouter.use("/github", githubRouter);
 apiRouter.use("/campus", campusRouter);
 apiRouter.use("/tracking", trackingRouter);
+// round 4 (E1): homepage content (hero texts, projects-delivered badge, visible testimonials). Public, cached.
+apiRouter.use(
+  "/site-content",
+  lazyRouter(async () => (await import("./site-content.routes.js")).publicSiteContentRouter, "Website content")
+);
 
 
 if (env.NODE_ENV !== "production") {

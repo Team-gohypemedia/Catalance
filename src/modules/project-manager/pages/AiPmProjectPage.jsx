@@ -400,8 +400,14 @@ const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment
               </div>
               <p className="text-xs text-muted-foreground">
                 {phase.dueDate ? `Due ${formatDate(phase.dueDate)}` : "No due date"} · {completed.length} of {tasks.length} completed ·
-                Changes used {Math.min(revisions, roundsIncluded)} of {roundsIncluded}
-                {revisions > roundsIncluded ? ` (+${revisions - roundsIncluded} more asked)` : ""}
+                {roundsIncluded > 0 ? (
+                  <>
+                    Changes used {Math.min(revisions, roundsIncluded)} of {roundsIncluded}
+                    {revisions > roundsIncluded ? ` (+${revisions - roundsIncluded} more asked)` : ""}
+                  </>
+                ) : (
+                  `${revisions} change${revisions === 1 ? "" : "s"} asked (no limit)`
+                )}
                 {cancelledCount ? ` · ${cancelledCount} cancelled` : ""}
               </p>
             </div>
@@ -946,7 +952,7 @@ const AiPmProjectPage = () => {
               onSavePhase={savePhase}
               onAddTask={addTask}
               onConfirmPayment={confirmPayment}
-              roundsIncluded={record.changeRoundsIncluded || 2}
+              roundsIncluded={record.changeRoundsIncluded ?? 0}
             />
           ))
         )}

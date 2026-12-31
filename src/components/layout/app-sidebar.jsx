@@ -249,6 +249,13 @@ const navConfigs = {
       icon: Newspaper,
       isActive: true,
     },
+    // round 4 (E1): homepage texts, testimonials, website chat style
+    {
+      title: "Website content",
+      url: "/admin/website-content",
+      icon: Globe,
+      isActive: true,
+    },
     {
       title: "Engagement",
       url: "/admin/engagement",
@@ -321,6 +328,9 @@ const navConfigs = {
       icon: Mail,
       isActive: true,
     },
+    // round 4 (E2)
+    { title: "Emails", url: "/admin/emails", icon: Mail, isActive: true },
+    { title: "Problems", url: "/admin/problems", icon: AlertTriangle, isActive: true },
     {
       title: "Project Managers",
       url: "/admin/project-managers",
@@ -343,6 +353,13 @@ const navConfigs = {
       title: "Approvals",
       url: "/admin/approvals",
       icon: CheckCircle,
+      isActive: true,
+    },
+    // round 4 (C1): profile before approval, expert matching rules, internal team
+    {
+      title: "Expert rules",
+      url: "/admin/expert-rules",
+      icon: UserCheck,
       isActive: true,
     },
     {

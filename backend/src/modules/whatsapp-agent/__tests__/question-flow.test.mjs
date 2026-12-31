@@ -6,6 +6,7 @@ import {
   findTimelineEntry,
   guessServiceFromText,
   isPersonNameQuestion,
+  isSkipText,
   looksLikeProjectRequest,
   matchesLogicRule,
   nextOpenIndex,
@@ -117,7 +118,8 @@ test("rendering picks buttons, a list or numbered text within WhatsApp's limits"
   ]);
   const buttons = renderQuestion(short, { index: 0, number: 1, total: 5, intro: "Hello" });
   assert.equal(buttons.interactive.type, "button");
-  assert.match(buttons.interactive.body.text, /^Hello\n\n\*1\/5\* Pick\?$/);
+  // No question number or counter (round 4): the question as written.
+  assert.match(buttons.interactive.body.text, /^Hello\n\nPick\?$/);
   assert.deepEqual(buttons.interactive.action.buttons.map((b) => b.reply.id), ["wa_qa:0:0", "wa_qa:0:1"]);
 
   const list = renderQuestion(long, { index: 1 });
@@ -132,7 +134,16 @@ test("rendering picks buttons, a list or numbered text within WhatsApp's limits"
   assert.match(text.text.body, /12\. City 12/);
 
   assert.match(renderQuestion(multi, { index: 3 }).text.body, /one or more numbers/);
-  assert.deepEqual(renderQuestion(optionalInput, { index: 4 }).interactive.action.buttons.map((b) => b.reply.id), ["wa_qskip:4"]);
+  // Optional: "type skip" instead of a Skip button, so all 3 buttons are left for the options.
+  const optional = renderQuestion(optionalInput, { index: 4 });
+  assert.equal(optional.type, "text");
+  assert.match(optional.text.body, /^Notes\?\n\n_Type \*skip\* if it doesn't apply\._$/);
+  const three = renderQuestion(normalizeQuestions([{ slug: "o", text: "Size?", type: "single_option", options: ["Small", "Medium", "Large"], required: false }])[0], { index: 5 });
+  assert.deepEqual(three.interactive.action.buttons.map((b) => b.reply.id), ["wa_qa:5:0", "wa_qa:5:1", "wa_qa:5:2"]);
+  assert.match(three.interactive.body.text, /Type \*skip\*/);
+  // "skip" in Hinglish and Hindi too.
+  for (const word of ["skip", "chhodo", "rehne do", "skip karo", "छोड़ो"]) assert.equal(isSkipText(word), true, word);
+  assert.equal(isSkipText("skip the blog page"), false);
 });
 
 test("service detection from what people actually type", () => {

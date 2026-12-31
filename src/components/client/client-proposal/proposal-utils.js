@@ -11,6 +11,7 @@ import {
   resolveFreelancerMatchPercent,
 } from "@/shared/lib/proposal-match";
 import { resolveUserDisplayName } from "@/shared/lib/user-display";
+import { carryProposalPlan } from "@/shared/lib/proposal-plan-schedule";
 import { normalizeMarkdownContent } from "@/components/pages/guestAiMessageLayout";
 
 export const MIN_FREELANCER_MATCH_SCORE = 50;
@@ -1591,6 +1592,8 @@ export const mapApiProposal = (proposal) => {
       normalizedProposal.timeline || normalizedProposal.project?.timeline,
     projectStatus,
     requiresPayment,
+    // round 4 (B2): the project's payment plan copy, so the hire dialogs show its schedule and Pay now.
+    ...carryProposalPlan(normalizedProposal.project),
     createdAt: normalizedProposal.createdAt || null,
     updatedAt: normalizedProposal.updatedAt || normalizedProposal.createdAt || null,
     syncedProjectId:

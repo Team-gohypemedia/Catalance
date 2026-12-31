@@ -8,11 +8,13 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 
-import { MULTI_LINE_KINDS as MULTI_LINE, currentText, messageProblems } from "./bot-control-utils";
+import { MESSAGE_LANGUAGES, MULTI_LINE_KINDS as MULTI_LINE, currentText, entryInLanguage, messageProblems } from "./bot-control-utils";
 
 // Every fixed message, button and label of the WhatsApp question bot (catalog from
 // backend/src/modules/whatsapp-agent/brain/messages.js). `messages` holds only the admin's changes;
-// a key that is not there uses the built-in text.
+// a key that is not there uses the built-in text. Each chat keeps one language: the English, Hinglish
+// and Hindi views edit "<key>", "hinglish:<key>" and "hi:<key>"; a text not written for a language
+// uses its built-in translation there.
 
 function MessageField({ entry, messages, onSet, onReset }) {
   const changed = Object.prototype.hasOwnProperty.call(messages, entry.key);
@@ -72,6 +74,9 @@ function MessageField({ entry, messages, onSet, onReset }) {
         </p>
       ))}
       {entry.hint ? <p className="text-xs text-muted-foreground">{entry.hint}</p> : null}
+      {entry.lang && !entry.translated && !changed ? (
+        <p className="text-xs text-muted-foreground">No built-in {entry.lang === "hi" ? "Hindi" : "Hinglish"} text: these chats get the English text until you write one here.</p>
+      ) : null}
       {changed && !value.trim() ? (
         <p className="text-xs text-muted-foreground">{entry.optional ? "Empty: this is left out of the message." : "Empty: the built-in text is used."}</p>
       ) : null}
@@ -84,10 +89,13 @@ function MessageField({ entry, messages, onSet, onReset }) {
   );
 }
 
-export default function MessagesEditor({ catalog = [], groups = [], messages = {}, onChange, focusKeys = null, onClearFocus }) {
+export default function MessagesEditor({ catalog: baseCatalog = [], groups = [], messages = {}, onChange, focusKeys = null, onClearFocus }) {
   const [search, setSearch] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [open, setOpen] = useState([]);
+  const [lang, setLang] = useState("en");
+  // The texts as edited in the chosen language (keys "hinglish:<key>" / "hi:<key>" for the others).
+  const catalog = useMemo(() => baseCatalog.map((entry) => entryInLanguage(entry, lang)), [baseCatalog, lang]);
 
   const setMessage = (key, value) => onChange({ ...messages, [key]: value });
   const resetMessage = (key) => {
@@ -96,14 +104,14 @@ export default function MessagesEditor({ catalog = [], groups = [], messages = {
     onChange(next);
   };
 
-  const changedCount = Object.keys(messages).length;
+  const changedCount = catalog.filter((entry) => Object.prototype.hasOwnProperty.call(messages, entry.key)).length;
   const needle = search.trim().toLowerCase();
   const focus = focusKeys?.length ? new Set(focusKeys) : null;
 
   const visible = useMemo(() => {
     const focusSet = focusKeys?.length ? new Set(focusKeys) : null;
     return catalog.filter((entry) => {
-      if (focusSet) return focusSet.has(entry.key);
+      if (focusSet) return focusSet.has(entry.baseKey || entry.key);
       if (onlyChanged && !Object.prototype.hasOwnProperty.call(messages, entry.key)) return false;
       if (!needle) return true;
       return `${entry.label}\n${entry.text}\n${currentText(entry, messages)}\n${entry.key}`.toLowerCase().includes(needle);
@@ -134,6 +142,19 @@ export default function MessagesEditor({ catalog = [], groups = [], messages = {
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-medium">Language</span>
+        {MESSAGE_LANGUAGES.map((option) => (
+          <Button key={option.id} type="button" size="sm" variant={lang === option.id ? "default" : "outline"} onClick={() => setLang(option.id)}>
+            {option.label}
+          </Button>
+        ))}
+        <span className="text-xs text-muted-foreground">
+          {lang === "en"
+            ? "English chats. Each chat stays in the language the client first writes in."
+            : `${lang === "hi" ? "Hindi" : "Hinglish"} chats. A text you leave as it is uses the built-in ${lang === "hi" ? "Hindi" : "Hinglish"} text.`}
+        </span>
+      </div>
       {focus ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm">
           <span>Showing the {visible.length === 1 ? "message" : `${visible.length} messages`} from the preview reply you picked.</span>

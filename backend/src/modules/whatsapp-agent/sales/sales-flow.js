@@ -36,7 +36,7 @@ import {
   parseSalesButtonId,
   proposalPagePath,
 } from "./constants.js";
-import { buildProposal, currentTopics, installmentRows, serviceDef } from "./proposal-doc.js";
+import { buildProposal, currentTopics, installmentRows, planRows, serviceDef } from "./proposal-doc.js";
 import { PAYMENT_PLAN_TEXT, REFUND_POLICY_PATH, advanceFor, planText } from "./options-api.js";
 import { pickedTemplate } from "./wa-templates.js";
 import { PLAN_LANGUAGES as PLAN_LANGS, describePaymentPlan } from "../../projects/service-payment-plan.js";
@@ -177,7 +177,7 @@ export const FALLBACK_TEXT = Object.freeze({
   "trust.past_work": "Every expert's profile shows their past work and ratings, and you choose who you like.",
   "trust.ownership": "You do. After the final payment, the website, files and logins are handed over to you.",
   "trust.domain_hosting": "They are usually separate. Your proposal shows the exact cost, with no hidden charges.",
-  "trust.changes": "{rounds} rounds of changes in each phase, and 7 days of free bug fixes after launch.",
+  "trust.changes": "Free changes in each phase until you approve it, and 7 days of free bug fixes after launch.",
   "trust.deadline": "Your project manager tracks every date and updates you here on WhatsApp.",
   "trust.fast": "For good quality a {service} needs about {time}. A simpler version can be faster.",
   "trust.privacy": "No. Your proposal and details are private and only seen by the experts you choose.",
@@ -188,7 +188,7 @@ export const FALLBACK_TEXT = Object.freeze({
   "trust.freelancer": "Welcome! You can join as an expert here: {link}.",
   "trust.think": "Sure, take your time. Your plan is saved, just message me whenever you're ready.",
   "trust.experts_before_pay": "You'll see full profiles with ratings and past work right after the 20%, and you choose.",
-  "trust.quality": "You approve the work phase by phase, with {rounds} rounds of changes in each phase, and you pay the next 40% only after you approve phase 2.",
+  "trust.quality": "You approve the work phase by phase, with free changes until you are happy, and you pay the next 40% only after you approve phase 2.",
   "trust.gst": "Yes, prices are + 18% GST. You get a payment receipt for every payment.",
   "trust.call_first": "Sure! Tap below and our team will chat or call you.",
   "trust.why_cheap": "Simple work starts at {low} so small businesses can begin easily. You see the work and approve it before paying more.",
@@ -422,6 +422,11 @@ export const createSalesFlow = ({
   recordFunnelStep = null, // ({ phone, engine, step, service?, data? }) → funnel.js row (never awaited by a reply); none = not recorded
   isTakenOver = null, // (phone) → Promise<boolean> (takeover.js): no message out of turn while the team has the chat
   resolvePaymentPlan = null, // ({ projectId?, salesKey?, serviceName? }) → { parts } | null: the project's / service's plan ({plan})
+  // Round 4 (C2, senior's doc: the order after the payment): ({ projectId }) → resolves once the AI PM's
+  // intro and document request went out (index.js: the AI PM's start at payment). With it, the payment
+  // confirmation goes first, then the AI PM intro, then [See experts]; none = one message as before.
+  waitForAiPmIntro = null,
+  aiPmIntroWaitMs = 60000,
 } = {}) => {
   if (!leadStore) throw new Error("createSalesFlow needs a leadStore");
   const proposalJobs = proposalJobsFor(leadStore);
@@ -545,6 +550,9 @@ export const createSalesFlow = ({
   /** Expert cards to show: Bot Control Settings → Experts → max shown (default 3, at most 5). */
   const expertCardCount = async () => {
     try {
+      // round 4 (C1): Admin → Expert rules → "How many experts to show" wins once it is saved there.
+      const fromRules = typeof experts?.showCount === "function" ? Number(await experts.showCount()) : NaN;
+      if (Number.isInteger(fromRules) && fromRules >= 1) return Math.min(fromRules, 5);
       const value = typeof getBotSettings === "function" ? Number((await getBotSettings())?.expertsMaxShown) : NaN;
       return Number.isInteger(value) && value >= 1 ? Math.min(value, 5) : DEFAULT_EXPERT_CARDS;
     } catch {
@@ -695,6 +703,12 @@ export const createSalesFlow = ({
     if (ctx.lead.stage === stage) return;
     setLead(ctx, { stage });
     setBrief(ctx, { invalidCount: 0 });
+  };
+  // Round 4 (A): a chat keeps its first language (agent.js + chat-language.js lock it); only the
+  // client's clear ask ("English please", "Hindi mein") changes it, so this flow follows that lock.
+  const lockedLanguage = (ctx) => {
+    const turn = ctx.turn;
+    return turn?.session?.state?.langLocked && LANGS.has(turn.lang) ? turn.lang : null;
   };
   const setLanguage = (ctx, language) => {
     if (!LANGS.has(language) || language === ctx.language) return;
@@ -1031,8 +1045,10 @@ export const createSalesFlow = ({
     for (const key of Object.keys(ctx.brief)) delete ctx.brief[key];
     Object.assign(ctx.brief, keep, ctx.lead.referral ? { refChecked: true } : {});
     ctx.briefDirty = true;
+    // round 4 (B2): a lead on the one-sequence rule keeps its follow-up count (3 per lead for its life).
+    const followUpReset = ctx.lead.followUpStage === "sequence" ? {} : { followUpStage: null, followUpCount: 0 };
     setLead(ctx, {
-      stage: STAGES.HELLO, projectId: null, options: null, chosenOption: null, amount: null, followUpStage: null, followUpCount: 0,
+      stage: STAGES.HELLO, projectId: null, options: null, chosenOption: null, amount: null, ...followUpReset,
       nextFollowUpAt: null, followUpsStopped: blockedLead(ctx), remindAt: null, remindSentAt: null, highValueAlertAt: null,
       leadEventSentAt: null, addOnOfferedAt: null, requestsSentAt: null, noAcceptNotifiedAt: null,
     });
@@ -1040,7 +1056,8 @@ export const createSalesFlow = ({
     // The old project's chat would only confuse the new one (and the hand-off alert).
     if (ctx.turn?.session?.state) ctx.turn.session.state.salesHistory = [];
     const typed = String(text || "").trim();
-    if (typed && !MEDIA_PLACEHOLDER_RE.test(typed)) setLanguage(ctx, detectLanguage(typed, language || "en"));
+    if (lockedLanguage(ctx)) setLanguage(ctx, lockedLanguage(ctx));
+    else if (typed && !MEDIA_PLACEHOLDER_RE.test(typed)) setLanguage(ctx, detectLanguage(typed, language || "en"));
     else if (language) setLanguage(ctx, language);
     ctx.isNew = false;
     ctx.fresh = true; // funnel: a new project starts in this turn
@@ -1610,12 +1627,19 @@ export const createSalesFlow = ({
    * Try again / "our team will send it" + a team alert; then the proposal buttons, Meta LeadSubmitted and
    * the ₹30,000+ alert.
    */
-  const sendPayStep = async (ctx, { amount, project, link, linkError, body = null }) => {
+  const sendPayStep = async (ctx, { amount, project, link, linkError, body = null, payButton = null }) => {
     const language = L(ctx);
     const rate = Number(ctx.lead.options?.gstRate) || GST_RATE;
     const rows = installmentRows(amount, { gstRate: rate, installments: pricing?.installments });
-    const payTotal = Number(link?.amounts?.total) || rows[0].total;
-    const allowedPrices = [amount, payTotal, ...rows.flatMap((row) => [row.base, row.gst, row.total])];
+    // round 4 (B1): the amounts of the project's own plan (its percentages) are allowed too.
+    const plan = await planOf(ctx);
+    const ownRows = plan ? planRows(amount, plan, rate) : [];
+    const payTotal = Number(link?.amounts?.total) || ownRows[0]?.total || rows[0].total;
+    const allowedPrices = [amount, payTotal, ...[...rows, ...ownRows].flatMap((row) => [row.base, row.gst, row.total])];
+    // round 4 (B1): Admin → Sales Bot → Links: reviews/samples only when asked (default), and nothing after
+    // the pay message unless "Send 'Any questions?' after the payment link" is on.
+    const links = await getSetting("links", { onlyWhenAsked: true, afterPayQuestion: false });
+    const payLabel = typeof payButton === "string" && payButton.trim() ? fill(payButton.trim(), { amount: rupees(payTotal, language) }) : t("pay_button", language, { amount: rupees(payTotal, language) });
     // The other engine's own words already carry its plan; ours get the plan line and, for ads, the ad spend line.
     const ownText = async () =>
       join(t("proposal", language, { total: rupees(amount, language), plan: await planLine(ctx, language) }), ctx.lead.options?.adSpendNote ? local("ad_spend", language) : null);
@@ -1623,9 +1647,9 @@ export const createSalesFlow = ({
     // The other engine's words are its own (its plan and percentages): never changed here.
     if (theirs) (ctx.planLines = ctx.planLines || new Set()).add(theirs);
     const proposalText = theirs || (await ownText());
-    await sendTrustLinks(ctx, project);
+    if (links.onlyWhenAsked === false) await sendTrustLinks(ctx, project);
     if (link?.shortUrl) {
-      await say(ctx, buildCtaUrl({ body: proposalText, displayText: t("pay_button", language, { amount: rupees(payTotal, language) }), url: link.shortUrl }), {
+      await say(ctx, buildCtaUrl({ body: proposalText, displayText: payLabel, url: link.shortUrl }), {
         kind: "free",
         allowedPrices,
       });
@@ -1649,7 +1673,8 @@ export const createSalesFlow = ({
       await say(ctx, buildText(join(proposalText, local("pay_link_later", language))), { kind: "free", allowedPrices });
       await alertTeam(ctx, "WhatsApp pay link could not be created", `Project ${project.id}, amount ${amount}, reason ${linkError || "no_link"}`);
     }
-    if (link?.shortUrl || !RETRYABLE_LINK_ERRORS.has(linkError || "ERROR")) await sendProposalButtons(ctx);
+    // No link (not set up): [Talk to a human] [View proposal] always; after a link only when the admin wants it.
+    if (link?.shortUrl ? links.afterPayQuestion === true : !RETRYABLE_LINK_ERRORS.has(linkError || "ERROR")) await sendProposalButtons(ctx);
     // After the replies: Meta LeadSubmitted and the ₹30,000+ alert (both never throw by contract).
     await Promise.allSettled([
       Promise.resolve().then(() => metaEvents?.sendLeadSubmitted?.({ lead: leadView(ctx), project })),
@@ -1661,27 +1686,29 @@ export const createSalesFlow = ({
    * Once per project, before the payment link: the reviews link and this service's sample work (Admin →
    * Sales Bot → Links). Nothing when neither is set.
    */
-  const sendTrustLinks = async (ctx, project) => {
+  const sendTrustLinks = async (ctx, project, { asked = false } = {}) => {
     try {
       const projectId = project?.id || ctx.lead.projectId || null;
-      if (!projectId || ctx.brief.trustLinksFor === projectId) return;
+      if (!asked && (!projectId || ctx.brief.trustLinksFor === projectId)) return false;
       const links = await getSetting("links", { reviewsUrl: "", samples: {} });
       const priceService = ctx.lead.options?.service || serviceDef(primaryKey(ctx))?.priceService || null;
       const samples = (Array.isArray(links.samples?.[priceService]) ? links.samples[priceService] : [])
         .filter((sample) => /^https:\/\//i.test(String(sample?.url || "")))
         .slice(0, 3);
       const reviews = /^https:\/\//i.test(String(links.reviewsUrl || "")) ? String(links.reviewsUrl) : "";
-      if (!reviews && !samples.length) return;
+      if (!reviews && !samples.length) return false;
       const language = L(ctx);
       const lines = [
         local("trust_intro", language),
         reviews ? local("trust_reviews", language, { link: reviews }) : null,
         ...samples.map((sample) => local("trust_sample", language, { title: clamp(String(sample.title || ""), 60), link: String(sample.url) })),
       ].filter(Boolean);
-      setBrief(ctx, { trustLinksFor: projectId });
+      if (projectId) setBrief(ctx, { trustLinksFor: projectId });
       await say(ctx, buildText(lines.join("\n")), { kind: "free" });
+      return true;
     } catch (error) {
       logger.warn?.("[WhatsApp Sales] trust links not sent:", error?.message || error);
+      return false;
     }
   };
 
@@ -2132,6 +2159,8 @@ export const createSalesFlow = ({
     if (name === "call_first") return talkToExpert(ctx, "typed");
     const vars = {};
     const table = await priceTable();
+    // round 4 (B1): asked for past work / samples: the reviews link and this service's samples, when set.
+    if (name === "past_work" && (await sendTrustLinks(ctx, null, { asked: true }))) return askStep(ctx);
     if (name === "reviews") {
       const links = await getSetting("links", { reviewsUrl: "" });
       if (links.reviewsUrl) vars.link = links.reviewsUrl;
@@ -2413,11 +2442,11 @@ export const createSalesFlow = ({
       await say(ctx, buildText(t("voice_note", L(ctx))), { kind: "answer" });
       return askStep(ctx);
     }
-    setLanguage(ctx, detectLanguage(text, ctx.language));
+    setLanguage(ctx, lockedLanguage(ctx) || detectLanguage(text, ctx.language));
     const pending = await stepPending(ctx);
     typing(ctx);
     const result = await understandText(ctx, text, pending);
-    if (LANGS.has(result.language)) setLanguage(ctx, result.language);
+    if (!lockedLanguage(ctx) && LANGS.has(result.language)) setLanguage(ctx, result.language);
     let intent = KNOWN_INTENTS.has(result.intent) ? result.intent : "answer";
     if (intent === "answer" && PRICE_ASK_RE.test(text)) intent = "price"; // the fields (e.g. the service) are still kept
     const typedMain = Array.isArray(result.fields?.services) ? result.fields.services[0] : null;
@@ -2579,6 +2608,28 @@ export const createSalesFlow = ({
     }
   };
 
+  // round 4 (B2): a picked template that fell back to the default: always logged; the team is alerted once per
+  // template every 6 hours (the shared alert lists), so a wrong template never fails silently.
+  const fellBackAlertedAt = new Map();
+  const templateFellBack = async ({ lead, kind, name, reason, delivered }) => {
+    try {
+      const why = reason === "cant_fill" ? "it needs values this message can't fill" : `Meta refused it (${reason})`;
+      logger.warn?.(`[WhatsApp Sales] template ${name} (${kind}) was not used: ${why}; the default template went out instead${delivered ? "" : " and was not delivered"}.`);
+      if (lead?.id) await Promise.resolve(leadStore.addEvent(lead.id, "template_fallback", { kind, name, reason, delivered })).catch(() => null);
+      const key = `${kind}:${name}`;
+      const last = fellBackAlertedAt.get(key) || 0;
+      if (now() - last < 6 * 3600 * 1000 || typeof handoff?.alertTeam !== "function") return;
+      fellBackAlertedAt.set(key, now());
+      await handoff.alertTeam({
+        lead,
+        subject: "WhatsApp template not used",
+        details: `The template "${name}" picked for ${kind.replace(/_/g, " ")} was not used: ${why}. The default template went out instead. Check Admin → Sales Bot → Follow-ups → Templates.`,
+      });
+    } catch (error) {
+      logger.warn?.("[WhatsApp Sales] template fallback alert failed:", error?.message || error);
+    }
+  };
+
   /**
    * Sends messages to a lead outside a turn: in the 24 h window as normal messages, otherwise the
    * approved template { title, message, link, kind?, name? } (link = plain website path or null, never a
@@ -2618,7 +2669,9 @@ export const createSalesFlow = ({
     if (template && typeof notifyTemplate === "function") {
       const followups = await getSetting("followups", { templateName: "" });
       const fallbackName = String(followups.templateName || "").trim() || null;
-      const picked = !template.name && template.kind ? pickedTemplate(followups, template.kind) : null;
+      // round 4 (B2): a follow-up number with no pick uses the older pick by stage (template.fallbackKind).
+      const pickedKind = !template.name ? [template.kind, template.fallbackKind].find((kind) => kind && String(followups?.templates?.[kind]?.name || "").trim()) || null : null;
+      const picked = pickedKind ? pickedTemplate(followups, pickedKind) : null;
       const text = plan && hasAdvance(template.message || "") ? swapAdvance(String(template.message), advanceFor({ plan }), planWordsOf(plan)) : template.message;
       try {
         const result = await notifyTemplate({
@@ -2631,6 +2684,11 @@ export const createSalesFlow = ({
           // The picked template's own language and fills; if Meta refuses it, the default one is sent.
           ...(picked ? { templateLanguage: picked.language, templateShape: picked.shape, fallbackTemplateName: fallbackName } : {}),
         });
+        // round 4 (B2): the admin's pick could not be used (it can't be filled, or Meta refused it) and the
+        // default template went out instead: logged and the team is alerted (never silent).
+        if (pickedKind && (!picked || result?.fellBack)) {
+          void templateFellBack({ lead, kind: pickedKind, name: followups.templates[pickedKind].name, reason: !picked ? "cant_fill" : result?.refusedCode || "refused", delivered: result?.delivered !== false });
+        }
         if (result && result.delivered === false) return { sent: false, via: "none", reason: result.reason || "not_delivered" };
         await markSent();
         return { sent: true, via: "template" };
@@ -2686,9 +2744,30 @@ export const createSalesFlow = ({
     }
     const patch = stageIndex(current.stage) < stageIndex(STAGES.PAID) || current.stage === STAGES.STOPPED ? { stage: STAGES.PAID } : {};
     if (Object.keys(patch).length) await leadStore.update(current.id, patch);
+    const paidTemplate = { title: local("tpl_paid_title", language), message: paidText, link: current.projectId ? proposalPagePath(current.projectId) : null };
+    if (typeof waitForAiPmIntro === "function" && current.projectId) {
+      // Round 4 (C2): payment confirmation → the AI PM's intro + document request → the experts.
+      const confirmed = await sendToLead({ ...current, ...patch }, [buildText(join(paidText, t("invoice_note", language)))], { template: paidTemplate, always: true });
+      let timer = null;
+      await Promise.race([
+        Promise.resolve()
+          .then(() => waitForAiPmIntro({ projectId: current.projectId }))
+          .catch((error) => logger.warn?.("[WhatsApp Sales] AI PM intro wait failed:", error?.message || error)),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, Number(aiPmIntroWaitMs) || 0));
+          timer?.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      const fresh = (await leadStore.getById?.(current.id)) || { ...current, ...patch };
+      const body = local("choose_experts", language);
+      const seeExperts = buildButtons({ body, buttons: [{ id: buttonId(BTN.SEE_EXPERTS), title: lbl("see_experts", language) }, talkButton(language)] });
+      await sendToLead(fresh, [seeExperts], { template: { ...paidTemplate, message: body }, always: true });
+      return confirmed;
+    }
     const message = buildButtons({ body: join(paidText, t("invoice_note", language)), buttons: [{ id: buttonId(BTN.SEE_EXPERTS), title: lbl("see_experts", language) }] });
     return sendToLead({ ...current, ...patch }, [message], {
-      template: { title: local("tpl_paid_title", language), message: paidText, link: current.projectId ? proposalPagePath(current.projectId) : null },
+      template: paidTemplate,
       always: true,
     });
   };
@@ -2977,6 +3056,7 @@ export const createSalesFlow = ({
     answers: given = [],
     referral = null,
     payBody = "",
+    payButton = null,
     language = null,
     business = null,
   } = {}) => {
@@ -3060,7 +3140,7 @@ export const createSalesFlow = ({
       await persist(ctx);
 
       const { link, linkError } = await createPayLink(ctx, { user: account, project: projectRow, amount: price });
-      await sendPayStep(ctx, { amount: price, project: projectRow, link, linkError, body: payBody });
+      await sendPayStep(ctx, { amount: price, project: projectRow, link, linkError, body: payBody, payButton });
       await finishTurn(ctx);
       return link?.shortUrl ? { ok: true, linkSent: true } : { ok: true, linkSent: false, error: linkError || "NO_LINK" };
     } catch (error) {

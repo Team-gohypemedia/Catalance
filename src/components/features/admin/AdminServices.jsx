@@ -23,6 +23,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import ServicePaymentPlanEditor from "./ServicePaymentPlanEditor";
 import { buildPlanEditorState, planEditorPayload } from "./payment-plan-editor-state";
+import { DEFAULT_REQUIREMENT_PLACEHOLDER } from "@/shared/lib/site-content";
 
 const EMPTY_FORM = {
     id: "",
@@ -436,6 +437,9 @@ const AdminServices = () => {
     const [agencyEditor, setAgencyEditor] = useState(() => buildEditorState(defaultAgencyConfig(), "default"));
     const [internalEditor, setInternalEditor] = useState(() => buildEditorState(defaultConfig({}), "inherit"));
     const [planEditor, setPlanEditor] = useState(() => buildPlanEditorState(null));
+    // round 4 (E1): each service's website requirement box placeholder, read from the catalog
+    // (/ai/services). null = not loaded: the save then leaves the saved placeholder as it is.
+    const [placeholders, setPlaceholders] = useState(null);
 
     const cleanProposalConfig = useMemo(() => sanitizeConfig(proposalEditor.config), [proposalEditor.config]);
     const previewText = useMemo(() => configPreview(proposalEditor.config), [proposalEditor.config]);
@@ -525,6 +529,13 @@ const AdminServices = () => {
 
     const fetchServices = async () => {
         setLoading(true);
+        authFetch("/ai/services?includeInactive=1")
+            .then((response) => (response.ok ? response.json() : null))
+            .then((payload) => {
+                const list = Array.isArray(payload?.services) ? payload.services : null;
+                setPlaceholders(list ? Object.fromEntries(list.map((entry) => [entry.id || entry.slug, entry.requirementPlaceholder || ""])) : null);
+            })
+            .catch(() => setPlaceholders(null));
         try {
             const response = await authFetch("/admin/services");
             const payload = await response.json();
@@ -588,8 +599,10 @@ const AdminServices = () => {
             proposalPrompt: service.proposalPrompt || "",
             minBudget: service.minBudget || 0,
             currency: service.currency || "INR",
-            serviceToolsText: normalizeServiceToolNames(service.serviceTools).join("\n")
-        } : { ...EMPTY_FORM };
+            serviceToolsText: normalizeServiceToolNames(service.serviceTools).join("\n"),
+            requirementPlaceholder: placeholders?.[service.id] || "",
+            placeholderKnown: Boolean(placeholders)
+        } : { ...EMPTY_FORM, requirementPlaceholder: "", placeholderKnown: true };
         const hasCustomProposal = Boolean(cleanBlock(nextForm.proposalStructure));
         const hasCustomAgency = Boolean(cleanBlock(nextForm.agencyProposalStructure));
         const hasCustomInternal = Boolean(cleanBlock(nextForm.internalProposalStructure));
@@ -761,6 +774,10 @@ const AdminServices = () => {
             // null = the default plan
             paymentPlan
         };
+        // Sent only when the saved placeholder was read when the form opened (or this is a new service), so a failed read never clears one.
+        if (formData.placeholderKnown) payload.requirementPlaceholder = String(formData.requirementPlaceholder || "").trim();
+        else delete payload.requirementPlaceholder;
+        delete payload.placeholderKnown;
         try {
             const response = await authFetch("/admin/services", {
                 method: "POST",
@@ -1188,6 +1205,22 @@ const AdminServices = () => {
                                             <div className="space-y-2">
                                                 <Label htmlFor="service-description">Description</Label>
                                                 <Textarea id="service-description" value={formData.description} onChange={(event) => setFormData((current) => ({ ...current, description: event.target.value }))} className="min-h-[96px] resize-y" />
+                                            </div>
+                                            <div className="space-y-2">
+                                                <Label htmlFor="service-requirement-placeholder">Requirement box placeholder (website)</Label>
+                                                <Input
+                                                    id="service-requirement-placeholder"
+                                                    value={formData.requirementPlaceholder || ""}
+                                                    maxLength={300}
+                                                    disabled={!formData.placeholderKnown}
+                                                    onChange={(event) => setFormData((current) => ({ ...current, requirementPlaceholder: event.target.value }))}
+                                                    placeholder={DEFAULT_REQUIREMENT_PLACEHOLDER}
+                                                />
+                                                <p className="text-xs text-muted-foreground">
+                                                    {!formData.placeholderKnown
+                                                        ? "Could not read the saved placeholder right now; reopen the service to edit it."
+                                                        : "Shown in the \u201cWrite Requirements\u201d box when a client picks this service. Leave empty to use the default text."}
+                                                </p>
                                             </div>
                                             <div className="grid gap-5 md:grid-cols-2">
                                                 <div className="space-y-2">

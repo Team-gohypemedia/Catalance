@@ -37,7 +37,7 @@ import {
 
 export const REFUND_POLICY_PATH = "/refund-policy";
 const DEFAULT_SITE = "https://catalance.in";
-const DEFAULT_ROUNDS = 3;
+const DEFAULT_ROUNDS = 0; // round 4: 0 = "No limit" on change rounds (the AI PM default)
 const MIN_ITEMS = 3;
 
 /** The agreed payment-plan words by language (long form; see paymentPlanText for the short one). */
@@ -61,7 +61,8 @@ export const refundPolicyUrl = (frontendUrl = DEFAULT_SITE) => `${String(fronten
 export const refundAnswerText = (language = "en", frontendUrl = DEFAULT_SITE) =>
   getAnswer("fixed.refund", normalizeLanguage(language), { link: refundPolicyUrl(frontendUrl) });
 
-const roundsOf = (rounds) => (Number.isInteger(Number(rounds)) && Number(rounds) > 0 ? Number(rounds) : DEFAULT_ROUNDS);
+// Round 4: 0 = no limit (answers.js then uses the texts without a number).
+const roundsOf = (rounds) => (Number.isInteger(Number(rounds)) && Number(rounds) >= 0 ? Number(rounds) : DEFAULT_ROUNDS);
 
 /** "{rounds} rounds of changes in each phase" ({ free }: "Up to {rounds} rounds of changes in each phase, free."). */
 export const changeRoundsText = (language = "en", rounds = DEFAULT_ROUNDS, { free = false } = {}) =>

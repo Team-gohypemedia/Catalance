@@ -31,7 +31,7 @@ const DEFAULT_PLAN = "20% to start, 40% after phase 2 (the first half of the wor
 const bodyOf = (entry) => entry.message.interactive?.body?.text ?? entry.message.text?.body ?? "";
 const buttonIds = (entry) => (entry.message.interactive?.action?.buttons || []).map((b) => b.reply.id);
 const allText = (out) => out.map(bodyOf).join("\n---\n");
-const cardOf = (out) => out.find((entry) => buttonIds(entry).some((id) => id.startsWith("wa_opt:")));
+const cardOf = (out) => out.find((entry) => buttonIds(entry).some((id) => id.startsWith("wa_opt:") || id.startsWith("wa_accept:")));
 
 const SERVICES = [
   { id: "website_uiux", name: "Web Development" },
@@ -146,12 +146,17 @@ const setup = ({ platform = makePlatform(), salesFlow = makeSales(), content = n
 
 const CLIENT = { id: "c1", fullName: "Priya Shah", role: "CLIENT", roles: ["CLIENT"], phone: PHONE, email: "p@x.in" };
 
-const toProposal = async (run, serviceId = "website_uiux", description = STORE_TEXT) => {
+/** Up to the one price with [Accept ₹X] (round 4: no two-option card). */
+const toPrice = async (run, serviceId = "website_uiux", description = STORE_TEXT) => {
   await run.say("", "wa_new");
   await run.say("", `wa_svc:${serviceId}`);
   await run.say(description);
-  await run.say("", "wa_tl:t2");
-  return run.say("", "wa_gen");
+  return run.say("", "wa_tl:t2");
+};
+/** Up to the proposal and its pay step: the price, then Accept. */
+const toProposal = async (run, serviceId = "website_uiux", description = STORE_TEXT) => {
+  const price = await toPrice(run, serviceId, description);
+  return run.say("", buttonIds(cardOf(price))[0]);
 };
 
 // ================================================================== Control 15: take over
@@ -182,20 +187,24 @@ test("hand back: the bot answers again from the next message", async () => {
 // ================================================================== Control 16: funnel steps
 test("funnel: the Bot Control flow records started, service_picked, price_shown, proposal_made and option_picked once each", async () => {
   const run = setup({ platform: makePlatform({ user: CLIENT }) });
-  const card = cardOf(await toProposal(run));
-  assert.ok(card, "the proposal card");
+  const card = cardOf(await toPrice(run));
+  assert.ok(card, "the price card");
+  assert.match(buttonIds(card)[0], /^wa_accept:\d+$/);
   await run.say("", buttonIds(card)[0]);
-  await run.say("", buttonIds(card)[0]); // a second tap is not a second step
+  await run.say("", buttonIds(card)[0]); // a second tap is not a second step (nor a second proposal)
   const steps = run.funnel.map((event) => event.step);
   assert.deepEqual(steps, ["started", "service_picked", "price_shown", "proposal_made", "option_picked"]);
   assert.ok(run.funnel.every((event) => event.engine === "bot_control" && event.phone === PHONE));
   assert.ok(run.funnel.filter((event) => event.step !== "started").every((event) => event.service === "website_uiux"));
-  assert.equal(run.funnel.find((event) => event.step === "option_picked").data.option, "recommended");
+  // Round 4 (B1): Accept is the funnel's option_picked.
+  assert.deepEqual(run.funnel.find((event) => event.step === "option_picked").data, { option: "accepted", scope: "recommended" });
+  assert.equal(run.platform.box.projects.size, 1, "one proposal");
+  assert.equal(run.salesFlow.calls.start.length, 2, "the pay link again");
 });
 
 test("funnel: the preview records nothing", async () => {
   const run = setup({ platform: makePlatform({ user: CLIENT }), preview: true, withSales: false });
-  const card = cardOf(await toProposal(run));
+  const card = cardOf(await toPrice(run));
   assert.ok(card);
   await run.say("", buttonIds(card)[0]);
   assert.equal(run.funnel.length, 0);
@@ -210,15 +219,16 @@ test("funnel: Talk to a human is recorded when the bot's own handoff runs (no Sa
 // ================================================================== the Sales Bot contract
 test("sales contract: trackStep at service_picked, price_shown and proposal_made (the recommended amount); noteClientMessage on every message", async () => {
   const run = setup({ platform: makePlatform({ user: CLIENT }) });
-  const out = await toProposal(run);
-  const card = cardOf(out);
+  const price = await toPrice(run);
+  const card = cardOf(price);
+  await run.say("", buttonIds(card)[0]);
   const calls = run.salesFlow.calls.track;
   assert.deepEqual(calls.map((call) => call.step), ["service_picked", "price_shown", "proposal_made"]);
   assert.ok(calls.every((call) => call.phone === PHONE && call.service === "website_uiux" && call.turn && call.language === "en"));
   const proposal = calls.at(-1);
   assert.equal(proposal.projectId, "proj_1");
-  const recommended = Number(String(bodyOf(out.find((entry) => /Recommended/.test(bodyOf(entry))))).match(/Recommended: ₹([\d,]+)/)[1].replace(/,/g, ""));
-  assert.equal(proposal.amount, recommended);
+  const accepted = Number(String(bodyOf(card)).match(/Your price: \*₹([\d,]+)\*/)[1].replace(/,/g, ""));
+  assert.equal(proposal.amount, accepted, "the accepted price");
   assert.ok(card);
   assert.equal(run.salesFlow.calls.note.length, 5, "one per inbound message");
   assert.deepEqual(run.salesFlow.calls.note[0], { phone: PHONE });
@@ -229,13 +239,12 @@ test("wa_resume: re-asks the open question, re-sends the proposal card, or the p
   await run.say("", "wa_new");
   const asked = await run.say("", "wa_svc:website_uiux");
   let out = await run.say("", "wa_resume");
-  assert.equal(bodyOf(out.at(-1)), bodyOf(asked.at(-1)), "the same question again");
+  assert.ok(bodyOf(asked.at(-1)).endsWith(bodyOf(out.at(-1))), "the same question again (without the price range said before it)");
 
   await run.say(STORE_TEXT);
-  await run.say("", "wa_tl:t2");
-  const card = cardOf(await run.say("", "wa_gen"));
+  const card = cardOf(await run.say("", "wa_tl:t2"));
   out = await run.say("", "wa_resume");
-  assert.deepEqual(buttonIds(cardOf(out)), buttonIds(card), "the card with its buttons");
+  assert.deepEqual(buttonIds(cardOf(out)), buttonIds(card), "the price card with its buttons");
 
   await run.say("", buttonIds(card)[0]);
   out = await run.say("", "wa_resume");

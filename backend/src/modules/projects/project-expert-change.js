@@ -21,6 +21,7 @@
 // The database client and the side effects are injected, so tests need no database.
 
 import { AppError } from "../../utils/app-error.js";
+import { APPROVED_EXPERT_WHERE, isApprovedExpert } from "../experts/approval.js";
 import { resolveProjectPayoutPlan } from "./project-payout-plan.js";
 import { moveProjectChat } from "../../lib/project-chat-rekey.js";
 
@@ -115,7 +116,16 @@ export const createExpertChangeService = ({
   moveChat = moveProjectChat,
   now = () => new Date(),
   logger = console,
+  // round 4 (D, 4.11): team members (experts/internal-team.js) with a FREELANCER account can be chosen too.
+  listTeamIds = async (db) => (await import("../experts/internal-team.js")).listInternalExpertIds(db),
 } = {}) => {
+  const teamIdsSafe = async () => {
+    try {
+      return (await listTeamIds(prisma)) || [];
+    } catch {
+      return [];
+    }
+  };
   const loadActor = async (actorId) => {
     if (!actorId) throw new AppError("Authentication required", 401);
     const actor = await prisma.user.findUnique({ where: { id: String(actorId) }, select: { id: true, role: true, fullName: true } });
@@ -178,9 +188,10 @@ export const createExpertChangeService = ({
     const { project, role } = await access(projectId, actorId);
     const current = currentProposal(project);
     const q = clean(search).slice(0, 80);
+    // Approved experts only (round 4: experts/approval.js, ACTIVE + onboarding complete).
     const where = {
       role: "FREELANCER",
-      status: "ACTIVE",
+      ...APPROVED_EXPERT_WHERE,
       ...(current?.freelancerId ? { id: { not: current.freelancerId } } : {}),
       ...(q
         ? {
@@ -194,18 +205,30 @@ export const createExpertChangeService = ({
           }
         : {}),
     };
-    const users = await prisma.user.findMany({
-      where,
-      select: {
-        id: true,
-        fullName: true,
-        email: true,
-        avatar: true,
-        freelancerProfile: { select: { services: true, serviceTitle: true, profileRole: true, rating: true, openToWork: true, isVerified: true, serviceKeywords: true } },
-      },
-      orderBy: { fullName: "asc" },
-      take: Math.max(1, Math.min(Number(limit) || 20, 50)),
-    });
+    const candidateSelect = {
+      id: true,
+      fullName: true,
+      email: true,
+      avatar: true,
+      freelancerProfile: { select: { services: true, serviceTitle: true, profileRole: true, rating: true, openToWork: true, isVerified: true, serviceKeywords: true } },
+    };
+    const take = Math.max(1, Math.min(Number(limit) || 20, 50));
+    // round 4 (D, 4.11): team members first (FREELANCER accounts that are ACTIVE), then approved experts.
+    const teamIds = await teamIdsSafe();
+    const teamWhere = { ...where };
+    delete teamWhere.status;
+    delete teamWhere.onboardingComplete;
+    const team = teamIds.length
+      ? await prisma.user.findMany({
+          where: { AND: [teamWhere, { status: "ACTIVE" }, { id: { in: teamIds } }] },
+          select: candidateSelect,
+          orderBy: { fullName: "asc" },
+          take,
+        })
+      : [];
+    const teamSet = new Set((team || []).map((user) => String(user.id)));
+    const others = await prisma.user.findMany({ where, select: candidateSelect, orderBy: { fullName: "asc" }, take });
+    const users = [...(team || []), ...(others || []).filter((user) => !teamSet.has(String(user.id)))].slice(0, take + teamSet.size);
     const payoutRequests = await loadPayoutRequests(project.id, current?.freelancerId);
     return {
       project: { id: project.id, title: project.title, status: project.status },
@@ -227,6 +250,7 @@ export const createExpertChangeService = ({
           rating: profile.rating != null ? Number(profile.rating) : null,
           openToWork: profile.openToWork !== false,
           isVerified: Boolean(profile.isVerified),
+          isTeam: teamSet.has(String(user.id)), // round 4 (D)
         };
       }),
     };
@@ -260,9 +284,13 @@ export const createExpertChangeService = ({
 
     const nextId = clean(freelancerId);
     if (!nextId) throw new AppError("Choose the new expert.", 400);
-    const freelancer = await prisma.user.findUnique({ where: { id: nextId }, select: { id: true, fullName: true, email: true, role: true, status: true } });
+    const freelancer = await prisma.user.findUnique({ where: { id: nextId }, select: { id: true, fullName: true, email: true, role: true, status: true, onboardingComplete: true } });
     if (!freelancer || upper(freelancer.role) !== "FREELANCER") throw new AppError("Choose an expert from the list.", 404);
     if (upper(freelancer.status) !== "ACTIVE") throw new AppError("This expert's account is not active.", 400);
+    // round 4 (D, 4.11): a team member with a FREELANCER account may be chosen before their profile is approved.
+    if (!isApprovedExpert(freelancer) && !(await teamIdsSafe()).includes(String(freelancer.id))) {
+      throw new AppError("This expert's profile is not approved yet.", 400);
+    }
     if (String(freelancer.id) === String(current.freelancerId)) throw new AppError("This expert already works on the project.", 400);
 
     const previous = current.freelancer || { id: current.freelancerId, fullName: null };

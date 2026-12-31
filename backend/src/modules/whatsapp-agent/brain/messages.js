@@ -10,9 +10,11 @@
 // Placeholders are written {name}. Each message lists the ones it can use; anything else is refused
 // on save, so a typo can never reach a customer as "{nmae}".
 //
-// Language: English by default. A client who writes Hindi or Hinglish gets the built-in Hindi or
-// Hinglish text (messages-i18n.js) for every message the team has not changed; a message the team
-// changed is sent in their words.
+// Language: English by default; each chat keeps the language it started in (agent.js). A Hinglish
+// (or Hindi) chat gets the team's own Hinglish text of a message ("hinglish:<key>" in
+// content.messages, Bot Control → Messages → Hinglish), else the built-in Hinglish text
+// (messages-i18n.js), and only when neither exists the team's English text. So a Hinglish chat never
+// gets English where a Hinglish text exists.
 
 import { TRANSLATIONS } from "./messages-i18n.js";
 import { SALES_MESSAGE_GROUPS, SALES_MESSAGES, SALES_TRANSLATIONS } from "../sales/sales-messages.js";
@@ -56,6 +58,7 @@ export const MESSAGE_GROUPS = Object.freeze([
   { id: "draft", title: "Description, budget and timeline", description: "Asked only when a service has no question for them. The budget is never asked: the bot recommends one from the price table." },
   { id: "price", title: "Prices", description: "Answers to \"how much does it cost?\". The ranges come from Admin → Sales Bot → Prices." },
   { id: "review", title: "Review and proposal", description: "The summary before the proposal is written, and the proposal card." },
+  { id: "quote", title: "Price and Accept", description: "The one price after the questions (from Admin → Sales Bot → Prices and the client's budget), the Accept button, the reply when the client says the price is high, and the payment message after Accept. The order of these steps is in the Sales flow tab." },
   { id: "proposal", title: "Proposal options", description: "The two priced options on the proposal card (prices and what's included come from Admin → Sales Bot → Prices), the payment plan, change rounds and the 48-hour refund." },
   { id: "pay", title: "Payment step", description: "After the client picks an option: the 20% advance and its payment link (sent by the Sales Bot), or the website when WhatsApp cannot take the payment." },
   ...SALES_MESSAGE_GROUPS,
@@ -95,6 +98,7 @@ const CATALOG = [
   m("signup.ready_expert", "signup", "text", "Account ready (expert)", "Your Catalance account is ready, {first_name}. Now let's get you hired!", { vars: ["first_name"] }),
   m("signup.expert_profile", "signup", "body", "Asks the expert to fill in the profile", "Next, fill in your profile (your skills, past work and price) so clients can find you. Once it's approved, new job offers will come right here on WhatsApp."),
   m("signup.btn_fill_profile", "signup", "cta", "Link button: fill the profile", "Fill my profile"),
+  m("signup.to_expert", "signup", "text", "A client wants to get hired too", "Sure! Let's set you up as an expert on Catalance too. Your client account and your projects stay as they are.", { hint: "Sent when a client says they want work (\"I want to get hired\", \"kaam chahiye\"). The same chat then runs the expert sign-up and adds the expert role. Settings → Sign-up → Clients can sign up as experts." }),
 
   // ------------------------------------------------------------ main menu
   m("menu.client", "menu", "body", "Client menu", "Hi {first_name}! I'm the Catalance assistant. Just tell me what work you need done, or pick an option:", { vars: ["first_name"] }),
@@ -163,6 +167,8 @@ const CATALOG = [
   m("price.time", "price", "line", "How long it takes", "*{scenario}*: usually {time}.", { vars: ["scenario", "time"], hint: "Sent when a client asks how long the work takes. {time} comes from the price table, e.g. \"2 to 3 weeks\"." }),
   m("price.depends", "price", "line", "After the price range", "The exact price depends on what you need. Experts confirm it in their quotes."),
   m("price.no_table", "price", "line", "A service with no price in the table", "The price for {service} depends on the work. Once your project is posted, experts send you their quotes.", { vars: ["service"] }),
+  m("price.first", "price", "line", "Price range in the first reply", "Most *{scenario}* projects cost {range} + {gst}% GST (usual time: {time}). Your exact price comes with your proposal.", { vars: ["scenario", "range", "gst", "time"], hint: "Sent once, before the first question, as soon as the service is clear. {scenario}, {range} and {time} come from the price table. Turn it off in Settings → Show the price range in the first reply." }),
+  m("price.first_no_time", "price", "line", "Price range in the first reply (no time in the table)", "Most *{scenario}* projects cost {range} + {gst}% GST. Your exact price comes with your proposal.", { vars: ["scenario", "range", "gst"] }),
 
   // ------------------------------------------------------------ review and proposal
   m("review.heading", "review", "line", "Above the summary", "Here's what I have:"),
@@ -185,13 +191,37 @@ const CATALOG = [
   m("review.budget_open", "review", "label", "No budget yet", "To be discussed", { hint: "The client named no budget and the price table has no price for this service." }),
   m("review.timeline_open", "review", "label", "No timeline yet", "To be discussed", { hint: "In the summary when there is no timeline, and the timeline when the client twice wrote something else at the timeline question." }),
   m("review.budget_note", "review", "line", "Under a recommended budget", "That's the budget we recommend for this work. Have a different budget in mind? Just type it (for example \"budget 15000\")."),
+  m("summary.service", "review", "line", "Summary: the service and the features named", "*{service}*: {features}", { vars: ["service", "features"], hint: "The first line of the short summary (at most 4 lines). {features} is every feature the client named, comma separated." }),
+  m("summary.service_only", "review", "line", "Summary: the service (no features named)", "*{service}*", { vars: ["service"] }),
+  m("summary.price", "review", "line", "Summary: the price range", "Price: {range} + {gst}% GST", { vars: ["range", "gst"], hint: "{range} comes from the price table row of this work." }),
+  m("summary.timeline", "review", "line", "Summary: the timeline", "Timeline: {timeline}", { vars: ["timeline"], hint: "The client's timeline, else the price table's usual time. Never \"To be discussed\"." }),
+  m("summary.budget", "review", "line", "Summary: the budget the client named", "Your budget: {budget}", { vars: ["budget"], hint: "Only when the client named an amount themselves." }),
+
+  // ------------------------------------------------------------ round 4 (B1): one price, Accept, then the proposal
+  m("quote.price", "quote", "line", "The one price", "*{scenario}*\nYour price: *{price}* + {gst}% GST", { vars: ["price", "gst", "scenario", "time"], hint: "Under the short summary. {price} is the one price chosen from the price table row and the client's answers and budget (\"₹23,000\" or \"₹9,000 a month\"); {scenario} and {time} come from the row. The Sales flow tab can replace it." }),
+  m("quote.includes", "quote", "label", "Above what the price includes", "What's included:"),
+  m("quote.time", "quote", "line", "The usual time", "Usual time: {time}", { vars: ["time"], hint: "From the price table row. Left out when the summary already says the timeline." }),
+  m("quote.accept_note", "quote", "line", "Asks to accept the price", "Tap *Accept* to get your proposal and the payment link.", { vars: ["price"], hint: "The last line of the price message. The Sales flow tab can replace it." }),
+  m("quote.btn_accept", "quote", "button", "Button: accept the price", "Accept {price}", { vars: ["price"], hint: "{price} is the price, e.g. ₹23,000. WhatsApp cuts buttons to 20 characters." }),
+  m("quote.btn_change", "quote", "button", "Button: change answers", "Change answers"),
+  m("quote.budget_fit", "quote", "line", "The price fits the client's budget", "To fit your budget of {budget}, this is a smaller version of the work.", { vars: ["budget"], hint: "When the client's budget was below the usual row and a smaller row of the same service fits it." }),
+  m("proposal.budget_low", "quote", "line", "The client's budget is below every price", "Your budget of {budget} is a little below what this work costs. Our lowest price for it is {price}.", { vars: ["budget", "price"], hint: "One polite line when the budget the client named is below the lowest price row of the service. The lowest row's price follows." }),
+  m("quote.high", "quote", "body", "The client says the price is high", "I understand. {price} includes {includes}.\n\nA smaller start that costs less: *{smaller_scope}* for *{smaller_price}* + {gst}% GST, with {smaller_includes}.", { vars: ["price", "includes", "smaller_scope", "smaller_price", "smaller_includes", "gst"], hint: "Sent once, when the client says the price is too high at the price step (English, Hinglish or Hindi). The smaller start is the row's Basic scope and price, with its own Accept button." }),
+  m("quote.no_smaller", "quote", "body", "Price is high, and nothing is smaller", "I understand. {price} includes {includes}. This is already the smallest version of this work. Tap Accept when you're ready, or talk to our team.", { vars: ["price", "includes"] }),
+  m("quote.high_again", "quote", "body", "Price is high, a second time", "This is already our best price for this work. Tap Accept when you're ready, or talk to our team."),
+  m("quote.stale", "quote", "line", "An older Accept button was tapped", "Your price changed with your answers. Here it is again:"),
+  m("proposal.ready_line", "quote", "line", "The proposal is ready", "Your proposal *{project}* is ready and saved in your Catalance account.", { vars: ["project"], hint: "Sent after Accept, with the payment message. The Sales flow tab can replace it." }),
+  m("proposal.btn_view", "quote", "button", "Button: view the proposal", "View proposal"),
+  m("proposal.md_price_heading", "quote", "label", "Website proposal: price heading", "Price", { hint: "The heading of the price on the proposal page on the website (English)." }),
+  m("pay.accepted", "quote", "body", "With the payment link (one price)", "Your price: *{price}* + {gst}% GST.\nTo start, pay the {percent}% advance: *{advance}* (with GST).\n\nOnce you pay the {percent}% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.", { vars: ["price", "gst", "advance", "percent"], hint: "Sent above the payment link after Accept. {percent} and {advance} come from the project's payment plan (Admin → Services → Payment plan): the first part and the amount the link charges, with GST. Keep the 48-hour sentence: it is the written refund promise." }),
 
   // ------------------------------------------------------------ proposal options
   m("proposal.options_intro", "proposal", "line", "Above the two options", "*{scenario}* ({time}). Two ways to start:", { vars: ["scenario", "time"], hint: "{scenario} and {time} come from the price table, e.g. \"Business website\" and \"2 to 3 weeks\". Empty brackets are left out." }),
   m("proposal.option_recommended", "proposal", "line", "The Recommended option", "*Recommended: {price}* + {gst}% GST\n{includes}", { vars: ["price", "gst", "includes"], hint: "{price} is the Recommended price (\"₹23,000\" or \"₹9,000 a month\"); {includes} is what it includes, one • line each." }),
   m("proposal.option_basic", "proposal", "line", "The smaller option", "*Smaller start: {price}* + {gst}% GST\n{includes}", { vars: ["price", "gst", "includes"], hint: "{price} is the Basic price; {includes} is what it includes, one • line each." }),
   m("proposal.plan", "proposal", "line", "The payment plan", "Pay in parts, each + 18% GST: {plan}.", { vars: ["plan"], hint: "{plan} is the payment plan of the project's service (Admin → Services → Payment plan), e.g. \"20% to start, 40% after the design is approved and 40% before going live\". Keep {plan} so every service says its own plan; the proposal on the website uses the same words." }),
-  m("proposal.rounds", "proposal", "line", "Change rounds", "Up to {rounds} rounds of changes in each phase, free.", { vars: ["rounds"], hint: "{rounds} is \"Change rounds included in each part\" in Admin → AI PM Control → Rules, so the client is promised what the AI project manager allows." }),
+  m("proposal.rounds_limited", "proposal", "line", "Change rounds (with a limit)", "Up to {rounds} rounds of changes in each phase, free.", { vars: ["rounds"], hint: "Used instead of \"Change rounds\" only when Admin → AI PM Control → Rules → \"Change rounds included in each part\" has a number (not No limit). {rounds} is that number." }),
+  m("proposal.rounds", "proposal", "line", "Change rounds", "Free changes in each phase until you approve it.", { vars: ["rounds"], hint: "Round 4: changes have no limit by default (Admin → AI PM Control → Rules → \"Change rounds included in each part\": No limit), so the built-in text has no number. {rounds} is that rule's number; with No limit it reads \"unlimited\"." }),
   m("proposal.pm", "proposal", "line", "Project manager", "Your own project manager keeps the work on track and sends you daily updates."),
   m("proposal.refund", "proposal", "line", "The 48-hour refund", "Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.", { hint: "The only refund promise (the business documents). Any other refund question is answered with the website's Refund Policy page." }),
   m("proposal.refund_policy", "proposal", "line", "Any other refund question", "For anything else, our Refund Policy applies: {link}", { vars: ["link"], hint: "Said after the 48-hour sentence when a client asks about any other refund. {link} is the website's Refund Policy page." }),
@@ -335,9 +365,29 @@ export const messageKeys = () => CATALOG.map((entry) => entry.key);
 export const getMessageEntry = (key) => BY_KEY.get(key) || null;
 export const defaultText = (key) => BY_KEY.get(key)?.text ?? "";
 
-/** The catalog for the admin page: every message with its built-in text, limit and placeholders. */
+// The team's own text of a message in another language: content.messages["hinglish:<key>"].
+export const TEXT_LANGUAGES = Object.freeze(["hinglish", "hi"]);
+const LANGUAGE_KEY_RE = /^(hinglish|hi):(.+)$/;
+/** "hinglish:menu.btn_new" → { lang: "hinglish", key: "menu.btn_new" }; a plain key → { lang: "en", key }. */
+export const splitLanguageKey = (raw) => {
+  const match = LANGUAGE_KEY_RE.exec(String(raw ?? ""));
+  return match ? { lang: match[1], key: match[2] } : { lang: "en", key: String(raw ?? "") };
+};
+export const languageKey = (lang, key) => (TEXT_LANGUAGES.includes(lang) ? `${lang}:${key}` : key);
+
+/**
+ * The catalog for the admin page: every message with its built-in text, limit and placeholders, and
+ * its built-in Hinglish and Hindi texts ("" when it has none: the English text is then used).
+ */
 export const messageCatalog = () =>
-  CATALOG.map((entry) => ({ ...entry, vars: [...entry.vars], max: KIND_LIMITS[entry.kind], kindName: KIND_NAMES[entry.kind] }));
+  CATALOG.map((entry) => ({
+    ...entry,
+    vars: [...entry.vars],
+    max: KIND_LIMITS[entry.kind],
+    kindName: KIND_NAMES[entry.kind],
+    hinglish: ALL_TRANSLATIONS.hinglish?.[entry.key] || "",
+    hi: ALL_TRANSLATIONS.hi?.[entry.key] || "",
+  }));
 
 const PLACEHOLDER_RE = /\{([^{}\s]{1,40})\}/g;
 
@@ -355,18 +405,31 @@ const ALL_TRANSLATIONS = Object.freeze(
 );
 
 /**
- * t(key, vars): the admin's text when they changed it, otherwise the built-in one in the client's
- * language (English when there is no translation).
+ * t(key, vars) in the chat's language. English: the admin's text when they changed it, else the
+ * built-in one. Hinglish / Hindi: the admin's own text in that language ("hinglish:<key>"), else the
+ * built-in translation, else the admin's English text, else the built-in English. An optional text the
+ * admin emptied (a footer) stays hidden in every language unless they wrote one for that language.
  */
 export const createTexts = (overrides = {}, lang = "en") => {
   const own = overrides && typeof overrides === "object" ? overrides : {};
   const translated = lang !== "en" && ALL_TRANSLATIONS[lang] ? ALL_TRANSLATIONS[lang] : {};
   const has = (source, key) => Object.prototype.hasOwnProperty.call(source, key);
+  const ownText = (key) => (has(own, key) && typeof own[key] === "string" ? own[key] : null);
   return (key, vars = {}) => {
-    let template;
-    if (has(own, key) && typeof own[key] === "string") template = own[key];
-    else if (has(translated, key)) template = translated[key];
-    else template = BY_KEY.has(key) ? BY_KEY.get(key).text : key;
+    let template = null;
+    if (lang !== "en") {
+      const local = ownText(languageKey(lang, key));
+      if (local !== null && (local.trim() || BY_KEY.get(key)?.optional)) template = local;
+      else if (ownText(key) === "" && BY_KEY.get(key)?.optional) template = "";
+      else if (has(translated, key)) template = translated[key];
+    }
+    if (template === null) template = ownText(key) ?? (BY_KEY.has(key) ? BY_KEY.get(key).text : key);
+    // Round 4 (C2): a change-rounds limit switched on → the text with the number ("proposal.rounds_limited").
+    if (key === "proposal.rounds" && vars && Number.isInteger(Number(vars.rounds)) && Number(vars.rounds) > 0) return createTexts(overrides, lang)("proposal.rounds_limited", vars);
+    // {rounds} with "No limit" (0) reads "unlimited" (change-rounds.js roundsVar).
+    if (vars && Object.prototype.hasOwnProperty.call(vars, "rounds") && !(Number(vars.rounds) > 0)) {
+      return fillPlaceholders(template, { ...vars, rounds: lang === "hi" ? "असीमित" : "unlimited" });
+    }
     return fillPlaceholders(template, vars);
   };
 };
@@ -390,16 +453,19 @@ export const validateMessages = (input) => {
   const value = {};
   const errors = [];
   for (const [key, raw] of Object.entries(source)) {
-    const entry = BY_KEY.get(key);
+    // "hinglish:<key>" / "hi:<key>": the team's own text in that language (same rules as the English one).
+    const { lang, key: baseKey } = splitLanguageKey(key);
+    const entry = BY_KEY.get(baseKey);
     if (!entry || (typeof raw !== "string" && typeof raw !== "number")) continue;
+    const builtIn = lang === "en" ? entry.text : ALL_TRANSLATIONS[lang]?.[baseKey] || "";
     let text = cleanText(raw);
     if (!text) {
       if (entry.optional) value[key] = "";
       continue;
     }
-    if (text === entry.text) continue;
+    if (text === builtIn) continue;
     const max = KIND_LIMITS[entry.kind];
-    const name = `"${entry.label}"`;
+    const name = lang === "en" ? `"${entry.label}"` : `"${entry.label}" (${lang === "hi" ? "Hindi" : "Hinglish"})`;
     if (["button", "cta", "listButton", "section", "row", "rowDesc", "header", "footer", "label"].includes(entry.kind) && text.includes("\n")) {
       errors.push(`${name}: must be one line.`);
       text = text.replace(/\s*\n\s*/g, " ");

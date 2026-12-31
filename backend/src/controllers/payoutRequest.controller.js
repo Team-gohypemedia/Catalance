@@ -7,11 +7,27 @@ import {
   loadRequestPartsForAdmin,
   presentEarningsForFreelancer,
 } from "../modules/projects/payout-earnings.js";
+import { APPROVAL_SELECT, PENDING_SELF_MESSAGE } from "../modules/experts/approval.js";
 
 // Payouts are tied to approvals (modules/projects/project-payout-plan.js): a request can never be more
 // than the expert's share of the parts the client approved and paid for, minus what was already
 // requested or paid out. One request at a time per expert (advisory lock, namespace 90213) so two quick
 // clicks can't both pass the check.
+
+/** The account fields the approval gate needs (null when the user row can't be read). */
+const loadPayoutAccount = async (userId) => {
+  try {
+    return await prisma.user.findUnique({ where: { id: String(userId) }, select: { id: true, ...APPROVAL_SELECT } });
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Lead fix: only an account still PENDING_APPROVAL is held back from NEW payout requests. An ACTIVE expert
+ * keeps asking for money already earned even if its onboarding flag was never set (older accounts).
+ */
+const isPayoutHeld = (account) => String(account?.status || "").toUpperCase() === "PENDING_APPROVAL";
 
 class PayoutLimitError extends Error {
   constructor(message, limit) {
@@ -31,7 +47,16 @@ export const getMyPayoutEarnings = async (req, res) => {
       return res.status(401).json({ success: false, message: "Unauthorized" });
     }
     const earnings = await loadFreelancerEarnings({ prisma, freelancerId: userId });
-    res.json({ success: true, data: presentEarningsForFreelancer(earnings) });
+    // Round 4: the earnings stay visible; a pending expert is told why "Request money" is closed.
+    const account = await loadPayoutAccount(userId);
+    res.json({
+      success: true,
+      data: {
+        ...presentEarningsForFreelancer(earnings),
+        payoutEligible: !isPayoutHeld(account),
+        ...(isPayoutHeld(account) ? { payoutBlockedReason: PENDING_SELF_MESSAGE } : {}),
+      },
+    });
   } catch (error) {
     console.error("Error fetching payout earnings:", error);
     res.status(500).json({ success: false, message: "Failed to load your earnings" });
@@ -133,6 +158,13 @@ export const createPayoutRequest = async (req, res) => {
         success: false,
         message: "Please enter a valid requested amount greater than zero"
       });
+    }
+
+    // Round 4 approval gate: no NEW payout request until the account is approved (requests already
+    // made stay as they are; approved experts keep payout eligibility whatever their KYC shows).
+    const account = await loadPayoutAccount(userId);
+    if (isPayoutHeld(account)) {
+      return res.status(403).json({ success: false, code: "EXPERT_NOT_APPROVED", message: PENDING_SELF_MESSAGE });
     }
 
     // Get current saved payment details

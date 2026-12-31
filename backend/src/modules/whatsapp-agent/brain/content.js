@@ -9,7 +9,8 @@
 //                  services: { serviceId: text } } notes on asking about one service
 //     tests: [{ id, name, serviceId, persona,      saved test chats for the preview (test-chats.js):
 //               steps: [{ type, text?, button? }],  scripted client messages and taps, then the
-//               reply?, businessName? }]            runner answers on its own up to the proposal
+//               reply?, businessName?,             runner answers on its own up to the proposal
+//               budget?, language? }]
 //
 // validateContent never throws: it trims, drops empty rows, gives every row a stable id and lists
 // what is wrong in plain words. applyTeachOperations applies the edits the AI helper proposes
@@ -127,6 +128,8 @@ export const validateContent = (input) => {
 };
 
 export const TEST_PERSONAS = Object.freeze(["client", "new"]);
+// A test chat's optional language (the chat must stay in it): English, Hinglish, Hindi.
+export const TEST_LANGUAGES = Object.freeze(["en", "hinglish", "hi"]);
 export const TEST_STEP_TYPES = Object.freeze(["text", "tap"]);
 
 /**
@@ -164,6 +167,14 @@ export const validateTests = (input) => {
     if (name.length > LIMITS.testName) errors.push(`${label}: the name is longer than ${LIMITS.testName} characters.`);
     const reply = clean(entry.reply).slice(0, LIMITS.testReply);
     const businessName = clean(entry.businessName).replace(/\s*\n\s*/g, " ").slice(0, 80);
+    // Optional: the client's budget in rupees (the runner says it in the first message; checked by
+    // "Never recommends above the client's budget") and the chat's language (checked by "One language
+    // in the whole chat"; without it, the first message's language).
+    const budgetText = String(entry.budget ?? "").replace(/[₹,\s]/g, "");
+    const budget = budgetText ? Number(budgetText) : null;
+    const budgetOk = budget === null || (Number.isFinite(budget) && budget > 0 && budget <= 100000000);
+    if (!budgetOk) errors.push(`${label}: the budget must be an amount in rupees, or empty.`);
+    const language = TEST_LANGUAGES.includes(entry.language) ? entry.language : null;
     const id = ID_RE.test(String(entry.id ?? "")) && !seen.has(String(entry.id)) ? String(entry.id) : newId("test");
     seen.add(id);
     value.push({
@@ -174,6 +185,8 @@ export const validateTests = (input) => {
       steps: steps.slice(0, LIMITS.testSteps),
       ...(reply ? { reply } : {}),
       ...(businessName ? { businessName } : {}),
+      ...(budget && budgetOk ? { budget: Math.round(budget) } : {}),
+      ...(language ? { language } : {}),
     });
   });
   return { value, errors };

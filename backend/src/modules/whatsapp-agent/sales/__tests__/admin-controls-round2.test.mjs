@@ -7,11 +7,14 @@ import assert from "node:assert/strict";
 import express from "express";
 import {
   TEMPLATE_KINDS,
+  checkTemplatePicks,
   describeTemplate,
   fetchApprovedTemplates,
   followUpKind,
+  followUpTemplateKind,
   pickedTemplate,
   templateComponents,
+  templateValuesFor,
 } from "../wa-templates.js";
 import { DEFAULT_SETTINGS, createMemorySettingsStore, validateSetting } from "../settings.js";
 import { createHandoff } from "../handoff.js";
@@ -81,11 +84,56 @@ test("templates: what each {{n}} gets, warnings, unusable shapes, the follow-up 
   assert.equal(media.usable, false);
   const four = describeTemplate({ ...TEMPLATE, components: [{ type: "BODY", text: "{{1}} {{2}} {{3}} {{4}}" }] });
   assert.equal(four.usable, false);
-  assert.deepEqual(TEMPLATE_KINDS, ["quiet_price", "quiet_proposal", "payment_reminder", "expert_accepted"]);
+  // Round 4: one kind per follow-up number (+ expert accepted, the team's pay link); the older quiet_* picks stay readable.
+  assert.deepEqual(TEMPLATE_KINDS, ["followup_1", "followup_2", "followup_3", "expert_accepted", "payment_reminder", "quiet_price", "quiet_proposal"]);
+  assert.deepEqual([1, 2, 3, 4].map(followUpTemplateKind), ["followup_1", "followup_2", "followup_3", null]);
   assert.equal(followUpKind("options"), "quiet_price");
   assert.equal(followUpKind("name"), "quiet_proposal");
   assert.equal(followUpKind("proposal"), "quiet_proposal");
   assert.equal(followUpKind("paid"), null);
+});
+
+test("templates (round 4): what goes into {{1}} {{2}} {{3}} for each kind, before a template is picked", () => {
+  const words = { "sales.tpl_followup_title": "Your plan", "sales.followup_2": "Hi! Just checking in.", "sales.tpl_accepted_title": "Good news", "sales.accepted_one": "An expert accepted." };
+  const text = (key) => words[key] || "";
+  const second = templateValuesFor("followup_2", text);
+  assert.deepEqual(second.map((v) => v.param), ["{{1}}", "{{2}}", "{{3}}"]);
+  assert.equal(second[0].gets, "the client's first name");
+  assert.match(second[1].gets, /sales\.tpl_followup_title/);
+  assert.equal(second[1].example, "Your plan");
+  assert.match(second[2].gets, /sales\.followup_2/);
+  assert.equal(second[2].example, "Hi! Just checking in.");
+  assert.equal(templateValuesFor("expert_accepted", text)[2].example, "An expert accepted.");
+  assert.equal(templateValuesFor("payment_reminder", text)[1].example, "Payment link", "the team's pay link has a fixed title");
+  assert.equal(templateValuesFor("followup_3", () => { throw new Error("down"); })[2].example, "", "never throws");
+});
+
+test("templates (round 4): a pick with too many values, a media header or Meta not having it is refused with a clear error", () => {
+  const catalog = {
+    ok: true,
+    templates: [
+      { ...TEMPLATE, name: "followup_ok", language: "en_US" },
+      { ...TEMPLATE, name: "four_values", language: "en", components: [{ type: "BODY", text: "{{1}} {{2}} {{3}} {{4}}" }] },
+      { ...TEMPLATE, name: "with_image", language: "en", components: [{ type: "HEADER", format: "IMAGE" }, { type: "BODY", text: "{{1}}" }] },
+    ],
+  };
+  const good = checkTemplatePicks({ followup_1: { name: "followup_ok", language: "en_US", bodyParams: 1 } }, { catalog });
+  assert.equal(good.ok, true);
+  assert.equal(good.templates.followup_1.bodyParams, 3, "Meta's real number of values is saved");
+  assert.equal(good.templates.followup_1.button, "url");
+
+  const four = checkTemplatePicks({ followup_2: { name: "four_values", language: "en" } }, { catalog });
+  assert.equal(four.ok, false);
+  assert.equal(four.errors[0].path, "templates.followup_2");
+  assert.match(four.errors[0].message, /Follow-up 2: "four_values" needs 4 values, but this message fills only 3/);
+  assert.match(checkTemplatePicks({ followup_3: { name: "with_image", language: "en" } }, { catalog }).errors[0].message, /picture, video/);
+  assert.match(checkTemplatePicks({ followup_1: { name: "gone_one", language: "en" } }, { catalog }).errors[0].message, /not in WhatsApp's approved list/);
+
+  // Without Meta's list the saved shape is checked; an unchanged older pick is never refused; clearing is fine.
+  assert.equal(checkTemplatePicks({ followup_1: { name: "manual", language: "en", bodyParams: 5 } }).ok, false);
+  const kept = checkTemplatePicks({ quiet_price: { name: "manual", language: "en", bodyParams: 5 } }, { catalog, current: { quiet_price: { name: "manual", language: "en" } } });
+  assert.equal(kept.ok, true);
+  assert.deepEqual(checkTemplatePicks({ followup_1: { name: "", language: "" } }).templates.followup_1, { name: "", language: "" });
 });
 
 test("templates: the admin's pick → components in order (header title, body values, url button path)", () => {
@@ -208,10 +256,10 @@ test("high value: once per project (a second project of the same lead alerts aga
 
 // ------------------------------------------------------------------ the flow with fakes
 
-const makeFlow = ({ settings = createMemorySettingsStore(), takenOver = new Set(), plan = null, now = () => IST("2026-12-29T12:00:00").getTime() } = {}) => {
+const makeFlow = ({ settings = createMemorySettingsStore(), takenOver = new Set(), plan = null, now = () => IST("2026-12-29T12:00:00").getTime(), templateResult = { delivered: true } } = {}) => {
   const leadStore = createMemoryLeadStore({ now });
   const funnel = [];
-  const alerts = { newLead: [], highValue: [], paymentFailed: [], talk: [] };
+  const alerts = { newLead: [], highValue: [], paymentFailed: [], talk: [], team: [] };
   const sent = [];
   const templates = [];
   const links = [];
@@ -219,7 +267,7 @@ const makeFlow = ({ settings = createMemorySettingsStore(), takenOver = new Set(
     alertNewLead: async (input) => alerts.newLead.push(input),
     alertHighValue: async (input) => (alerts.highValue.push(input), true),
     alertPaymentFailed: async (input) => alerts.paymentFailed.push(input),
-    alertTeam: async () => {},
+    alertTeam: async (input) => alerts.team.push(input),
     talkToExpert: async (input) => (alerts.talk.push(input), { url: "https://wa.me/918447788703?text=hi", outsideHours: false }),
     isBusinessHours: () => true,
   };
@@ -235,7 +283,7 @@ const makeFlow = ({ settings = createMemorySettingsStore(), takenOver = new Set(
     scheduler,
     payments: { createLink: async (input) => (links.push(input), { shortUrl: "https://rzp.io/l/retry" }), latestForProject: async () => null },
     sender: { send: async (to, message) => (sent.push({ to, message }), { ok: true }) },
-    notifyTemplate: async (args) => (templates.push(args), { delivered: true }),
+    notifyTemplate: async (args) => (templates.push(args), typeof templateResult === "function" ? templateResult(args) : templateResult),
     now,
     logger: quiet,
     recordFunnelStep: async (row) => funnel.push(row),
@@ -317,7 +365,7 @@ test("trackStep: a paid project is never changed; a Sales Bot lead becomes a Bot
   assert.equal((await w.leadStore.get("919822220004")).projectId, null);
 });
 
-test("noteClientMessage: the client wrote → the follow-up is planned again from now (same stage and counter)", async () => {
+test("noteClientMessage: the client wrote → the next follow-up is planned again from now (the count goes on, never restarts)", async () => {
   let at = IST("2026-12-29T12:00:00").getTime();
   const w = makeFlow({ now: () => at });
   const phone = "919822220005";
@@ -330,7 +378,9 @@ test("noteClientMessage: the client wrote → the follow-up is planned again fro
   assert.equal(after.lastInboundAt.getTime(), at);
   assert.equal(after.lastOutboundAt.getTime(), at, "not read as an unanswered reply");
   assert.equal(after.followUpCount, 1);
-  assert.ok(after.nextFollowUpAt.getTime() > at + 3 * 24 * HOUR, "follow-up 2 is 3 to 4 days after this message");
+  assert.equal(after.followUpStage, "sequence", "round 4: one sequence per lead");
+  const wait = after.nextFollowUpAt.getTime() - at;
+  assert.ok(wait >= 42 * HOUR && wait < 42 * HOUR + 12 * HOUR, "follow-up 2 is 42 h after this message (out of quiet hours)");
   assert.equal(await w.flow.noteClientMessage({ phone: "919800000000" }), false);
 });
 
@@ -416,6 +466,40 @@ test("templates in sendToLead: the kind's pick (language and shape), else follow
   assert.equal("templateShape" in w.templates[1], false);
 });
 
+test("templates in sendToLead (round 4): the follow-up number's pick, else the older pick by stage; a fallback is logged and the team alerted once", async () => {
+  const pick = (name) => ({ name, language: "en", bodyParams: 3, header: "", button: "", buttonIndex: 0 });
+  const settings = createMemorySettingsStore({
+    followups: {
+      templateName: "catalance_default",
+      templates: { followup_2: pick("followup_two"), quiet_price: pick("quiet_price_v1"), followup_3: { ...pick("with_image"), header: "media" } },
+    },
+  });
+  const w = makeFlow({ settings, templateResult: (args) => (args.overrideTemplateName === "followup_two" ? { delivered: true, fellBack: true, refusedCode: "132000" } : { delivered: true }) });
+  const lead = await w.leadStore.ensure("919844440009", { language: "en", displayName: "Priya" });
+  const old = await w.leadStore.update(lead.id, { stage: "options", lastInboundAt: new Date(w.now() - 3 * 24 * HOUR) });
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const send = (kind) => w.flow.sendToLead(old, [{ type: "text", text: { body: "Hi" } }], { template: { title: "Your plan", message: "Hi", kind, fallbackKind: "quiet_price" } });
+
+  await send("followup_1");
+  assert.equal(w.templates[0].overrideTemplateName, "quiet_price_v1", "no pick for follow-up 1 → the older pick by stage");
+  await send("followup_2");
+  assert.equal(w.templates[1].overrideTemplateName, "followup_two");
+  await flush();
+  assert.equal(w.alerts.team.length, 1, "Meta refused the pick → the default went out and the team is told");
+  assert.equal(w.alerts.team[0].subject, "WhatsApp template not used");
+  assert.match(w.alerts.team[0].details, /"followup_two" picked for followup 2 .*Meta refused it \(132000\)/);
+  await send("followup_2");
+  await flush();
+  assert.equal(w.alerts.team.length, 1, "once per template every 6 hours");
+  assert.equal((await w.leadStore.listEvents(lead.id, { type: "template_fallback" })).length, 2, "always logged");
+
+  await send("followup_3");
+  await flush();
+  assert.equal(w.templates[3].overrideTemplateName, "catalance_default", "a pick that can't be filled is never sent");
+  assert.equal(w.alerts.team.length, 2);
+  assert.match(w.alerts.team[1].details, /can't fill/);
+});
+
 // ------------------------------------------------------------------ {plan} per service
 
 test("{plan}: the project's plan, else the given one, else the default for the service; an admin text without {plan} stays", () => {
@@ -475,10 +559,12 @@ const makeReminderWorld = ({ status = "CREATED", hours = 24 } = {}) => {
         Object.assign(lead, data);
         return { count: 1 };
       },
-      findMany: async () => [],
+      findMany: async ({ where }) =>
+        where?.nextFollowUpAt?.lte ? [...store._leads.values()].filter((l) => l.nextFollowUpAt && l.nextFollowUpAt <= where.nextFollowUpAt.lte).map((l) => structuredClone(l)) : [],
     },
     whatsAppPrepayment: {
       findMany: async ({ where }) => prepayments.filter((p) => p.status === where.status.toUpperCase?.() || p.status === where.status).filter((p) => p.createdAt <= where.createdAt.lte && p.createdAt >= where.createdAt.gte),
+      findFirst: async ({ where }) => prepayments.filter((p) => p.projectId === where.projectId && p.status === where.status).at(-1) || null,
     },
   };
   const sent = [];
@@ -496,32 +582,33 @@ const makeReminderWorld = ({ status = "CREATED", hours = 24 } = {}) => {
   return { store, prepayments, scheduler, sent, rechecks, advance: (ms) => (at += ms), now };
 };
 
-test("payment reminder: an open 20% link 24 h later gets one reminder (pay button, its template kind); paid links never", async () => {
+test("payment link step (round 4): no separate reminder; the lead's own follow-up carries the pay button; paid links never", async () => {
   const w = makeReminderWorld();
   const lead = await w.store.ensure("919866660001", { language: "en", displayName: "Priya" });
   await w.store.update(lead.id, { stage: "proposal", projectId: "p_rem", lastOutboundAt: new Date(w.now() - 25 * HOUR), lastInboundAt: new Date(w.now() - 25 * HOUR), brief: { services: ["website"] } });
   w.prepayments.push({ id: "pp_rem", projectId: "p_rem", status: "CREATED", shortUrl: "https://rzp.io/l/abc", totalAmount: 4248, createdAt: new Date(w.now() - 25 * HOUR) });
-  assert.equal((await w.scheduler.tick()).paymentReminders, 1);
-  assert.equal(w.sent.length, 1);
+  const idle = await w.scheduler.tick();
+  assert.equal("paymentReminders" in idle, false);
+  assert.equal(w.sent.length, 0, "an open link alone sends nothing");
+
+  await w.store.update(lead.id, { followUpStage: "sequence", followUpCount: 0, nextFollowUpAt: new Date(w.now() - 1000) });
+  assert.equal((await w.scheduler.tick()).followUps, 1);
   const message = w.sent[0].messages[0];
   assert.equal(message.interactive.action.parameters.url, "https://rzp.io/l/abc");
   assert.match(message.interactive.action.parameters.display_text, /4,248/);
-  assert.match(bodyOf(message), /payment link is still open/);
-  assert.equal(w.sent[0].template.kind, "payment_reminder");
+  assert.match(bodyOf(message), /Shall we start your project/);
+  assert.equal(w.sent[0].template.kind, "followup_1");
+  assert.equal(w.sent[0].template.fallbackKind, "quiet_proposal");
   assert.equal(w.sent[0].template.link, "/client/proposal?projectId=p_rem&action=view");
-  w.advance(HOUR);
-  assert.equal((await w.scheduler.tick()).paymentReminders, 0, "once per project");
+  assert.deepEqual(w.rechecks, ["pp_rem"], "Razorpay is asked first");
 
   const paidWorld = makeReminderWorld({ status: "PAID" });
   const other = await paidWorld.store.ensure("919866660002", { language: "en" });
-  await paidWorld.store.update(other.id, { stage: "proposal", projectId: "p_paid", lastOutboundAt: new Date(paidWorld.now() - 30 * HOUR), brief: { services: ["website"] } });
+  await paidWorld.store.update(other.id, { stage: "proposal", projectId: "p_paid", followUpStage: "sequence", followUpCount: 1, nextFollowUpAt: new Date(paidWorld.now() - 1000), lastOutboundAt: new Date(paidWorld.now() - 30 * HOUR), brief: { services: ["website"] } });
   paidWorld.prepayments.push({ id: "pp_paid", projectId: "p_paid", status: "CREATED", shortUrl: "https://rzp.io/l/x", totalAmount: 4248, createdAt: new Date(paidWorld.now() - 30 * HOUR) });
-  assert.equal((await paidWorld.scheduler.tick()).paymentReminders, 0);
-  assert.deepEqual(paidWorld.rechecks, ["pp_paid"], "Razorpay is asked first");
-
-  const off = makeReminderWorld({ hours: 0 });
-  off.prepayments.push({ id: "pp_off", projectId: "p_off", status: "CREATED", shortUrl: "https://rzp.io/l/y", createdAt: new Date(off.now() - 30 * HOUR) });
-  assert.equal((await off.scheduler.tick()).paymentReminders, 0, "0 hours = off");
+  assert.equal((await paidWorld.scheduler.tick()).followUps, 1);
+  assert.notEqual(paidWorld.sent[0].messages[0].interactive?.type, "cta_url", "a paid link is never offered again");
+  assert.equal(paidWorld.sent[0].template.kind, "followup_2");
 });
 
 test("follow-ups of a Bot Control lead: the agent's buttons before the pay link, the quiet-after-price template kind", async () => {
@@ -585,10 +672,11 @@ test("pay link: the project's copied plan sets the first part (paymentPlan is re
 
 // ------------------------------------------------------------------ admin API: templates, test alert, price history
 
-const startApp = async ({ settings = createMemorySettingsStore(), versions, listTemplates, getHandoff } = {}) => {
+// getBotTexts: no live Bot Control texts in tests (the built-in words fill the template examples; no DB).
+const startApp = async ({ settings = createMemorySettingsStore(), versions, listTemplates, getHandoff, getBotTexts = async () => null } = {}) => {
   const app = express();
   const fakeAuth = (req, _res, next) => ((req.user = { id: "admin1", role: "ADMIN" }), next());
-  app.use("/admin", createSalesAdminRouter({ getPrisma: async () => ({ whatsAppLead: {} }), getSettings: () => settings, auth: [fakeAuth], versions, listTemplates, getHandoff }));
+  app.use("/admin", createSalesAdminRouter({ getPrisma: async () => ({ whatsAppLead: {} }), getSettings: () => settings, auth: [fakeAuth], versions, listTemplates, getHandoff, getBotTexts }));
   app.use((error, _req, res, _next) => res.status(error.statusCode || 500).json({ message: error.message }));
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -671,14 +759,73 @@ test("admin API: templates from Meta with fills and warnings, Meta's reason in p
     assert.equal(listed.json.data.templates[0].name, "quiet_price_v1");
     assert.equal(listed.json.data.templates[0].fills.length, 3);
     listing = { ok: false, reason: "no_permission", error: "The WhatsApp access token can't read message templates." };
+    // Round 4: what each kind fills, before a template is picked (the older quiet_* picks are not shown).
+    assert.deepEqual(listed.json.data.kinds.map((k) => k.kind), ["followup_1", "followup_2", "followup_3", "expert_accepted", "payment_reminder"]);
+    assert.match(listed.json.data.kinds[2].values[2].example, /One last note about your website/);
     const refused = await app.call("GET", "/templates");
-    assert.deepEqual(refused.json.data, { ok: false, templates: [], reason: "no_permission", message: "The WhatsApp access token can't read message templates." });
+    const { kinds, ...rest } = refused.json.data;
+    assert.deepEqual(rest, { ok: false, templates: [], reason: "no_permission", message: "The WhatsApp access token can't read message templates." });
+    assert.equal(kinds.length, 5, "the values are shown even when Meta's list can't be read");
 
     const sent = await app.call("POST", "/alerts/test", { type: "new_lead" });
     assert.equal(sent.status, 200);
     assert.equal(sent.json.data.title, "Test alert: New WhatsApp lead");
     assert.deepEqual(testCalls, ["new_lead"]);
     assert.equal((await app.call("POST", "/alerts/test", { type: "bogus" })).status, 400);
+  } finally {
+    await app.close();
+  }
+});
+
+// ------------------------------------------------------------------ round 4 (B2): follow-ups save / history / restore
+
+test("admin API (round 4): follow-ups hours save with a copy kept, a bad order or an unusable template saves nothing, restore", async () => {
+  const settings = createMemorySettingsStore();
+  const versions = memoryVersions();
+  const catalog = {
+    ok: true,
+    templates: [
+      { ...TEMPLATE, name: "followup_three", language: "en" },
+      { ...TEMPLATE, name: "too_many", language: "en", components: [{ type: "BODY", text: "{{1}} {{2}} {{3}} {{4}}" }] },
+    ],
+  };
+  let listCalls = 0;
+  const app = await startApp({ settings, versions, listTemplates: async () => (listCalls += 1, catalog) });
+  try {
+    const original = await settings.get("followups");
+    assert.deepEqual(original.sequence, [{ afterHours: 6 }, { afterHours: 42 }, { afterHours: 84 }]);
+
+    const saved = await app.call("PUT", "/settings/followups", { value: { ...original, sequence: [{ afterHours: 4 }, { afterHours: 30 }, { afterHours: 72 }] } });
+    assert.equal(saved.status, 200);
+    assert.equal(listCalls, 0, "Meta is asked only when a template pick changed");
+    assert.deepEqual((await settings.get("followups")).sequence.map((s) => s.afterHours), [4, 30, 72]);
+    assert.equal(versions.rows.length, 1);
+    assert.deepEqual(versions.rows[0].value.sequence.map((s) => s.afterHours), [6, 42, 84], "the copy is the one before the save");
+
+    const badOrder = await app.call("PUT", "/settings/followups", { value: { ...original, sequence: [{ afterHours: 10 }, { afterHours: 5 }, { afterHours: 72 }] } });
+    assert.equal(badOrder.status, 400);
+    assert.equal(versions.rows.length, 1, "nothing saved, no copy");
+    assert.equal((await app.call("PUT", "/settings/followups", { value: { ...original, sequence: [{ afterHours: 6 }, { afterHours: 42 }] } })).status, 400, "exactly 3");
+
+    const tooMany = await app.call("PUT", "/settings/followups", { value: { ...original, templates: { ...original.templates, followup_3: { name: "too_many", language: "en" } } } });
+    assert.equal(tooMany.status, 400);
+    assert.match(JSON.stringify(tooMany.json), /needs 4 values, but this message fills only 3/);
+    assert.equal(listCalls, 1);
+    const good = await app.call("PUT", "/settings/followups", { value: { ...(await settings.get("followups")), templates: { ...original.templates, followup_3: { name: "followup_three", language: "en" } } } });
+    assert.equal(good.status, 200);
+    assert.equal((await settings.get("followups")).templates.followup_3.bodyParams, 3, "Meta's real number of values");
+
+    const history = await app.call("GET", "/settings/followups/versions");
+    assert.equal(history.status, 200);
+    assert.equal(history.json.data.versions.length, 2);
+    const first = history.json.data.versions.at(-1);
+    const restored = await app.call("POST", `/settings/followups/versions/${first.id}/restore`);
+    assert.equal(restored.status, 200);
+    assert.deepEqual((await settings.get("followups")).sequence.map((s) => s.afterHours), [6, 42, 84]);
+    assert.equal(versions.rows.length, 3, "restore keeps a copy of what it replaces");
+
+    const priceCopy = await versions.save({ scope: "price_table", value: {}, note: "x", userId: "admin1" });
+    assert.equal((await app.call("POST", `/settings/followups/versions/${priceCopy}/restore`)).status, 404, "another setting's copy");
   } finally {
     await app.close();
   }

@@ -2,6 +2,8 @@ import { sendSocketNotification } from "./socket-manager.js";
 import { prisma } from "./prisma.js";
 import { sendEmail } from "./email-service.js";
 import { sendWhatsappNotification } from "./whatsapp.js";
+import { resolveNotificationEmailKey } from "../modules/admin-ops/emails/catalog.js";
+import { quotedName } from "../modules/admin-ops/emails/email-text.js";
 
 let sendPushNotificationImpl = null;
 
@@ -191,14 +193,19 @@ export const sendNotificationToUser = async (userId, notification, shouldEmail =
   if (shouldEmail && user?.email) {
     console.log(`[NotificationUtil] 📧 Attempting to send email to: ${user.email}`);
     try {
+      // Round 4 (E2): the email copy goes through Admin → Emails (on/off, words, repeats merged).
+      const emailText = notificationPayload.message || notificationPayload.body || "You have a new notification.";
       const emailSent = await sendEmail({
         to: user.email,
         subject: notificationPayload.title || "New Notification - Catalance",
         title: notificationPayload.title,
-        text:
-          notificationPayload.message ||
-          notificationPayload.body ||
-          "You have a new notification."
+        text: emailText,
+        emailKey: resolveNotificationEmailKey(notificationPayload),
+        emailVars: {
+          name: user.fullName || "there",
+          project: notificationPayload.data?.projectTitle || quotedName(emailText),
+        },
+        groupScope: notificationPayload.data?.projectId || notificationPayload.data?.conversationId || null,
       });
       if (emailSent) {
         console.log(`[NotificationUtil] ✅ Email sent successfully to: ${user.email}`);

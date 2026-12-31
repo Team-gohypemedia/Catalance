@@ -157,7 +157,7 @@ const FreelancerProjectDetailMainColumn = ({
       <div className="grid grid-cols-3 gap-2">
         {[
           { label: "Service", value: projectDetailSnapshot.service },
-          { label: "Budget", value: projectDetailSnapshot.budget },
+          { label: "You earn", value: projectDetailSnapshot.budget },
           { label: "Timeline", value: projectDetailSnapshot.timeline },
         ].map((item) => (
           <div

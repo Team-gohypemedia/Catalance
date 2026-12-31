@@ -104,7 +104,7 @@ test("happy path: hi → welcome → Hire an expert → hello list → business 
   assert.equal(account.fullName, "Ravi Kumar", "a real-looking WhatsApp name is used");
   assert.equal(ctaUrl(out[1]), "https://rzp.io/l/pp_1");
   assert.equal(ctaText(out[1]), "Start for ₹5,428");
-  assert.deepEqual(buttonIds(out[2]), ["ws_talk", "ws_view"]);
+  assert.equal(out.length, 2, "round 4 (B1): nothing after the pay message");
   assert.equal(s.metaCalls.length, 1);
   assert.deepEqual(s.handoff.calls.find((c) => c[0] === "alertHighValue"), ["alertHighValue", 23000]);
   lead = await s.lead();

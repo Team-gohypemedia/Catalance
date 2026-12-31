@@ -47,13 +47,17 @@ export const DEFAULT_BOT_SETTINGS = deepFreeze({
   // Who runs "Start a project" when the Sales Bot is on (see the top of this file).
   engine: { mode: "bot_control", numbers: [] },
   ai: { enabled: true, model: "" },
-  signup: { askEmail: true },
+  // clientToExpert: a client who says they want work ("I want to get hired", "kaam chahiye") gets the
+  // expert sign-up in the same chat; the expert role is added when it finishes (agent.js).
+  signup: { askEmail: true, clientToExpert: true },
   // mode fixed: the service questions one by one, as written. ai: the AI asks them in a
   // conversation, trained in content.interview (interview.js). maxQuestions is a hard cap in both
   // modes: every question the bot asks counts (the timeline buttons too); past it only the questions
   // ticked required are asked, then the summary. quickReplies applies to the AI; prefillFromMessage
   // (answers taken from what the client says) and answerSideQuestions to the fixed questions (the AI
   // does both). noTimeline: services whose proposal needs no timeline (it is then never asked).
+  // showPriceRange: the price table's range once, before the first question. timelineFromPrice: no
+  // timeline from the client → the price table's usual time ("3 to 4 weeks"), never "To be discussed".
   questions: {
     mode: "fixed",
     maxQuestions: 4,
@@ -62,6 +66,8 @@ export const DEFAULT_BOT_SETTINGS = deepFreeze({
     answerSideQuestions: true,
     autoFillName: true,
     noTimeline: [],
+    showPriceRange: true,
+    timelineFromPrice: true,
   },
   budgetOptions: [
     { label: "Under ₹25k", amount: 25000 },
@@ -188,7 +194,10 @@ export const validateBotSettings = (input) => {
     }
   }
 
-  if (isObject(source.signup)) bool("signup", "askEmail", source.signup.askEmail, "Ask for email");
+  if (isObject(source.signup)) {
+    bool("signup", "askEmail", source.signup.askEmail, "Ask for email");
+    bool("signup", "clientToExpert", source.signup.clientToExpert, "Clients can sign up as experts");
+  }
 
   if (isObject(source.questions)) {
     if (source.questions.mode !== undefined) {
@@ -215,6 +224,8 @@ export const validateBotSettings = (input) => {
     bool("questions", "prefillFromMessage", source.questions.prefillFromMessage, "Fill answers from the first message");
     bool("questions", "answerSideQuestions", source.questions.answerSideQuestions, "Answer questions asked during the questions");
     bool("questions", "autoFillName", source.questions.autoFillName, "Fill in the name question");
+    bool("questions", "showPriceRange", source.questions.showPriceRange, "Show the price range in the first reply");
+    bool("questions", "timelineFromPrice", source.questions.timelineFromPrice, "Timeline from the price table");
   }
 
   // budget buttons

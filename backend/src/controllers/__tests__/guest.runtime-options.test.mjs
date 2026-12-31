@@ -1609,13 +1609,13 @@ test("client-facing questions drop tech-stack questions, chip the budget and ask
   assert.equal(prepared.find((question) => question.slug === "project_budget").type, "single option");
 });
 
-test("opening message uses the CATA launch copy", () => {
+test("opening message uses the Cata launch copy", () => {
   assert.equal(
     buildServiceAwareOpeningMessage({ name: "Web Development" }, { slug: "company_name", text: "What is your company or brand name?" }),
-    "Hi! I'm CATA. Answer a few quick questions and get your free proposal. What's your business called?"
+    "Hi! I'm Cata. Answer a few quick questions and get your free proposal. What's your business called?"
   );
   assert.equal(
     buildServiceAwareOpeningMessage({ name: "SEO" }, { slug: "client_name", text: "What is your name?" }),
-    "Hi! I'm CATA. Answer a few quick questions and get your free proposal. What is your name?"
+    "Hi! I'm Cata. Answer a few quick questions and get your free proposal. What is your name?"
   );
 });

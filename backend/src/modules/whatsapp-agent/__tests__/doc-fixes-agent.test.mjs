@@ -88,11 +88,21 @@ const makeSales = ({ lead = null, hooks = true } = {}) => {
 };
 
 /** A model that answers each call with the next scripted step. */
+// Round 4: the first message is also read by the prefill call (Settings → Fill answers from the first
+// message, now in the AI conversation too). It is answered here (nothing found) and kept apart, so the
+// script and the call counts stay the interview's own.
+const isPrefillCall = (args) => /fill in a questionnaire/.test(args?.messages?.[0]?.content || "");
 const scriptedLlm = (steps) => {
   const calls = [];
+  const prefillCalls = [];
   return {
     calls,
+    prefillCalls,
     complete: async (args) => {
+      if (isPrefillCall(args)) {
+        prefillCalls.push(args);
+        return { content: JSON.stringify({ answers: {} }) };
+      }
       calls.push(args);
       const step = typeof steps === "function" ? steps(args, calls.length) : steps[calls.length - 1];
       if (step === undefined) throw new Error(`No scripted answer for call ${calls.length}`);
@@ -159,8 +169,10 @@ const NO_TIMELINE_FLOW = {
   ],
 };
 const CLOSING = "Anything else? If not, reply No and I'll prepare your proposal.";
+// The interview's own model calls (not the plan writer's "what you get" lists).
+const interviewCalls = (llm) => llm.calls.filter((args) => args.messages?.[0]?.role === "system" && /Catalance assistant on WhatsApp/.test(args.messages[0].content || ""));
 
-test("A1: website for a bakery, 3 answers, then 'No' to 'Anything else?' → the summary (no extra model call)", async () => {
+test("A1: website for a bakery, 3 answers, the model's closing line is never sent (round 4: one step) → the one price", async () => {
   const llm = scriptedLlm([
     { answers: {}, reply: "What is your bakery called?", done: false },
     { answers: { business_name: "Sweet Crumbs" }, reply: "Which pages do you need?", done: false },
@@ -171,29 +183,26 @@ test("A1: website for a bakery, 3 answers, then 'No' to 'Anything else?' → the
   await say("I need a website for my bakery");
   await say("Sweet Crumbs");
   await say("Home, Menu, Contact");
-  let out = await say("In 1 month");
-  assert.equal(bodyOf(out[0]), CLOSING);
-  out = await say("No");
-  assert.equal(llm.calls.length, 4, "the 'No' ends the questions without asking the model again");
+  const out = await say("In 1 month");
   const text = allText(out);
-  assert.match(text, /Here's what I have:/);
-  assert.match(text, /Sweet Crumbs/);
+  assert.doesNotMatch(text, /Anything else|prepare your proposal/i, "round 4 (B1): no closing line, no second proposal step");
   assert.match(text, /Home, Menu, Contact/);
-  assert.ok(out.some((entry) => buttonIds(entry).includes("wa_gen")), "the Create proposal button");
+  assert.match(text, /Your price: \*₹[\d,]+\* \+ 18% GST/);
+  assert.ok(out.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_accept:"))), "the Accept button");
   const s = await session();
   assert.equal(s.step, "draft_review");
   assert.equal(s.draft.flow.done, true);
 });
 
-test("A1: 'nothing', 'bas', 'kuch nahi', 'that's all' end the questions too; a 'No' to a real question is an answer", async () => {
-  for (const reply of ["nothing", "bas", "kuch nahi", "that's all", "No thanks", "nope"]) {
-    const llm = scriptedLlm([
-      { answers: { business_name: "Sweet Crumbs", pages: "Home, Menu", launch_timeline: "1 month" }, reply: "Anything else you'd like to add?", done: false },
-    ]);
+test("A1 (round 4): 'Anything else?' is never sent, whatever the training says; a 'No' to a real question is an answer", async () => {
+  for (const reply of ["Anything else you'd like to add?", "Kuch aur batana chahenge?", "Any other details you'd like to share?"]) {
+    const llm = scriptedLlm(() => ({ answers: { business_name: "Sweet Crumbs", pages: "Home, Menu", launch_timeline: "1 month" }, reply, done: false }));
     const { say, session } = setup({ llm, content: AI(), platform: makePlatform({ flows: { website_uiux: BAKERY_FLOW } }) });
-    await say("I need a website for my bakery Sweet Crumbs, Home and Menu pages, in 1 month");
-    await say(reply);
-    assert.equal(llm.calls.length, 1, reply);
+    const out = await say("I need a website for my bakery Sweet Crumbs, Home and Menu pages, in 1 month");
+    assert.ok(!out.some((entry) => bodyOf(entry).includes(reply)), reply);
+    // Refused once with the locked rule, asked again, refused again: everything is known, so the summary.
+    assert.equal(interviewCalls(llm).length, 2, reply);
+    assert.match(JSON.stringify(interviewCalls(llm)[1].messages), /Locked rule: never ask \\"anything else\?\\"/, reply);
     assert.equal((await session()).step, "draft_review", reply);
   }
   // "Do you have a logo?" → "No" is an answer: the model reads it.
@@ -220,32 +229,38 @@ test("A1: the looping case: a closing line with the timeline still open is never
   log.push(...(await say("I need a website for my bakery Sweet Crumbs")));
   log.push(...(await say("Business site", "wa_qai:0")));
   log.push(...(await say("Home, Menu, Contact")));
-  const out = await say("No");
-  log.push(...out);
-  assert.ok(!log.some((entry) => /prepare your proposal now/.test(bodyOf(entry))), "the promise is never sent");
-  assert.equal(llm.calls.length, 4, "asked once more for the open item, then the fixed question");
-  assert.match(llm.calls[3].messages[0].content, /Not finished: these required items are still open: __timeline\. The client has nothing more to add\./);
+  // Round 4: the closing "Anything else?" is refused (one retry), the promise that follows is never
+  // sent, and the open timeline goes to its buttons, all in this turn.
+  const out = log.slice(-3);
+  assert.ok(!log.some((entry) => /prepare your proposal now|Anything else/.test(bodyOf(entry))), "neither the closing line nor the promise is sent");
+  const calls = interviewCalls(llm).length;
+  assert.ok(calls >= 4 && calls <= 5, `${calls} model calls`);
   assert.ok(buttonIds(out.at(-1)).every((id) => id.startsWith("wa_tl:")), "the timeline buttons");
   let s = await session();
   assert.equal(s.step, "wiz_timeline");
-  // The timeline tap → the summary.
+  // The timeline tap → the one price with Accept.
   const done = await say("1 month", "wa_tl:t2");
-  assert.ok(done.some((entry) => buttonIds(entry).includes("wa_gen")));
+  assert.ok(done.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_accept:"))));
   s = await session();
   assert.equal(s.step, "draft_review");
-  assert.equal(llm.calls.length, 4);
+  assert.equal(interviewCalls(llm).length, calls);
 });
 
 test("A1: the same chat with the client answering 'ok' again and again never loops on the promise", async () => {
   const llm = scriptedLlm((args, n) => (n === 1 ? { answers: { business_name: "Sweet Crumbs", website_type: "Business site", pages: "Home" }, reply: "Anything to add?", done: false } : { answers: {}, reply: "Perfect, I'll prepare your proposal.", done: false }));
   const { say, session } = setup({ llm, content: AI(), platform: makePlatform({ flows: { website_uiux: NO_TIMELINE_FLOW } }) });
-  await say("Website for my bakery Sweet Crumbs, a business site with a home page");
+  const first = await say("Website for my bakery Sweet Crumbs, a business site with a home page");
+  assert.ok(!/prepare your proposal|Anything to add/.test(allText(first)));
+  assert.equal((await session()).step, "wiz_timeline");
+  // Round 4: "ok" at the timeline question is not asked again: the price table's usual time is used.
   const out = await say("ok");
   assert.ok(!/prepare your proposal/.test(allText(out)));
-  assert.equal((await session()).step, "wiz_timeline");
+  const s = await session();
+  assert.equal(s.step, "draft_review");
+  assert.ok(s.draft.timeline && !/to be discussed/i.test(s.draft.timeline), String(s.draft.timeline));
 });
 
-test("A1: a closing line (no question) with everything known → it is sent, then the summary; done as the string 'true' counts", async () => {
+test("A1: a closing line (no question) with everything known → never sent (round 4), straight to the price; done as the string 'true' counts", async () => {
   for (const decision of [
     { answers: { business_name: "Sweet Crumbs", pages: "Home", launch_timeline: "2 weeks" }, reply: "Great, I have everything. Preparing your summary.", done: false },
     { answers: { business_name: "Sweet Crumbs", pages: "Home", launch_timeline: "2 weeks" }, reply: "Thanks!", done: "true" },
@@ -253,7 +268,8 @@ test("A1: a closing line (no question) with everything known → it is sent, the
     const llm = scriptedLlm([decision]);
     const { say, session } = setup({ llm, content: AI(), platform: makePlatform({ flows: { website_uiux: BAKERY_FLOW } }) });
     const out = await say("I need a website for my bakery Sweet Crumbs, just a home page, in 2 weeks");
-    assert.equal(bodyOf(out.find((entry) => !/Here's what I have/.test(bodyOf(entry)))), decision.reply);
+    assert.ok(!out.some((entry) => bodyOf(entry).includes(decision.reply)), "the model's closing line is not sent");
+    assert.match(allText(out), /Your price: \*₹[\d,]+\* \+ 18% GST/);
     assert.equal((await session()).step, "draft_review");
   }
 });
@@ -637,7 +653,7 @@ test("A7: a skipped question is not in the client's summary", async () => {
   const out = await say("In 1 month");
   const text = allText(out);
   assert.equal((await session()).step, "draft_review");
-  assert.match(text, /A bakery in Pune/);
+  assert.match(text, /Your price: \*₹[\d,]+ a month\* \+ 18% GST/, "round 4 (B1): the short summary with the one price");
   assert.doesNotMatch(text, /Your website link|Skipped/);
 });
 

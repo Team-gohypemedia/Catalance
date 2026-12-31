@@ -2,8 +2,9 @@ import { asyncHandler } from "../utils/async-handler.js";
 import { AppError } from "../utils/app-error.js";
 import { sendEmail } from "../lib/email-service.js";
 import { prisma } from "../lib/prisma.js";
-
-const CONTACT_RECIPIENT_EMAIL = "catalanceofficial@gmail.com";
+// Round 4 (E2): the alert inbox is an admin setting (Admin → Contact Inquiries → Settings), starting from
+// today's inbox; each new inquiry also raises a team alert.
+import { getContactInquiryService } from "../modules/contact/contact-inquiries.js";
 
 const escapeHtml = (value = "") =>
   String(value)
@@ -68,8 +69,7 @@ export const submitContactInquiryHandler = asyncHandler(async (req, res) => {
   const safeMessage = escapeHtml(normalizedMessage).replace(/\n/g, "<br />");
   const submittedAt = new Date().toISOString();
 
-  const sent = await sendEmail({
-    to: CONTACT_RECIPIENT_EMAIL,
+  const emailPayload = {
     subject: `[Catalance Contact] ${normalizedSubject}`,
     title: "New Contact Inquiry",
     html: `
@@ -94,7 +94,15 @@ export const submitContactInquiryHandler = asyncHandler(async (req, res) => {
       "Message:",
       normalizedMessage
     ].join("\n")
-  });
+  };
+
+  let sent = false;
+  try {
+    const service = await getContactInquiryService();
+    ({ emailed: sent } = await service.announce(inquiry, { emailPayload }));
+  } catch (error) {
+    console.warn("[Contact] Inquiry alert failed:", error?.message || error);
+  }
 
   if (!sent) {
     console.warn("[Contact] Inquiry saved but email delivery failed:", inquiry.id);
@@ -126,9 +134,13 @@ export const subscribeNewsletterHandler = asyncHandler(async (req, res) => {
 
   const submittedAt = new Date().toISOString();
   const safeEmail = escapeHtml(normalizedEmail);
+  // Round 4 (E2): the same alert inbox setting as contact inquiries.
+  const contactSettings = await (await getContactInquiryService()).currentSettings();
 
-  const sent = await sendEmail({
-    to: CONTACT_RECIPIENT_EMAIL,
+  const alertTo = contactSettings.newsletterAlerts ? contactSettings.alertEmails : [];
+  const sent = !alertTo.length || await sendEmail({
+    to: alertTo,
+    emailKey: "team.newsletter_signup",
     subject: "[Catalance Newsletter] New subscription",
     title: "New Newsletter Subscriber",
     html: `
@@ -153,6 +165,7 @@ export const subscribeNewsletterHandler = asyncHandler(async (req, res) => {
   // Best-effort confirmation email to subscriber.
   const confirmationSent = await sendEmail({
     to: normalizedEmail,
+    emailKey: "user.newsletter_confirmation", // round 4 (E2)
     subject: "You are subscribed to Catalance updates",
     title: "Subscription Confirmed",
     html: `

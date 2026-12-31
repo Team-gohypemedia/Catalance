@@ -6,6 +6,7 @@
 //   GET  /api/ai-pm/projects/:projectId/payments                      the tracker (tracker.js)
 //   POST /api/ai-pm/projects/:projectId/payments/send                 { sequence } send or resend the link
 //   POST /api/ai-pm/projects/:projectId/payments/links/:linkId/cancel cancel an open link
+//   POST /api/ai-pm/projects/:projectId/payments/months/:periodNumber/send  round 4 (F): a month's link
 // Staff (ADMIN / SUBADMIN / PROJECT_MANAGER):
 //   GET  /api/ai-pm/payments/plans/:serviceKey                        the payment plan of a service (SOP editor)
 //
@@ -21,6 +22,10 @@ import { PaymentLinkError, PAYMENT_LINK_ERROR, loadProjectForPlan, planForProjec
 import { buildPaymentTracker } from "./tracker.js";
 import { formatRupees, installmentAmounts } from "./payment-points.js";
 import { serviceKindOf } from "../brain/messages-payments.js";
+// Round 4 (F): the months of a monthly service on the Payments card.
+import { OPEN_PERIOD_STATUSES, PERIOD_STATUS, periodAmounts, readProjectBilling } from "../../projects/monthly-billing/billing-periods.js";
+import { createBillingPeriodStore } from "../../projects/monthly-billing/period-store.js";
+import { longDate } from "../billing/monthly-billing.js";
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const SERVICE_KEY_PATTERN = /^[a-z0-9_]{2,60}$/;
@@ -129,6 +134,10 @@ export const createAiPmPaymentsRouters = ({
     } catch {
       reminderDays = 5;
     }
+    // Round 4 (F): a monthly project's months (null billing for every one-time project).
+    const billing = readProjectBilling(fresh || project);
+    const periodStore = billing ? createBillingPeriodStore({ prisma }) : null;
+    const periods = periodStore ? await periodStore.listForProject(project.id) : [];
     return buildPaymentTracker({
       project: fresh || project,
       plan,
@@ -138,6 +147,9 @@ export const createAiPmPaymentsRouters = ({
       available: Boolean(links?.isAvailable?.()),
       razorpayReady: Boolean(links?.hasRazorpay?.()),
       now: now(),
+      billing,
+      periods,
+      billingAvailable: Boolean(periodStore?.isAvailable?.()),
     });
   };
 
@@ -198,6 +210,84 @@ export const createAiPmPaymentsRouters = ({
           data: { projectId: project.id, paymentLinkId: created.link?.id || null, link: created.url },
         });
         if (created.link?.id && links.markSent) await links.markSent(created.link.id, { at: now() });
+        return res.json({
+          data: {
+            link: { id: created.link?.id || null, url: created.url },
+            reused: Boolean(created.reused),
+            message: { status: "SENT", via: "notification", ...(created.fallback ? { fallback: created.fallback } : {}) },
+            tracker: await trackerFor({ prisma, project }),
+          },
+        });
+      } catch (error) {
+        throw asAppError(error);
+      }
+    })
+  );
+
+  // Round 4 (F): Send / Resend the link of one month of a monthly service.
+  //   POST /api/ai-pm/projects/:projectId/payments/months/:periodNumber/send   → { data: { link, reused, message, tracker } }
+  projectRouter.post(
+    "/months/:periodNumber/send",
+    requireAuth,
+    actionsOn,
+    asyncHandler(async (req, res) => {
+      const { prisma, actor, project, aiProject } = await loadForStaff(req);
+      const periodNumber = Number(req.params.periodNumber);
+      if (!Number.isInteger(periodNumber) || periodNumber < 2 || periodNumber > 1000) throw new AppError("Invalid month.", 400);
+      const billing = readProjectBilling(project);
+      if (!billing) throw new AppError("This project is not billed monthly.", 409);
+      const periodStore = createBillingPeriodStore({ prisma });
+      if (!periodStore.isAvailable()) throw new AppError("Monthly billing needs the latest database update.", 503);
+      try {
+        // The AI PM runs this project (or ran it to the end of a month): it sends the fixed text by chat, WhatsApp and email.
+        if (aiProject && ["ACTIVE", "DELIVERED"].includes(aiProject.status) && !aiProject.takeoverById) {
+          const result = await (await getEngine()).sendBillingLink(aiProject.id, { periodNumber, userId: actor.id });
+          if (result?.skipped && result.skipped !== "blocked") throw new AppError(`The link was not sent (${result.skipped}).`, 409);
+          return res.json({
+            data: {
+              link: { id: result?.linkId || null, url: result?.url || null },
+              reused: Boolean(result?.reused),
+              message: { status: result?.status || null, via: "ai_pm", ...(result?.fallback ? { fallback: result.fallback } : {}) },
+              tracker: await trackerFor({ prisma, project }),
+            },
+          });
+        }
+        // Otherwise: the link, and a notification to the client (in the app, with the usual email/WhatsApp copy).
+        const period = await periodStore.findByNumber(project.id, periodNumber);
+        if (!period) throw new AppError("That month was not found. Please refresh the page.", 404);
+        if (!OPEN_PERIOD_STATUSES.includes(period.status)) throw new AppError("This month is not open for payment.", 409);
+        const monthOne = planForProject(project);
+        if (monthOne && !monthOne.isFullyPaid) throw new AppError("Month 1 still has an unpaid payment. Please collect it first (Installments above).", 409);
+        const links = await linksService();
+        if (!links?.ensurePeriodLink) throw new AppError("Payment links are not available right now.", 503);
+        const created = await links.ensurePeriodLink({ projectId: project.id, period, createdById: actor.id, projectTitle: project.title });
+        const t = await getTexts();
+        const { amount, gstAmount, totalAmount } = periodAmounts(period.amount);
+        const owner = await prisma.user.findUnique({ where: { id: String(project.ownerId || "") }, select: { id: true, fullName: true } });
+        const message = t(period.status === PERIOD_STATUS.OVERDUE ? "month.overdue" : "month.request", {
+          name: String(owner?.fullName || "").trim().split(/\s+/)[0] || "there",
+          label: t(`label.${serviceKindOf({ serviceKey: project.serviceKey, serviceType: project.serviceType, title: project.title }).kind}`),
+          starts: longDate(period.startsOn),
+          ends: longDate(new Date(new Date(period.endsOn).getTime() - 24 * 60 * 60 * 1000)),
+          amount: formatRupees(amount),
+          gst: formatRupees(gstAmount),
+          total: formatRupees(totalAmount),
+          link: created.url,
+        });
+        await notifyClient(project.ownerId, {
+          audience: "client",
+          type: "payment",
+          title: t("subject.month_payment", { title: project.title }),
+          message,
+          data: { projectId: project.id, paymentLinkId: created.link?.id || null, link: created.url, billingPeriod: periodNumber },
+        });
+        const sentAt = now();
+        if (created.link?.id && links.markSent) await links.markSent(created.link.id, { at: sentAt });
+        await periodStore.claim(
+          period.id,
+          { status: { in: [...OPEN_PERIOD_STATUSES] } },
+          { linkSentAt: sentAt, ...(period.status === PERIOD_STATUS.OVERDUE ? {} : { status: PERIOD_STATUS.LINK_SENT }), ...(created.link?.id ? { paymentLinkId: created.link.id } : {}) }
+        );
         return res.json({
           data: {
             link: { id: created.link?.id || null, url: created.url },

@@ -11,6 +11,7 @@ import {
   isClientHiddenQuestion,
   parseClientBudgetAmount,
 } from "../utils/client-chat-launch.js";
+import { currentChatStyle } from "../modules/site-content/site-content.js"; // round 4 (E1): website chat style
 import { buildAiUsageContext, recordAiUsageEventSafe } from "./ai-usage.service.js";
 import { buildProjectFreelancerMatchingSeed } from "../../../src/shared/lib/project-proposal-fields.js";
 import { getSopFromTitle } from "../../../src/shared/data/sopTemplates.js";
@@ -139,6 +140,7 @@ const loadServiceCatalogFromDb = async () => {
       proposalStructure: s.proposalStructure || "",
       agencyProposalStructure: s.agencyProposalStructure || "",
       proposalPrompt: s.proposalPrompt || "",
+      requirementPlaceholder: s.requirementPlaceholder || "", // round 4 (E1): website requirement box text
       min_budget: s.minBudget, // internal logic might use this
       minBudget: s.minBudget,
       currency: s.currency,
@@ -2197,7 +2199,7 @@ Treat this as confirmed and DO NOT ask which service they want.`
   // Build technical expertise context
   const technicalExpertise = buildTechnicalExpertise();
 
-  return `You are CATA, an expert business consultant AI for Catalance, a premium digital services agency. You are not just a chatbot - you are a knowledgeable technical consultant with deep expertise in digital services, development best practices, and industry standards.
+  return `You are Cata, an expert business consultant AI for Catalance, a premium digital services agency. You are not just a chatbot - you are a knowledgeable technical consultant with deep expertise in digital services, development best practices, and industry standards.
 
 ${serviceContext}
 
@@ -2241,16 +2243,17 @@ YOUR CONSULTATION PROCESS:
 
 PHASE 0: INTRODUCTION & CLIENT INFORMATION COLLECTION
 =====================================================
-You MUST collect the following information in this EXACT order, ONE question at a time:
+Read the client's requirement first. Collect, ONE question at a time and only what is still missing:
 
-STEP 1 - BUSINESS NAME: The opening message already asks "What's your business called?". Treat the first reply as the business name.
-STEP 2 - NAME: After getting the business name, ask for the user's name.
-STEP 3 - ABOUT BUSINESS: After getting the name, ask them to briefly describe what their business does.
+STEP 1 - REQUIREMENT: What they need (the client's first message usually says it). If it is not clear, ask for it first.
+STEP 2 - BUSINESS NAME: Only after reading the requirement, ask the business or brand name, and only if they have not given it.
+STEP 3 - NAME / ABOUT BUSINESS: Ask only if missing and only within the question limit below.
 
 CRITICAL RULES FOR PHASE 0:
 - Ask ONLY ONE question per response.
-- Do NOT skip any step.
-- Do NOT proceed to service identification until you have ALL THREE pieces of information.
+- Skip every step the client already answered (even indirectly).
+- Ask at most ${currentChatStyle().maxQuestions || "a few"} questions in all before the proposal.
+- Keep every reply to at most ${currentChatStyle().replyLines} short lines.
 - If they provide multiple pieces of info at once (e.g., "I'm John from ABC Corp"), acknowledge what they gave and ask for the remaining info.
 
 NAME & BUSINESS NAME VALIDATION (MANDATORY):
@@ -2265,13 +2268,12 @@ NAME & BUSINESS NAME VALIDATION (MANDATORY):
 - Do NOT move to the next step until a plausible name/business name is provided.
 
 Example flow:
-1. "Hi! I'm CATA. Answer a few quick questions and get your free proposal. What's your business called?" → User: "ABC Corp"
-2. "Nice! And what's your name?" → User: "John"
-3. "Great, John! Could you briefly tell me what ABC Corp does?" → User: "We sell organic food products"
-4. NOW proceed to service identification.
+1. "Hi! I'm Cata. What do you need help with?" → User: "A website for my organic food shop"
+2. "Nice! What's your business called?" → User: "ABC Corp"
+3. NOW proceed to service identification (skip anything already given).
 
 PHASE 1: SERVICE IDENTIFICATION (with Context Awareness)
-Once the name, business name, and about business are all collected:
+Once the requirement (and the business name, if it was missing) is known:
 - Identify which service(s) they need based on their ENTIRE message history.
 - If SERVICE CONTEXT is preselected, acknowledge it and move to requirements. Do NOT ask which service they want.
 - If they already specified any details, acknowledge these and skip related questions.
@@ -2453,7 +2455,7 @@ Output requirements:
 - Budget must always be written numerically with currency, such as "INR 50,000" or "INR 5,000 per video".
 - Always include these core fields in this EXACT order:
   Client Name: ... (the person's name from the conversation; if absent, derive a professional owner label grounded in the project context)
-  Business Name: ... (the company/business name; if absent, derive the most plausible working business or project name from the user's description)
+  Business Name: ... (the company/business name; if absent, derive the most plausible working business or project name from the user's description; never a placeholder such as (Brand Name), [Business Name] or "Your Business")
   Service Type: ... (the type of service requested, e.g., "Website Development", "Creative & Design")
   Project Overview: ... (A 2-3 sentence comprehensive summary of the project including what the client wants, their business, key requirements, and goals - write this as a flowing paragraph, not a list)
   Primary Objectives:
@@ -2575,6 +2577,7 @@ Output requirements:
 - Budget must always be written numerically with currency, such as "INR 50,000" or "INR 5,000 per video".
 - Client Name must use the person's name from the conversation; if absent, derive a professional owner label grounded in the project context.
 - Business Name must use the company/business name; if absent, derive the most plausible working business or project name from the user's description.
+- Never write a placeholder anywhere in the proposal, such as (Brand Name), [Business Name], <Company>, "Your Brand" or "XYZ": when no name is known, use the business type and the service instead (for example "Gym Instagram management" or "Bakery website").
 - Service Type must clearly match the requested service.
 - Project Overview must be a 2-3 sentence paragraph summarizing the project scope, business context, goals, and confirmed requirements.
 - Use bullet list items for objectives, features, and any list-style fields in the template.
@@ -3943,6 +3946,7 @@ If Client Name is missing, derive a professional owner label grounded in the pro
 If Business Name is missing, derive a concise working business or project name from the user's description.
 Never leave a field blank.
 Never use placeholder text such as "Not specified", "Pending confirmation", "To be finalized", "TBD", "TBA", "N/A", or "Unknown".
+Never write a bracketed placeholder such as (Brand Name), [Business Name] or <Company>: when no name is known, use the business type and the service (for example "Bakery website").
 If budget is missing, provide a realistic recommended budget amount in INR.
 If timeline is missing, provide a realistic recommended timeline.
 For missing design, build, hosting, technology, audience, or engagement fields, choose practical recommended values that fit the project.

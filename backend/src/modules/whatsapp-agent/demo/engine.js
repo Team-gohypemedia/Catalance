@@ -531,7 +531,7 @@ const cardSummary = (events) => {
 };
 
 export const createDemoEngine = ({ llm, now = () => new Date(), logger = console, turnBudgetMs = 25000 } = {}) => {
-  const client = llm === undefined ? createLlmClient({ logger, timeoutMs: 20000 }) : llm;
+  const client = llm === undefined ? createLlmClient({ logger, timeoutMs: 20000, featureKey: "whatsapp_bot_demo" }) : llm;
 
   const aiTurn = async (ctx, text) => {
     const started = Date.now();

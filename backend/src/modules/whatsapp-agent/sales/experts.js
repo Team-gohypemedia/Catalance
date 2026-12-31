@@ -2,8 +2,8 @@
 //
 // top() rules:
 //   - Fit comes from the existing matcher (matchFreelancersForProposal), so WhatsApp and the website rank
-//     the same way. Only ACTIVE (approved) experts are shown; experts already invited to the project
-//     (any proposal), the owner and `excludeIds` are left out.
+//     the same way. Only approved experts are shown (ACTIVE + onboarding complete, experts/approval.js);
+//     experts already invited to the project (any proposal), the owner and `excludeIds` are left out.
 //   - Price rule: the expert's own price for this service must be <= the offer the expert would get for
 //     the picked amount, i.e. resolveProposalAmountFromClientPrice(project, amount) = amount / 2 on v3
 //     (quote-priced) projects, the expert's share. The expert's price is the first number of
@@ -12,9 +12,12 @@
 //     than "project" (page, word, video, keyword...) means the price is UNKNOWN, not a project price.
 //   - Experts above the price are never shown. Experts with an unknown price only fill the list when fewer
 //     than `limit` priced experts fit. Without an amount, nobody is filtered by price.
-//   - Sort: priced first; then service match, then fit band (matcher match % in 10-point bands, so
+//   - Sort (round 4): Admin → Expert rules → "Matching rules" (sales/matching-rules.js): factors on/off,
+//     their order or weights, "internal team first", "hide above the price". The default is the old fixed
+//     rule: priced first; then service match, then fit band (matcher match % in 10-point bands, so
 //     near-identical scores like 47% and 49% count as the same fit), then the real rating, then the
-//     number of reviews, then the matcher's own order.
+//     number of reviews, then the matcher's own order. Why each expert was shown is saved as the lead
+//     event "experts_shown" (no client ever sees it).
 //   - Rating = average of real Review rows over the expert's Marketplace ids, FreelancerProject ids,
 //     `profile:<fid>:<key>` and `project:<projectId>` of projects they were hired on. When there are no
 //     rows, the FreelancerProfile rating/reviewCount columns are used only if both are > 0; else null
@@ -24,6 +27,9 @@
 
 import { resolveProposalAmountFromClientPrice, QUOTE_PRICING_PLAN_VERSION, usesQuotePricing } from "../../projects/project-pricing.js";
 import { ALL_SERVICES } from "./constants.js";
+import { APPROVED_EXPERT_WHERE } from "../../experts/approval.js";
+import { listInternalExpertIds } from "../../experts/internal-team.js";
+import { matchingRulesSetting, rankExpertCards } from "./matching-rules.js";
 
 const DEFAULT_POOL = 30;
 const PROFILE_DETAILS_RESIDUAL_KEY = "__profileDetails";
@@ -199,9 +205,56 @@ const ratingFromRows = (rows = []) => {
   return { rating: Math.round((valid.reduce((a, b) => a + b, 0) / valid.length) * 10) / 10, reviewCount: valid.length };
 };
 
-export const createExpertFinder = ({ prisma, platform = null, frontendUrl = "", logger = console, match = null, sendProject = null } = {}) => {
+export const createExpertFinder = ({
+  prisma,
+  platform = null,
+  frontendUrl = "",
+  logger = console,
+  match = null,
+  sendProject = null,
+  // Round 4: () → { value, saved } (Admin → Expert rules → Matching rules); tests inject their own.
+  getRules = () => matchingRulesSetting.read(prisma),
+  getInternalIds = () => listInternalExpertIds(prisma),
+} = {}) => {
   const base = String(frontendUrl || "").replace(/\/+$/, "");
   const log = logger || console;
+  const readRules = async () => {
+    try {
+      const entry = await getRules();
+      return entry && typeof entry === "object" && entry.value ? entry : { value: entry || null, saved: false };
+    } catch {
+      return { value: null, saved: false };
+    }
+  };
+  /** Why each card was shown: one lead event "experts_shown" on the project's WhatsApp lead (never throws). */
+  const recordShown = async ({ projectId, chosen, rules, source }) => {
+    try {
+      if (typeof prisma?.whatsAppLead?.findFirst !== "function" || typeof prisma?.whatsAppLeadEvent?.create !== "function") return;
+      const lead = await prisma.whatsAppLead.findFirst({ where: { projectId }, select: { id: true } });
+      if (!lead?.id) return;
+      await prisma.whatsAppLeadEvent.create({
+        data: {
+          leadId: lead.id,
+          type: "experts_shown",
+          data: {
+            projectId,
+            source: source || "whatsapp",
+            mode: rules?.mode || "order",
+            experts: chosen.map((card) => ({
+              freelancerId: card.freelancerId,
+              name: card.name,
+              position: card.position,
+              whyShown: card.whyShown || [],
+              ...(card.score !== undefined ? { score: card.score } : {}),
+              ...(card.internalTeam ? { internalTeam: true } : {}),
+            })),
+          },
+        },
+      });
+    } catch (error) {
+      log.warn?.("[sales/experts] could not save why the experts were shown:", error?.message || error);
+    }
+  };
 
   const runMatch = async (projectId, options) => {
     if (typeof match === "function") return match(projectId, options);
@@ -232,7 +285,7 @@ export const createExpertFinder = ({ prisma, platform = null, frontendUrl = "", 
     return resolveProposalAmountFromClientPrice(pricingProject, Number(amount));
   };
 
-  const top = async ({ projectId, service = null, business = null, businessText = null, amount = null, limit = 5, excludeIds = [] } = {}) => {
+  const top = async ({ projectId, service = null, business = null, businessText = null, amount = null, limit = 5, excludeIds = [], source = null } = {}) => {
     if (!projectId) return [];
     const project = await loadProject(projectId);
     if (!project) return [];
@@ -262,6 +315,7 @@ export const createExpertFinder = ({ prisma, platform = null, frontendUrl = "", 
         matchPercent: Number(result?.matchPercent ?? result?.matchScore ?? result?.score) || 0,
         serviceMatch: result?.serviceMatch !== false,
         matchedServiceKey: result?.matchedService?.serviceKey || null,
+        matchReasons: Array.isArray(result?.matchReasons) ? result.matchReasons.filter((reason) => typeof reason === "string").slice(0, 2) : [],
       });
     });
     if (!ranked.length) return [];
@@ -270,11 +324,12 @@ export const createExpertFinder = ({ prisma, platform = null, frontendUrl = "", 
     const salesService = ALL_SERVICES.find((s) => s.key === service) || null;
     const [users, marketplaceRows, portfolioRows, hiredProposals, completedRows] = await Promise.all([
       prisma.user.findMany({
-        where: { id: { in: ids }, status: "ACTIVE" },
+        // Round 4 approval gate: approved experts only (ACTIVE + onboarding complete).
+        where: { id: { in: ids }, ...APPROVED_EXPERT_WHERE },
         select: {
           id: true, fullName: true, avatar: true, role: true, roles: true,
           freelancerProfile: {
-            select: { profilePhoto: true, serviceDetails: true, deliveryTimeline: true, startingPrice: true, rating: true, reviewCount: true, serviceTitle: true },
+            select: { profilePhoto: true, serviceDetails: true, deliveryTimeline: true, startingPrice: true, rating: true, reviewCount: true, serviceTitle: true, openToWork: true },
           },
         },
       }),
@@ -333,7 +388,7 @@ export const createExpertFinder = ({ prisma, platform = null, frontendUrl = "", 
     const cards = [];
     for (const entry of ranked) {
       const user = userById.get(entry.id);
-      if (!user) continue; // not ACTIVE / not found
+      if (!user) continue; // not approved / not found
       const profile = user.freelancerProfile || {};
       const targetKeys = [entry.matchedServiceKey, project.serviceKey, salesService?.platformKey].filter(Boolean);
       const picked = pickServiceDetail(profile, targetKeys);
@@ -374,32 +429,42 @@ export const createExpertFinder = ({ prisma, platform = null, frontendUrl = "", 
         _rank: entry.rank,
         _band: Math.floor(entry.matchPercent / 10),
         _serviceMatch: entry.serviceMatch,
+        _matchPercent: entry.matchPercent,
+        _matchReasons: entry.matchReasons,
+        _openToWork: profile.openToWork !== false,
       });
     }
 
-    const compare = (a, b) =>
-      Number(b._serviceMatch) - Number(a._serviceMatch) ||
-      b._band - a._band ||
-      (b.rating ?? -1) - (a.rating ?? -1) ||
-      b.reviewCount - a.reviewCount ||
-      a._rank - b._rank;
+    // Round 4: Admin → Expert rules → Matching rules (the default is the old fixed order).
     const max = Math.max(1, Math.min(10, Number(limit) || 5));
-    let chosen;
-    if (maxPrice === null) {
-      chosen = [...cards].sort(compare).slice(0, max);
-    } else {
-      const priced = cards.filter((card) => card.price !== null && card.price <= maxPrice).sort(compare);
-      const unpriced = cards.filter((card) => card.price === null).sort(compare);
-      chosen = [...priced, ...unpriced].slice(0, max); // above-price experts are never shown
+    const rulesEntry = await readRules();
+    const rules = rulesEntry.value || undefined;
+    let internalIds = [];
+    if (rules?.internalTeamFirst) {
+      try {
+        internalIds = await getInternalIds();
+      } catch {
+        internalIds = [];
+      }
     }
+    const chosen = rankExpertCards(cards, { rules, maxPrice, internalIds, limit: max });
+    await recordShown({ projectId, chosen, rules, source });
 
     // Never the same boilerplate on several cards.
     const headlineCount = new Map();
     chosen.forEach((card) => card.headline && headlineCount.set(card.headline.toLowerCase(), (headlineCount.get(card.headline.toLowerCase()) || 0) + 1));
-    return chosen.map(({ _rank, _band, _serviceMatch, ...card }) => ({
+    // eslint-disable-next-line no-unused-vars
+    return chosen.map(({ _rank, _band, _serviceMatch, _matchPercent, _matchReasons, _openToWork, position, score, internalTeam, whyShown, ...card }) => ({
       ...card,
       headline: card.headline && headlineCount.get(card.headline.toLowerCase()) === 1 ? card.headline : null,
     }));
+  };
+
+  /** Admin → Expert rules → "How many experts to show" when saved there; null = Bot Control decides. */
+  const showCount = async () => {
+    const entry = await readRules();
+    const count = Number(entry?.value?.showCount);
+    return entry?.saved && Number.isInteger(count) && count >= 1 ? count : null;
   };
 
   /**
@@ -445,5 +510,5 @@ export const createExpertFinder = ({ prisma, platform = null, frontendUrl = "", 
     return { sent, skipped };
   };
 
-  return { top, sendRequests, expertShare };
+  return { top, sendRequests, expertShare, showCount };
 };

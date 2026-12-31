@@ -6,6 +6,7 @@ import { toStoredPhone } from "../modules/whatsapp-agent/stored-phone.js";
 import { getTakeover, handBack, listTakeovers, takeOver } from "../modules/whatsapp-agent/takeover.js";
 import { listFunnelEvents } from "../modules/whatsapp-agent/funnel.js";
 import { buildFunnelReport, funnelRange } from "../modules/whatsapp-agent/funnel-report.js";
+import { archivedPhoneSet } from "../modules/whatsapp-agent/lead-admin.js";
 
 // Last 10 digits: for "contains" searches on user numbers saved with or without 91.
 const last10Digits = (value) => String(value ?? "").replace(/\D/g, "").slice(-10);
@@ -84,7 +85,11 @@ export const getWhatsappConversations = async (req, res, next) => {
       }
     }
 
-    const conversations = Array.from(conversationMap.values());
+    // round 4 (B2): archived chats are hidden (Inbox → Archive); ?archived=1 shows only them.
+    const archivedSet = await archivedPhoneSet(prisma).catch(() => new Set());
+    const showArchived = ["1", "true"].includes(String(req.query?.archived || ""));
+    const conversations = Array.from(conversationMap.values()).filter((conv) => archivedSet.has(toStoredPhone(conv.phone)) === showArchived);
+    for (const conv of conversations) conv.archived = showArchived;
     // "Taken over by …" in the list (the bot is quiet for these chats). No table yet: no badges.
     const takeovers = await listTakeovers().catch(() => []);
     const takeoverNames = await userNames(takeovers.map((row) => row.byUserId));
@@ -543,6 +548,9 @@ export const getWhatsappFunnel = async (req, res, next) => {
         message: notSetUpMessage(error, "The funnel report is not set up on this server yet: the database migration for it has not been applied."),
       });
     }
+    // round 4 (B2): archived chats (test numbers, junk) are left out of the numbers.
+    const archivedSet = await archivedPhoneSet(prisma).catch(() => new Set());
+    if (archivedSet.size) rows = (rows || []).filter((row) => !archivedSet.has(toStoredPhone(row?.phone)));
     const services = await prisma.service.findMany({ select: { slug: true, name: true } }).catch(() => []);
     const serviceNames = Object.fromEntries(services.filter((row) => row.slug).map((row) => [row.slug, row.name]));
     const report = buildFunnelReport(rows, { from: range.from, to: range.to, engine, service, serviceNames });

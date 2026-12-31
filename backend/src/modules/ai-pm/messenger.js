@@ -455,7 +455,7 @@ export const createMessenger = ({
     if (!sendEmail) return { channel: CHANNEL.EMAIL, ok: false, error: "not_configured" };
     try {
       const subject = clamp(row.subject || `Catalance: ${project?.title || "project update"}`, 150);
-      const ok = await sendEmail({ to, subject, title: subject, html: bodyToHtml(row.body), text: row.body });
+      const ok = await sendEmail({ to, subject, title: subject, html: bodyToHtml(row.body), text: row.body, emailKey: "ai_pm.message" }); // round 4 (E2)
       return ok ? { channel: CHANNEL.EMAIL, ok: true } : { channel: CHANNEL.EMAIL, ok: false, error: "not_sent" };
     } catch (error) {
       return { channel: CHANNEL.EMAIL, ok: false, error: error?.message || "send_failed" };

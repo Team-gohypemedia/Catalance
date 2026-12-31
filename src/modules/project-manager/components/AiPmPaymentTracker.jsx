@@ -1,6 +1,7 @@
 // Payment tracker for one project: each installment of the plan (label, %, base, GST, total), its status
 // (upcoming, due, link sent, paid, overdue), when the link went out and was paid, the reminders, and
 // Send / Resend / Cancel link for staff. Used on the AI PM project page and the admin project page.
+// Round 4 (F): a monthly project also lists its months (dates, fee + GST, status, link, reminder, Send).
 // API: GET /api/ai-pm/projects/:projectId/payments (projectId = the Catalance project id).
 // Renders nothing when the viewer may not see it (403) or the project has no tracker (404).
 
@@ -35,7 +36,106 @@ const STATUS_STYLES = {
   LINK_SENT: "bg-blue-100 text-blue-700 border-blue-300",
   PAID: "bg-emerald-100 text-emerald-700 border-emerald-300",
   OVERDUE: "bg-rose-100 text-rose-700 border-rose-300",
+  CANCELLED: "bg-slate-100 text-slate-500 border-slate-200",
 };
+
+// Round 4 (F): the months of a monthly service (social media, SEO, ads), after month 1 (the plan above).
+const MONTH_STATUS_LABELS = { UPCOMING: "Upcoming", DUE: "Due", LINK_SENT: "Link sent", PAID: "Paid", OVERDUE: "Waiting for payment", CANCELLED: "Cancelled" };
+const MONTH_SENDABLE = new Set(["UPCOMING", "DUE", "LINK_SENT", "OVERDUE"]);
+
+function MonthRow({ month, available, busy, onSend, onAskCancel, onCopy }) {
+  const [showLinks, setShowLinks] = useState(false);
+  const status = String(month.status || "UPCOMING").toUpperCase();
+  const links = asArray(month.links);
+  const openLink = month.openLink || null;
+  const showSend = available && month.canSend && MONTH_SENDABLE.has(status);
+  const showCancel = available && month.canCancel && Boolean(openLink?.id);
+  const sending = busy === `month:${month.periodNumber}`;
+  const meta = [];
+  if (month.linkGoesOutOn) meta.push(`Link goes out ${formatDate(month.linkGoesOutOn)}`);
+  if (month.linkSentAt) meta.push(`Link sent ${formatDateTime(month.linkSentAt)}`);
+  if (month.reminderGoesOutOn) meta.push(`Reminder ${formatDate(month.reminderGoesOutOn)} if unpaid`);
+  if (month.remindedAt) meta.push(`Reminder sent ${formatDateTime(month.remindedAt)}`);
+  if (month.overdueAt) meta.push(`Client told the month waits ${formatDateTime(month.overdueAt)}`);
+  if (month.paidAt) meta.push(`Paid ${formatDateTime(month.paidAt)}`);
+  if (month.planStartedAt) meta.push(`Month's plan started ${formatDate(month.planStartedAt)}`);
+  if (month.workCheckedAt) meta.push(`Work checked ${formatDate(month.workCheckedAt)}`);
+
+  return (
+    <div className="rounded-2xl border border-border/60 bg-muted/20 p-4 space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-foreground">{month.label || `Month ${month.periodNumber}`}</p>
+          <p className="text-xs text-muted-foreground">
+            {formatDate(month.startsOn)} to {formatDate(month.endsOn)}
+          </p>
+        </div>
+        <Badge variant="outline" className={STATUS_STYLES[status] || STATUS_STYLES.UPCOMING}>
+          {MONTH_STATUS_LABELS[status] || status}
+        </Badge>
+      </div>
+      <p className="text-sm text-muted-foreground">
+        {money(month.baseAmount)} + GST {money(month.gstAmount)} ={" "}
+        <span className="font-semibold text-foreground">{money(month.totalAmount)}</span>
+      </p>
+      {month.statusText ? <p className="text-xs text-muted-foreground">{month.statusText}</p> : null}
+      {meta.length ? (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          {meta.map((item) => (
+            <span key={item}>{item}</span>
+          ))}
+        </div>
+      ) : null}
+      {status !== "PAID" && status !== "CANCELLED" ? <OpenLink link={openLink} onCopy={onCopy} /> : null}
+      {links.length ? (
+        <div className="space-y-1">
+          <Toggle open={showLinks} onClick={() => setShowLinks((value) => !value)}>
+            All links ({links.length})
+          </Toggle>
+          {showLinks ? (
+            <ul className="space-y-1">
+              {links.map((link) => (
+                <li key={link.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                  <Badge variant="outline" className="text-[10px]">
+                    {LINK_STATUS_LABELS[link.status] || link.status}
+                  </Badge>
+                  {link.totalAmount != null ? <span>{money(link.totalAmount)}</span> : null}
+                  {link.createdAt ? <span>made {formatDateTime(link.createdAt)}</span> : null}
+                  {link.paidAt ? <span>paid {formatDateTime(link.paidAt)}</span> : null}
+                  {link.razorpayPaymentId ? <span className="font-mono">{link.razorpayPaymentId}</span> : null}
+                  {link.note ? <span>{link.note}</span> : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+      {showSend || showCancel ? (
+        <div className="flex flex-wrap justify-end gap-2">
+          {showCancel ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={Boolean(busy)}
+              onClick={() => onAskCancel({ label: month.label, openLink })}
+              className="rounded-full border-rose-200 text-rose-700 hover:bg-rose-50"
+            >
+              <XCircle className="mr-1 h-3.5 w-3.5" />
+              Cancel link
+            </Button>
+          ) : null}
+          {showSend ? (
+            <Button type="button" size="sm" disabled={Boolean(busy)} onClick={() => onSend(month)} className="rounded-full">
+              <Send className="mr-1 h-3.5 w-3.5" />
+              {sending ? "Sending..." : month.linkSentAt || openLink ? "Resend link" : "Send link"}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 const LINK_STATUS_LABELS = { CREATED: "Open", PAID: "Paid", CANCELLED: "Cancelled", EXPIRED: "Expired", FAILED: "Failed" };
 const PAID_VIA_LABELS = { LINK: "with the payment link", WEBSITE: "on the website" };
@@ -273,6 +373,24 @@ export function AiPmPaymentTracker({ projectId, onChanged }) {
     }
   };
 
+  const sendMonth = async (month) => {
+    if (busy) return;
+    setBusy(`month:${month.periodNumber}`);
+    try {
+      const result = await aiPmApi.sendMonthLink(authFetch, projectId, month.periodNumber);
+      await applyTracker(result);
+      const messageStatus = String(result?.message?.status || "").toUpperCase();
+      if (messageStatus === "BLOCKED" || messageStatus === "FAILED")
+        toast.warning("The link is ready but the message did not go out. Copy the link and send it yourself.");
+      else toast.success("The month's payment link was sent to the client.");
+      onChanged?.();
+    } catch (err) {
+      toast.error(err?.message || "Could not send the month's payment link.");
+    } finally {
+      setBusy("");
+    }
+  };
+
   const confirmCancel = async () => {
     const target = cancelTarget;
     if (!target?.openLink?.id || busy) return;
@@ -302,6 +420,8 @@ export function AiPmPaymentTracker({ projectId, onChanged }) {
   if (state === "hidden") return null;
 
   const installments = asArray(tracker?.installments);
+  const billing = tracker?.billing || null;
+  const months = asArray(billing?.months);
   const totals = tracker?.totals || null;
   const available = Boolean(tracker?.available);
   const reminderDays = Number(tracker?.reminderDays) || 0;
@@ -395,6 +515,36 @@ export function AiPmPaymentTracker({ projectId, onChanged }) {
                   />
                 ))
               : null}
+
+            {billing && !tracker.isSubadminBypassed ? (
+              <div className="space-y-2 pt-1">
+                <p className="text-sm font-semibold text-foreground">Monthly billing</p>
+                <p className="text-xs text-muted-foreground">
+                  The plan above is month 1. Each next month: the link for the full monthly fee + GST goes out{" "}
+                  {billing.linkDaysBefore} day{billing.linkDaysBefore === 1 ? "" : "s"} before it starts, one reminder{" "}
+                  {billing.reminderAfterDays} day{billing.reminderAfterDays === 1 ? "" : "s"} later if unpaid, and the new month&apos;s plan starts after the payment.
+                </p>
+                {!billing.available ? (
+                  <p className="rounded-2xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800">
+                    Monthly billing needs the latest database update. The months show here once it runs.
+                  </p>
+                ) : null}
+                {billing.available && months.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">The next month shows here once month 1 has started.</p>
+                ) : null}
+                {months.map((month) => (
+                  <MonthRow
+                    key={month.periodNumber}
+                    month={month}
+                    available={available && Boolean(billing.available)}
+                    busy={busy}
+                    onSend={sendMonth}
+                    onAskCancel={setCancelTarget}
+                    onCopy={copy}
+                  />
+                ))}
+              </div>
+            ) : null}
           </>
         ) : null}
       </CardContent>

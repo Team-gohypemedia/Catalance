@@ -6,7 +6,9 @@
 //   proposals (newest first): { projectId, title, service, status, madeAt, current, engine, options, chosenOption,
 //     amount, unit, payment: { state, links, canResend, resendId, installments } }
 //   links (newest first): { id, installment, status, totalAmount, baseAmount, clientPrice, sentAt, paidAt, url,
-//     canCancel, cancelledByTeam }; url only while the link is open (no Razorpay ids).
+//     canCancel, canVoid, cancelledByTeam, voided }; url only while the link is open (no Razorpay ids).
+//     round 4 (B2): canVoid for a link never paid (created, expired, failed, cancelled: lead-admin.js); voided
+//     { at, reason } once the team voided it (status "void").
 //   canResend: the proposal is unpaid, nobody is hired, the project is a draft or open and it had a link.
 
 export const PREPAYMENT_STATES = Object.freeze({
@@ -19,9 +21,11 @@ export const PREPAYMENT_STATES = Object.freeze({
   MISMATCH: "failed",
   REFUND_PENDING: "refund_pending",
   REFUNDED: "refunded",
+  VOID: "void",
 });
 
 const CANCELLABLE = new Set(["CREATED", "FAILED"]);
+const VOIDABLE = new Set(["CREATED", "EXPIRED", "FAILED", "CANCELLED"]);
 const PAID_LIKE = new Set(["PAID", "APPLIED", "REFUND_PENDING", "REFUNDED", "MISMATCH"]);
 const MONEY_IN = new Set(["PAID", "APPLIED"]);
 const RESENDABLE_PROJECT = new Set(["DRAFT", "OPEN"]);
@@ -49,7 +53,9 @@ export const linkView = (row) => ({
   paidAt: row.paidAt || null,
   url: upper(row.status) === "CREATED" ? row.shortUrl || null : null,
   canCancel: CANCELLABLE.has(upper(row.status)),
+  canVoid: VOIDABLE.has(upper(row.status)),
   cancelledByTeam: Boolean(isObject(row.notes) && row.notes.cancelledByAdmin),
+  voided: isObject(row.notes) && isObject(row.notes.voided) ? { at: row.notes.voided.at || null, reason: row.notes.voided.reason || null } : null,
 });
 
 const installmentsOf = (project, resolvePlan) => {

@@ -11,6 +11,7 @@ import {
 } from "../modules/projects/project-pricing.js";
 import { UNPAID_PROPOSAL_PROJECT_STATUSES } from "../modules/projects/project-lifecycle.js";
 import { emitProposalEvent } from "./proposal-events.service.js";
+import { APPROVED_FREELANCER_WHERE } from "../modules/experts/approval.js";
 
 const OPEN_INVITE_STATUSES = new Set(["PENDING", "QUOTED"]);
 
@@ -24,16 +25,16 @@ const summarizeInvites = (proposals = []) => {
   };
 };
 
-/** The ids that belong to freelancer accounts that can receive work, in the order given. */
+/**
+ * The ids that belong to freelancer accounts that can receive work, in the order given.
+ * Round 4 approval gate: only approved experts (ACTIVE + onboarding complete, experts/approval.js);
+ * a pending (or suspended) expert gets no new invite.
+ */
 const resolveSelectableFreelancerIds = async (freelancerIds = []) => {
   const requested = [...new Set((freelancerIds || []).map((id) => String(id || "").trim()).filter(Boolean))];
   if (requested.length === 0) return [];
   const rows = await prisma.user.findMany({
-    where: {
-      id: { in: requested },
-      OR: [{ role: "FREELANCER" }, { roles: { has: "FREELANCER" } }],
-      status: { not: "SUSPENDED" },
-    },
+    where: { id: { in: requested }, ...APPROVED_FREELANCER_WHERE },
     select: { id: true },
   });
   const valid = new Set(rows.map((row) => row.id));
@@ -116,7 +117,12 @@ const sendProjectProposal = async ({ projectId, ownerId, freelancerIds = null, k
     rankedFreelancers = (await resolveSelectableFreelancerIds(freelancerIds)).map((id) => ({ id }));
   } else {
     const matchingResult = await matchFreelancersForProposal(projectId, { limit: 20 });
-    rankedFreelancers = Array.isArray(matchingResult?.results) ? matchingResult.results : [];
+    const ranked = Array.isArray(matchingResult?.results) ? matchingResult.results : [];
+    // The approval gate again on the ranked list (the order is kept).
+    const approvedIds = new Set(
+      await resolveSelectableFreelancerIds(ranked.map((freelancer) => freelancer?.id || freelancer?.freelancerId)),
+    );
+    rankedFreelancers = ranked.filter((freelancer) => approvedIds.has(String(freelancer?.id || freelancer?.freelancerId || "").trim()));
   }
 
   const freelancerOffer = resolveProposalAmountFromClientPrice(pricingProject, project.budget || 0);
@@ -186,6 +192,7 @@ const sendProjectProposal = async ({ projectId, ownerId, freelancerIds = null, k
     void sendNotificationToUser(proposal.freelancerId, {
       audience: "freelancer",
       type: "proposal",
+      emailKey: "expert.new_invite", // round 4 (E2): Admin → Emails, repeats merged
       title: "New Proposal Received",
       message: `You have received a new proposal for project "${project.title}".`,
       data: { projectId, proposalId: proposal.id },

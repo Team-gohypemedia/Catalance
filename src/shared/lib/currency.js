@@ -7,7 +7,9 @@ const INR_FORMATTER = new Intl.NumberFormat("en-IN", {
 const BROKEN_INR_SYMBOL_PATTERN = /\u00e2\u201a\u00b9|\u00c6\u2019,1/g;
 
 export const INR_PREFIX_PATTERN = /(?:INR|Rs\.?|\u20B9)/i;
-export const FREELANCER_BUDGET_SHARE = 0.5;
+// Round 4 (C1): no expert ever sees the client's budget. The server sends experts their own pay
+// (freelancerView / freelancerPay), so the browser never derives a share from a budget: 1 = as sent.
+export const FREELANCER_BUDGET_SHARE = 1;
 export const PLATFORM_MARGIN_SHARE = 0.5;
 
 export const normalizeINRText = (value = "") =>

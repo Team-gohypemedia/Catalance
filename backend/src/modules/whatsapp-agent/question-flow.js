@@ -76,8 +76,8 @@ export const normalizeOptions = (raw) => {
   return out.slice(0, 40);
 };
 
-// Admins number their questions in the text ("Q1. What's your name?", "Q6A. Which tools…"); the
-// WhatsApp flow shows its own counter (branches make the admin numbers skip), so drop theirs.
+// Admins number their questions in the text ("Q1. What's your name?", "Q6A. Which tools…"): drop
+// them. The bot shows no number or counter either ("Q12.", "2/5" read like a form, not a chat).
 const ADMIN_NUMBER_PREFIX_RE = /^\s*Q\s*\d+[a-z]?\s*[.):-]\s*/i;
 
 // Rules in a question's logic list that jump nowhere (no nextQuestionSlug), told apart by `type`:
@@ -135,7 +135,9 @@ export const findQuestionIndex = (questions = [], slug = "") => {
 
 // ---------------------------------------------------------------- answers
 
-const SKIP_RE = /^(skip|pass|later|skip it|skip this)[\s.!]*$/i;
+// "skip" in English, Hinglish and Hindi (the typed hint under an optional question says *skip*).
+const SKIP_RE =
+  /^(skip|pass|later|skip it|skip this|skip karo|skip kar do|skip kijiye|chhodo|chodo|chhod do|chod do|rehne do|rahne do|छोड़ो|छोड़ दो|छोड़िए|रहने दो|स्किप)[\s.!]*$/i;
 export const isSkipText = (text) => SKIP_RE.test(String(text || "").trim());
 
 const NUMBERS_ONLY_RE = /^[\d\s,.;&/+-]*(?:\band\b[\d\s,.;&/+-]*)*$/i;
@@ -332,32 +334,29 @@ export const firstOpenIndex = (questions = [], answers = {}, options = {}) => {
 const numbered = (options) => options.map((option, index) => `${index + 1}. ${option.label}`).join("\n");
 
 /**
- * One question as a WhatsApp message. Button ids: wa_qa:<questionIndex>:<optionIndex> and
- * wa_qskip:<questionIndex>. `number`/`total` drive the progress label (total null when branching).
+ * One question as a WhatsApp message: no number or counter, up to 3 tap options. Button ids:
+ * wa_qa:<questionIndex>:<optionIndex> (a list keeps its wa_qskip:<questionIndex> row; a Skip button
+ * sent before still works). An optional question says "type *skip*" instead of using a button, so
+ * all 3 buttons are left for its options. Callers may still pass `number`/`total`: not shown.
  * `t` gives the admin's wording of the hints and buttons (Admin → WhatsApp Bot Control → Messages).
  */
-export const renderQuestion = (question, { index, number = 1, total = null, intro = "", t = BUILT_IN_TEXT } = {}) => {
-  const counter = total ? `*${Math.min(number, total)}/${total}*` : `*Q${number}.*`;
-  const body = [intro, `${counter} ${question.text}`].filter(Boolean).join("\n\n");
+export const renderQuestion = (question, { index, intro = "", t = BUILT_IN_TEXT } = {}) => {
+  const body = [intro, question.text].filter(Boolean).join("\n\n");
   const skip = { id: `wa_qskip:${index}`, title: t("questions.btn_skip") };
+  const skipHint = t("questions.skip_hint");
+  const withSkipHint = (text) => (question.required || !skipHint ? text : `${text}\n\n${skipHint}`);
   const fits = (text) => text.length <= LIMITS.INTERACTIVE_BODY;
 
-  if (question.type === "input") {
-    if (question.required) return buildText(body);
-    return buildButtons({ body: `${body}\n\n${t("questions.optional_hint", { skip: skip.title })}`, buttons: [skip] });
-  }
+  if (question.type === "input") return buildText(withSkipHint(body));
 
   const options = question.options;
   const optionId = (optionIndex) => `wa_qa:${index}:${optionIndex}`;
 
   if (question.type === "single_option") {
-    const buttonSlots = question.required ? LIMITS.REPLY_BUTTONS : LIMITS.REPLY_BUTTONS - 1;
     const shortLabels = options.every((option) => option.label.length <= LIMITS.REPLY_BUTTON_TITLE);
-    if (options.length <= buttonSlots && shortLabels && fits(body)) {
-      return buildButtons({
-        body,
-        buttons: [...options.map((option, k) => ({ id: optionId(k), title: option.label })), ...(question.required ? [] : [skip])],
-      });
+    const buttonBody = withSkipHint(body);
+    if (options.length <= LIMITS.REPLY_BUTTONS && shortLabels && fits(buttonBody)) {
+      return buildButtons({ body: buttonBody, buttons: options.map((option, k) => ({ id: optionId(k), title: option.label })) });
     }
     const rowSlots = question.required ? LIMITS.LIST_ROWS : LIMITS.LIST_ROWS - 1;
     const listButton = t("questions.list_button");
@@ -381,8 +380,7 @@ export const renderQuestion = (question, { index, number = 1, total = null, intr
 
   const hint = question.type === "multi_option" ? t("questions.multi_hint") : t("questions.single_hint");
   const text = `${body}\n\n${numbered(options)}\n\n${hint}`;
-  if (!question.required && fits(text)) return buildButtons({ body: text, buttons: [skip] });
-  return buildText(question.required ? text : `${text}\n${t("questions.skip_hint")}`);
+  return buildText(question.required || !skipHint ? text : `${text}\n${skipHint}`);
 };
 
 // ---------------------------------------------------------------- answers → project fields

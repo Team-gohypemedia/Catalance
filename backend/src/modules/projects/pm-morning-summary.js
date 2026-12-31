@@ -180,7 +180,7 @@ export const createPmMorningSummary = ({ db, loadHealth, notifyInApp, sendEmail 
         sentToday.set(user.id, dateKey);
         const email = emailOf(user);
         if (email && typeof sendEmail === "function") {
-          await Promise.resolve(sendEmail({ to: email, subject: message.subject, title: message.title, html: message.html, text: message.body })).catch(() => false);
+          await Promise.resolve(sendEmail({ to: email, subject: message.subject, title: message.title, html: message.html, text: message.body, emailKey: "pm.morning_summary" })).catch(() => false); // round 4 (E2)
         }
         const phone = phoneOf(user);
         if (phone && typeof sendWhatsapp === "function") {

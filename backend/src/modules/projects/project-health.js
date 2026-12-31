@@ -558,7 +558,8 @@ export const resolveViewerScope = async (db, userId, requestedManagerId = null) 
 };
 
 /** Prisma where for the scope (an admin without a filter: every project). */
-export const scopeWhere = (scope = {}) => (scope.all ? {} : { managerId: scope.managerId || "__none__" });
+// round 4 (D): deleted / cancelled projects are left out of every PM list
+export const scopeWhere = (scope = {}) => (scope.all ? { deletedAt: null } : { managerId: scope.managerId || "__none__", deletedAt: null });
 
 /** True when the viewer may open the project (the lead: any; a PM: their own). */
 export const canViewProject = (scope = {}, project = {}) =>
@@ -848,7 +849,7 @@ const buildEntry = (project, facts, now) => {
 export const loadProjectHealth = async (db, scope = {}, { now = new Date() } = {}) => {
   const { managerId = null, all = false, projectIds = null, statuses = null } = scope || {};
   if (!all && !managerId && !Array.isArray(projectIds)) return [];
-  const where = {};
+  const where = { deletedAt: null }; // round 4 (D): deleted projects are left out
   if (Array.isArray(projectIds)) {
     const ids = [...new Set(projectIds.map(idOf).filter(Boolean))];
     if (!ids.length) return [];

@@ -30,6 +30,7 @@ import {
 // WS-A: alert contacts and the AI writing model (validation helpers are pure).
 import { checkEmailList, checkPhoneList, checkUserId } from "../contacts.js";
 import { aiModelOptions } from "../model-picker.js";
+import { NO_CHANGE_LIMIT } from "../change-limit.js";
 
 export const AI_PM_SETTINGS_GROUPS = Object.freeze([
   { id: "schedule", title: "Working hours and daily rhythm", description: "When the AI sends the morning tasks and the reminder, and the hours messages may go out (India time, Monday to Saturday)." },
@@ -80,7 +81,10 @@ export const AI_PM_SETTINGS_FIELDS = Object.freeze([
   f("confidence", "ai", "number", "How sure the AI must be before it acts on a message", "Below this, the message goes to a person instead. Higher means the AI asks more often.", { default: 0.5, min: 0.3, max: 0.9, step: 0.05, format: "percent" }),
 
   // ------------------------------------------------------------ escalations
-  f("maxRevisionRounds", "escalations", "integer", "Change rounds included in each part", "One more change request than this goes to a person, who decides about an extra round.", { default: MAX_REVISION_ROUNDS, min: 1, max: 10 }),
+  // Round 4: "No limit" (0) is the default and is on for every project, running ones too. The key is new
+  // (it was maxRevisionRounds), so a number saved before is not used any more; the engine still reads
+  // rules.maxRevisionRounds (resolveAiPmSettings copies it). See change-limit.js.
+  f("changeRoundsLimit", "escalations", "integer", "Change rounds included in each part", "\"No limit\": the client can ask for changes until they approve the part, and no message mentions a number of rounds. With a number, one more change request than this goes to a person, who decides about an extra round. Rework never counts.", { default: NO_CHANGE_LIMIT, min: 0, max: 10, zeroLabel: "No limit", suggested: MAX_REVISION_ROUNDS }),
   f("clientSilentWorkingDays", "escalations", "integer", "Client has not looked at the work after (working days)", "First alert to the project manager.", { default: CLIENT_SILENT_FIRST_ESCALATION_WORKING_DAYS, min: 1, max: 10 }),
   f("clientSilentSecondDays", "escalations", "integer", "Second alert after (calendar days)", "Must be later than the first alert.", { default: CLIENT_SILENT_SECOND_ESCALATION_DAYS, min: 2, max: 30 }),
   f("taskLateDays", "escalations", "integer", "A task is late enough to report after (working days)", "All late tasks of a project are shown in one decision, which closes by itself when nothing is late any more.", { default: TASK_LATE_ESCALATION_DAYS, min: 1, max: 14 }),
@@ -190,6 +194,8 @@ export const resolveAiPmSettings = (stored) => {
     const checked = checkField(field, source[field.key]);
     resolved[field.key] = checked.ok ? checked.value : Array.isArray(fallback) ? [...fallback] : fallback;
   }
+  // Round 4: the engine and the WhatsApp bot read the change limit as maxRevisionRounds (0 = no limit).
+  resolved.maxRevisionRounds = resolved.changeRoundsLimit;
   // Times that do not fit together fall back to the defaults as a group, so the day always works.
   if (!timesFit(resolved)) {
     for (const key of ["dailyRunHour", "followupHour", "workStartHour", "workEndHour"]) resolved[key] = DEFAULT_AI_PM_SETTINGS[key];

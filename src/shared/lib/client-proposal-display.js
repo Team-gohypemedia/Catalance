@@ -1,6 +1,8 @@
 // Client-facing proposal display helpers.
 // The proposal generator still writes internal fields (framework, database, hosting, SOP ...);
 // clients only see plain-language deliverables and prices "+ 18% GST".
+// Round 4 (B2, doc 2.5): ad spend (the client's own Meta / Google budget) never gets GST: it shows
+// "(paid by you to Meta/Google, no GST)" instead, and a mixed budget line only adds GST to the fee part.
 
 export const GST_RATE_PERCENT = 18;
 export const GST_SUFFIX = `+ ${GST_RATE_PERCENT}% GST`;
@@ -133,16 +135,63 @@ const hasMoneyAmount = (value = "") =>
     String(value || "")
   );
 
+export const AD_SPEND_NOTE = "(paid by you to Meta/Google, no GST)";
+
+// "Ad spend", "ads budget", "advertising budget", "Meta ads budget", "Google spend", "paid directly to Meta" ...
+const AD_SPEND_REGEX =
+  /\b(?:ads?|advert(?:ising|isement)?|media|campaign|boost(?:ing)?)\s*(?:spend|spends|budget|budgets)\b|\b(?:meta|google|facebook|instagram|fb|youtube|linkedin)(?:\s+ads?)?\s+(?:spend|budget)\b|\bpaid\s+(?:directly\s+)?(?:by\s+you\s+)?to\s+(?:meta|google|facebook|instagram)\b/i;
+// The fee itself, or a fee that only names ad spend to leave it out ("management fee, excluding ad spend").
+const AD_SPEND_FEE_REGEX = /\b(?:fee|fees|management|retainer|service\s+charges?|our\s+charges?|excl\w*|not\s+includ\w*|without)\b/i;
+
+/** True for a line about the client's own ad spend (no GST on it), not our fee. */
+export const isAdSpendText = (value = "") => {
+  const text = String(value ?? "");
+  return AD_SPEND_REGEX.test(text) && !AD_SPEND_FEE_REGEX.test(text);
+};
+
+// Where a budget line splits into parts: ";", "|", "•", new lines, ", " before a word, " + " before a word or ₹.
+const PRICE_PART_SEPARATOR = /(\s*[;|•\n]\s*|,\s+(?=[A-Za-z])|\s+\+\s+(?=[A-Za-z₹]))/;
+
+const hasPriceAmount = (text) => hasMoneyAmount(text) || /^\d[\d,]*(?:\.\d+)?$/.test(String(text ?? "").trim());
+
+const formatPricePart = (part, adSpend, noteAdSpend = true) => {
+  const text = String(part ?? "").trim();
+  if (!text) return part;
+  if (/\bgst\b/i.test(text)) return text;
+  const hasAmount = hasPriceAmount(text);
+  const isAdSpend = isAdSpendText(text) || (adSpend && hasAmount && !AD_SPEND_FEE_REGEX.test(text));
+  if (isAdSpend) return noteAdSpend ? `${text} ${AD_SPEND_NOTE}` : text;
+  if (!hasAmount) return text;
+  return `${text} ${GST_SUFFIX}`;
+};
+
+/** An "Ad budget" / "Meta ad spend" title (not "Budget & ad spend", which also holds our fee). */
+export const isAdSpendSectionTitle = (title = "") => {
+  const text = String(title ?? "");
+  if (!isAdSpendText(text)) return false;
+  const rest = text.replace(new RegExp(AD_SPEND_REGEX.source, "gi"), " ");
+  return !/\b(?:budget|price|pricing|cost|costs|investment|fee|fees)\b/i.test(rest);
+};
+
 /**
  * Appends "+ 18% GST" to a client-facing price. Leaves text without an amount
- * (or that already mentions GST) unchanged.
+ * (or that already mentions GST) unchanged. Ad spend gets AD_SPEND_NOTE instead (round 4);
+ * `{ adSpend: true }` treats the whole text as ad spend (an "Ad budget" section).
  */
-export const formatClientPriceWithGst = (value = "") => {
+export const formatClientPriceWithGst = (value = "", { adSpend = false } = {}) => {
   const text = String(value ?? "").trim();
   if (!text) return "";
-  if (/\bgst\b/i.test(text)) return text;
-  if (!hasMoneyAmount(text) && !/^\d[\d,]*(?:\.\d+)?$/.test(text)) return text;
-  return `${text} ${GST_SUFFIX}`;
+  if (/\b(?:no|without|zero)\s+gst\b/i.test(text)) return text;
+  if (adSpend || !AD_SPEND_REGEX.test(text)) return formatPricePart(text, adSpend);
+  const pieces = text.split(PRICE_PART_SEPARATOR);
+  if (pieces.length === 1) return formatPricePart(text, false);
+  // One note per line: on the ad-spend parts with an amount, else on the first ad-spend part.
+  const parts = pieces.filter((_, index) => index % 2 === 0);
+  const adParts = parts.filter((piece) => isAdSpendText(piece) && !/\bgst\b/i.test(piece));
+  const noted = new Set(adParts.some(hasPriceAmount) ? adParts.filter(hasPriceAmount) : adParts.slice(0, 1));
+  return pieces
+    .map((piece, index) => (index % 2 === 1 ? piece : formatPricePart(piece, false, noted.has(piece))))
+    .join("");
 };
 
 /**
@@ -159,13 +208,15 @@ export const buildClientProposalView = (parsed = {}) => {
     .filter((section) => !isHiddenClientProposalSection(section?.title))
     .map((section) => {
       const isPriceSection = /\b(?:budget|price|pricing|cost|investment|fee)\b/i.test(String(section?.title || ""));
+      // An "Ad budget" / "Ad spend" section is all the client's own ad money: no GST on any line.
+      const priceOptions = { adSpend: isAdSpendSectionTitle(section?.title) };
       const lines = (Array.isArray(section?.lines) ? section.lines : [])
         .filter((line) => !isPurelyTechnicalItem(line))
         .map((line) => toClientFriendlyProposalText(line))
-        .map((line) => (isPriceSection ? formatClientPriceWithGst(line) : line))
+        .map((line) => (isPriceSection ? formatClientPriceWithGst(line, priceOptions) : line))
         .filter(Boolean);
       const list = toClientFriendlyProposalList(section?.list).map((item) =>
-        isPriceSection ? formatClientPriceWithGst(item) : item
+        isPriceSection ? formatClientPriceWithGst(item, priceOptions) : item
       );
       return { ...section, lines, list };
     })

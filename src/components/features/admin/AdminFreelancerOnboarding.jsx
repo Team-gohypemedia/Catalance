@@ -63,6 +63,8 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { normalizeServiceKey } from "@/components/freelancer/Freelancer-Onboarding/service-details";
 import { useAuth } from "@/shared/context/AuthContext";
+import { ExpertReviewPanel, ReasonDialog } from "./expert-review/ExpertReviewDialogs";
+import { KYC_STATE } from "./expert-review/review-states";
 
 const STATUS_FILTERS = [
   { value: "ALL", label: "All submissions" },
@@ -399,6 +401,9 @@ const AdminFreelancerOnboarding = () => {
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [formErrors, setFormErrors] = useState({});
   const [archiveTarget, setArchiveTarget] = useState(null);
+  // round 4 (C1): Reject asks for a reason and an optional message to the expert.
+  const [rejectTarget, setRejectTarget] = useState(null);
+  const [reviewRefresh, setReviewRefresh] = useState(0);
   const [generatedPassword, setGeneratedPassword] = useState("");
 
   const queryString = useMemo(() => {
@@ -553,13 +558,17 @@ const AdminFreelancerOnboarding = () => {
     }
   };
 
-  const handleStatusAction = async (submissionId, action) => {
+  const handleStatusAction = async (submissionId, action, extra = null) => {
+    if (action === "reject" && !extra?.reason) {
+      setRejectTarget(submissions.find((entry) => entry.id === submissionId) || selectedSubmission || { id: submissionId });
+      return;
+    }
     setActionLoadingId(`${submissionId}:${action}`);
     try {
       const response = await authFetch(`/admin/freelancer-onboarding/${submissionId}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...(extra || {}) }),
       });
       const payload = await response.json().catch(() => null);
 
@@ -568,6 +577,8 @@ const AdminFreelancerOnboarding = () => {
       }
 
       toast.success("Onboarding status updated");
+      setRejectTarget(null);
+      setReviewRefresh((value) => value + 1);
       if (selectedSubmission?.id === submissionId) {
         setSelectedSubmission(payload?.data?.submission || selectedSubmission);
         setForm(buildFormFromSubmission(payload?.data?.submission));
@@ -739,12 +750,12 @@ const AdminFreelancerOnboarding = () => {
                   onValueChange={(value) => updateFilter("kycVerified", value)}
                 >
                   <SelectTrigger className="w-full xl:w-[150px]">
-                    <SelectValue placeholder="KYC" />
+                    <SelectValue placeholder="Code verified" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="ALL">All KYC</SelectItem>
-                    <SelectItem value="true">Verified</SelectItem>
-                    <SelectItem value="false">Unverified</SelectItem>
+                    <SelectItem value="ALL">Code verified: all</SelectItem>
+                    <SelectItem value="true">Code verified</SelectItem>
+                    <SelectItem value="false">Code not verified</SelectItem>
                   </SelectContent>
                 </Select>
 
@@ -844,14 +855,9 @@ const AdminFreelancerOnboarding = () => {
                           </div>
                         </TableCell>
                         <TableCell>
-                          <Badge
-                            className={
-                              submission.kycVerified
-                                ? "border-0 bg-emerald-100 text-emerald-700"
-                                : "border-0 bg-muted text-muted-foreground"
-                            }
-                          >
-                            {submission.kycVerified ? "Verified" : "Unverified"}
+                          {/* round 4 (C1): the KYC review (kycStatus), not "code verified" (isVerified) */}
+                          <Badge className={(KYC_STATE[submission.kycStatus] || KYC_STATE.PENDING).className}>
+                            {(KYC_STATE[submission.kycStatus] || KYC_STATE.PENDING).label}
                           </Badge>
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
@@ -1315,6 +1321,8 @@ const AdminFreelancerOnboarding = () => {
               </div>
             </div>
           ) : (
+            <>
+            {selectedSubmission?.id ? <ExpertReviewPanel userId={selectedSubmission.id} refreshKey={reviewRefresh} /> : null}
             <SubmissionDetails
               submission={selectedSubmission}
               generatedPassword={generatedPassword}
@@ -1324,6 +1332,7 @@ const AdminFreelancerOnboarding = () => {
               onArchive={() => setArchiveTarget(selectedSubmission)}
               onOpenUser={() => navigate(`/admin/users/${selectedSubmission?.id}`)}
             />
+            </>
           )}
 
           <DialogFooter>
@@ -1345,6 +1354,17 @@ const AdminFreelancerOnboarding = () => {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ReasonDialog
+        open={Boolean(rejectTarget)}
+        onOpenChange={(open) => !open && setRejectTarget(null)}
+        title={`Reject ${rejectTarget?.fullName || "this profile"}?`}
+        description="The account is closed for new work and shows as Rejected with your reason. The expert gets your message (or the default text with the reason)."
+        withMessage
+        confirmLabel="Reject profile"
+        busy={Boolean(actionLoadingId)}
+        onConfirm={({ reason, message }) => rejectTarget?.id && handleStatusAction(rejectTarget.id, "reject", { reason, message })}
+      />
 
       <AlertDialog open={Boolean(archiveTarget)} onOpenChange={(open) => !open && setArchiveTarget(null)}>
         <AlertDialogContent>
@@ -1503,7 +1523,9 @@ const SubmissionDetails = ({
           <div className="grid gap-4 md:grid-cols-2">
             <DetailItem label="Username" value={submission.username ? `@${submission.username}` : "Not set"} />
             <DetailItem label="Location" value={submission.location || "Not set"} />
-            <DetailItem label="KYC" value={submission.kycVerified ? "Verified" : "Unverified"} />
+            <DetailItem label="KYC" value={(KYC_STATE[submission.kycStatus] || KYC_STATE.PENDING).label} />
+            <DetailItem label="Code verified" value={submission.codeVerified ?? submission.kycVerified ? "Yes" : "No"} />
+            {submission.reviewStatus === "REJECTED" ? <DetailItem label="Rejected because" value={submission.reviewNote || "No reason saved"} /> : null}
             <DetailItem label="Profile verified" value={submission.profileVerified ? "Yes" : "No"} />
             <DetailItem label="Created" value={formatDate(submission.createdAt)} />
             <DetailItem label="Updated" value={formatDate(submission.updatedAt)} />

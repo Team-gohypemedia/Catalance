@@ -25,6 +25,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useAuth } from "@/shared/context/AuthContext";
+// round 4 (D): bulk delete / cancel, bulk change of project manager, Deleted tab, New project
+import { Checkbox } from "@/components/ui/checkbox";
+import { toast } from "sonner";
+import AdminProjectRemoveDialog from "./AdminProjectRemoveDialog";
+import AdminBulkManagerDialog from "./AdminBulkManagerDialog";
+import AdminNewProjectDialog from "./AdminNewProjectDialog";
+import Plus from "lucide-react/dist/esm/icons/plus";
+import Trash2 from "lucide-react/dist/esm/icons/trash-2";
+import UserCog from "lucide-react/dist/esm/icons/user-cog";
+import RotateCcw from "lucide-react/dist/esm/icons/rotate-ccw";
 
 import Search from "lucide-react/dist/esm/icons/search";
 import Briefcase from "lucide-react/dist/esm/icons/briefcase";
@@ -51,10 +61,44 @@ const AdminProjects = () => {
   const [viewMode, setViewMode] = useState("grid"); // "grid" | "table"
   const [sortBy, setSortBy] = useState("newest"); // "newest", "oldest", "budget-desc", "budget-asc", "proposals-desc", "title-asc"
   const [copiedId, setCopiedId] = useState(null);
+  // round 4 (D)
+  const [listView, setListView] = useState("active"); // "active" | "deleted"
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [removeOpen, setRemoveOpen] = useState(false);
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [newOpen, setNewOpen] = useState(false);
+  const [restoringId, setRestoringId] = useState(null);
 
   useEffect(() => {
+    setSelectedIds(new Set());
     fetchProjects();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listView]);
+
+  const toggleSelected = (id) =>
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const restoreProject = async (event, project) => {
+    event.stopPropagation();
+    if (restoringId) return;
+    setRestoringId(project.id);
+    try {
+      const res = await authFetch(`/admin/projects/${project.id}/restore`, { method: "POST" });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(payload?.message || "The project could not be restored.");
+      toast.success(`"${project.title}" restored.`);
+      fetchProjects(true);
+    } catch (error) {
+      toast.error(error?.message || "The project could not be restored.");
+    } finally {
+      setRestoringId(null);
+    }
+  };
 
   const fetchProjects = async (isManualRefresh = false) => {
     if (isManualRefresh) {
@@ -64,7 +108,7 @@ const AdminProjects = () => {
     }
 
     try {
-      const res = await authFetch(`/admin/projects`);
+      const res = await authFetch(listView === "deleted" ? `/admin/projects?view=deleted` : `/admin/projects`);
       const data = await res.json();
       if (data?.data?.projects) {
         setProjects(data.data.projects);
@@ -172,17 +216,19 @@ const AdminProjects = () => {
     const totalCount = projects.length;
     const totalBudget = projects.reduce((acc, p) => acc + (Number(p.budget) || 0), 0);
 
+    // round 4 (D): active = in progress only; awaiting payment is counted apart
     const activeProjects = projects.filter((p) => {
       const eff = p.progress && Number(p.progress) >= 100 ? "COMPLETED" : p.status;
-      return eff === "IN_PROGRESS" || eff === "OPEN";
+      return eff === "IN_PROGRESS";
     }).length;
+    const awaitingPayment = projects.filter((p) => p.status === "AWAITING_PAYMENT").length;
 
     const completedProjects = projects.filter((p) => {
       const eff = p.progress && Number(p.progress) >= 100 ? "COMPLETED" : p.status;
       return eff === "COMPLETED";
     }).length;
 
-    return { totalCount, totalBudget, activeProjects, completedProjects };
+    return { totalCount, totalBudget, activeProjects, awaitingPayment, completedProjects };
   }, [projects]);
 
   // Compute status counts for filtered indicators
@@ -244,7 +290,7 @@ const AdminProjects = () => {
 
   return (
     <AdminLayout>
-      <div className="relative flex flex-col gap-6 p-6 max-w-7xl mx-auto min-h-screen">
+      <div className="relative mx-auto flex min-h-screen w-full min-w-0 max-w-7xl flex-col gap-6 p-4 sm:p-6">
         <AdminTopBar label="Projects Workspace" />
 
         <div className="space-y-6 animate-in fade-in slide-in-from-bottom-3 duration-500">
@@ -264,7 +310,20 @@ const AdminProjects = () => {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant={listView === "deleted" ? "secondary" : "outline"}
+                size="sm"
+                onClick={() => setListView((prev) => (prev === "deleted" ? "active" : "deleted"))}
+                className="gap-2 text-xs font-medium border-border/80"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {listView === "deleted" ? "Back to projects" : "Deleted"}
+              </Button>
+              <Button size="sm" onClick={() => setNewOpen(true)} className="gap-2 text-xs font-medium">
+                <Plus className="h-3.5 w-3.5" />
+                New project
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -322,7 +381,7 @@ const AdminProjects = () => {
                     <span className="text-2xl font-bold tracking-tight text-amber-600 dark:text-amber-400">
                       {loading ? <Skeleton className="h-7 w-12" /> : metrics.activeProjects}
                     </span>
-                    <span className="text-[10px] text-muted-foreground font-medium">In Progress & Open</span>
+                    <span className="text-[10px] text-muted-foreground font-medium">In progress · {metrics.awaitingPayment} awaiting payment</span>
                   </div>
                 </div>
                 <div className="h-11 w-11 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
@@ -466,9 +525,45 @@ const AdminProjects = () => {
           <div className="flex items-center justify-between text-xs text-muted-foreground px-1">
             <span>
               Showing <strong className="text-foreground font-semibold">{filteredProjects.length}</strong> of{" "}
-              <strong className="text-foreground font-semibold">{projects.length}</strong> total projects
+              <strong className="text-foreground font-semibold">{projects.length}</strong> {listView === "deleted" ? "deleted or cancelled" : "total"} projects
             </span>
+            {listView === "active" && filteredProjects.length > 0 ? (
+              <button
+                type="button"
+                className="text-xs text-muted-foreground hover:text-foreground"
+                onClick={() =>
+                  setSelectedIds((prev) => (prev.size === filteredProjects.length ? new Set() : new Set(filteredProjects.map((p) => p.id))))
+                }
+              >
+                {selectedIds.size === filteredProjects.length ? "Clear selection" : "Select all shown"}
+              </button>
+            ) : null}
           </div>
+
+          {listView === "deleted" ? (
+            <p className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+              Deleted and cancelled projects are hidden from every list and number. Restore one within 7 days; after that it stays hidden (its data is kept).
+            </p>
+          ) : null}
+
+          {selectedIds.size > 0 ? (
+            <div className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-card/95 px-4 py-2.5 shadow-md backdrop-blur-xs">
+              <span className="text-sm font-medium">{selectedIds.size} selected</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" className="gap-2 text-xs" onClick={() => setManagerOpen(true)}>
+                  <UserCog className="h-3.5 w-3.5" />
+                  Change project manager
+                </Button>
+                <Button size="sm" variant="outline" className="gap-2 text-xs text-destructive hover:text-destructive" onClick={() => setRemoveOpen(true)}>
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete or cancel
+                </Button>
+                <Button size="sm" variant="ghost" className="text-xs" onClick={() => setSelectedIds(new Set())}>
+                  Clear
+                </Button>
+              </div>
+            </div>
+          ) : null}
 
           {/* Loader or Card List / Table View */}
           {loading ? (
@@ -552,6 +647,15 @@ const AdminProjects = () => {
 
                     <CardHeader className="pb-3 pt-4 px-5">
                       <div className="flex items-start justify-between gap-3">
+                        {listView === "active" ? (
+                          <span onClick={(e) => e.stopPropagation()} className="pt-0.5">
+                            <Checkbox
+                              checked={selectedIds.has(project.id)}
+                              onCheckedChange={() => toggleSelected(project.id)}
+                              aria-label={`Select ${project.title}`}
+                            />
+                          </span>
+                        ) : null}
                         <div className="min-w-0 flex-1">
                           <CardTitle className="text-base font-semibold group-hover:text-primary transition-colors leading-snug line-clamp-2">
                             {project.title}
@@ -567,6 +671,12 @@ const AdminProjects = () => {
                             >
                               {copiedId === project.id ? "Copied!" : "Copy"}
                             </button>
+                            {project.isInternal ? (
+                              <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">Internal</Badge>
+                            ) : null}
+                            {project.owner?.isTest ? (
+                              <Badge variant="outline" className="px-1.5 py-0 text-[10px]">Test account</Badge>
+                            ) : null}
                           </div>
                         </div>
                         {renderStatusBadge(effectiveStatus)}
@@ -675,10 +785,27 @@ const AdminProjects = () => {
                     </CardContent>
 
                     {/* Bottom Action Footer */}
+                    {project.removal ? (
+                      <div className="px-5 py-3 bg-destructive/5 border-t border-destructive/30 space-y-2 text-xs">
+                        <p className="text-destructive font-medium">
+                          {project.removal.kind === "CANCELLED" ? "Cancelled" : "Deleted"} {formatDate(project.removal.deletedAt)}
+                          {project.removal.reason ? `: ${project.removal.reason}` : ""}
+                        </p>
+                        {project.removal.canRestore ? (
+                          <Button size="sm" variant="outline" className="h-7 gap-1.5 text-xs" disabled={restoringId === project.id} onClick={(e) => restoreProject(e, project)}>
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            Restore (until {formatDate(project.removal.restoreUntil)})
+                          </Button>
+                        ) : (
+                          <p className="text-muted-foreground">Restore window passed: kept hidden.</p>
+                        )}
+                      </div>
+                    ) : (
                     <div className="px-5 py-3 bg-muted/20 border-t border-border/50 flex items-center justify-between text-xs font-medium text-muted-foreground group-hover:text-primary transition-colors">
                       <span>View Project Workspace</span>
                       <ArrowUpRight className="h-4 w-4 transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
                     </div>
+                    )}
                   </Card>
                 );
               })}
@@ -689,6 +816,15 @@ const AdminProjects = () => {
               <Table>
                 <TableHeader className="bg-muted/40">
                   <TableRow className="border-border/60">
+                    {listView === "active" ? (
+                      <TableHead className="w-[36px]">
+                        <Checkbox
+                          checked={filteredProjects.length > 0 && selectedIds.size === filteredProjects.length}
+                          onCheckedChange={(value) => setSelectedIds(value === true ? new Set(filteredProjects.map((p) => p.id)) : new Set())}
+                          aria-label="Select all shown"
+                        />
+                      </TableHead>
+                    ) : null}
                     <TableHead className="w-[140px] text-xs font-bold uppercase tracking-wider text-muted-foreground">
                       Status & ID
                     </TableHead>
@@ -730,10 +866,22 @@ const AdminProjects = () => {
                         onClick={() => navigate(`/admin/projects/${project.id}`)}
                         className="cursor-pointer hover:bg-muted/50 border-border/60 transition-colors group"
                       >
+                        {listView === "active" ? (
+                          <TableCell className="py-3" onClick={(e) => e.stopPropagation()}>
+                            <Checkbox
+                              checked={selectedIds.has(project.id)}
+                              onCheckedChange={() => toggleSelected(project.id)}
+                              aria-label={`Select ${project.title}`}
+                            />
+                          </TableCell>
+                        ) : null}
                         {/* Status & ID */}
                         <TableCell className="py-3">
                           <div className="space-y-1">
                             {renderStatusBadge(effectiveStatus)}
+                            {project.isInternal ? (
+                              <Badge variant="secondary" className="ml-1 px-1.5 py-0 text-[10px]">Internal</Badge>
+                            ) : null}
                             <p className="text-[10px] text-muted-foreground font-mono select-all">
                               {project.id?.slice(0, 8)}...
                             </p>
@@ -812,6 +960,12 @@ const AdminProjects = () => {
 
                         {/* Actions */}
                         <TableCell className="py-3 text-right">
+                          {project.removal?.canRestore ? (
+                            <Button variant="outline" size="sm" className="h-8 gap-1 text-xs" disabled={restoringId === project.id} onClick={(e) => restoreProject(e, project)}>
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              Restore
+                            </Button>
+                          ) : (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -819,6 +973,7 @@ const AdminProjects = () => {
                           >
                             <ArrowUpRight className="h-4 w-4" />
                           </Button>
+                          )}
                         </TableCell>
                       </TableRow>
                     );
@@ -829,6 +984,27 @@ const AdminProjects = () => {
           )}
         </div>
       </div>
+
+      {/* round 4 (D) */}
+      <AdminProjectRemoveDialog
+        open={removeOpen}
+        onOpenChange={setRemoveOpen}
+        projectIds={[...selectedIds]}
+        titles={projects.filter((p) => selectedIds.has(p.id)).map((p) => p.title)}
+        onDone={() => {
+          setSelectedIds(new Set());
+          fetchProjects(true);
+        }}
+      />
+      <AdminBulkManagerDialog
+        open={managerOpen}
+        onOpenChange={setManagerOpen}
+        projectIds={[...selectedIds]}
+        onDone={(data) => {
+          if (data?.changed?.length) fetchProjects(true);
+        }}
+      />
+      <AdminNewProjectDialog open={newOpen} onOpenChange={setNewOpen} />
     </AdminLayout>
   );
 };

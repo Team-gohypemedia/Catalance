@@ -196,7 +196,9 @@ export const moneyRules = ({ lang = "en", frontendUrl = "https://catalance.in", 
   const refund = said("proposal.refund") || refund48hLine(lang);
   const policy = said("proposal.refund_policy", { link: refundPolicyLink(frontendUrl) });
   const otherRefund = policy ? `${refund} ${policy}` : refundAnswerLine(lang, frontendUrl);
-  const changes = Number.isInteger(rounds) && rounds > 0 ? said("proposal.rounds", { rounds }) : "";
+  // Round 4 (C2): rounds 0 = "No limit" (the default): the line says changes are free until the client
+  // approves, never a number of rounds.
+  const changes = Number.isInteger(rounds) && rounds >= 0 ? said("proposal.rounds", { rounds }) : "";
   return [
     `How clients pay (say only this when asked): ${payLine}`,
     `Refunds (the only refund promise there is): ${refund} For any other refund question, answer: "${otherRefund}"`,
@@ -211,8 +213,8 @@ export const moneyRules = ({ lang = "en", frontendUrl = "https://catalance.in", 
 export const languageRule = (lang = "en") => {
   const name = LANGUAGE_NAMES[lang] || LANGUAGE_NAMES.en;
   return lang === "hinglish" || lang === "hi"
-    ? `Language: the client writes in ${name}. Write your whole reply, and any tap options, in ${name}. Prices and numbers stay as digits (₹10,000).`
-    : "Language: the client writes in English. Reply in English (switch only if their next message is in Hindi or Hinglish).";
+    ? `Language: this chat is in ${name}. Write your whole reply, and any tap options, in ${name}, even if the client mixes in English words. Prices and numbers stay as digits (₹10,000).`
+    : "Language: this chat is in English. Reply in English, even if the client mixes in a Hindi word (the chat switches only when they ask for Hindi or Hinglish).";
 };
 
 /** Model text → WhatsApp formatting (**b** → *b*, no markdown headers). */

@@ -114,7 +114,7 @@ export const listUserConversations = asyncHandler(async (req, res) => {
       .filter(Boolean);
 
     const pmProjects = await prisma.project.findMany({
-      where: { managerId: userId },
+      where: { managerId: userId, deletedAt: null }, // round 4 (D)
       select: { id: true },
     });
 
@@ -419,6 +419,7 @@ export const addConversationMessage = asyncHandler(async (req, res) => {
             sendNotificationToUser(recipientId, {
               audience: null,
               type: "chat",
+              emailKey: "chat.new_message", // round 4 (E2): one email per chat per window, not per message
               title: "New Message",
               message: `${senderName || "Someone"}: ${preview.slice(0, 50)}${preview.length > 50 ? "..." : ""}`,
               data: {

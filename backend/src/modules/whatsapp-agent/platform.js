@@ -9,6 +9,7 @@ import { env } from "../../config/env.js";
 import { invokeController } from "./invoke-controller.js";
 import { digitsOnly, lastTenDigits, ADMIN_PAUSE_MS, PHONE_ONLY_EMAIL_DOMAIN } from "./config.js";
 import { salesKeyFor } from "./pricing-answers.js";
+import { looksLikeRealName } from "./sales/language.js";
 import { resolveServicePaymentPlan } from "../projects/service-plan-lookup.js";
 import { projectPlanForWords } from "../projects/project-payment-plan.js";
 
@@ -173,19 +174,20 @@ export const setUserEmail = async ({ userId, email }) => {
 };
 
 /**
- * Adds a role to an existing account (a freelancer who starts hiring). Same rule as the website's
- * phone sign-up for an existing user: the primary role stays, the new one joins `roles`.
+ * Adds a role to an existing account (a freelancer who starts hiring, a client who signs up as an
+ * expert). Same rule as the website's phone sign-up for an existing user: the primary role stays, the
+ * new one joins `roles`. A new expert waits for approval (status PENDING_APPROVAL, as on the website),
+ * so they get no work until the team approves them; a suspended account stays suspended.
  */
 export const addUserRole = async (userId, role) => {
   const normalizedRole = normalizeRole(role);
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true, roles: true } });
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, role: true, roles: true, status: true } });
   if (!user) return null;
   const roles = Array.isArray(user.roles) ? user.roles.map(normalizeRole) : [];
   if (normalizeRole(user.role) === normalizedRole || roles.includes(normalizedRole)) return getUser(userId);
-  const updated = await prisma.user.update({
-    where: { id: userId },
-    data: { roles: Array.from(new Set([...roles, normalizeRole(user.role), normalizedRole].filter(Boolean))) },
-  });
+  const data = { roles: Array.from(new Set([...roles, normalizeRole(user.role), normalizedRole].filter(Boolean))) };
+  if (normalizedRole === "FREELANCER" && user.status !== "SUSPENDED") data.status = "PENDING_APPROVAL";
+  const updated = await prisma.user.update({ where: { id: userId }, data });
   return toAgentUser(updated);
 };
 
@@ -305,7 +307,9 @@ const buildServiceInstructions = (service) =>
  * answers, service instructions, admin proposal template). Falls back to a structured template on
  * error/timeout so the client always gets a proposal.
  */
-export const generateProposalMarkdown = async ({ draft, clientName, chatHistory = [], service = null }) => {
+export const generateProposalMarkdown = async ({ draft, clientName: rawClientName, chatHistory = [], service = null }) => {
+  // A WhatsApp profile name ("WhatsApp User", "Shop 24x7", emojis) is never written as the Client Name.
+  const clientName = looksLikeRealName(rawClientName) && !/^whatsapp\s+user$/i.test(String(rawClientName).trim()) ? rawClientName : "";
   const proposalContext = buildProposalContext(draft, clientName);
   try {
     const { generateProposalMarkdown: generate } = await import("../../services/ai.service.js");
@@ -584,7 +588,7 @@ export const getProposalDetails = (proposalId) =>
 
 export const listClientProjects = (userId) =>
   prisma.project.findMany({
-    where: { ownerId: userId },
+    where: { ownerId: userId, deletedAt: null }, // round 4 (D): deleted projects are hidden
     orderBy: { createdAt: "desc" },
     take: 10,
     select: { id: true, title: true, status: true, budget: true, createdAt: true, _count: { select: { proposals: true } } },

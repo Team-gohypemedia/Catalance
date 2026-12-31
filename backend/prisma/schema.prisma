@@ -130,6 +130,9 @@ model User {
   onboardingComplete   Boolean             @default(false)
   isVerified           Boolean             @default(false)
   suspendedAt          DateTime? // Track when user was suspended for 90-day deletion countdown
+  // round 4 (D): a test account is left out of every number; deletedAt = deleted from admin (soft: suspended, details hidden)
+  isTest               Boolean             @default(false)
+  deletedAt            DateTime?
   phone                String? // Contact number
   avatar               String? // Profile image URL
   githubId             String?             @unique // GitHub user ID from OAuth
@@ -219,7 +222,18 @@ model FreelancerProfile {
   serviceKeywords            String[]  @default([]) @map("servicePositiveKeyword")
   serviceMedia               Json?     @default("[]")
   customProjectLimit         Int?
+  openToWorkOverride         String? // round 4 (D): admin "Open to Work" switch: ON | OFF; null = automatic
   paymentDetails             Json?     @default("{}")
+  // round 4 (C1): KYC review (PENDING | APPROVED | REJECTED), separate from User.isVerified (code verified),
+  // and the account review (APPROVED | REJECTED; a rejected account is SUSPENDED with this reason, not "suspended")
+  kycStatus                  String    @default("PENDING")
+  kycReviewedAt              DateTime?
+  kycReviewedById            String?
+  kycNote                    String?   @db.Text
+  reviewStatus               String?
+  reviewNote                 String?   @db.Text
+  reviewedAt                 DateTime?
+  reviewedById               String?
   createdAt                  DateTime  @default(now())
   updatedAt                  DateTime  @updatedAt
 }
@@ -349,12 +363,22 @@ model Project {
   closureVerifiedBy            User?     @relation("ProjectClosureVerifier", fields: [closureVerifiedById], references: [id])
   closureVerifiedAt            DateTime?
 
+  // round 4 (D): soft delete / cancel from admin (7-day restore, then kept hidden; never purged) and
+  // the internal project flag (no payment steps, no proposal expiry, left out of revenue)
+  deletedAt          DateTime?
+  deletedById        String?
+  deleteReason       String?   @db.Text
+  deleteKind         String? // DELETED | CANCELLED
+  statusBeforeDelete String?
+  isInternal         Boolean   @default(false)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([ownerId])
   @@index([managerId])
   @@index([managerId, status])
+  @@index([deletedAt])
   @@map("OnGoingProjects")
 }
 
@@ -468,9 +492,15 @@ model ContactInquiry {
   message   String   @db.Text
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  // round 4 (E2): NEW | REPLIED | CLOSED and the last reply (Admin → Contact Inquiries)
+  status      String    @default("NEW")
+  repliedAt   DateTime?
+  repliedById String?
+  replyNote   String?   @db.Text
 
   @@index([createdAt])
   @@index([email, createdAt])
+  @@index([status, createdAt])
 }
 
 model Proposal {
@@ -681,6 +711,7 @@ model Service {
   internalProposalStructure String? @db.Text // Internal-only project proposalJson structure/template
   proposalPrompt    String? @db.Text // Proposal-specific AI instructions for this service
   paymentPlan       Json? // Admin-set payment plan { parts: [{ percentage, dueAfterCompletedPhases, label }] }; null = the default plan
+  requirementPlaceholder String? // Website requirement box placeholder for this service (Admin → Services); null = the default text
 
   minBudget Int?   @default(0)
   currency  String @default("INR")
@@ -1624,6 +1655,37 @@ model ProjectPaymentLink {
   @@map("project_payment_links")
 }
 
+// Round 4 (F): monthly billing for social media, SEO and ads (backend/src/modules/projects/monthly-billing).
+// One row per month after month 1 of a project whose plan copy (Project.paymentPlan.billing) says "monthly".
+// Money in rupees like ProjectPaymentLink (amount = the monthly fee before GST). Additive only: no foreign keys.
+model ProjectBillingPeriod {
+  id                String    @id @default(cuid())
+  projectId         String
+  periodNumber      Int // 2 = the second month (month 1 is the project's own payment plan)
+  startsOn          DateTime
+  endsOn            DateTime
+  amount            Int // rupees, before GST: the full monthly fee
+  gstAmount         Int // 18% of amount, rupees
+  /// UPCOMING | DUE | LINK_SENT | PAID | OVERDUE | CANCELLED
+  status            String    @default("UPCOMING")
+  paymentLinkId     String? // ProjectPaymentLink.id of the latest link for this month
+  linkSentAt        DateTime?
+  remindedAt        DateTime?
+  overdueAt         DateTime?
+  paidAt            DateTime?
+  razorpayPaymentId String?   @unique
+  expertShare       Int? // rupees: the expert's share of this month (commission rule), set when paid
+  aiPlanStartedAt   DateTime?
+  workCheckedAt     DateTime? // every part of this month's AI PM plan approved: the expert's share is payable
+  notes             Json      @default("{}")
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([projectId, periodNumber])
+  @@index([status])
+  @@map("project_billing_periods")
+}
+
 // ============================================================================
 // WhatsApp sales flow (module: src/modules/whatsapp-agent/sales). Additive only.
 // Spec: "Catalance WhatsApp Bot: Final Spec for Conversions" (23 Dec 2026).
@@ -1816,4 +1878,25 @@ model ProjectRefund {
   @@index([razorpayPaymentId])
   @@index([status, updatedAt])
   @@map("project_refunds")
+}
+
+/// round 4 (D): a voided (test) payment of a project, taken out of dashboard revenue (Admin → project →
+/// Payments and revenue). Project.spent never changes. No relation to Project (like ProjectRefund).
+model ProjectPaymentVoid {
+  id          String    @id @default(cuid())
+  projectId   String
+  /// The payment plan installment voided (null = an amount not tied to one installment)
+  installment Int?
+  label       String?
+  /// Rupees (before GST, as counted in Project.spent) left out of revenue
+  amount      Int
+  reason      String    @db.Text
+  voidedById  String
+  voidedAt    DateTime  @default(now())
+  undoneAt    DateTime?
+  undoneById  String?
+
+  @@index([projectId])
+  @@index([undoneAt])
+  @@map("project_payment_voids")
 }

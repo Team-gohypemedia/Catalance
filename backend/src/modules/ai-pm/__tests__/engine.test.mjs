@@ -471,7 +471,8 @@ test("link that does not show the work stays claimed done; a link that cannot be
 // WS-B1: the task keeps the client's exact words, the change goes to the expert and is confirmed to
 // the client right away, and 2 rounds are included by default (the 3rd request goes to a person).
 test("change request -> change task at the top of the next task message and revision +1; 3rd -> escalation, no task", async () => {
-  const w = makeWorld();
+  // Round 4: "No limit" is the default; this test switches a limit of 2 on.
+  const w = makeWorld({ rules: { changeRoundsLimit: 2 } });
   const id = await startP1(w);
   w.setTime(day(MON, 10));
   await w.engine.runDaily(id);
@@ -485,7 +486,7 @@ test("change request -> change task at the top of the next task message and revi
   assert.equal(change.revisionRound, 1);
   const [confirm] = w.outbox(id, { kind: "CHANGE_CONFIRM" });
   assert.equal(confirm.toUserId, "client_1");
-  assert.match(confirm.body, /change round 1 of 2/);
+  assert.doesNotMatch(confirm.body, /round/, "the default texts carry no round number");
   assert.match(confirm.body, /"Please make the logo bigger"/);
   const [toExpert] = w.outbox(id, { kind: "CHANGE_TASK" });
   assert.equal(toExpert.toUserId, "fl_1");

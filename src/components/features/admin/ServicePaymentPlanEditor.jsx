@@ -9,14 +9,16 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getSopFromTitle } from "@/shared/data/sopTemplates";
 import {
+    BILLING_LIMITS,
     MAX_LABEL_LENGTH,
     MAX_PHASES,
     MAX_PLAN_PARTS,
     defaultPaymentPlanFor,
+    describeBilling,
     describePaymentPlan,
     validatePaymentPlan
 } from "@/shared/lib/service-payment-plan";
-import { editablePlan, toPlanInput } from "./payment-plan-editor-state";
+import { editableBilling, editablePlan, toBillingInput, toPlanInput } from "./payment-plan-editor-state";
 
 // Admin → Services → Payment plan: the parts a client pays for this service, when each is due (after
 // how many SOP phases are verified) and the words the WhatsApp proposal, the payment link, the
@@ -36,7 +38,8 @@ const draftWords = (draft) => {
 };
 
 const ServicePaymentPlanEditor = ({ value, onChange, serviceSlug = "", serviceName = "" }) => {
-    const editor = value || { mode: "default", draft: { parts: [] } };
+    const editor = value || { mode: "default", draft: { parts: [] }, billing: editableBilling(null) };
+    const billing = editor.billing || editableBilling(null);
     const defaults = useMemo(() => defaultPaymentPlanFor(serviceSlug, serviceName), [serviceSlug, serviceName]);
     const phaseNames = useMemo(() => {
         const phases = getSopFromTitle(serviceName || serviceSlug || "")?.phases || [];
@@ -44,11 +47,11 @@ const ServicePaymentPlanEditor = ({ value, onChange, serviceSlug = "", serviceNa
     }, [serviceName, serviceSlug]);
 
     const parts = editor.mode === "custom" ? editor.draft.parts : editablePlan(defaults).parts;
-    const check = editor.mode === "custom" ? validatePaymentPlan(toPlanInput(editor.draft)) : { value: defaults, errors: [] };
+    const check = editor.mode === "custom" ? validatePaymentPlan(toPlanInput(editor.draft, billing)) : { value: defaults, errors: [] };
     const total = parts.reduce((sum, part) => sum + (Number(part.percentage) || 0), 0);
 
     // Any edit makes the plan this service's own (like the structure editors above).
-    const edit = (nextParts) => onChange({ mode: "custom", draft: { parts: nextParts } });
+    const edit = (nextParts) => onChange({ mode: "custom", draft: { parts: nextParts }, billing });
     const baseParts = () => (editor.mode === "custom" ? editor.draft.parts : editablePlan(defaults).parts);
     const changePart = (index, patch) => edit(baseParts().map((part, at) => (at === index ? { ...part, ...patch } : part)));
     const changeLabel = (index, language, text) =>
@@ -60,7 +63,10 @@ const ServicePaymentPlanEditor = ({ value, onChange, serviceSlug = "", serviceNa
         const lastPhase = Number(current[current.length - 1]?.dueAfterCompletedPhases) || 0;
         edit([...current, { percentage: "", dueAfterCompletedPhases: Math.min(MAX_PHASES, Math.max(1, lastPhase)), label: { en: "", hinglish: "", hi: "" } }]);
     };
-    const useDefault = () => onChange({ mode: "default", draft: editablePlan(defaults) });
+    const useDefault = () => onChange({ mode: "default", draft: editablePlan(defaults), billing: editableBilling(null) });
+    // Round 4 (F): Billing (one-time or monthly) is part of this service's own plan.
+    const changeBilling = (patch) => onChange({ mode: "custom", draft: { parts: baseParts() }, billing: { ...billing, ...patch } });
+    const billingWords = describeBilling(toBillingInput(billing));
 
     const phaseOptions = Array.from({ length: MAX_PHASES + 1 }, (_, phase) => ({
         value: String(phase),
@@ -179,6 +185,57 @@ const ServicePaymentPlanEditor = ({ value, onChange, serviceSlug = "", serviceNa
                             </div>
                         </div>
                     ))}
+                </div>
+
+                <div className="space-y-3 rounded-2xl border border-border bg-background/70 p-3.5">
+                    <div className="grid gap-3 md:grid-cols-[220px_minmax(0,1fr)]">
+                        <div className="space-y-1.5">
+                            <Label htmlFor="plan-billing-mode">Billing</Label>
+                            <Select value={billing.mode} onValueChange={(next) => changeBilling({ mode: next })}>
+                                <SelectTrigger id="plan-billing-mode"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="one_time">One-time</SelectItem>
+                                    <SelectItem value="monthly">Monthly (full monthly fee before each month)</SelectItem>
+                                </SelectContent>
+                            </Select>
+                        </div>
+                        <p className="self-end text-sm leading-6 text-muted-foreground">{billingWords}</p>
+                    </div>
+                    {billing.mode === "monthly" ? (
+                        <div className="grid gap-3 md:grid-cols-2">
+                            <div className="space-y-1.5">
+                                <Label htmlFor="plan-billing-link-days">Send the link (days before the month starts)</Label>
+                                <Input
+                                    id="plan-billing-link-days"
+                                    type="number"
+                                    inputMode="numeric"
+                                    min={BILLING_LIMITS.linkDaysBefore.min}
+                                    max={BILLING_LIMITS.linkDaysBefore.max}
+                                    step={1}
+                                    value={billing.linkDaysBefore}
+                                    onChange={(event) => changeBilling({ linkDaysBefore: event.target.value })}
+                                />
+                            </div>
+                            <div className="space-y-1.5">
+                                <Label htmlFor="plan-billing-reminder-days">One reminder (days after the link, if unpaid)</Label>
+                                <Input
+                                    id="plan-billing-reminder-days"
+                                    type="number"
+                                    inputMode="numeric"
+                                    min={BILLING_LIMITS.reminderAfterDays.min}
+                                    max={BILLING_LIMITS.reminderAfterDays.max}
+                                    step={1}
+                                    value={billing.reminderAfterDays}
+                                    onChange={(event) => changeBilling({ reminderAfterDays: event.target.value })}
+                                />
+                            </div>
+                        </div>
+                    ) : null}
+                    {billing.mode === "monthly" ? (
+                        <p className="text-xs leading-5 text-muted-foreground">
+                            Only projects made after you save use this; running projects keep their plan. The texts the client gets are in AI PM Control → Messages → Monthly services.
+                        </p>
+                    ) : null}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3">

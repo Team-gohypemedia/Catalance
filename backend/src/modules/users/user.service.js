@@ -2440,7 +2440,8 @@ const sendOtpEmail = async ({
         to: email,
         subject,
         html,
-        rawHtml: true
+        rawHtml: true,
+        emailKey: "account.otp" // round 4 (E2): locked, never grouped
       });
       if (delivered) {
         console.log(`[OTP Email] Sent to ${email}. Subject: ${subject}`);

@@ -349,6 +349,7 @@ export const sendWhatsappNotification = async ({
   };
 
   if (overrideTemplateName && templateShape && typeof templateShape === "object") {
+    let refusedCode = null;
     // An admin-picked template: its language, its number of values (Meta refuses new lines in values).
     const oneLine = (value, fallback) => plain(value, fallback).replace(/\s*\n+\s*/g, " ").replace(/\s{4,}/g, "   ");
     const pickedLanguage = String(templateLanguage || "").trim() || config.templateLanguage || "en";
@@ -396,13 +397,15 @@ export const sendWhatsappNotification = async ({
         console.log(`[WhatsApp Notification] Delivered via ${overrideTemplateName}/${pickedLanguage} to ${maskPhone(cleanPhone)} for "${title}"`);
         return { delivered: true, id: msgId, template: overrideTemplateName };
       }
+      refusedCode = String(data?.error?.code ?? response.status);
       console.warn(
-        `[WhatsApp Notification] Template ${overrideTemplateName}/${pickedLanguage} was refused (${data?.error?.code ?? response.status}): sending the default template instead.`
+        `[WhatsApp Notification] Template ${overrideTemplateName}/${pickedLanguage} was refused (${refusedCode}): sending the default template instead.`
       );
     } catch (error) {
+      refusedCode = "network";
       console.warn(`[WhatsApp Notification] Template ${overrideTemplateName} failed (${error?.message || error}): sending the default template instead.`);
     }
-    return sendWhatsappNotification({
+    const fallbackResult = await sendWhatsappNotification({
       to,
       userName,
       title,
@@ -410,6 +413,8 @@ export const sendWhatsappNotification = async ({
       link,
       overrideTemplateName: fallbackTemplateName && fallbackTemplateName !== overrideTemplateName ? fallbackTemplateName : null
     });
+    // round 4 (B2): the caller (sales-flow sendToLead) logs it and alerts the team.
+    return { ...(fallbackResult || {}), fellBack: true, refusedTemplate: overrideTemplateName, refusedCode };
   }
 
   const components = [

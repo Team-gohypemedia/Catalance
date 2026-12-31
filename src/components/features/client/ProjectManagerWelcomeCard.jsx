@@ -30,7 +30,8 @@ const getInitials = (name = "") =>
     .map((part) => part[0]?.toUpperCase())
     .join("") || "PM";
 
-const ProjectManagerWelcomeCard = ({ manager, className = "", onDismiss }) => {
+// Round 4 (C2): `title` / `subtitle` let the expert's project page show the same card with its own words.
+const ProjectManagerWelcomeCard = ({ manager, className = "", onDismiss, title = null, subtitle = null }) => {
   if (!manager?.fullName) return null;
   const whatsappLink = getProjectManagerWhatsappLink(manager);
 
@@ -46,10 +47,10 @@ const ProjectManagerWelcomeCard = ({ manager, className = "", onDismiss }) => {
           </Avatar>
           <div className="min-w-0">
             <p className="text-sm font-semibold text-foreground dark:text-white">
-              Welcome aboard! Meet {manager.fullName}, your project manager.
+              {title || `Welcome aboard! Meet ${manager.fullName}, your project manager.`}
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Your single point of contact for this project.
+              {subtitle || "Your single point of contact for this project."}
             </p>
           </div>
         </div>

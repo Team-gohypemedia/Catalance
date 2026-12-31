@@ -22,6 +22,8 @@ import {
   Film,
   Globe
 } from "lucide-react";
+import { request } from "@/shared/lib/api-client";
+import { filterActiveHomeCards } from "@/shared/lib/site-content";
 
 const HOME_SERVICES = [
   {
@@ -208,6 +210,24 @@ const ServiceCardsCarousel = () => {
 
   const isHovered = React.useRef(false);
 
+  // Only services that are active in Admin → Services (/api/ai/services lists active ones only).
+  // Until the list arrives, or if the call fails, every card shows (as before).
+  const [activeServices, setActiveServices] = React.useState(null);
+  React.useEffect(() => {
+    let active = true;
+    request("/ai/services", { method: "GET", timeout: 10000 })
+      .then((data) => {
+        if (active) setActiveServices(Array.isArray(data?.services) ? data.services : null);
+      })
+      .catch(() => {
+        if (active) setActiveServices(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const visibleCards = React.useMemo(() => filterActiveHomeCards(HOME_SERVICE_CARDS, activeServices), [activeServices]);
+
   React.useEffect(() => {
     let animationId;
     const scroll = () => {
@@ -245,8 +265,8 @@ const ServiceCardsCarousel = () => {
 
   // Duplicate cards for seamless loop
   const allCards = [
-    ...HOME_SERVICE_CARDS,
-    ...HOME_SERVICE_CARDS,
+    ...visibleCards,
+    ...visibleCards,
   ];
 
   return (

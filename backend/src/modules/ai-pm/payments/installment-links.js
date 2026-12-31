@@ -14,6 +14,8 @@ import razorpayUtils from "razorpay/dist/utils/razorpay-utils.js";
 import { gstFor, resolveProjectPaymentPlan } from "../../projects/project-payment-plan.js";
 import { INSTALLMENT_PAYMENT_ERROR } from "../../../services/project-installment-payment.service.js";
 import { INSTALLMENT_LINK_SOURCE, INSTALLMENT_REFERENCE_PREFIX, buildInstallmentReferenceId } from "./link-reference.js";
+// Round 4 (F): links for a month of a monthly service share this table (installment = 1000 + month).
+import { isPeriodLink, periodAmounts, periodLinkInstallment } from "../../projects/monthly-billing/billing-periods.js";
 
 const { validateWebhookSignature } = razorpayUtils;
 
@@ -107,6 +109,7 @@ export const createInstallmentLinkService = ({
   now = () => Date.now(),
   logger = console,
   recordPayment,
+  recordPeriodPayment = null, // round 4 (F): a paid month link (monthly-billing/billing-service.js)
   alertTeam = null,
   getLegalName = null,
   random,
@@ -223,6 +226,17 @@ export const createInstallmentLinkService = ({
   };
 
   const recordWithRetry = async (row, check) => {
+    // Round 4 (F): a month's link is recorded on its month (never as an installment of the plan).
+    if (isPeriodLink(row)) {
+      if (typeof recordPeriodPayment !== "function") {
+        return { ok: false, error: Object.assign(new Error("Monthly billing is not wired on this server"), { code: INSTALLMENT_PAYMENT_ERROR.NOT_FOUND }) };
+      }
+      try {
+        return { ok: true, result: await recordPeriodPayment({ linkRow: row, amountPaise: check.amountPaise, razorpayPaymentId: check.paymentId }) };
+      } catch (error) {
+        return { ok: false, error };
+      }
+    }
     let lastError = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
@@ -336,7 +350,8 @@ export const createInstallmentLinkService = ({
     if (!isAvailable()) return { ...base, fallback: "no_table" };
     if (!hasRazorpay()) return { ...base, fallback: "no_razorpay" };
 
-    const open = await openLinks(project.id);
+    // Round 4 (F): a month's link is never replaced by an installment link.
+    const open = (await openLinks(project.id)).filter((row) => !isPeriodLink(row));
     if (!isAvailable()) return { ...base, fallback: "no_table" }; // the table turned out to be missing
     const left = (row) => (row.expiresAt ? new Date(row.expiresAt).getTime() - now() : LINK_LIFETIME_MS);
     const reuse = open.find(
@@ -432,6 +447,110 @@ export const createInstallmentLinkService = ({
     return { ...base, link: row, url: row.shortUrl, reused: false };
   };
 
+  // ---------------------------------------------------------------- round 4 (F): a month's link
+  /**
+   * The link for one month of a monthly service: the full monthly fee + 18% GST. Reused while open for the
+   * same month and amount with more than a day left; an older open link of the same month is cancelled.
+   * period = a ProjectBillingPeriod row. → { url, link, reused, fallback?, amounts }
+   */
+  const ensurePeriodLink = async ({ projectId, period, customer = {}, createdById = null, projectTitle = null } = {}) => {
+    if (!period?.id || String(period.projectId) !== String(projectId)) throw new PaymentLinkError(PAYMENT_LINK_ERROR.NOT_FOUND, "That month was not found.");
+    const amounts = periodAmounts(period.amount);
+    const installment = periodLinkInstallment(period.periodNumber);
+    const base = { amounts, url: projectPageUrl(projectId), link: null, reused: false };
+    if (!isAvailable()) return { ...base, fallback: "no_table" };
+    if (!hasRazorpay()) return { ...base, fallback: "no_razorpay" };
+    const open = (await openLinks(projectId)).filter((row) => Number(row.installment) === installment);
+    if (!isAvailable()) return { ...base, fallback: "no_table" };
+    const left = (row) => (row.expiresAt ? new Date(row.expiresAt).getTime() - now() : LINK_LIFETIME_MS);
+    const reuse = open.find((row) => Number(row.totalAmount) === amounts.totalAmount && row.shortUrl && left(row) > REUSE_MIN_LEFT_MS);
+    if (reuse) return { ...base, link: reuse, url: reuse.shortUrl, reused: true };
+    for (const row of open) {
+      const cancelled = await cancelAtRazorpay(row);
+      if (cancelled.paid) {
+        await handlePaidLink(row, { linkEntity: cancelled.link, via: "replace_check" });
+        throw new PaymentLinkError(PAYMENT_LINK_ERROR.NOT_DUE, "This month was just paid. Please refresh.");
+      }
+      if (cancelled.ok) await markClosed(row, cancelled.status === "expired" ? S.EXPIRED : S.CANCELLED, { closeReason: "replaced" });
+      else logger.warn?.(`[billing] could not cancel the old month link ${row.referenceId}: ${cancelled.error}`);
+    }
+    const referenceId = buildInstallmentReferenceId({ projectId, sequence: installment, now: now(), ...(random ? { random } : {}) });
+    let legalName = "";
+    try {
+      legalName = typeof getLegalName === "function" ? String((await getLegalName()) || "").trim() : "";
+    } catch {
+      legalName = "";
+    }
+    const label = `Month ${Number(period.periodNumber)}`;
+    const expiresAt = new Date(now() + LINK_LIFETIME_MS);
+    const who = customerFor(customer);
+    let link;
+    try {
+      link = await razorpay.paymentLink.create({
+        amount: toPaise(amounts.totalAmount),
+        currency: "INR",
+        accept_partial: false,
+        reference_id: referenceId,
+        description: `${legalName || "Catalance"}: ${label} for ${projectTitle || "your project"}`.slice(0, 2048),
+        ...(Object.keys(who).length ? { customer: who } : {}),
+        notify: { sms: false, email: false }, // the AI PM sends the link itself
+        reminder_enable: false,
+        expire_by: Math.floor(expiresAt.getTime() / 1000),
+        notes: {
+          source: INSTALLMENT_LINK_SOURCE,
+          installment_ref: referenceId,
+          project_id: String(projectId),
+          installment: String(installment),
+          billing_period: String(period.periodNumber),
+          base_amount: String(amounts.amount),
+          gst_amount: String(amounts.gstAmount),
+          total_amount: String(amounts.totalAmount),
+        },
+        callback_url: projectPageUrl(projectId),
+        callback_method: "get",
+      });
+    } catch (error) {
+      throw new PaymentLinkError(PAYMENT_LINK_ERROR.RAZORPAY_ERROR, describeRazorpayError(error));
+    }
+    if (!link?.id || !link?.short_url) throw new PaymentLinkError(PAYMENT_LINK_ERROR.RAZORPAY_ERROR, "Razorpay did not return a payment link");
+    let row;
+    try {
+      const model = table();
+      if (!model) throw Object.assign(new Error("project_payment_links does not exist"), { code: "P2021" });
+      row = await model.create({
+        data: {
+          projectId: String(projectId),
+          installment,
+          installmentKey: `month_${Number(period.periodNumber)}`,
+          label,
+          percentage: null,
+          baseAmount: amounts.amount,
+          gstAmount: amounts.gstAmount,
+          totalAmount: amounts.totalAmount,
+          referenceId,
+          razorpayLinkId: String(link.id),
+          shortUrl: String(link.short_url),
+          status: S.CREATED,
+          expiresAt,
+          createdById: createdById || null,
+          notes: { createdBy: createdById ? "staff" : "ai_pm", billingPeriodId: String(period.id), billingPeriod: Number(period.periodNumber) },
+        },
+      });
+    } catch (error) {
+      try {
+        await razorpay.paymentLink.cancel(link.id);
+      } catch {
+        // best effort: the link was never shared
+      }
+      if (isMissingTableError(error)) {
+        tableMissing = true;
+        return { ...base, fallback: "no_table" };
+      }
+      throw error;
+    }
+    return { ...base, link: row, url: row.shortUrl, reused: false };
+  };
+
   const markSent = async (linkId, { at = nowDate() } = {}) =>
     withTable(async (model) => {
       const row = await model.findUnique({ where: { id: String(linkId) } });
@@ -455,7 +574,8 @@ export const createInstallmentLinkService = ({
 
   /** Open links whose installment is already paid (the client paid on the website): cancelled. */
   const closeLinksPaidElsewhere = async (projectId, plan = undefined) => {
-    const open = await openLinks(projectId);
+    // Round 4 (F): a monthly project's plan is fully paid after month 1; its month links stay open.
+    const open = (await openLinks(projectId)).filter((row) => !isPeriodLink(row));
     if (!open.length) return { closed: 0 };
     const resolvedPlan = plan === undefined ? planForProject(await loadProjectForPlan(prisma, projectId)) : plan;
     if (!resolvedPlan) return { closed: 0 };
@@ -575,6 +695,7 @@ export const createInstallmentLinkService = ({
     listLinks,
     openLinks,
     ensureLink,
+    ensurePeriodLink, // round 4 (F)
     markSent,
     cancelLink,
     closeLinksPaidElsewhere,

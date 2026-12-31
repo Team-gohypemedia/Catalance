@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/shared/context/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,16 +20,24 @@ import FileText from "lucide-react/dist/esm/icons/file-text";
 import Send from "lucide-react/dist/esm/icons/send";
 import Ban from "lucide-react/dist/esm/icons/ban";
 import ExternalLink from "lucide-react/dist/esm/icons/external-link";
+import Archive from "lucide-react/dist/esm/icons/archive";
+import ArchiveRestore from "lucide-react/dist/esm/icons/archive-restore";
+import RotateCcw from "lucide-react/dist/esm/icons/rotate-ccw";
+import XCircle from "lucide-react/dist/esm/icons/x-circle";
 
 // Beside a WhatsApp Inbox chat (GET /admin/whatsapp/conversations/:phone/lead): every proposal of this client,
 // newest first, each with its own options, amount and payment links (sent, paid, failed...), so a new proposal
 // never shows an older one's payment. Resend link sends that proposal's link again (a new one for the same
 // price when it expired or was cancelled); Cancel link cancels an open link at Razorpay (never a paid one).
+// Round 4 (B2): Void a payment record that was never paid (created, expired, failed, cancelled; an open link is
+// cancelled at Razorpay first), with a reason. "This number": Archive (hidden from the lists and numbers, the
+// Inbox's Archived filter brings it back) and Reset this number (the bot forgets the chat: session, lead and
+// takeover deleted; account, projects and payments kept), confirmed twice.
 
 const inr = (amount) => (Number.isFinite(Number(amount)) ? `₹${Math.round(Number(amount)).toLocaleString("en-IN")}` : "");
 const when = (value) => (value ? new Date(value).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 
-const OPTION_LABELS = { recommended: "Recommended", basic: "Smaller start", custom: "Custom" };
+const OPTION_LABELS = { recommended: "Recommended", basic: "Smaller start", custom: "Custom", accepted: "Accepted price" };
 
 const LINK_STATES = {
   sent: { label: "Link sent", className: "border-sky-500/30 bg-sky-500/10 text-sky-700" },
@@ -38,6 +47,7 @@ const LINK_STATES = {
   cancelled: { label: "Cancelled", className: "border-muted-foreground/30 text-muted-foreground" },
   refund_pending: { label: "Refund pending", className: "border-amber-500/30 bg-amber-500/10 text-amber-700" },
   refunded: { label: "Refunded", className: "border-muted-foreground/30 text-muted-foreground" },
+  void: { label: "Voided", className: "border-muted-foreground/30 text-muted-foreground line-through" },
   none: { label: "No link yet", className: "border-muted-foreground/30 text-muted-foreground" },
 };
 
@@ -83,7 +93,7 @@ function OptionRow({ id, option, chosen }) {
   );
 }
 
-function LinkRow({ entry, busy, onCancel }) {
+function LinkRow({ entry, busy, voidBusy, onCancel, onVoid }) {
   return (
     <div className="space-y-1 rounded-md border px-2.5 py-2 text-xs">
       <div className="flex items-center justify-between gap-2">
@@ -99,7 +109,13 @@ function LinkRow({ entry, busy, onCancel }) {
         {entry.paidAt ? ` · paid ${when(entry.paidAt)}` : ""}
         {entry.cancelledByTeam ? " · cancelled by the team" : ""}
       </p>
-      {entry.url || entry.canCancel ? (
+      {entry.voided ? (
+        <p className="text-muted-foreground">
+          Voided {when(entry.voided.at)}
+          {entry.voided.reason ? `: ${entry.voided.reason}` : ""}
+        </p>
+      ) : null}
+      {entry.url || entry.canCancel || entry.canVoid ? (
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {entry.url ? (
             <a href={entry.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline">
@@ -113,13 +129,19 @@ function LinkRow({ entry, busy, onCancel }) {
               Cancel link
             </Button>
           ) : null}
+          {entry.canVoid ? (
+            <Button variant="ghost" size="sm" className={`h-7 px-2 text-xs text-muted-foreground ${entry.canCancel ? "" : "ml-auto"}`} disabled={voidBusy} onClick={onVoid}>
+              {voidBusy ? <Loader2 className="mr-1 size-3 animate-spin" /> : <XCircle className="mr-1 size-3" />}
+              Void
+            </Button>
+          ) : null}
         </div>
       ) : null}
     </div>
   );
 }
 
-function ProposalCard({ proposal, busyKey, onResend, onCancel }) {
+function ProposalCard({ proposal, busyKey, onResend, onCancel, onVoid }) {
   const payment = proposal.payment || {};
   const links = payment.links || [];
   const installments = payment.installments || null;
@@ -144,8 +166,15 @@ function ProposalCard({ proposal, busyKey, onResend, onCancel }) {
         </div>
       </div>
 
-      <OptionRow id="recommended" option={proposal.options?.recommended} chosen={proposal.chosenOption} />
-      <OptionRow id="basic" option={proposal.options?.basic} chosen={proposal.chosenOption} />
+      {/* round 4 (B1): a one-price proposal (both options at the same amount) shows one row: the accepted price */}
+      {proposal.options?.recommended && proposal.options?.basic && Number(proposal.options.recommended.amount) === Number(proposal.options.basic.amount) ? (
+        <OptionRow id="accepted" option={proposal.options.recommended} chosen="accepted" />
+      ) : (
+        <>
+          <OptionRow id="recommended" option={proposal.options?.recommended} chosen={proposal.chosenOption} />
+          <OptionRow id="basic" option={proposal.options?.basic} chosen={proposal.chosenOption} />
+        </>
+      )}
       {proposal.amount ? (
         <p className="text-xs">
           Amount: <span className="font-semibold">{inr(proposal.amount)}</span>
@@ -157,7 +186,14 @@ function ProposalCard({ proposal, busyKey, onResend, onCancel }) {
       {proposal.status ? <p className="text-xs text-muted-foreground">Project: {String(proposal.status).toLowerCase().replace(/_/g, " ")}</p> : null}
 
       {links.map((entry) => (
-        <LinkRow key={entry.id} entry={entry} busy={busyKey === `cancel:${entry.id}`} onCancel={() => onCancel(proposal, entry)} />
+        <LinkRow
+          key={entry.id}
+          entry={entry}
+          busy={busyKey === `cancel:${entry.id}`}
+          voidBusy={busyKey === `void:${entry.id}`}
+          onCancel={() => onCancel(proposal, entry)}
+          onVoid={() => onVoid(proposal, entry)}
+        />
       ))}
       {!links.length ? <p className="text-xs text-muted-foreground">No payment link sent for this proposal.</p> : null}
       {payment.canResend ? (
@@ -190,18 +226,28 @@ function ProposalCard({ proposal, busyKey, onResend, onCancel }) {
   );
 }
 
-export default function InboxLeadPanel({ lead, loading, error, onRefresh, className = "" }) {
+export default function InboxLeadPanel({ lead, loading, error, onRefresh, archived = false, onNumberChanged, className = "" }) {
   const { authFetch } = useAuth();
   const [busyKey, setBusyKey] = useState("");
-  const [confirm, setConfirm] = useState(null); // { title, description, action, destructive, run }
+  const [confirm, setConfirm] = useState(null); // { title, description, action, destructive, run, input? }
+  const [inputValue, setInputValue] = useState("");
   const proposals = Array.isArray(lead?.proposals) ? lead.proposals : [];
   const phone = lead?.phone || "";
 
-  const post = async (prepaymentId, action) => {
-    const res = await authFetch(`/admin/whatsapp/conversations/${encodeURIComponent(phone)}/payments/${encodeURIComponent(prepaymentId)}/${action}`, { method: "POST" });
+  const postJson = async (path, body = undefined) => {
+    const res = await authFetch(path, {
+      method: "POST",
+      ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.success) throw new Error(data?.message || "That didn't work. Try again in a moment.");
     return data.data || {};
+  };
+  const post = (prepaymentId, action, body) =>
+    postJson(`/admin/whatsapp/conversations/${encodeURIComponent(phone)}/payments/${encodeURIComponent(prepaymentId)}/${action}`, body);
+  const openConfirm = (next) => {
+    setInputValue("");
+    setConfirm(next);
   };
 
   const run = async (key, work) => {
@@ -246,6 +292,55 @@ export default function InboxLeadPanel({ lead, loading, error, onRefresh, classN
     });
   };
 
+  const askVoid = (proposal, entry) => {
+    openConfirm({
+      title: "Void this payment record?",
+      description: `${proposal.title || "This proposal"}: the ${inr(entry.totalAmount)} record is marked void (kept for the history, never counted). ${entry.canCancel ? "The link is still open, so it is cancelled at Razorpay first; if that fails nothing changes. " : ""}A paid record can never be voided.`,
+      action: "Void record",
+      destructive: true,
+      input: { label: "Why (required)", placeholder: "Test payment link", minLength: 3 },
+      run: (reason) =>
+        run(`void:${entry.id}`, async () => {
+          await post(entry.id, "void", { reason });
+          toast.success("Payment record voided");
+        }),
+    });
+  };
+
+  const setArchivedState = (next) =>
+    run(`archive:${phone}`, async () => {
+      await postJson(`/admin/whatsapp/conversations/${encodeURIComponent(phone)}/archive`, { archived: next });
+      toast.success(next ? "Chat archived. Find it under Archived in the chat list." : "Chat restored to the chat list.");
+      onNumberChanged?.({ phone, archived: next });
+    });
+
+  const askReset = () => {
+    const last4 = phone.slice(-4);
+    openConfirm({
+      title: "Reset this number?",
+      description: `The bot forgets +${phone}: its chat memory, its lead with the lead's history and any takeover are deleted, so the number starts fresh like a new client. The user account, projects, payments and the message log are kept. This can't be undone.`,
+      action: "Continue",
+      destructive: true,
+      run: () =>
+        openConfirm({
+          title: "Type the last 4 digits to reset",
+          description: `To confirm, type ${last4}, the last 4 digits of +${phone}.`,
+          action: "Reset this number",
+          destructive: true,
+          input: { label: "Last 4 digits", placeholder: last4, minLength: 4, equals: last4 },
+          run: (confirmText) =>
+            run(`reset:${phone}`, async () => {
+              const result = await postJson(`/admin/whatsapp/conversations/${encodeURIComponent(phone)}/reset`, { confirm: confirmText });
+              const deleted = result.deleted || {};
+              toast.success(`Number reset: ${deleted.leads || 0} lead, ${deleted.sessions || 0} chat memory, ${deleted.takeovers || 0} takeover deleted.`);
+              onNumberChanged?.({ phone, reset: true });
+            }),
+        }),
+    });
+  };
+
+  const inputOk = !confirm?.input || (inputValue.trim().length >= (confirm.input.minLength || 1) && (!confirm.input.equals || inputValue.trim() === confirm.input.equals));
+
   return (
     <div className={`flex min-h-0 flex-col overflow-y-auto bg-card ${className}`}>
       <div className="flex items-center justify-between border-b p-3">
@@ -263,8 +358,31 @@ export default function InboxLeadPanel({ lead, loading, error, onRefresh, classN
         </p>
         {!proposals.length ? <p className="text-xs text-muted-foreground">{loading ? "Loading…" : "No proposal yet."}</p> : null}
         {proposals.map((proposal) => (
-          <ProposalCard key={proposal.projectId} proposal={proposal} busyKey={busyKey} onResend={askResend} onCancel={askCancel} />
+          <ProposalCard key={proposal.projectId} proposal={proposal} busyKey={busyKey} onResend={askResend} onCancel={askCancel} onVoid={askVoid} />
         ))}
+
+        {phone ? (
+          <div className="space-y-2 border-t pt-3">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">This number</p>
+            {archived ? <p className="text-xs text-muted-foreground">Archived: hidden from the chat list, the leads list and the funnel.</p> : null}
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" className="h-7 text-xs" disabled={busyKey === `archive:${phone}`} onClick={() => setArchivedState(!archived)}>
+                {busyKey === `archive:${phone}` ? (
+                  <Loader2 className="mr-1 size-3 animate-spin" />
+                ) : archived ? (
+                  <ArchiveRestore className="mr-1 size-3" />
+                ) : (
+                  <Archive className="mr-1 size-3" />
+                )}
+                {archived ? "Restore chat" : "Archive chat"}
+              </Button>
+              <Button variant="outline" size="sm" className="h-7 text-xs text-red-600 hover:text-red-700" disabled={busyKey === `reset:${phone}`} onClick={askReset}>
+                {busyKey === `reset:${phone}` ? <Loader2 className="mr-1 size-3 animate-spin" /> : <RotateCcw className="mr-1 size-3" />}
+                Reset this number
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <AlertDialog open={Boolean(confirm)} onOpenChange={(open) => !open && setConfirm(null)}>
@@ -273,14 +391,33 @@ export default function InboxLeadPanel({ lead, loading, error, onRefresh, classN
             <AlertDialogTitle>{confirm?.title}</AlertDialogTitle>
             <AlertDialogDescription>{confirm?.description}</AlertDialogDescription>
           </AlertDialogHeader>
+          {confirm?.input ? (
+            <div className="space-y-1">
+              <label className="text-xs font-medium" htmlFor="inbox-confirm-input">
+                {confirm.input.label}
+              </label>
+              <Input
+                id="inbox-confirm-input"
+                value={inputValue}
+                placeholder={confirm.input.placeholder}
+                maxLength={300}
+                autoComplete="off"
+                onChange={(event) => setInputValue(event.target.value)}
+              />
+            </div>
+          ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel>Keep as it is</AlertDialogCancel>
             <AlertDialogAction
               className={confirm?.destructive ? "bg-destructive text-white hover:bg-destructive/90" : ""}
-              onClick={() => {
+              disabled={!inputOk}
+              onClick={(event) => {
                 const work = confirm?.run;
+                const value = inputValue.trim();
+                // A step that opens the next confirmation keeps the dialog open.
+                event.preventDefault();
                 setConfirm(null);
-                if (work) void work();
+                if (work) void work(value);
               }}
             >
               {confirm?.action}

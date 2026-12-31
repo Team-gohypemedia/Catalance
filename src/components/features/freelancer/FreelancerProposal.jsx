@@ -150,18 +150,11 @@ const extractProposalDetails = (content = "", budgetNum = null, directTimeline =
   let budget = "Not specified";
   let timeline = "Not specified";
 
-  if (budgetNum) {
-    budget = `₹${parseInt(budgetNum).toLocaleString()}`;
-  } else {
-    const budgetMatch = content.match(
-      /(?:Budget|Price|Cost)[\s:_\-\n]*((?:₹|INR|Rs\.?)?\s*[\d,]+(?:k)?)/i,
-    );
-    if (budgetMatch) budget = budgetMatch[1];
-  }
-
-  // budgetIsPay: the backend already sent the expert's own pay (freelancerPay), so it is not halved again.
-  const visibleBudget = budgetIsPay && budgetNum ? Math.round(Number(budgetNum) || 0) : getFreelancerVisibleBudgetValue(budget);
-  if (visibleBudget !== null) budget = formatINR(visibleBudget);
+  // Round 4 (C1): only the expert's own pay from the server (freelancerPay / amount). The brief's
+  // "Budget" line is the client's money: it is never read here (and never halved into a share).
+  void budgetIsPay;
+  const visibleBudget = budgetNum ? getFreelancerVisibleBudgetValue(budgetNum) : null;
+  if (visibleBudget) budget = formatINR(visibleBudget);
 
   const normalizeTimeline = (value) => {
     const text = String(value || "").trim();
@@ -303,8 +296,18 @@ const formatProposalSubmittedDate = (value) => {
   return proposalDateFormatter.format(parsedDate);
 };
 
+// Round 4 (C1): the expert's view of the proposal facts: no "Client Name" (until hired the expert sees
+// the business name only) and the amount is "You earn" (the expert's own pay, never the client's budget).
+const EXPERT_PROPOSAL_META_FIELDS = PROPOSAL_META_FIELDS.filter((field) => field.key !== "clientName").map((field) =>
+  field.key === "budget" ? { ...field, label: "You earn" } : field,
+);
+
 const mapApiProposal = (proposal = {}) => {
+  const isHired = String(proposal.status || "").toUpperCase() === "ACCEPTED";
+  // Before hire the server sends only the business name in the owner's name fields (clientHidden).
+  const businessLabel = resolveProposalBusinessName(proposal);
   const clientName =
+    (!isHired && (proposal.project?.owner?.businessName || businessLabel)) ||
     proposal.project?.owner?.fullName ||
     proposal.client?.fullName ||
     proposal.clientName ||
@@ -545,7 +548,7 @@ const ProposalRowCard = ({
                 {proposal.clientName}
               </p>
               <p className="truncate text-xs text-muted-foreground leading-tight mt-0.5">
-                Client
+                {proposal.status === "accepted" ? "Client" : "Business"}
               </p>
             </div>
           </div>
@@ -1292,8 +1295,9 @@ const FreelancerProposalContent = ({ filter = "all" }) => {
                       </h3>
                     </div>
                     <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                      {PROPOSAL_META_FIELDS.map((field) => {
-                        let val = selectedProposalParsed?.fields?.[field.key] || "";
+                      {EXPERT_PROPOSAL_META_FIELDS.map((field) => {
+                        // The amount is always the expert's own pay from the server, never a line of the brief.
+                        let val = field.key === "budget" ? "" : selectedProposalParsed?.fields?.[field.key] || "";
                         if (!val) {
                           if (field.key === "projectTitle") val = selectedProposal?.title || "Not set";
                           if (field.key === "clientName") val = selectedProposal?.clientName || "Client";

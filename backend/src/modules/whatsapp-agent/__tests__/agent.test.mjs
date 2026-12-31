@@ -165,26 +165,26 @@ test("guided flow without LLM: draft → proposal → match → send → freelan
   // The budget is never asked: straight to the timeline.
   assert.deepEqual(buttonIds(out[0]), ["wa_tl:t1", "wa_tl:t2", "wa_tl:t3"]);
   ({ out } = await say(CLIENT_PHONE, "", "wa_tl:t2"));
-  assert.equal(buttonIds(out[0])[0], "wa_gen");
-  // Recommended from the price table (online store, Shopify or WooCommerce: ₹15,000 to ₹40,000).
-  assert.match(out[0].text, /Budget: ₹36,000 \(recommended\)/);
-  assert.match(out[0].text, /different budget in mind/);
-  // The client's own amount replaces it.
-  ({ out } = await say(CLIENT_PHONE, "budget 60000"));
-  assert.match(out[0].text, /Budget: ₹60,000\n/);
-  assert.doesNotMatch(out[0].text, /recommended/);
+  // Round 4 (B1): one price from the price table (online store, Shopify or WooCommerce) with [Accept ₹X].
+  assert.deepEqual(buttonIds(out[0]), ["wa_accept:36000", "wa_new", "wa_human"]);
+  assert.match(out[0].text, /Your price: \*₹36,000\* \+ 18% GST/);
+  // The client's own budget: the one price never goes above it.
+  ({ out } = await say(CLIENT_PHONE, "budget 20000"));
+  assert.match(out[0].text, /Your price: \*₹20,000\* \+ 18% GST/);
+  assert.deepEqual(buttonIds(out[0])[0], "wa_accept:20000");
 
-  ({ out } = await say(CLIENT_PHONE, "", "wa_gen"));
+  ({ out } = await say(CLIENT_PHONE, "", "wa_accept:20000"));
   assert.match(out[0].text, /Writing your proposal/);
   const created = platform.calls.find((c) => c[0] === "createProjectFromDraft")[1];
   assert.equal(created.draft.serviceKey, "website_uiux");
-  assert.equal(created.draft.budget, 60000);
+  assert.equal(created.draft.budget, 20000, "the accepted price");
   assert.equal(created.draft.timeline, "1 month");
-  // The proposal's two options (price table), saved for the website too; no payment step without the
-  // sales flow, so the card offers the website, Edit and the team. No experts before the 20% payment.
-  assert.match(created.markdown, /## Options[\s\S]*### Recommended: ₹36,000 \+ 18% GST[\s\S]*### Smaller start: ₹18,500 \+ 18% GST/);
+  // The one price, saved for the website too; no payment step without the sales flow, so the card
+  // offers the proposal, Edit and the team. No experts before the 20% payment.
+  assert.match(created.markdown, /## Price\n\n### ₹20,000 \+ 18% GST/);
+  assert.doesNotMatch(created.markdown, /Recommended|Smaller start/);
   assert.match(created.markdown, /20% to start, 40% after the design is approved and 40% before going live[\s\S]*within 48 hours, you get a full refund/);
-  assert.match(out.map((entry) => entry.text).join("\n"), /\*Recommended: ₹36,000\* \+ 18% GST[\s\S]*\*Smaller start: ₹18,500\* \+ 18% GST/);
+  assert.match(out.map((entry) => entry.text).join("\n"), /Your price: \*₹20,000\* \+ 18% GST/);
   const card = out.find((entry) => buttonIds(entry).length);
   assert.deepEqual(buttonIds(card), ["wa_site:project:proj_1", "wa_edit:proj_1", "wa_human"]);
   assert.ok(!out.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_find"))));
@@ -302,7 +302,9 @@ test("admin questionnaire: asked one by one with branching, review, change an an
 
   ({ out } = await say(CLIENT_PHONE, "about 40 cakes"));
   assert.match(out[0].text, /Which features do you need\?[\s\S]*1\. Online payments[\s\S]*4\. Live chat/);
-  assert.deepEqual(buttonIds(out[0]), ["wa_qskip:3"], "optional question offers Skip");
+  // Round 4: an optional question says "type skip" (no Skip button), so the buttons stay for options.
+  assert.deepEqual(buttonIds(out[0]), [], "optional question: no Skip button");
+  assert.match(out[0].text, /Type \*skip\* if it doesn't apply/);
 
   // The admin's budget question is passed over (the budget is never asked): straight to the timeline.
   ({ out } = await say(CLIENT_PHONE, "1, 2"));
@@ -310,26 +312,26 @@ test("admin questionnaire: asked one by one with branching, review, change an an
   assert.doesNotMatch(out[0].text, /budget/i);
 
   ({ out } = await say(CLIENT_PHONE, "6 weeks"));
-  assert.match(out[0].text, /How many products will you sell\?\n\s+about 40 cakes/);
+  // Round 4 (B1): the short summary with the one price and [Accept ₹X] [Change answers] [Talk to a human].
   assert.match(out[0].text, /Online payments, Order tracking/);
-  assert.match(out[0].text, /Budget: ₹36,000 \(recommended\)/, "a store: the price table's recommended price");
+  assert.match(out[0].text, /Your price: \*₹36,000\* \+ 18% GST/, "a store: the price table's price");
   assert.doesNotMatch(out[0].text, /What is your budget/, "the passed-over budget question is not listed");
   assert.doesNotMatch(out[0].text, /How many pages/, "the other branch is never asked");
-  assert.deepEqual(buttonIds(out[1]), ["wa_gen", "wa_qedit", "wa_new"]);
+  assert.deepEqual(buttonIds(out[0]), ["wa_accept:36000", "wa_qedit", "wa_human"]);
 
   ({ out } = await say(CLIENT_PHONE, "", "wa_qedit"));
   assert.deepEqual(rowIds(out[0]), ["wa_qre:0", "wa_qre:1", "wa_qre:3", "wa_qre:5"]);
   ({ out } = await say(CLIENT_PHONE, "", "wa_qre:5"));
   assert.match(out[0].text, /new answer[\s\S]*What is your timeline\?/);
   ({ out } = await say(CLIENT_PHONE, "2 months"));
-  assert.match(out[0].text, /What is your timeline\?\n\s+2 months/);
+  assert.match(out[0].text, /Timeline: 2 months/);
 
   ({ out } = await say(CLIENT_PHONE, "yes"));
   assert.match(out[0].text, /Writing your proposal/);
   const [{ draft, service, chatHistory }] = generated;
   assert.equal(service.proposalStructure, "## Overview\n## Scope", "the admin's proposal template is used");
   assert.equal(draft.budget, 36000);
-  assert.equal(draft.budgetRecommended, true);
+  assert.equal(draft.budgetAccepted, true, "'yes' at the price is Accept");
   assert.equal(draft.timeline, "2 months");
   assert.ok(!chatHistory.some((entry) => entry.content === "What is your budget?"), "the proposal writer never sees the passed-over budget question");
   assert.equal(draft.flow.answers.features.a, "Online payments, Order tracking");
@@ -442,20 +444,21 @@ test("the name question is filled from the account and budget/timeline come from
   const { say, store } = setup({ platform });
 
   let { out } = await say(CLIENT_PHONE, "", "wa_svc:seo");
-  assert.match(out[0].text, /\*1\/3\* What's your company or brand name\?$/, "name is not asked, nor the budget; admin 'Q2.' prefix removed");
+  // No counter and no admin number (round 4); the price range sits on top of the first question.
+  assert.match(out[0].text, /\n\nWhat's your company or brand name\?$/, "name is not asked, nor the budget; admin 'Q2.' prefix removed");
+  assert.doesNotMatch(out[0].text, /\*1\/3\*|Q2\./);
   await say(CLIENT_PHONE, "Ravi's Bakery");
   ({ out } = await say(CLIENT_PHONE, "12 articles"));
   assert.match(out[0].text, /When would you like to start\?/, "the estimated_budget question is passed over");
   ({ out } = await say(CLIENT_PHONE, "", "wa_qa:4:1"));
-  assert.match(out[0].text, /What's your name\?\n\s+Ravi Kumar/);
-  assert.match(out[0].text, /Budget: ₹[\d,]+ a month \(recommended\)/);
+  assert.match(out[0].text, /Your price: \*₹[\d,]+ a month\* \+ 18% GST/);
   const { draft } = await store.load(CLIENT_PHONE);
   assert.equal(draft.budgetRecommended, true, "never taken from 'How much content'");
   assert.equal(draft.budgetUnit, "month");
   assert.equal(draft.timeline, "Within 2 weeks");
   assert.equal(draft.businessName, "Ravi's Bakery");
   assert.equal(draft.title, "SEO for Ravi's Bakery", "named after the business, never the client's own name (and no dash)");
-  assert.deepEqual(buttonIds(out[1]), ["wa_gen", "wa_qedit", "wa_new"], "nothing else to ask: straight to the review");
+  assert.match(buttonIds(out[0])[0], /^wa_accept:\d+$/, "nothing else to ask: straight to the price");
 });
 
 test("without a business name the title is never the client's own (auto-filled) name", async () => {
@@ -579,8 +582,8 @@ test("a freelancer can hire from the same number: switch, questions, proposal, m
   await say(FREELANCER_PHONE, "1, 2");
   await say(FREELANCER_PHONE, "₹25k – ₹1L", "wa_qa:4:1");
   ({ out } = await say(FREELANCER_PHONE, "6 weeks"));
-  assert.deepEqual(buttonIds(out[1]), ["wa_gen", "wa_qedit", "wa_new"]);
-  ({ out } = await say(FREELANCER_PHONE, "", "wa_gen"));
+  assert.deepEqual(buttonIds(out[0]).slice(1), ["wa_qedit", "wa_human"]);
+  ({ out } = await say(FREELANCER_PHONE, "", buttonIds(out[0])[0]));
   assert.ok(platform.calls.some((c) => c[0] === "createProjectFromDraft"));
 
   ({ out } = await say(FREELANCER_PHONE, "", "wa_find:proj_1"));

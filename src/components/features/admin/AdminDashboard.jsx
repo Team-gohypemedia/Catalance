@@ -54,10 +54,10 @@ const AdminDashboard = () => {
     totalProposals: 0,
     totalRevenue: 0,
   });
-  const [freelancerCount, setFreelancerCount] = useState(0);
-  const [clientCount, setClientCount] = useState(0);
   const [aiUsageOverview, setAiUsageOverview] = useState(null);
-  const [activeProjectsCount, setActiveProjectsCount] = useState(0);
+  // round 4 (D): every number comes from the server (/admin/stats): test accounts, internal, deleted
+  // projects and voided payments are left out there
+  const [excluded, setExcluded] = useState(null);
 
   const [recentUsers, setRecentUsers] = useState([]);
   const [recentProjects, setRecentProjects] = useState([]);
@@ -74,32 +74,24 @@ const AdminDashboard = () => {
         pendingRes,
         disputesRes,
         inquiriesRes,
-        freelancersRes,
-        clientsRes,
         aiUsageRes,
-        projectsRes,
       ] = await Promise.all([
         authFetch("/admin/stats"),
         authFetch("/admin/users?role=FREELANCER&status=PENDING_APPROVAL&limit=10"),
         authFetch("/disputes"),
         authFetch("/admin/contact-inquiries?limit=5"),
-        authFetch("/admin/users?role=FREELANCER&limit=1"),
-        authFetch("/admin/users?role=CLIENT&limit=1"),
         authFetch("/admin/ai-usage/summary?days=30&limit=1"),
-        authFetch("/admin/projects"),
       ]);
 
       const statsData = await statsRes.json().catch(() => null);
       const pendingData = await pendingRes.json().catch(() => null);
       const disputesData = await disputesRes.json().catch(() => null);
       const inquiriesData = await inquiriesRes.json().catch(() => null);
-      const freelancersData = await freelancersRes.json().catch(() => null);
-      const clientsData = await clientsRes.json().catch(() => null);
       const aiUsageData = await aiUsageRes.json().catch(() => null);
-      const projectsData = await projectsRes.json().catch(() => null);
 
       if (statsData?.data) {
         if (statsData.data.stats) setStats(statsData.data.stats);
+        setExcluded(statsData.data.excluded || null);
         if (Array.isArray(statsData.data.recentUsers)) setRecentUsers(statsData.data.recentUsers.slice(0, 5));
         if (Array.isArray(statsData.data.recentProjects)) setRecentProjects(statsData.data.recentProjects.slice(0, 5));
       }
@@ -114,24 +106,10 @@ const AdminDashboard = () => {
         setContactInquiries(inquiriesData.data.inquiries.slice(0, 5));
       }
 
-      if (freelancersData?.data?.pagination?.total !== undefined) {
-        setFreelancerCount(freelancersData.data.pagination.total);
-      }
-
-      if (clientsData?.data?.pagination?.total !== undefined) {
-        setClientCount(clientsData.data.pagination.total);
-      }
-
       if (aiUsageData?.data?.overview) {
         setAiUsageOverview(aiUsageData.data.overview);
       }
 
-      if (Array.isArray(projectsData?.data?.projects)) {
-        const activeCount = projectsData.data.projects.filter((p) =>
-          ["OPEN", "IN_PROGRESS", "ASSIGNED"].includes(String(p.status || "").toUpperCase())
-        ).length;
-        setActiveProjectsCount(activeCount);
-      }
     } catch (error) {
       console.error("Failed to fetch dashboard data:", error);
       toast.error("Failed to load dashboard statistics");
@@ -194,7 +172,7 @@ const AdminDashboard = () => {
       title: "Total Revenue",
       value: formatINR(stats.totalRevenue),
       icon: DollarSign,
-      description: "Gross completed payments",
+      description: "Paid on real projects (before GST), voided test payments taken off",
       link: "/admin/payout-requests",
       actionLabel: "Payout Requests",
     },
@@ -203,23 +181,32 @@ const AdminDashboard = () => {
   const secondaryStatCards = [
     {
       title: "Total Clients",
-      value: clientCount,
+      value: formatCount(stats.clients),
       icon: Users,
       description: "Registered client accounts",
       link: "/admin/clients",
     },
     {
       title: "Total Freelancers",
-      value: freelancerCount,
+      value: formatCount(stats.freelancers),
       icon: User,
       description: "Registered freelancer accounts",
       link: "/admin/freelancers",
     },
     {
-      title: "Active Open Projects",
-      value: activeProjectsCount,
+      title: "In Progress",
+      value: formatCount(stats.projectsByStatus?.inProgress),
       icon: Activity,
-      description: "Projects currently active",
+      description: "Paid projects being worked on",
+      link: "/admin/projects",
+    },
+    {
+      title: "Awaiting Payment",
+      value: formatCount(stats.projectsByStatus?.awaitingPayment),
+      icon: CreditCard,
+      description: stats.projectsByStatus?.waitingWithOpenLink
+        ? `Incl. ${formatCount(stats.projectsByStatus.waitingWithOpenLink)} with a WhatsApp pay link sent`
+        : "Expert chosen, first payment not made yet",
       link: "/admin/projects",
     },
     {
@@ -342,8 +329,16 @@ const AdminDashboard = () => {
             ))}
           </div>
 
+          {excluded ? (
+            <p className="-mt-4 text-xs text-muted-foreground">
+              Left out of these numbers: {formatCount(excluded.testAccounts)} test accounts ({formatCount(excluded.testAccountProjects)} projects),{" "}
+              {formatCount(excluded.internalProjects)} internal projects, {formatCount(excluded.deletedProjects)} deleted or cancelled projects,{" "}
+              {formatCount(excluded.aiPmTestProjects)} AI PM test projects and {formatCount(excluded.voidedPayments)} voided payments.
+            </p>
+          ) : null}
+
           {/* Platform Breakdown Metrics */}
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 md:grid-cols-3 lg:grid-cols-5">
             {secondaryStatCards.map((stat) => (
               <Card
                 key={stat.title}

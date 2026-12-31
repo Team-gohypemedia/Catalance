@@ -64,7 +64,7 @@ const defaultAuth = [
 
 const defaultGetLlm = async () => {
   const { createLlmClient } = await import("../llm.js");
-  return createLlmClient({ timeoutMs: 45000 });
+  return createLlmClient({ timeoutMs: 45000, featureKey: "whatsapp_bot_test" });
 };
 
 const asyncRoute = (handler) => (req, res, next) => {
@@ -104,6 +104,8 @@ export const createBrainAdminRouter = ({
   frontendUrl = null,
   // The AI PM's "Change rounds included in each part", promised on the preview's proposal card.
   getChangeRounds = () => liveChangeRounds(),
+  // round 4 (B1): Bot Control → Sales flow for the preview (null → the built-in flow; the live router reads the saved one).
+  getSalesFlow = null,
 } = {}) => {
   const router = Router();
   router.use(express.json({ limit: "2mb" }));
@@ -276,6 +278,8 @@ export const createBrainAdminRouter = ({
         frontendUrl: frontendUrl || resolveFrontendUrl(),
         getPriceTable,
         getChangeRounds,
+        // round 4 (B1): the admin's Sales flow, as the live bot runs it.
+        getSalesFlow,
       });
       res.json({ data: { ...result, errors: res.locals.previewErrors || [] } });
     })
@@ -386,4 +390,6 @@ export const createBrainAdminRouter = ({
   return router;
 };
 
-export const brainAdminRouter = createBrainAdminRouter();
+export const brainAdminRouter = createBrainAdminRouter({
+  getSalesFlow: async () => (await import("../sales-flow-settings.js")).readSalesFlow({ prisma: (await import("../../../lib/prisma.js")).prisma }),
+});

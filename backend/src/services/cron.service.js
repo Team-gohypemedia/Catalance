@@ -7,6 +7,9 @@ import { reconcileFreelancerOpenToWorkStatuses } from '../lib/freelancer-open-to
 import { generateAndPublishDailyQuestionSet } from "../modules/engagement/services/engagement.service.js";
 import { calculateFreelancerProfileCompletion } from "../utils/freelancer-profile-completion.js";
 import { sendFreelancerProfileReminderWhatsapp } from "../lib/whatsapp.js";
+import { flushEmailGroups } from "../modules/admin-ops/emails/email-gate.js";
+import { isInternalProjectSafe } from "../modules/admin-ops/exclusions.js";
+import { buildBudgetReminderWords, buildFollowupWords, buildExpiryWords } from "../modules/admin-ops/emails/proposal-reminder-words.js";
 
 const CRON_DB_COOLDOWN_MS = 5 * 60 * 1000;
 let skipCronUntil = 0;
@@ -85,6 +88,9 @@ export const startCronJobs = () => {
 
     // Run every minute
     cron.schedule('* * * * *', async () => {
+        // Round 4 (E2): merged repeat emails whose window ended (Admin → Emails). No database needed.
+        void flushEmailGroups();
+
         if (shouldSkipCronRun('meeting reminder cron')) {
             return;
         }
@@ -259,25 +265,16 @@ export const startCronJobs = () => {
                     continue;
                 }
 
-                const freelancerName = proposal.freelancer?.fullName || 'The freelancer';
                 const projectTitle = proposal.project?.title || 'your project';
+                // Round 4 (E2): neutral words (nothing about the expert being busy), no emojis; Admin → Emails.
+                const followupWords = buildFollowupWords({ owner, projectTitle });
 
-                console.log(`[Cron] Sending follow-up guidance email to: ${owner.email}`);
+                console.log(`[Cron] Sending follow-up guidance email for proposal ${proposal.id}`);
                 const emailResult = await sendEmail({
                     to: owner.email,
-                    subject: `Update on Your Proposal for "${projectTitle}"`,
-                    title: 'Your Proposal Needs Attention',
-                    html: `
-                        <p>Hi ${owner.fullName || 'there'},</p>
-                        <p>Your proposal for <strong>"${projectTitle}"</strong> has not been accepted yet. ${freelancerName} may currently be unavailable or busy.</p>
-
-                        <div style="background-color: #eff6ff; padding: 16px; border-radius: 8px; margin: 20px 0; border-left: 4px solid #2563eb;">
-                            <p style="margin: 0; font-weight: bold;">💡 Recommendation</p>
-                            <p style="margin: 10px 0 0 0; font-size: 14px;">
-                                We recommend exploring other freelancers to get your work started sooner.
-                            </p>
-                        </div>
-                    `
+                    ...followupWords.email,
+                    emailKey: 'client.proposal_followup',
+                    groupScope: proposal.projectId
                 });
 
                 if (emailResult) {
@@ -291,8 +288,8 @@ export const startCronJobs = () => {
                     const notifResult = await sendNotificationToUser(owner.id, {
                         audience: 'client',
                         type: 'proposal_followup',
-                        title: 'Freelancer May Be Unavailable',
-                        message: `Your proposal for "${projectTitle}" has not been accepted yet. The freelancer may currently be unavailable or busy. We recommend exploring other freelancers to get your work started sooner.`,
+                        title: followupWords.notification.title,
+                        message: followupWords.notification.message,
                         data: {
                             projectId: proposal.projectId,
                             proposalId: proposal.id,
@@ -358,30 +355,17 @@ export const startCronJobs = () => {
                     continue;
                 }
 
-                const freelancerName = proposal.freelancer?.fullName || 'The freelancer';
                 const projectTitle = proposal.project?.title || 'your project';
+                // Round 4 (E2): a neutral "we are still finding experts" note (never "raise your budget"),
+                // switched off by default in Admin → Emails (key client.budget_reminder).
+                const reminderWords = buildBudgetReminderWords({ owner, projectTitle });
 
-                // Send email notification using centralized email service
-                console.log(`[Cron] Sending budget reminder email to: ${owner.email}`);
+                console.log(`[Cron] Sending 5-day "still finding experts" email for proposal ${proposal.id}`);
                 const emailResult = await sendEmail({
                     to: owner.email,
-                    subject: `Consider Increasing Budget for "${projectTitle}"`,
-                    title: 'Your Proposal is Still Pending',
-                    html: `
-                        <p>Hi ${owner.fullName || 'there'},</p>
-                        <p>Your proposal for <strong>"${projectTitle}"</strong> has been pending for over 5 days without acceptance from ${freelancerName}.</p>
-                        
-                        <div style="background-color: #fef3c7; padding: 16px; border-radius: 8px; margin: 20px 0; border-left: 4px solid #f59e0b;">
-                            <p style="margin: 0; font-weight: bold;">💡 Tip: Consider increasing your budget</p>
-                            <p style="margin: 10px 0 0 0; font-size: 14px;">
-                                Competitive pricing can help attract freelancers faster. You can increase your budget from the dashboard.
-                            </p>
-                        </div>
-                        
-                        <p>Current Budget: <strong>₹${(proposal.project?.budget || 0).toLocaleString()}</strong></p>
-                        
-                        <p>Visit your dashboard to update the budget or explore other freelancers.</p>
-                    `
+                    ...reminderWords.email,
+                    emailKey: 'client.budget_reminder',
+                    groupScope: proposal.projectId
                 });
                 if (emailResult) {
                     console.log(`[Cron] ✅ Budget reminder email sent successfully to: ${owner.email}`);
@@ -394,13 +378,13 @@ export const startCronJobs = () => {
                     const { sendNotificationToUser } = await import('../lib/notification-util.js');
                     const notifResult = await sendNotificationToUser(owner.id, {
                         audience: 'client',
-                        type: 'budget_suggestion',
-                        title: 'Consider Increasing Budget',
-                        message: `Your proposal for "${projectTitle}" has still not been accepted after 5 days. Increase your budget to reach more freelancers who are more likely to work within your budget.`,
+                        type: 'proposal_followup',
+                        title: reminderWords.notification.title,
+                        message: reminderWords.notification.message,
                         data: {
                             projectId: proposal.projectId,
                             proposalId: proposal.id,
-                            currentBudget: proposal.project?.budget || 0
+                            followUpStage: '5d'
                         }
                     }, false); // Don't send another email (already sent above)
                     console.log(`[Cron] ✅ In-app notification sent for proposal ${proposal.id}, result:`, notifResult);
@@ -456,9 +440,13 @@ export const startCronJobs = () => {
             }
 
             for (const proposal of expiredProposals) {
+                // Round 4 (E2): internal projects have no 7-day expiry.
+                if (await isInternalProjectSafe(prisma, proposal.project)) {
+                    continue;
+                }
                 const owner = proposal.project?.owner;
-                const freelancerName = proposal.freelancer?.fullName || 'The freelancer';
                 const projectTitle = proposal.project?.title || 'your project';
+                const expiryWords = buildExpiryWords({ owner, projectTitle });
 
                 // Update proposal status to REJECTED
                 await prisma.proposal.update({
@@ -471,23 +459,11 @@ export const startCronJobs = () => {
                 if (owner?.email) {
                     await sendEmail({
                         to: owner.email,
-                        subject: `Proposal Expired for "${projectTitle}"`,
-                        title: 'Proposal Auto-Expired',
-                        html: `
-                            <p>Hi ${owner.fullName || 'there'},</p>
-                            <p>Your proposal to <strong>${freelancerName}</strong> for <strong>"${projectTitle}"</strong> has expired after 7 days without acceptance.</p>
-                            
-                            <div style="background-color: #fef3c7; padding: 16px; border-radius: 8px; margin: 20px 0; border-left: 4px solid #f59e0b;">
-                                <p style="margin: 0; font-weight: bold;">💡 Tip: You can send a new proposal</p>
-                                <p style="margin: 10px 0 0 0; font-size: 14px;">
-                                    Visit your dashboard to send a proposal to another freelancer or consider increasing your budget.
-                                </p>
-                            </div>
-                            
-                            <p>Project Budget: <strong>₹${(proposal.project?.budget || 0).toLocaleString()}</strong></p>
-                        `
+                        ...expiryWords.email,
+                        emailKey: 'client.proposal_expired',
+                        groupScope: proposal.projectId
                     });
-                    console.log(`[Cron] ✅ Sent expiry notification email to: ${owner.email}`);
+                    console.log(`[Cron] Sent expiry notification email for proposal ${proposal.id}`);
                 }
 
                 // Send in-app notification
@@ -497,8 +473,8 @@ export const startCronJobs = () => {
                         await sendNotificationToUser(owner.id, {
                             audience: 'client',
                             type: 'proposal_expired',
-                            title: 'Proposal Expired',
-                            message: `Your proposal to ${freelancerName} for "${projectTitle}" has expired after 7 days. You can now send to another freelancer.`,
+                            title: expiryWords.notification.title,
+                            message: expiryWords.notification.message,
                             data: {
                                 projectId: proposal.projectId,
                                 proposalId: proposal.id
@@ -522,6 +498,11 @@ export const startCronJobs = () => {
         if (shouldSkipCronRun('freelancer availability reconciliation cron')) {
             return;
         }
+
+        // Round 4 (E2): the AI monthly budget alerts (80% / 100%, once each per month).
+        void import('../modules/admin-ops/ai-cost/ai-cost-report.js')
+            .then(({ runAiBudgetCheck }) => runAiBudgetCheck())
+            .catch(() => null);
 
         try {
             const result = await reconcileFreelancerOpenToWorkStatuses();

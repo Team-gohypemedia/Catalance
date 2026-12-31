@@ -245,9 +245,9 @@ export const ANSWERS = Object.freeze({
   ),
   name_q: t("Whose name should the proposal be in?", "प्रपोज़ल किसके नाम पर बनाना है?", "Proposal kiske naam par banana hai?"),
   proposal: t(
-    "Your proposal is ready: {total} + GST in total. {plan} Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.",
-    "आपका प्रपोज़ल तैयार है: कुल {total} + GST। {plan} 20% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
-    "Aapka proposal ready hai: total {total} + GST. {plan} 20% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega."
+    "Your proposal is ready: {total} + GST in total. {plan} Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within {hours} hours, you get a full refund.",
+    "आपका प्रपोज़ल तैयार है: कुल {total} + GST। {plan} 20% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम {hours} घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
+    "Aapka proposal ready hai: total {total} + GST. {plan} 20% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum {hours} ghante mein expert assign nahi kar paaye, to aapko poora refund milega."
   ),
   pay_button: t("Start for {amount}", "शुरू करें {amount}", "Start for {amount}"),
   paid: t(
@@ -283,9 +283,9 @@ export const ANSWERS = Object.freeze({
     "Abhi best fit dhoondh rahe hain, kal tak update denge."
   ),
   no_accept_refund: t(
-    "Sorry, no expert accepted your project within 48 hours, so we've started the full refund of your 20%. We're here if you have any questions.",
-    "माफ़ कीजिए, 48 घंटे में किसी एक्सपर्ट ने प्रोजेक्ट स्वीकार नहीं किया, इसलिए आपके 20% का पूरा रिफ़ंड शुरू कर दिया है। कोई सवाल हो तो हम यहीं हैं।",
-    "Sorry, 48 ghante mein kisi expert ne project accept nahi kiya, isliye aapke 20% ka poora refund shuru kar diya hai. Koi sawaal ho to hum yahin hain."
+    "Sorry, no expert accepted your project within {hours} hours, so we've started the full refund of your 20%. We're here if you have any questions.",
+    "माफ़ कीजिए, {hours} घंटे में किसी एक्सपर्ट ने प्रोजेक्ट स्वीकार नहीं किया, इसलिए आपके 20% का पूरा रिफ़ंड शुरू कर दिया है। कोई सवाल हो तो हम यहीं हैं।",
+    "Sorry, {hours} ghante mein kisi expert ne project accept nahi kiya, isliye aapke 20% ka poora refund shuru kar diya hai. Koi sawaal ho to hum yahin hain."
   ),
   pay_failed: t(
     "Looks like the payment didn't go through. Want to try again?",
@@ -305,14 +305,14 @@ export const ANSWERS = Object.freeze({
     "Namaste! Bas yaad dilana tha, aapka {service} project yahin hai. Aage badhein?"
   ),
   followup_1: t(
-    "Hi! Just checking in about your {service} project. I'm here whenever you'd like to continue.",
-    "नमस्ते! आपके {service} प्रोजेक्ट के बारे में बस पूछना था। जब चाहें, यहीं से आगे बढ़ते हैं।",
-    "Namaste! Aapke {service} project ke baare mein bas poochna tha. Jab chahein, yahin se aage badhte hain."
+    "Hi! Your {service} plan is ready. Shall we start your project? Tap below to continue.",
+    "नमस्ते! आपका {service} प्लान तैयार है। क्या आपका प्रोजेक्ट शुरू करें? आगे बढ़ने के लिए नीचे टैप करें।",
+    "Namaste! Aapka {service} plan ready hai. Kya aapka project shuru karein? Aage badhne ke liye neeche tap kijiye."
   ),
   followup_2: t(
-    "Hi! Your {service} plan is saved. If you have any questions, just reply here, happy to help.",
-    "नमस्ते! आपका {service} प्लान सेव है। कोई सवाल हो तो यहीं जवाब दीजिए, मदद करके खुशी होगी।",
-    "Namaste! Aapka {service} plan save hai. Koi sawaal ho to yahin reply kar dijiye, madad karke khushi hogi."
+    "Hi! Just checking in about your {service}. Your plan is saved, and we can start your project whenever you're ready.",
+    "नमस्ते! आपके {service} के बारे में पूछना था। आपका प्लान सेव है, जब आप तैयार हों तब प्रोजेक्ट शुरू कर देते हैं।",
+    "Namaste! Aapke {service} ke baare mein poochna tha. Aapka plan save hai, jab aap ready hon tab project shuru kar dete hain."
   ),
   talk_reply: t(
     "Sure! Tap below to chat with our team. Your details are already typed in.",
@@ -389,16 +389,18 @@ export const ANSWERS = Object.freeze({
   payment_plan_short: DEFAULT_PLAN_SHORT,
   // The business doc's words: the only refund the bot promises (the website Refund Policy covers the rest).
   refund_48h: t(
-    "Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.",
-    "20% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
-    "20% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega."
+    "Once you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within {hours} hours, you get a full refund.",
+    "20% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम {hours} घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
+    "20% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum {hours} ghante mein expert assign nahi kar paaye, to aapko poora refund milega."
   ),
-  // {rounds} = the AI PM's "Change rounds included in each part" (change-rounds.js).
-  change_rounds: t("{rounds} rounds of changes in each phase", "हर फेज़ में {rounds} राउंड तक बदलाव", "Har phase mein {rounds} rounds tak changes"),
+  // Round 4 (C2): changes have no limit by default (AI PM Control → Rules → "Change rounds included in
+  // each part": No limit), so the built-in texts carry no number. {rounds} stays available for a team
+  // text (change-rounds.js; "unlimited" with no limit).
+  change_rounds: t("Free changes in each phase until you approve it", "हर फेज़ में मंज़ूरी तक मुफ़्त बदलाव", "Har phase mein approve karne tak free changes"),
   change_rounds_free: t(
-    "Up to {rounds} rounds of changes in each phase, free.",
-    "हर फेज़ में {rounds} राउंड तक बदलाव, मुफ़्त।",
-    "Har phase mein {rounds} rounds tak changes, free."
+    "Free changes in each phase until you approve it.",
+    "हर फेज़ में बदलाव मुफ़्त, जब तक आप मंज़ूर न करें।",
+    "Har phase mein changes free, jab tak aap approve na karein."
   ),
   pm_updates: t(
     "Your own project manager keeps the work on track and sends you daily updates.",
@@ -434,7 +436,7 @@ export const ANSWERS = Object.freeze({
       "A project manager on every project, so you never have to chase anyone.",
       "Price agreed before you pay; no surprise charges.",
       `Pay in ${DEFAULT_PLAN_PARTS} parts: ${DEFAULT_PLAN_SHORT.en}.`,
-      "If we can't assign an expert within 48 hours of your 20% advance, you get a full refund.",
+      "If we can't assign an expert within {hours} hours of your 20% advance, you get a full refund.",
       "You choose your expert after seeing their rating and past work.",
       "A payment receipt for every payment, from a registered company{office_in}.",
     ],
@@ -442,7 +444,7 @@ export const ANSWERS = Object.freeze({
       "हर प्रोजेक्ट पर एक प्रोजेक्ट मैनेजर, ताकि आपको किसी के पीछे भागना न पड़े।",
       "पेमेंट से पहले कीमत तय; कोई अचानक चार्ज नहीं।",
       `पेमेंट ${DEFAULT_PLAN_PARTS} हिस्सों में: ${DEFAULT_PLAN_SHORT.hi}।`,
-      "अगर आपके 20% एडवांस के 48 घंटे में हम एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
+      "अगर आपके 20% एडवांस के {hours} घंटे में हम एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
       "रेटिंग और पिछला काम देखकर आप खुद अपना एक्सपर्ट चुनते हैं।",
       "हर पेमेंट की रसीद, {office_of}एक रजिस्टर्ड कंपनी से।",
     ],
@@ -450,7 +452,7 @@ export const ANSWERS = Object.freeze({
       "Har project par ek project manager, taaki aapko kisi ke peeche bhaagna na pade.",
       "Payment se pehle price tay; koi surprise charge nahi.",
       `Payment ${DEFAULT_PLAN_PARTS} parts mein: ${DEFAULT_PLAN_SHORT.hinglish}.`,
-      "Agar aapke 20% advance ke 48 ghante mein hum expert assign nahi kar paaye, to aapko poora refund milega.",
+      "Agar aapke 20% advance ke {hours} ghante mein hum expert assign nahi kar paaye, to aapko poora refund milega.",
       "Rating aur past work dekh kar aap khud apna expert chunte hain.",
       "Har payment ki receipt, {office_of}ek registered company se.",
     ]
@@ -459,9 +461,9 @@ export const ANSWERS = Object.freeze({
   // ------------------------------------------------ fixed answers (same words every time)
   // {link} = the website's Refund Policy page (options-api.js refundPolicyUrl; DEFAULT_VARS has the live site).
   "fixed.refund": t(
-    "If we can't assign an expert within 48 hours of your 20% advance, you get a full refund. For anything else, our Refund Policy applies: {link}",
-    "अगर आपके 20% एडवांस के 48 घंटे में हम एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा। बाकी सब के लिए हमारी Refund Policy लागू होती है: {link}",
-    "Agar aapke 20% advance ke 48 ghante mein hum expert assign nahi kar paaye, to aapko poora refund milega. Baaki sab ke liye hamari Refund Policy lagu hoti hai: {link}"
+    "If we can't assign an expert within {hours} hours of your 20% advance, you get a full refund. For anything else, our Refund Policy applies: {link}",
+    "अगर आपके 20% एडवांस के {hours} घंटे में हम एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा। बाकी सब के लिए हमारी Refund Policy लागू होती है: {link}",
+    "Agar aapke 20% advance ke {hours} ghante mein hum expert assign nahi kar paaye, to aapko poora refund milega. Baaki sab ke liye hamari Refund Policy lagu hoti hai: {link}"
   ),
   "fixed.gst": t(
     "Yes, prices are + 18% GST. You get a payment receipt for every payment.",
@@ -484,16 +486,16 @@ export const ANSWERS = Object.freeze({
     "Hamari team Mon se Sat, subah 9 se raat 9 baje tak available hai."
   ),
   "fixed.no_expert": t(
-    "If no expert accepts within 48 hours, your 20% is refunded in full.",
-    "अगर 48 घंटे में कोई एक्सपर्ट स्वीकार नहीं करता, तो आपका 20% पूरा वापस कर दिया जाएगा।",
-    "Agar 48 ghante mein koi expert accept nahi karta, to aapka 20% poora refund ho jayega."
+    "If no expert accepts within {hours} hours, your 20% is refunded in full.",
+    "अगर {hours} घंटे में कोई एक्सपर्ट स्वीकार नहीं करता, तो आपका 20% पूरा वापस कर दिया जाएगा।",
+    "Agar {hours} ghante mein koi expert accept nahi karta, to aapka 20% poora refund ho jayega."
   ),
 
   // ------------------------------------------------ tricky questions (spec words, then back to the step)
   "trust.scam": t(
-    "Fair question. You pay a registered company, not a stranger, and only 20% to start. If we can't assign an expert within 48 hours, you get a full refund. You get a payment receipt for every payment.",
-    "सही सवाल है। आप एक रजिस्टर्ड कंपनी को पेमेंट करते हैं, किसी अजनबी को नहीं, और शुरू में सिर्फ़ 20%। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा। हर पेमेंट की रसीद आपको मिलती है।",
-    "Sahi sawaal hai. Aap ek registered company ko pay karte hain, kisi anjaan ko nahi, aur shuru mein sirf 20%. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega. Har payment ki receipt aapko milti hai."
+    "Fair question. You pay a registered company, not a stranger, and only 20% to start. If we can't assign an expert within {hours} hours, you get a full refund. You get a payment receipt for every payment.",
+    "सही सवाल है। आप एक रजिस्टर्ड कंपनी को पेमेंट करते हैं, किसी अजनबी को नहीं, और शुरू में सिर्फ़ 20%। अगर हम {hours} घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा। हर पेमेंट की रसीद आपको मिलती है।",
+    "Sahi sawaal hai. Aap ek registered company ko pay karte hain, kisi anjaan ko nahi, aur shuru mein sirf 20%. Agar hum {hours} ghante mein expert assign nahi kar paaye, to aapko poora refund milega. Har payment ki receipt aapko milti hai."
   ),
   "trust.pay_before": t(
     "Only 20%, so the expert can start. {plan}",
@@ -521,9 +523,9 @@ export const ANSWERS = Object.freeze({
     "Saara kaam Catalance par hi rehta hai taaki aapka payment aur kaam dono safe rahein. Aap apne expert aur project manager se kabhi bhi chat kar sakte hain."
   ),
   "trust.cheaper_elsewhere": t(
-    "They can be. Here you get an agreed price, a project manager and payment in parts, and if we can't assign an expert within 48 hours you get a full refund, so your money is safe.",
-    "हो सकते हैं। यहाँ आपको पहले से तय कीमत, प्रोजेक्ट मैनेजर और हिस्सों में पेमेंट मिलता है, और अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए तो पूरा रिफ़ंड, इसलिए आपका पैसा सुरक्षित है।",
-    "Ho sakte hain. Yahan aapko pehle se tay price, project manager aur parts mein payment milta hai, aur agar hum 48 ghante mein expert assign nahi kar paaye to poora refund, isliye aapka paisa safe hai."
+    "They can be. Here you get an agreed price, a project manager and payment in parts, and if we can't assign an expert within {hours} hours you get a full refund, so your money is safe.",
+    "हो सकते हैं। यहाँ आपको पहले से तय कीमत, प्रोजेक्ट मैनेजर और हिस्सों में पेमेंट मिलता है, और अगर हम {hours} घंटे में एक्सपर्ट असाइन नहीं कर पाए तो पूरा रिफ़ंड, इसलिए आपका पैसा सुरक्षित है।",
+    "Ho sakte hain. Yahan aapko pehle se tay price, project manager aur parts mein payment milta hai, aur agar hum {hours} ghante mein expert assign nahi kar paaye to poora refund, isliye aapka paisa safe hai."
   ),
   "trust.cheaper": t(
     "Sure, we can keep the must haves and drop the extras. For {amount} you'd get {scope}.",
@@ -551,9 +553,9 @@ export const ANSWERS = Object.freeze({
     "Ye aam taur par alag hote hain. Aapke proposal mein exact cost dikhti hai, koi hidden charge nahi."
   ),
   "trust.changes": t(
-    "{rounds} rounds of changes in each phase, and 7 days of free bug fixes after launch.",
-    "हर फेज़ में {rounds} राउंड तक बदलाव, और लॉन्च के बाद 7 दिन तक मुफ़्त bug fixes।",
-    "Har phase mein {rounds} rounds tak changes, aur launch ke baad 7 din tak free bug fixes."
+    "Free changes in each phase until you approve it, and 7 days of free bug fixes after launch.",
+    "हर फेज़ में मंज़ूरी तक मुफ़्त बदलाव, और लॉन्च के बाद 7 दिन तक मुफ़्त bug fixes।",
+    "Har phase mein approve karne tak free changes, aur launch ke baad 7 din tak free bug fixes."
   ),
   "trust.deadline": t(
     "Your project manager tracks every date and updates you here on WhatsApp.",
@@ -606,9 +608,9 @@ export const ANSWERS = Object.freeze({
     "20% ke turant baad aapko ratings aur past work ke saath poori profiles dikhengi, aur aap khud chunenge."
   ),
   "trust.quality": t(
-    "You approve the work phase by phase, with {rounds} rounds of changes in each phase, and you pay the next 40% only after you approve phase 2.",
-    "आप हर फेज़ का काम देखकर मंज़ूर करते हैं, हर फेज़ में {rounds} राउंड तक बदलाव के साथ, और अगला 40% सिर्फ़ फेज़ 2 मंज़ूर करने के बाद देते हैं।",
-    "Aap har phase ka kaam dekh kar approve karte hain, har phase mein {rounds} rounds tak changes ke saath, aur agla 40% sirf phase 2 approve karne ke baad dete hain."
+    "You approve the work phase by phase, with free changes until you are happy, and you pay the next 40% only after you approve phase 2.",
+    "आप हर फेज़ का काम देखकर मंज़ूर करते हैं, मंज़ूरी तक मुफ़्त बदलाव के साथ, और अगला 40% सिर्फ़ फेज़ 2 मंज़ूर करने के बाद देते हैं।",
+    "Aap har phase ka kaam dekh kar approve karte hain, approve karne tak free changes ke saath, aur agla 40% sirf phase 2 approve karne ke baad dete hain."
   ),
   "trust.gst": t(
     "Yes, prices are + 18% GST. You get a payment receipt for every payment.",
@@ -626,9 +628,9 @@ export const ANSWERS = Object.freeze({
     "Simple kaam {low} se shuru hota hai taaki chhote businesses aasani se shuru kar sakein. Aage pay karne se pehle aap kaam dekhte aur approve karte hain."
   ),
   "trust.no_expert": t(
-    "That rarely happens, but if no expert accepts within 48 hours, your 20% is refunded in full.",
-    "ऐसा कम ही होता है, लेकिन अगर 48 घंटे में कोई एक्सपर्ट स्वीकार नहीं करता, तो आपका 20% पूरा वापस कर दिया जाएगा।",
-    "Aisa kam hi hota hai, par agar 48 ghante mein koi expert accept nahi karta, to aapka 20% poora refund ho jayega."
+    "That rarely happens, but if no expert accepts within {hours} hours, your 20% is refunded in full.",
+    "ऐसा कम ही होता है, लेकिन अगर {hours} घंटे में कोई एक्सपर्ट स्वीकार नहीं करता, तो आपका 20% पूरा वापस कर दिया जाएगा।",
+    "Aisa kam hi hota hai, par agar {hours} ghante mein koi expert accept nahi karta, to aapka 20% poora refund ho jayega."
   ),
   "trust.reviews": t(
     "Sure, here's what our clients say: {link}. You'll also see each expert's ratings before you choose.",
@@ -654,11 +656,11 @@ const DEFAULT_VARS = Object.freeze({
   "trust.improve_site": { low: 8000, high: 30000 },
   "trust.why_cheap": { low: 2000 },
   "fixed.refund": { link: "https://catalance.in/refund-policy" },
-  // {rounds}: callers pass the AI PM's live number (change-rounds.js); 3 is its default.
-  change_rounds: { rounds: "3" },
-  change_rounds_free: { rounds: "3" },
-  "trust.changes": { rounds: "3" },
-  "trust.quality": { rounds: "3" },
+  // {rounds}: callers pass the AI PM's live number (change-rounds.js; "unlimited" with No limit, the default).
+  change_rounds: { rounds: "unlimited" },
+  change_rounds_free: { rounds: "unlimited" },
+  "trust.changes": { rounds: "unlimited" },
+  "trust.quality": { rounds: "unlimited" },
 });
 
 export const REQUIRED_ANSWER_KEYS = Object.freeze([
@@ -1148,12 +1150,39 @@ const fill = (template, vars, language, defaults = {}) => {
  * Fixed text by key in the language (falls back to English), {var} placeholders filled.
  * Arrays (about, differentiators) come back as arrays. Unknown key → "".
  */
+// Round 4 (C2): with a limit switched on in AI PM Control → Rules (rounds > 0), the change texts say the
+// number (the AI PM asks a person past it); with "No limit" (0, the default) ANSWERS has no number.
+const LIMITED_ROUND_ANSWERS = Object.freeze({
+  change_rounds: t("{rounds} rounds of changes in each phase", "हर फेज़ में {rounds} राउंड तक बदलाव", "Har phase mein {rounds} rounds tak changes"),
+  change_rounds_free: t("Up to {rounds} rounds of changes in each phase, free.", "हर फेज़ में {rounds} राउंड तक बदलाव, मुफ़्त।", "Har phase mein {rounds} rounds tak changes, free."),
+  "trust.changes": t(
+    "{rounds} rounds of changes in each phase, and 7 days of free bug fixes after launch.",
+    "हर फेज़ में {rounds} राउंड तक बदलाव, और लॉन्च के बाद 7 दिन तक मुफ़्त bug fixes।",
+    "Har phase mein {rounds} rounds tak changes, aur launch ke baad 7 din tak free bug fixes."
+  ),
+  "trust.quality": t(
+    "You approve the work phase by phase, with {rounds} rounds of changes in each phase, and you pay the next 40% only after you approve phase 2.",
+    "आप हर फेज़ का काम देखकर मंज़ूर करते हैं, हर फेज़ में {rounds} राउंड तक बदलाव के साथ, और अगला 40% सिर्फ़ फेज़ 2 मंज़ूर करने के बाद देते हैं।",
+    "Aap har phase ka kaam dekh kar approve karte hain, har phase mein {rounds} rounds tak changes ke saath, aur agla 40% sirf phase 2 approve karne ke baad dete hain."
+  ),
+});
+const hasRoundLimit = (vars) => Number.isInteger(Number(vars?.rounds)) && Number(vars?.rounds) > 0;
+
+// Round 4 (C2): {hours} = Admin → WhatsApp Bot → Refunds → "Start the refund after (hours)" (48 by default).
+// The sales scheduler (followups.js) sets the live value on every run; a caller may pass its own { hours }.
+let liveRefundHours = 48;
+export const setLiveRefundHours = (hours) => {
+  const number = Number(hours);
+  if (Number.isInteger(number) && number > 0 && number <= 336) liveRefundHours = number;
+};
+export const liveRefundHoursValue = () => liveRefundHours;
+
 export const getAnswer = (key, language = "en", vars = {}) => {
-  const entry = ANSWERS[key];
+  const entry = LIMITED_ROUND_ANSWERS[key] && hasRoundLimit(vars) ? LIMITED_ROUND_ANSWERS[key] : ANSWERS[key];
   if (!entry) return "";
   const lang = langOf(language);
   const template = entry[lang] ?? entry.en;
-  const defaults = { plan: ANSWERS.payment_plan[lang], ...(DEFAULT_VARS[key] || {}) };
+  const defaults = { plan: ANSWERS.payment_plan[lang], hours: String(liveRefundHours), ...(DEFAULT_VARS[key] || {}) };
   if (Array.isArray(template)) return template.map((line) => fill(line, vars, lang, defaults));
   return fill(template, vars, lang, defaults);
 };
@@ -1164,7 +1193,7 @@ export const getAnswer = (key, language = "en", vars = {}) => {
  */
 export const fillAnswerTemplate = (template, language = "en", vars = {}) => {
   const lang = langOf(language);
-  return fill(String(template ?? ""), vars, lang, { plan: ANSWERS.payment_plan[lang] });
+  return fill(String(template ?? ""), vars, lang, { plan: ANSWERS.payment_plan[lang], hours: String(liveRefundHours) });
 };
 
 /** Button title by key in the language, always ≤ 20 characters (shorter variant, then clamped). Unknown key → the key. */

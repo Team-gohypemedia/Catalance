@@ -226,6 +226,8 @@ export const runPreviewTurn = async ({
   frontendUrl = "https://catalance.in",
   getPriceTable = null,
   getChangeRounds = null,
+  // round 4 (B1): Bot Control → Sales flow (async () => { steps }); absent → the built-in flow.
+  getSalesFlow = null,
 }) => {
   const who = PERSONAS.includes(persona) ? persona : "client";
   const current = readState(state, who);
@@ -244,6 +246,7 @@ export const runPreviewTurn = async ({
     brain: { getLive: async () => content },
     getPriceTable, // the real price table (read only), so price answers match the live bot
     getChangeRounds, // the AI PM's change rounds, as promised live
+    getSalesFlow, // the admin's Sales flow (the order of the steps), as live
     preview: true, // the options and the payment step are shown; no payment link is made
   });
   const result = await agent.handleMessage({

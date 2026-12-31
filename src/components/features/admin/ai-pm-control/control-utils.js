@@ -202,6 +202,8 @@ export const formatSettingValue = (field, value) => {
       return value ? "On" : "Off";
     case "number":
       return field.format === "percent" ? `${Math.round(Number(value) * 100)}%` : String(value);
+    case "integer":
+      return field.zeroLabel && Number(value) === 0 ? field.zeroLabel : String(value ?? ""); // round 4: "No limit"
     case "choice":
       return field.options?.find((option) => option.value === value)?.label || String(value ?? "");
     case "channels":

@@ -460,9 +460,8 @@ const formatProjectBudget = (project = {}) => {
   if (Number.isFinite(numericBudget) && numericBudget > 0) {
     return `Rs. ${numericBudget.toLocaleString("en-IN")}`;
   }
-  const budgetSummary = String(project?.budgetSummary || "").trim();
-  if (budgetSummary) return budgetSummary;
-  return "Budget on request";
+  // round 4 (C1): only the expert's own pay (the server sends it as budget); no budget-summary fallback.
+  return "Shown when invited";
 };
 
 const resolveProjectCardCta = (project = {}) => {
@@ -507,7 +506,7 @@ const ServiceIcon = ({ serviceName, className, strokeWidth = 2 }) => {
 
 const MarketplaceProjectCard = ({ item, onViewDetails }) => {
   const timeline = String(item?.timeline || item?.duration || "").trim();
-  const clientLabel = String(item?.clientName || item?.companyName || "").trim();
+  const clientLabel = String(item?.companyName || item?.clientName || "").trim(); // business name (round 4)
   const summary = String(item?.summary || item?.description || "").trim();
   const dateStr = formatProjectDate(item?.postedAt || item?.createdAt);
   const serviceName = item?.serviceName || "General service";
@@ -559,11 +558,11 @@ const MarketplaceProjectCard = ({ item, onViewDetails }) => {
               {/* Divider */}
               <div className="my-5 h-[1px] w-full bg-slate-100 dark:bg-white/10" />
 
-              {/* Budget & Proposals */}
+              {/* What the expert earns (round 4: never the client's budget) & Proposals */}
               <div className="grid grid-cols-2 gap-3 mb-5">
                 <div className="flex flex-col">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-1">
-                    Budget
+                    You earn
                   </span>
                   <span className="text-[15px] font-extrabold text-slate-900 dark:text-slate-100 truncate">
                     {formatProjectBudget(item)}
@@ -2896,7 +2895,7 @@ const Marketplace = () => {
                   <div className="mb-3.5 sm:mb-4">
                     <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.2em] text-foreground/80 mb-0.5 sm:mb-1">01 Project Summary</p>
                     <h4 className="text-lg sm:text-xl font-bold tracking-tight text-foreground">Start with the essentials</h4>
-                    <p className="text-xs sm:text-sm text-muted-foreground mt-0.5 sm:mt-1 leading-relaxed">Review the project details, service, and budget before diving into the full scope.</p>
+                    <p className="text-xs sm:text-sm text-muted-foreground mt-0.5 sm:mt-1 leading-relaxed">Review the project details, service, and what you earn before diving into the full scope.</p>
                   </div>
                   
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
@@ -2905,15 +2904,16 @@ const Marketplace = () => {
                       <p className="text-xs sm:text-sm font-semibold text-foreground break-words line-clamp-2 leading-snug">{selectedProjectDetail.title || "Untitled"}</p>
                     </div>
                     <div className="rounded-[14px] sm:rounded-[16px] border border-border/60 bg-background p-3 sm:p-4 flex flex-col justify-center min-w-0">
-                      <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.1em] text-muted-foreground mb-1">Client Name</p>
-                      <p className="text-xs sm:text-sm font-semibold text-foreground break-words line-clamp-2 leading-snug">{selectedProjectDetail.clientName || selectedProjectDetail.companyName || "Unknown"}</p>
+                      {/* round 4 (C1): experts see the business name until hired, never the client's own name */}
+                      <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.1em] text-muted-foreground mb-1">Business</p>
+                      <p className="text-xs sm:text-sm font-semibold text-foreground break-words line-clamp-2 leading-snug">{selectedProjectDetail.companyName || selectedProjectDetail.clientName || "Catalance client"}</p>
                     </div>
                     <div className="rounded-[14px] sm:rounded-[16px] border border-border/60 bg-background p-3 sm:p-4 flex flex-col justify-center min-w-0">
                       <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.1em] text-muted-foreground mb-1">Service Type</p>
                       <p className="text-xs sm:text-sm font-semibold text-foreground break-words line-clamp-2 leading-snug">{selectedProjectDetail.serviceName || "General"}</p>
                     </div>
                     <div className="rounded-[14px] sm:rounded-[16px] border border-border/60 bg-background p-3 sm:p-4 flex flex-col justify-center min-w-0">
-                      <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.1em] text-muted-foreground mb-1">Budget</p>
+                      <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.1em] text-muted-foreground mb-1">You earn</p>
                       <p className="text-xs sm:text-sm font-semibold text-foreground break-words line-clamp-2 leading-snug">{formatProjectBudget(selectedProjectDetail)}</p>
                     </div>
                   </div>

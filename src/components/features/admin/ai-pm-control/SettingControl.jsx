@@ -79,6 +79,26 @@ function Control({ field, value, onChange, id, labelId }) {
       );
     }
     case "integer":
+      // Round 4: a rule whose 0 means "No limit" (zeroLabel) is a list with that choice first.
+      if (field.zeroLabel && field.min === 0) {
+        const numbers = [];
+        for (let number = 1; number <= field.max; number += 1) numbers.push(number);
+        return (
+          <Select value={String(value ?? 0)} onValueChange={(next) => onChange(Number(next))}>
+            <SelectTrigger id={id} className="w-40 tabular-nums" aria-labelledby={labelId}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">{field.zeroLabel}</SelectItem>
+              {numbers.map((number) => (
+                <SelectItem key={number} value={String(number)} className="tabular-nums">
+                  {number}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        );
+      }
       return <NumberStepper id={id} value={value} min={field.min} max={field.max} onChange={onChange} labelledBy={labelId} />;
     case "number": {
       const percent = field.format === "percent";

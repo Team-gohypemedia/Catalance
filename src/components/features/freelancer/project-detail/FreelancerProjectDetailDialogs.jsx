@@ -120,7 +120,7 @@ const FreelancerProjectDetailDialogs = ({
             </Avatar>
             <div className="flex flex-col min-w-0">
               <span className="text-sm font-semibold text-slate-900 truncate">
-                {activeProjectManager?.fullName || "swarnpriya Jha"}
+                {activeProjectManager?.fullName || "Your project manager"}
               </span>
             </div>
           </div>

@@ -71,7 +71,7 @@ const defaultAuth = [
 
 const defaultGetLlm = async () => {
   const { createLlmClient } = await import("../../whatsapp-agent/llm.js");
-  return createLlmClient({ timeoutMs: 45000 });
+  return createLlmClient({ timeoutMs: 45000, featureKey: "ai_pm_test_lab" });
 };
 
 const defaultGetPrisma = async () => (await import("../../../lib/prisma.js")).prisma;

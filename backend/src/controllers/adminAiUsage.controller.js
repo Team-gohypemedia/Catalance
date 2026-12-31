@@ -1,5 +1,14 @@
 import { prisma } from "../lib/prisma.js";
 import { asyncHandler } from "../utils/async-handler.js";
+// Round 4 (E2): rows saved with cost 0 (before the fix) are shown with a cost recalculated from their
+// stored tokens and the per-model rates (Admin → AI Usage → Cost and budget); the database is not changed.
+import { currentAiCostSettings, displayCostOfRow } from "../modules/admin-ops/ai-cost/ai-cost.js";
+import { featureTotals } from "../modules/admin-ops/ai-cost/ai-cost-report.js";
+
+const withDisplayCost = (entry, settings) => {
+  const { cost, recalculated } = displayCostOfRow(entry, settings);
+  return { ...entry, costInRupees: Number(cost.toFixed(4)), costRecalculated: recalculated };
+};
 
 const clampInteger = (value, { min = 1, max = 100, fallback = min } = {}) => {
   const numericValue = Number.parseInt(value, 10);
@@ -168,6 +177,8 @@ export const getAiUsageSummary = asyncHandler(async (req, res) => {
         featureKey: true,
         title: true,
         model: true,
+        promptTokens: true,
+        completionTokens: true,
         totalTokens: true,
         costInRupees: true,
         createdAt: true,
@@ -184,6 +195,11 @@ export const getAiUsageSummary = asyncHandler(async (req, res) => {
       },
     }),
   ]);
+
+  const costSettings = await currentAiCostSettings();
+  const costByFeature = await featureTotals(prisma, costSettings, where).catch(() => []);
+  const featureCost = new Map(costByFeature.map((row) => [row.featureKey, row]));
+  const recalculatedTotal = costByFeature.reduce((total, row) => total + row.recalculatedCost, 0);
 
   const topUserGroups = sortGroupedRows(userGroups).slice(0, limit);
   const topUserIds = topUserGroups.map((group) => group.userId).filter(Boolean);
@@ -215,7 +231,8 @@ export const getAiUsageSummary = asyncHandler(async (req, res) => {
         promptTokens: aggregate?._sum?.promptTokens || 0,
         completionTokens: aggregate?._sum?.completionTokens || 0,
         totalTokens: aggregate?._sum?.totalTokens || 0,
-        totalCostInRupees: Number((aggregate?._sum?.costInRupees || 0).toFixed(4)),
+        totalCostInRupees: Number(((aggregate?._sum?.costInRupees || 0) + recalculatedTotal).toFixed(4)),
+        recalculatedCostInRupees: Number(recalculatedTotal.toFixed(4)),
       },
       topPages: sortGroupedRows(pageGroups).slice(0, limit).map((group) => ({
         pagePath: group.pagePath,
@@ -228,7 +245,7 @@ export const getAiUsageSummary = asyncHandler(async (req, res) => {
         featureKey: group.featureKey,
         calls: group?._count?._all || 0,
         totalTokens: group?._sum?.totalTokens || 0,
-        totalCostInRupees: Number((group?._sum?.costInRupees || 0).toFixed(4)),
+        totalCostInRupees: Number(((group?._sum?.costInRupees || 0) + (featureCost.get(group.featureKey)?.recalculatedCost || 0)).toFixed(4)),
         lastUsedAt: group?._max?.createdAt || null,
       })),
       topUsers: topUserGroups.map((group) => ({
@@ -248,10 +265,7 @@ export const getAiUsageSummary = asyncHandler(async (req, res) => {
         totalCostInRupees: Number((group?._sum?.costInRupees || 0).toFixed(4)),
         lastUsedAt: group?._max?.createdAt || null,
       })),
-      recentUsage: recentUsage.map((entry) => ({
-        ...entry,
-        costInRupees: Number((entry.costInRupees || 0).toFixed(4)),
-      })),
+      recentUsage: recentUsage.map((entry) => withDisplayCost(entry, costSettings)),
     },
   });
 });
@@ -262,6 +276,7 @@ export const getAiUsageRecords = asyncHandler(async (req, res) => {
   const limit = clampInteger(req.query.limit, { min: 10, max: 100, fallback: 25 });
   const skip = (page - 1) * limit;
 
+  const costSettings = await currentAiCostSettings();
   const [total, usage] = await Promise.all([
     prisma.aIUsage.count({ where }),
     prisma.aIUsage.findMany({
@@ -315,10 +330,7 @@ export const getAiUsageRecords = asyncHandler(async (req, res) => {
         days,
         since,
       },
-      usage: usage.map((entry) => ({
-        ...entry,
-        costInRupees: Number((entry.costInRupees || 0).toFixed(4)),
-      })),
+      usage: usage.map((entry) => withDisplayCost(entry, costSettings)),
     },
   });
 });

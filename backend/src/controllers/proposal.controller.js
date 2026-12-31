@@ -26,6 +26,35 @@ import {
   emitProposalEvent,
   hasProposalEventHooks,
 } from "../services/proposal-events.service.js";
+import { clientBusinessLabel, clientNamesOf, hideClientIdentity } from "../modules/experts/client-label.js";
+import {
+  APPROVAL_SELECT,
+  isApprovedExpert,
+  PENDING_EXPERT_MESSAGE,
+  PENDING_SELF_MESSAGE,
+} from "../modules/experts/approval.js";
+
+/**
+ * Round 4 approval gate (experts/approval.js): a NEW proposal or a NEW hire only for an approved expert
+ * account (ACTIVE + onboarding complete) that has the expert role. 403 EXPERT_NOT_APPROVED otherwise.
+ */
+const assertProposalExpertApproved = async (freelancerId, { self = false } = {}) => {
+  const expert = freelancerId
+    ? await prisma.user.findUnique({
+      where: { id: String(freelancerId) },
+      select: { id: true, role: true, roles: true, ...APPROVAL_SELECT },
+    })
+    : null;
+  if (!expert) throw new AppError("Expert not found", 404);
+  const roles = Array.isArray(expert.roles) ? expert.roles.map((role) => String(role).toUpperCase()) : [];
+  if (String(expert.role || "").toUpperCase() !== "FREELANCER" && !roles.includes("FREELANCER")) {
+    throw new AppError("This account is not an expert account.", 400);
+  }
+  if (!isApprovedExpert(expert)) {
+    throw new AppError(self ? PENDING_SELF_MESSAGE : PENDING_EXPERT_MESSAGE, 403, { code: "EXPERT_NOT_APPROVED" });
+  }
+  return expert;
+};
 
 /** Who changed a proposal, for proposal events: the project owner is the CLIENT. */
 const resolveProposalEventActorRole = ({ isOwner, isFreelancer, user }) => {
@@ -53,12 +82,16 @@ const presentProposalForViewer = (proposal, viewerId) => {
     // budget, payments or price (modules/projects/freelancer-view.js).
     const annotated = annotateProposalForFreelancer(project, proposal);
     const pay = resolveFreelancerPayForProposal(project, proposal);
+    // Round 4 (C1): until hired, the brief names only the business (experts/client-label.js).
+    const hired = String(proposal.status || "").toUpperCase() === "ACCEPTED";
+    const hide = { names: clientNamesOf(project), label: clientBusinessLabel(project) };
+    const coverLetter = typeof annotated.coverLetter === "string" ? stripBudgetText(annotated.coverLetter) : null;
     return {
       ...annotated,
       amount: pay,
       freelancerPay: pay,
       // A proposal sent by the client carries their brief: its budget lines are the client's money.
-      ...(typeof annotated.coverLetter === "string" ? { coverLetter: stripBudgetText(annotated.coverLetter) } : {}),
+      ...(coverLetter !== null ? { coverLetter: hired ? coverLetter : hideClientIdentity(coverLetter, hide) } : {}),
       freelancer: stripUserSecrets(annotated.freelancer),
       ...(hasProject ? { project: presentProjectForFreelancer(project, { viewerId, ownProposal: proposal }) } : {}),
     };
@@ -385,7 +418,7 @@ export const matchProposalFreelancers = asyncHandler(async (req, res) => {
       proposalId: proposalId || proposal?.projectId || proposal?.syncedProjectId || null,
       filtersUsed: {
         role: "FREELANCER",
-        statuses: ["ACTIVE", "PENDING_APPROVAL"],
+        statuses: ["ACTIVE"],
         onboardingComplete: true,
         includeAiInsights,
         useAiShortlist,
@@ -572,6 +605,9 @@ export const createProposal = asyncHandler(async (req, res) => {
     );
   }
 
+  // Round 4 approval gate: a new proposal (invite or own quote) only for an approved expert account.
+  await assertProposalExpertApproved(actingFreelancerId, { self: isSelf && !isOwner });
+
   let wasReopened = false;
   let reopenedFromStatus = null;
   const proposal = await prisma.$transaction(
@@ -676,11 +712,12 @@ export const createProposal = asyncHandler(async (req, res) => {
     void sendNotificationToUser(freelancerId, {
         audience: "freelancer",
         type: "proposal",
+        emailKey: "expert.new_invite", // round 4 (E2): Admin → Emails, repeats merged
         title: "New Proposal Received",
         message: `You have received a new proposal for project "${project.title}".`,
-        data: { 
+        data: {
           projectId: projectId,
-          proposalId: proposal.id 
+          proposalId: proposal.id
         }
       })
       .then(() => {
@@ -695,6 +732,7 @@ export const createProposal = asyncHandler(async (req, res) => {
     void sendNotificationToUser(project.ownerId, {
         audience: "client",
         type: "proposal",
+        emailKey: "client.new_application", // round 4 (E2)
         title: "New Proposal Application",
         message: `A freelancer has submitted a proposal for your project "${project.title}".`,
         data: { 
@@ -889,10 +927,11 @@ export const listProposals = asyncHandler(async (req, res) => {
   const mode = req.query.as === "owner" ? "owner" : "freelancer";
 
   const proposals = await prisma.proposal.findMany({
+    // round 4 (D): proposals on deleted / cancelled projects are hidden
     where:
       mode === "owner"
-        ? { project: { ownerId: userId } }
-        : { freelancerId: userId },
+        ? { project: { ownerId: userId, deletedAt: null } }
+        : { freelancerId: userId, project: { deletedAt: null } },
     include: {
       project: {
         include: {
@@ -1119,6 +1158,12 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
       include: { project: true, freelancer: true },
     });
     return res.json({ data: presentProposalForViewer(current, userId) });
+  }
+
+  // Round 4 approval gate: no NEW hire of a pending expert (an already accepted proposal and a
+  // running project stay as they are: the idempotent case above returns before this check).
+  if (normalizedStatus === "ACCEPTED" && currentProposalStatus !== "ACCEPTED") {
+    await assertProposalExpertApproved(proposal.freelancerId, { self: isFreelancer && !isOwner });
   }
 
   const effectiveStatus = normalizedStatus;
@@ -1359,6 +1404,7 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
           sendNotificationToUser(freelancerId, {
             audience: "freelancer",
             type: "proposal",
+            emailKey: "expert.project_awarded", // round 4 (E2)
             title: "Project Awarded to Another",
             message: `The project "${projectTitle}" has been awarded to another freelancer.`,
             data: { 
@@ -1378,7 +1424,7 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
       let message = `Your proposal for "${proposal.project.title}" was updated to ${normalizedStatus}`;
       
       if (normalizedStatus === "ACCEPTED") {
-        title = "Proposal Accepted! 🎉";
+        title = "Proposal Accepted";
         message = `Congratulations! Your proposal for "${proposal.project.title}" has been accepted.`;
       } else if (normalizedStatus === "REJECTED") {
         title = "Proposal Rejected";
@@ -1389,6 +1435,7 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
         sendNotificationToUser(proposal.freelancerId, {
           audience: "freelancer",
           type: "proposal",
+          emailKey: "expert.proposal_status", // round 4 (E2)
           title,
           message,
           data: { 
@@ -1402,31 +1449,24 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
       }
     }
 
-    // Notify owner when freelancer rejects a proposal and include reason.
+    // Tell the owner when an expert declines. Round 4 (E2): neutral words, the expert's reason is
+    // never sent to the client (it stays on the proposal for the team).
     if (
       isFreelancer &&
       normalizedStatus === "REJECTED" &&
       proposal.status !== normalizedStatus
     ) {
       try {
-        const freelancerName =
-          updated.freelancer?.fullName ||
-          updated.freelancer?.name ||
-          "A freelancer";
-        const reasonLine = rejectionReasonForSave
-          ? ` Reason: ${rejectionReasonForSave}`
-          : "";
-
         sendNotificationToUser(updated.project.ownerId, {
           audience: "client",
           type: "proposal",
-          title: "Proposal Rejected by Freelancer",
-          message: `${freelancerName} declined your proposal for "${updated.project.title}".${reasonLine}`,
+          emailKey: "client.expert_declined",
+          title: "An expert could not take your request",
+          message: `An expert could not take your request for "${updated.project.title}". You can send it to another expert from your dashboard.`,
           data: {
             projectId: updated.projectId,
             proposalId: updated.id,
             status: normalizedStatus,
-            rejectionReason: rejectionReasonForSave || null,
           }
         });
       } catch (err) {
@@ -1442,7 +1482,8 @@ export const updateProposalStatus = asyncHandler(async (req, res) => {
         await sendNotificationToUser(updated.project.ownerId, {
           audience: "client",
           type: "proposal",
-          title: "Proposal Accepted! 🎉",
+          emailKey: "client.new_quote", // round 4 (E2): repeats merged ("3 new quotes received for ...")
+          title: "Proposal Accepted",
           message: `${freelancerName} has accepted your proposal for "${updated.project.title}". Make the first payment to start the project.`,
           data: { 
             projectId: updated.projectId, 

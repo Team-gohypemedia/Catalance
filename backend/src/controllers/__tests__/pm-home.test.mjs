@@ -247,7 +247,7 @@ test("a PM sees all their own projects (not started ones too), sorted STUCK, LAT
   assert.deepEqual(filters.clients, [{ id: "c2", name: "Kabir" }, { id: "c1", name: "Meera" }]);
   assert.deepEqual(filters.experts, [{ id: "e2", name: "Neha" }, { id: "e1", name: "Ravi" }]);
   const loaderCall = calls.find((call) => call.name === "project.findMany" && !call.where.proposals);
-  assert.deepEqual(loaderCall.where, { managerId: "pm1", status: { in: ["DRAFT", "OPEN", "IN_PROGRESS", "AWAITING_PAYMENT", "PAUSED", "COMPLETED"] } });
+  assert.deepEqual(loaderCall.where, { deletedAt: null, managerId: "pm1", status: { in: ["DRAFT", "OPEN", "IN_PROGRESS", "AWAITING_PAYMENT", "PAUSED", "COMPLETED"] } });
 
   const [kitty, shop] = rows;
   assert.deepEqual(kitty.client, { id: "c1", name: "Meera" });

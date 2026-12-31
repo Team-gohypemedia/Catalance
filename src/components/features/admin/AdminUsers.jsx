@@ -34,6 +34,9 @@ import FileText from "lucide-react/dist/esm/icons/file-text";
 import UserCheck from "lucide-react/dist/esm/icons/user-check";
 import FolderGit2 from "lucide-react/dist/esm/icons/folder-git-2";
 import { toast } from "sonner";
+// round 4 (D): account tools (test account, team expert, Open to Work, delete, duplicates and merge)
+import AdminAccountActions, { AdminAccountBadges } from "./AdminAccountActions";
+import AdminAccountTools from "./AdminAccountTools";
 
 const PAGE_SIZE = 12;
 const STATUS_FILTERS = ["ALL", "ACTIVE", "PENDING", "SUSPENDED"];
@@ -950,6 +953,7 @@ const AdminUsers = ({ roleFilter }) => {
                 </Button>
               </div>
             ) : null}
+            <AdminAccountTools onChanged={fetchUsers} />
           </div>
 
           {/* Top-Level Tabs for Freelancers View */}
@@ -1523,6 +1527,7 @@ const AdminUsers = ({ roleFilter }) => {
                                 >
                                   {user.role || "CLIENT"}
                                 </Badge>
+                                <AdminAccountBadges user={user} />
                                 <span
                                   className={`inline-block h-2 w-2 rounded-full shrink-0 ${
                                     availStatus === "OPEN_TO_WORK"
@@ -1758,6 +1763,7 @@ const AdminUsers = ({ roleFilter }) => {
                             <Eye className="h-3.5 w-3.5" />
                             View Details
                           </Button>
+                          <AdminAccountActions user={user} onChanged={fetchUsers} />
                         </TableCell>
                       </TableRow>
                     );

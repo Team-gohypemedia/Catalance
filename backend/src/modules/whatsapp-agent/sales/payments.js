@@ -330,7 +330,7 @@ export const createPrepaymentService = ({
       });
       // Replies go to the admin's invoice email (Admin → Sales Bot → Company) when it is set.
       const replyTo = String(company?.invoiceFromEmail || "").trim();
-      const sent = await sendEmail({ to, subject: mail.subject, title: mail.title, html: mail.html, text: mail.text, ...(replyTo ? { replyTo } : {}) });
+      const sent = await sendEmail({ to, subject: mail.subject, title: mail.title, html: mail.html, text: mail.text, ...(replyTo ? { replyTo } : {}), emailKey: "client.payment_receipt" }); // round 4 (E2): locked
       await addLeadEvent(lead, "receipt_sent", { prepaymentId: prepayment.id, sent: Boolean(sent), savedEmail });
     } catch (error) {
       log.warn?.("[sales/pay] receipt failed:", error?.message || error);

@@ -227,6 +227,13 @@ const AdminBlogs = lazy(
 const AdminContactInquiries = lazy(
   () => import("@/components/features/admin/AdminContactInquiries"),
 );
+// round 4 (E2): Admin → Emails, Admin → Problems
+const AdminEmails = lazy(() => import("@/components/features/admin/AdminEmails"));
+const AdminProblems = lazy(() => import("@/components/features/admin/AdminProblems"));
+// round 4 (E1): Admin → Website content
+const AdminWebsiteContent = lazy(() => import("@/components/features/admin/AdminWebsiteContent"));
+// round 4 (C1): Admin → Expert rules (profile before approval, matching rules, internal team)
+const AdminExpertRules = lazy(() => import("@/components/features/admin/AdminExpertRules"));
 const AdminEngagementOverview = lazy(
   () => import("@/components/features/engagement/AdminEngagementOverview.jsx"),
 );
@@ -1117,6 +1124,10 @@ const App = () => {
                 </AdminRoute>
               }
             />
+            <Route path="/admin/emails" element={<AdminRoute><AdminEmails /></AdminRoute>} />
+            <Route path="/admin/problems" element={<AdminRoute><AdminProblems /></AdminRoute>} />
+            <Route path="/admin/website-content" element={<AdminRoute><AdminWebsiteContent /></AdminRoute>} />
+            <Route path="/admin/expert-rules" element={<AdminRoute><AdminExpertRules /></AdminRoute>} />
             <Route
               path="/admin/projects"
               element={

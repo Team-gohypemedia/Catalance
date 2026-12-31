@@ -4,17 +4,22 @@
 // simulator can run it in dry-run mode. Button ids are namespaced "wa_" so they never collide with
 // the old bot's "btn_"/"step2_"/"final_" ids.
 
-import { buildButtons, buildCtaUrl, buildList, buildText, clamp, formatInr } from "./whatsapp-payloads.js";
+import { LIMITS as WA_LIMITS, buildButtons, buildCtaUrl, buildList, buildText, clamp, formatInr } from "./whatsapp-payloads.js";
 import { buildMagicLinkUrl, signMagicLinkToken } from "./magic-link.js";
 import { CLIENT_TOOLS, FREELANCER_TOOLS, parseToolCall } from "./tools.js";
 import { MAX_MATCHES, PHONE_ONLY_EMAIL_DOMAIN, digitsOnly } from "./config.js";
 import { baseAgentLines, buildBrainSection, languageRule, moneyRules, paymentPlanLine, toWhatsappText } from "./brain/prompt.js";
 import { resolveBotConfig } from "./brain/bot-config.js";
-import { MESSAGE_LANGUAGES, createTexts, getMessageEntry } from "./brain/messages.js";
-import { detectLanguage, normalizeLanguage } from "./sales/language.js";
+import { MESSAGE_LANGUAGES, createTexts, fillPlaceholders, getMessageEntry } from "./brain/messages.js";
+import { looksLikeRealName, normalizeLanguage } from "./sales/language.js";
+import { chatLanguage } from "./chat-language.js";
+import { anythingElseIn, budgetAskIn, questionSentences, repeatedQuestion, sameQuestion } from "./question-guard.js";
 import { ALL_SERVICES as SALES_SERVICES } from "./sales/constants.js";
 import * as salesOptions from "./sales/options-api.js";
-import { installments, toSalesService } from "./sales/pricing.js";
+import { findRow, formatRange, formatRupees, toSalesService } from "./sales/pricing.js";
+import { budgetFromText, chooseQuote, isPriceHighText, singleIncludes, smallerOffer } from "./quote.js";
+import { DEFAULT_SALES_FLOW, activeSalesSteps, flowStepText } from "./sales-flow-settings.js";
+import { localTimeline, shortSummaryLines, summaryFeatures } from "./summary.js";
 import { DEFAULT_CHANGE_ROUNDS } from "./change-rounds.js";
 import { defaultPaymentPlanFor, describePaymentPlan, planOrDefault } from "../projects/service-payment-plan.js";
 import {
@@ -227,6 +232,14 @@ const CLIENT_WORDS_RE =
 // One-word mode switches for people who are both a client and a freelancer.
 const TO_CLIENT_RE = /^(hire|hire talent|hire someone|hire a freelancer|hire an expert|hire expert|hire experts|client|client mode|hiring mode|switch to client|switch to hiring)[\s!.]*$/i;
 const TO_FREELANCER_RE = /^(freelancer|freelancer mode|freelance mode|switch to freelancer|switch to freelancing|my invites|invites|expert|expert mode|switch to expert|get hired|find work|find projects|my work|job offers|my job offers)[\s!.]*$/i;
+// A client who wants work (round 4, 1.14): the whole message, or a clear sentence outside the questions.
+// "Mujhe website ka kaam chahiye" is a client's need, so only "mujhe kaam chahiye" itself counts.
+const TO_EXPERT_SIGNUP_RE =
+  /^(get hired|find work|find projects|freelancer mode|freelance mode|expert mode|switch to (freelancer|freelancing|expert)|i'?m a freelancer|i am a freelancer|become an? (expert|freelancer)|kaam chahiye|kaam chaiye|job chahiye|naukri chahiye|काम चाहिए|नौकरी चाहिए)[\s!.]*$/i;
+// "Not sure yet" as the timeline: nothing to record (the price table's usual time is used instead).
+const NOT_SURE_RE = /^(not sure|not decided|undecided|unsure|don'?t know|dont know|no idea|abhi pata nahi|pata nahi|pata nahin|maloom nahi|abhi decide nahi|koi idea nahi|पता नहीं|मालूम नहीं)\b/i;
+const WANTS_WORK_RE =
+  /\b(get hired|find (some )?work|looking for (a )?(job|work|freelance work|projects to work on)|want (a )?job|become an? (expert|freelancer)|join (catalance )?as an? (expert|freelancer)|(sign ?up|register|work) as an? (expert|freelancer)|job chahiye|naukri chahiye|mujhe (koi )?kaam (chahiye|chaiye|chahie|dilao)|freelancer banna|expert banna)\b|मुझे काम चाहिए|नौकरी चाहिए/i;
 // What the webhook passes for media without a caption: "[AUDIO message]", "[Image]", "[STICKER message]".
 const MEDIA_PLACEHOLDER_RE = /^\[(image|interactive reply|[a-z_]+ message)\]$/i;
 const DASHBOARD_RE = /^(dashboard|open dashboard|my dashboard|website|open website|my account|open my account|login|log in)[\s!.]*$/i;
@@ -250,15 +263,46 @@ const REPEAT_MIN_CHARS = 20; // "hi", "ok", "yes" again are people, not bots
 
 const normInbound = (text) => String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
 
-/** True when a typed inbound text reads like another business's automatic reply. */
-export const looksAutomated = (text, recent = []) => {
+/**
+ * True when a typed inbound text reads like another business's automatic reply. botAsked: the bot
+ * just asked something, so the same text again is a person answering again: a repeat then counts only
+ * from its third time in a row (two bots answering each other repeat forever; a client never does).
+ */
+export const looksAutomated = (text, recent = [], { botAsked = false } = {}) => {
   const value = String(text || "").trim();
   if (!value || CLIENT_NEED_RE.test(value)) return false;
   if (AUTO_REPLY_RE.test(value)) return true;
   const numbered = value.split(/\n/).filter((line) => NUMBERED_LINE_RE.test(line)).length;
   if (numbered >= 3 && MENU_WORDS_RE.test(value)) return true;
   const norm = normInbound(value);
-  return norm.length >= REPEAT_MIN_CHARS && recent.slice(-3).some((entry) => normInbound(entry?.text) === norm);
+  if (norm.length < REPEAT_MIN_CHARS) return false;
+  const repeats = recent.slice(-3).filter((entry) => normInbound(entry?.text) === norm).length;
+  return repeats >= (botAsked ? 2 : 1);
+};
+
+/** `message` with `lead` on top of its text, or null when it has no text or the result is too long. */
+const withLeadIn = (message, lead) => {
+  if (!message || typeof message !== "object" || !lead) return null;
+  if (message.type === "text" && typeof message.text?.body === "string") {
+    const body = `${lead}\n\n${message.text.body}`;
+    return body.length <= WA_LIMITS.TEXT_BODY ? { ...message, text: { ...message.text, body } } : null;
+  }
+  const interactive = message.type === "interactive" ? message.interactive : null;
+  if (interactive && typeof interactive.body?.text === "string") {
+    const text = `${lead}\n\n${interactive.body.text}`;
+    return text.length <= WA_LIMITS.INTERACTIVE_BODY ? { ...message, interactive: { ...interactive, body: { ...interactive.body, text } } } : null;
+  }
+  return null;
+};
+
+/** True when a message the bot sends asks something: a question mark, or buttons / a list to tap. */
+const messageAsks = (message) => {
+  if (!message || typeof message !== "object") return false;
+  if (message.type === "interactive") {
+    const interactive = message.interactive || {};
+    return interactive.type === "button" || interactive.type === "list" || /\?/.test(interactive.body?.text || "");
+  }
+  return /\?/.test(message.text?.body || "");
 };
 
 /** "919876543210" → "91******3210" for logs. */
@@ -273,7 +317,7 @@ const REFERRAL_KEEP_MS = 7 * 24 * 60 * 60 * 1000; // a Click-to-WhatsApp ad refe
 
 // Button actions that only make sense in one mode; tapping one switches to that mode.
 const FREELANCER_ACTIONS = new Set(["fprops", "view", "acc", "dec", "decr"]);
-const CLIENT_ACTIONS = new Set(["newseed", "qtext", "new", "projects", "proj", "svc", "svcp", "qa", "qskip", "qai", "qedit", "qre", "bud", "tl", "gen", "opt", "edit", "find", "back", "fl", "prof", "send", "resume"]);
+const CLIENT_ACTIONS = new Set(["newseed", "qtext", "new", "projects", "proj", "svc", "svcp", "qa", "qskip", "qai", "qedit", "qre", "bud", "tl", "gen", "opt", "accept", "edit", "find", "back", "fl", "prof", "send", "resume"]);
 
 // q_flow: the fixed service questions; q_ai: the AI asks them in a conversation (interview.js).
 const QUESTION_STEPS = new Set(["q_flow", "q_ai"]);
@@ -368,9 +412,77 @@ export const titleFromMarkdown = (markdown, { useBusinessName = true, exclude = 
   // is never the project's title.
   const excluded = new Set(exclude.map((name) => String(name || "").trim().toLowerCase()).filter(Boolean));
   for (const title of candidates) {
-    if (title.length >= 4 && !GENERIC_TITLE_RE.test(title) && !excluded.has(title.toLowerCase())) return clamp(title, 120);
+    if (title.length >= 4 && !GENERIC_TITLE_RE.test(title) && !excluded.has(title.toLowerCase()) && !isPlaceholderText(title)) return clamp(title, 120);
   }
   return null;
+};
+
+// ---------------------------------------------------------------- no "(Brand Name)" (round 4, B1)
+// A placeholder the proposal writer left for a name it did not know: "(Brand Name)", "[Business Name]",
+// "<Company Name>", "{Your Brand}", or a whole value "Your Business Name".
+const PLACEHOLDER_WORDS = "(?:your\\s+|the\\s+|client(?:'s)?\\s+)?(?:brand|business|company|shop|store|client|project|website|organisation|organization|firm)(?:'s)?(?:\\s+name)?";
+const BRACKET_PLACEHOLDER_RE = new RegExp(`[(\\[{<]\\s*${PLACEHOLDER_WORDS}\\s*[)\\]}>]`, "gi");
+const WHOLE_PLACEHOLDER_RE = /^\s*(?:your\s+)?(?:brand|business|company)\s+name\s*$|^\s*your\s+(?:brand|business|company)\s*$/i;
+const VALUE_PLACEHOLDER_RE = /^(\s*[-*]?\s*\*{0,2}[A-Za-z][A-Za-z /]{1,40}\*{0,2}\s*:\s*\*{0,2}\s*)(?:your\s+)?(?:brand|business|company)\s+name(\s*\*{0,2}\s*)$/gim;
+
+/** True when a title or name is a placeholder ("(Brand Name) Website", "Your Business Name"). */
+export const isPlaceholderText = (text) => {
+  const value = String(text || "");
+  BRACKET_PLACEHOLDER_RE.lastIndex = 0;
+  return BRACKET_PLACEHOLDER_RE.test(value) || WHOLE_PLACEHOLDER_RE.test(value);
+};
+
+/** The proposal without placeholders: each one becomes `name` (the business name, else the business type and service). */
+export const withoutPlaceholders = (markdown, name) => {
+  const filler = String(name || "").trim() || "your business";
+  return String(markdown || "")
+    .replace(BRACKET_PLACEHOLDER_RE, filler)
+    .replace(VALUE_PLACEHOLDER_RE, (_match, label, end) => `${label}${filler}${end}`)
+    .replace(/[ \t]{2,}/g, " ");
+};
+
+const SERVICE_WORDS = Object.freeze({
+  website: "website",
+  store: "online store",
+  app: "app",
+  seo: "SEO",
+  social: "Instagram management",
+  ads: "ads",
+  logo: "branding",
+  chatbot: "chatbot",
+  fix: "website fixes",
+});
+const STOP_TYPE_WORDS = new Set(["in", "at", "near", "with", "and", "so", "to", "that", "which", "for", "from", "of", "on", "ke", "ki", "ka", "mein", "liye", "jo", "aur"]);
+
+/** "Gym Instagram management": the business type the client named and the service (a fallback title). */
+export const namedWorkTitle = (draft = {}) => {
+  const service = String(draft.serviceName || "").replace(/\s*\(.*\)\s*$/, "").trim();
+  const salesKey = salesKeyFor(draft.serviceKey);
+  const serviceWords = (salesKey && SERVICE_WORDS[salesKey]) || service || "project";
+  const source = [draft.seed, draft.description].filter(Boolean).join(" ");
+  const hinglish = source.match(/\b([a-z][a-z-]+)\s+(?:ke|ki|ka)\s+liye\b/i); // "Bakery ke liye website"
+  const match = source.match(/\b(?:for|of)\s+(?:my|our|a|an|the|mera|meri|hamara|hamari)\s+([^,.!?\n]{2,60})/i) || source.match(/\b(?:my|our|meri|mera|hamari|hamara)\s+([^,.!?\n]{2,60})/i);
+  const words = [];
+  for (const word of String(match?.[1] || hinglish?.[1]?.toLowerCase() || "").split(/\s+/)) {
+    if (!word || STOP_TYPE_WORDS.has(word.toLowerCase()) || /^[A-Z]/.test(word) || words.length >= 2) break;
+    if (/^[a-z][a-z-]*$/i.test(word)) words.push(word.toLowerCase());
+  }
+  const type = words.join(" ");
+  const title = type ? `${type.charAt(0).toUpperCase()}${type.slice(1)} ${serviceWords}` : `${serviceWords.charAt(0).toUpperCase()}${serviceWords.slice(1)}`;
+  return clamp(title, 80);
+};
+
+/**
+ * A brand or business name the client wrote ("my clothing brand Rang Rasiya in Jaipur", "a cafe called
+ * Brew Point"): capitalised words after brand / business / shop / called / named. null when none.
+ */
+export const brandFromText = (text) => {
+  const source = String(text || "");
+  const match =
+    source.match(/\b(?:called|named)\s+["']?([A-Z][\w&'.-]*(?:\s+[A-Z][\w&'.-]*){0,3})/) ||
+    source.match(/\b(?:brand|business|shop|store|company|startup|boutique|cafe|restaurant|salon|clinic|bakery|studio)\s+["']?([A-Z][\w&'.-]*(?:\s+[A-Z][\w&'.-]*){0,3})/);
+  const name = match ? match[1].replace(/[.'-]+$/, "").trim() : "";
+  return name.length >= 2 && !isPlaceholderText(name) && !/^(I|We|My|Our|The|In)$/.test(name) ? clamp(name, 60) : null;
 };
 
 const titleFromDescription = (description, serviceName) => {
@@ -400,6 +512,17 @@ export const missingDraftFields = (draft = {}, { timelineNeeded = true } = {}) =
 /** A WhatsApp-only account still has the placeholder email from sign-up. */
 const needsEmail = (user) => !user?.email || String(user.email).toLowerCase().endsWith(`@${PHONE_ONLY_EMAIL_DOMAIN}`);
 
+/**
+ * The client's name when it reads like a real person's name ("Priya Sharma"), else "". Accounts made
+ * on WhatsApp take the profile name, which is often a brand or a nickname ("Gouravmoksh", "~ ✨"):
+ * that is never used as the client's name (the name question, the AI's greeting).
+ */
+export const knownClientName = (user) => {
+  const name = String(user?.fullName || "").trim();
+  if (!name || /^whatsapp user$/i.test(name)) return "";
+  return looksLikeRealName(name) ? name : "";
+};
+
 export const createAgent = ({
   platform,
   store,
@@ -428,7 +551,7 @@ export const createAgent = ({
   // payment link is ever made.
   preview = false,
   // The AI PM's "Change rounds included in each part" (change-rounds.js liveChangeRounds), promised
-  // on the proposal: async () => number. Absent or failing → the AI PM default (3).
+  // on the proposal: async () => number (0 = "No limit", round 4). Absent or failing → the AI PM default (No limit).
   getChangeRounds = null,
   // Admin → WhatsApp Inbox → Take over (takeover.js): { isTakenOver(phone) → Promise<boolean> }. A
   // number the team took over gets no reply from either engine. Absent → never taken over.
@@ -436,6 +559,9 @@ export const createAgent = ({
   // The funnel report (funnel.js recordFunnelStep): this flow's steps, recorded in the background.
   // Absent (tests, the admin preview, the simulator) → nothing is recorded.
   recordFunnelStep = null,
+  // Bot Control → Sales flow (sales-flow-settings.js readSalesFlow): async () => { steps }. Absent or
+  // failing → the built-in flow (questions, price, accept, proposal, payment link).
+  getSalesFlow = null,
 }) => {
   /** The price table for this turn (read once per turn). */
   const loadPriceTable = async (turn) => {
@@ -486,12 +612,18 @@ export const createAgent = ({
   const makeTurn = async ({ phone, text, buttonId, senderName, content = null }) => {
     const session = await store.load(phone);
     session.state = session.state || {};
-    // English by default; a typed message in Hindi or Hinglish switches the chat, and it stays in
-    // that language until the client writes English again (taps and "ok" keep it).
+    // One language per chat (chat-language.js): English until the client first writes clearly in a
+    // language, then that language for good; only "English please" / "Hindi mein" changes it. Taps,
+    // "ok" and a short reply with one English word never flip it.
     const previous = normalizeLanguage(session.state.lang);
     const typed = String(text || "").trim();
-    const lang = buttonId || !typed || MEDIA_PLACEHOLDER_RE.test(typed) ? previous : detectLanguage(typed, previous);
+    const chosen =
+      buttonId || !typed || MEDIA_PLACEHOLDER_RE.test(typed)
+        ? { lang: previous, locked: Boolean(session.state.langLocked) }
+        : chatLanguage({ state: session.state, text: typed });
+    const lang = chosen.lang;
     session.state.lang = lang;
+    if (chosen.locked) session.state.langLocked = true;
     const config = resolveBotConfig(content, { lang });
     const english = lang === "en" ? config.t : resolveBotConfig(content).t;
     const turn = {
@@ -512,7 +644,18 @@ export const createAgent = ({
       llm: llmFor(config.settings),
     };
     turn.reply = async (message) => {
+      // A line waiting to go on top of the next message (the price range above the first question):
+      // in the same message when it fits, else just before it.
+      if (turn.leadIn) {
+        const lead = turn.leadIn;
+        turn.leadIn = "";
+        const joined = withLeadIn(message, lead);
+        if (joined) message = joined;
+        else await turn.reply(buildText(lead));
+      }
       turn.sentCount += 1;
+      // The auto-reply guard: a client re-sending an answer to the bot's question is never a bot.
+      session.state.botAsked = messageAsks(message);
       return sender.send(phone, message);
     };
     turn.defer = (message) => turn.deferred.push(message);
@@ -1003,9 +1146,36 @@ export const createAgent = ({
     draft.budgetUnit = null;
   };
 
-  /** Answers to show: the team's budget questions that were passed over (never asked) are left out. */
+  /** The price-table row of the draft's work (pricing-answers.js priceFor: { row, range, time, … }), or null. Never throws. */
+  const priceOfDraft = async (turn, draft = turn.session.draft || {}) => {
+    if (!draft?.serviceKey) return null;
+    try {
+      return priceFor(await loadPriceTable(turn), { serviceId: draft.serviceKey, text: [draft.seed, draft.description, draft.title].filter(Boolean).join("\n") });
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * No timeline from the client (none given, the service needs none, or they could not say): the
+   * price table's usual time for this work ("3 to 4 weeks"), so the summary and the proposal never say
+   * "To be discussed" (Settings → Timeline from the price table; the time is Admin → Sales Bot →
+   * Prices → Usual time). A timeline the client gave is never replaced.
+   */
+  const fillTimelineFromPrice = async (turn, draft = turn.session.draft || {}) => {
+    if (!draft || draft.timeline || !turn.settings.questions.timelineFromPrice) return;
+    const price = await priceOfDraft(turn, draft);
+    if (!price?.time) return;
+    draft.timeline = clamp(price.time, 60);
+    draft.timelineFromPrice = true;
+  };
+
+  /**
+   * Answers to show: the team's budget and "anything else" questions that were passed over (never
+   * asked) and the AI's notes for the expert ("Other details", kept for the proposal) are left out.
+   */
   const visibleEntries = (flow) =>
-    flowEntries({ answers: Object.fromEntries(Object.entries(flow?.answers || {}).filter(([, entry]) => !entry?.budgetSkip)) });
+    flowEntries({ answers: Object.fromEntries(Object.entries(flow?.answers || {}).filter(([, entry]) => !entry?.budgetSkip && !entry?.hidden)) });
 
   const draftSummary = (draft, t, { range = "" } = {}) =>
     [
@@ -1021,9 +1191,7 @@ export const createAgent = ({
       .filter((line) => line !== null)
       .join("\n");
 
-  // ---------------------------------------------------------------- the summary, never in a loop
-  // "Shall I prepare your proposal?" is shown at most twice with the same answers; a change round that
-  // changed nothing goes ahead to the proposal.
+  // ---------------------------------------------------------------- the summary (no price for the work)
   const reviewKey = (draft) =>
     JSON.stringify([
       draft.title || "",
@@ -1039,31 +1207,24 @@ export const createAgent = ({
     if (!draft.reviewEdit) draft.reviewEdit = { key: reviewKey(draft) };
   };
 
-  const reviewRepeats = (draft) => {
-    const key = reviewKey(draft);
-    const edit = draft.reviewEdit;
-    delete draft.reviewEdit;
-    if (edit && edit.key === key) return true;
-    return draft.reviewSeen?.key === key && Number(draft.reviewSeen.count) >= 2;
-  };
-
-  /** The summary, or (it would repeat) the proposal straight away. Once per turn. */
+  /**
+   * The questions are done: the steps of Bot Control → Sales flow run (by default the one price with
+   * its Accept button; after Accept the proposal and the pay link). Once per turn.
+   */
   const showReview = async (turn) => {
     const draft = turn.session.draft || {};
     turn.session.step = "draft_review";
-    if (!turn.autoGenerate && reviewRepeats(draft)) {
-      turn.autoGenerate = true;
-      const result = await generateAndSave(turn);
-      if (result.ok) return null;
-      turn.session.step = "draft_review";
-    }
-    return sendDraftReview(turn);
+    const edit = draft.reviewEdit;
+    delete draft.reviewEdit;
+    // A change round that changed nothing at the price: only the price and Accept again (the summary is
+    // not repeated, and nothing goes ahead without Accept).
+    if (edit && edit.key === reviewKey(draft) && draft.quote && !draft.quote.accepted) return sendAcceptCard(turn);
+    return runSalesSteps(turn);
   };
 
   /**
-   * The price range of the draft's work, from the row its recommended budget comes from ("*Business
-   * website*: ₹10,000 to ₹25,000 + 18% GST, 2 to 3 weeks."): the summary gives the range before the
-   * proposal's two prices. "" when the price table has no row for it.
+   * The price range of the draft's work ("*Business website*: ₹10,000 to ₹25,000 + 18% GST, 2 to 3
+   * weeks."), for the summary of work the one price can't be given for. "" when the table has no row for it.
    */
   const rangeLineFor = async (turn, draft) => {
     if (!draft?.serviceKey) return "";
@@ -1075,13 +1236,19 @@ export const createAgent = ({
     }
   };
 
-  const sendDraftReview = async (turn, { defer = false } = {}) => {
+  /** The step the chat waits at, again ("Continue", "hi"): the price with Accept, else the summary. */
+  const sendDraftReview = async (turn, options = {}) => {
+    const draft = turn.session.draft || {};
+    if (draft.quote && draft.waiting === "accept") return sendPriceCard(turn, { accept: true });
+    return sendSummaryCard(turn, options);
+  };
+
+  /** The summary with "Prepare my proposal": only for work the price table has no price for. */
+  const sendSummaryCard = async (turn, { defer = false } = {}) => {
     const { t } = turn;
     const draft = turn.session.draft || {};
     const range = await rangeLineFor(turn, draft);
     if (range) projectStep(turn, "price_shown", { service: draft.serviceKey, serviceName: draft.serviceName || null, amount: draft.budget });
-    const seenKey = reviewKey(draft);
-    draft.reviewSeen = { key: seenKey, count: draft.reviewSeen?.key === seenKey ? Number(draft.reviewSeen.count || 0) + 1 : 1 };
     const editing = Boolean(turn.session.state.editingProjectId);
     const entries = draft.flow?.done ? visibleEntries(draft.flow) : [];
     const confirm = editing ? t("review.confirm_update") : t("review.confirm_create");
@@ -1125,6 +1292,352 @@ export const createAgent = ({
     else await turn.reply(message);
   };
 
+  // ---------------------------------------------------------------- one price, Accept, then the proposal (round 4, B1)
+  /** Bot Control → Sales flow for this turn (read once); the built-in flow when unset or unreadable. */
+  const salesFlowFor = async (turn) => {
+    if (turn.salesFlowSetting) return turn.salesFlowSetting;
+    let flow = null;
+    if (typeof getSalesFlow === "function") {
+      try {
+        flow = await getSalesFlow();
+      } catch (error) {
+        logger.warn?.("[WhatsApp Agent] Sales flow setting not read, using the built-in one:", error?.message || error);
+      }
+    }
+    turn.salesFlowSetting = flow && Array.isArray(flow.steps) ? flow : DEFAULT_SALES_FLOW;
+    return turn.salesFlowSetting;
+  };
+
+  /** A step's text: the Sales flow tab's own words in the chat's language, else the Messages text (`key`). */
+  const flowLine = (turn, flow, step, field, key, vars = {}) => {
+    const own = flowStepText(flow, step, field, turn.lang);
+    return own ? fillPlaceholders(own, vars) : turn.t(key, vars);
+  };
+
+  /** "₹23,000" or "₹9,000 a month" in the chat's language. */
+  const quotePrice = (turn, amount, unit) => `${formatInr(amount)}${unit === "month" ? ` ${turn.t("labels.per_month")}` : ""}`;
+
+  /** The price-table row of a quote (by id), else the row the work matches now. */
+  const rowOfQuote = async (turn, quote, draft) => {
+    const table = await loadPriceTable(turn);
+    return (quote?.rowId && findRow(table, quote.rowId)) || priceFor(table, { serviceId: draft?.serviceKey, text: draftText(draft) })?.row || null;
+  };
+
+  const draftText = (draft = {}) =>
+    [draft.seed, draft.description, draft.title, ...visibleEntries(draft.flow).map((entry) => entry.answer)].filter((part) => typeof part === "string" && part.trim()).join("\n");
+
+  /**
+   * The client picked the cheapest option of a question whose options are sizes or amounts ("8 posts",
+   * "12 posts", "20 posts"): a small-scope signal like the row's small words.
+   */
+  const cheapestPicked = async (draft) => {
+    const flowDef = draft?.flow?.serviceKey ? await loadServiceFlow(draft.flow.serviceKey).catch(() => null) : null;
+    for (const question of flowDef?.questions || []) {
+      const options = Array.isArray(question.options) ? question.options.map((option) => String(option?.label ?? option?.value ?? option ?? "")) : [];
+      if (options.length < 2 || !options.every((label) => /\d/.test(label))) continue;
+      const answer = String(draft.flow.answers?.[question.slug]?.a ?? "").trim().toLowerCase();
+      if (answer && answer === options[0].trim().toLowerCase()) return true;
+    }
+    return false;
+  };
+
+  /**
+   * The one price for the draft (quote.js chooseQuote): the row of the work (by its service in Admin →
+   * Services first), small-scope words or the cheapest options → the row's Basic price, else its
+   * Recommended price; a budget the client named (in the answers or the first message) keeps it lower.
+   * null when the price table has no price for the work. Stored on the draft (draft.quote).
+   */
+  const ensureQuote = async (turn) => {
+    const draft = (turn.session.draft = turn.session.draft || {});
+    try {
+      const table = await loadPriceTable(turn);
+      const text = draftText(draft);
+      const price = priceFor(table, { serviceId: draft.serviceKey, text });
+      if (!price) {
+        delete draft.quote;
+        return null;
+      }
+      let budget = Number(draft.budget) > 0 && !draft.budgetRecommended && !draft.budgetAccepted ? Number(draft.budget) : null;
+      if (draft.budgetAccepted) budget = Number(draft.clientBudget) > 0 ? Number(draft.clientBudget) : null;
+      if (!budget) {
+        // A budget said in the first message or the description ("budget 5000", "15k tak").
+        const said = budgetFromText(draft.seed) || budgetFromText(draft.description);
+        if (said) {
+          setClientBudget(draft, said);
+          budget = said;
+        }
+      }
+      const quote = chooseQuote({ table: Array.isArray(table) ? { rows: table } : table, row: price.row, budget, texts: [text], cheapestPicked: await cheapestPicked(draft) });
+      if (!quote || !(quote.amount > 0)) {
+        delete draft.quote;
+        return null;
+      }
+      draft.quote = {
+        amount: quote.amount,
+        rowId: quote.rowId,
+        scope: quote.scope,
+        reason: quote.reason,
+        budget: quote.budget,
+        budgetLow: quote.budgetLow,
+        rowChanged: quote.rowChanged,
+        unit: quote.row.unit === "month" ? "month" : "one_time",
+        scenario: String(quote.row.scenario || ""),
+        time: String(quote.row.time || ""),
+        gstRate: Number(price.gstRate) > 0 ? Number(price.gstRate) : 0.18,
+      };
+      return draft.quote;
+    } catch (error) {
+      logger.warn?.("[WhatsApp Agent] Price not chosen:", error?.message || error);
+      delete draft.quote;
+      return null;
+    }
+  };
+
+  /**
+   * The plan of one price (the proposal and the card): the row's tailored list of the quote's scope with
+   * every feature the client named first (no two alike, at most 8). Same shape as planFor's, with
+   * basic and recommended both at the one price (what the Sales Bot's lead reads). null without a price.
+   */
+  const singlePlanFor = async (turn, draft, quote, language = turn.lang) => {
+    if (!quote) return null;
+    const row = await rowOfQuote(turn, quote, draft);
+    const two = row ? await planFor(turn, draft, language, row) : null;
+    if (!two) return null;
+    const base = two[quote.scope === "basic" ? "basic" : "recommended"]?.includes || [];
+    let features = [];
+    const dropped = new Set();
+    try {
+      // Not features: a whole sentence of the description ("An online store for my bakery with cake
+      // ordering"), the request itself (the description's first part), a goal ("more online orders") or a place ("all India").
+      const head = String(draft.description || draft.seed || "").split(/[,.;\n]/)[0].trim().toLowerCase();
+      const notFeature = (feature) => {
+        const text = String(feature).trim();
+        return text.split(/\s+/).length > 6 || text.toLowerCase() === head || /^(?:more|increase|grow|boost|get more|better|zyada|badhana)\b/i.test(text) || /\b(?:all|pan)[\s-]india\b|^(?:in|across|near)\s/i.test(text);
+      };
+      const named = summaryFeatures(draft);
+      named.filter(notFeature).forEach((feature) => dropped.add(String(feature).trim().toLowerCase()));
+      features = quote.scope === "basic" && quote.picked === "smaller" ? [] : named.filter((feature) => !notFeature(feature));
+    } catch {
+      features = [];
+    }
+    // The row's tailored list may carry the client's words too: the ones that are not features go.
+    const includes = singleIncludes({ base: base.filter((item) => !dropped.has(String(item).trim().toLowerCase())), features, max: 8 });
+    const entry = { amount: quote.amount, includes };
+    return { ...two, single: true, scope: quote.scope, amount: quote.amount, includes, basic: { ...entry }, recommended: { ...entry } };
+  };
+
+  /** The one price with what's included, the usual time and [Accept ₹X] [Change answers] [Talk to a human]. */
+  const sendPriceCard = async (turn, { accept = true, intro = "" } = {}) => {
+    const { t } = turn;
+    const draft = turn.session.draft || {};
+    const quote = draft.quote;
+    if (!quote) return sendSummaryCard(turn);
+    const flow = await salesFlowFor(turn);
+    const lists = (quote.lists = quote.lists && typeof quote.lists === "object" ? quote.lists : {});
+    let plan = null;
+    if (!Array.isArray(lists[turn.lang])) {
+      plan = await singlePlanFor(turn, draft, quote, turn.lang);
+      lists[turn.lang] = plan?.includes || [];
+      quote.adSpendNote = Boolean(plan?.adSpendNote);
+    }
+    const includes = lists[turn.lang];
+    const price = quotePrice(turn, quote.amount, quote.unit);
+    const gst = Math.round((Number(quote.gstRate) || 0.18) * 100);
+    const time = firstLower(localTimeline(quote.time, turn.lang));
+    let summary = [];
+    try {
+      summary = shortSummaryLines({ state: draft, service: draft.serviceName || null, row: { time: quote.time }, language: turn.lang, t });
+    } catch {
+      summary = [`*${draft.serviceName || t("labels.your_project")}*`];
+    }
+    const budgetWords = quote.budget ? `${formatRupees(quote.budget, turn.lang)}` : "";
+    const body = tidy(
+      [
+        intro || null,
+        summary.join("\n"),
+        flowLine(turn, flow, "price", "text", "quote.price", { price, gst, scenario: shortScenario(quote.scenario), time }),
+        quote.budgetLow ? t("proposal.budget_low", { budget: budgetWords, price }) : quote.reason === "budget_row" && budgetWords ? t("quote.budget_fit", { budget: budgetWords }) : null,
+        includes.length ? `${t("quote.includes")}\n${bullets(includes)}` : null,
+        draft.timeline && time ? t("quote.time", { time }) : null,
+        quote.adSpendNote && getMessageEntry("sales.ad_spend") ? t("sales.ad_spend") : null,
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+    );
+    projectStep(turn, "price_shown", { service: draft.serviceKey || null, serviceName: draft.serviceName || null, amount: quote.amount });
+    turn.session.step = "draft_review";
+    if (!accept) {
+      draft.waiting = null;
+      return turn.reply(buildText(body));
+    }
+    draft.waiting = "accept";
+    const close = flowLine(turn, flow, "accept", "text", "quote.accept_note", { price });
+    const buttons = [
+      { id: `wa_accept:${quote.amount}`, title: flowLine(turn, flow, "accept", "button", "quote.btn_accept", { price: formatInr(quote.amount) }) },
+      draft.flow?.done
+        ? { id: "wa_qedit", title: flowLine(turn, flow, "price", "button", "quote.btn_change") }
+        : { id: "wa_new", title: t("review.btn_start_over") },
+      { id: "wa_human", title: t("other.btn_talk_team") },
+    ];
+    const whole = [body, close].filter(Boolean).join("\n\n");
+    if (whole.length <= 1024) return turn.reply(buildButtons({ body: whole, buttons }));
+    await turn.reply(buildText(body));
+    return turn.reply(buildButtons({ body: close || t("other.pick_option"), buttons }));
+  };
+
+  /** Accept on its own (a Sales flow where Accept comes after the proposal): the price and [Accept ₹X]. */
+  const sendAcceptCard = async (turn) => {
+    const draft = turn.session.draft || {};
+    const quote = draft.quote;
+    if (!quote) return sendSummaryCard(turn);
+    const flow = await salesFlowFor(turn);
+    const price = quotePrice(turn, quote.amount, quote.unit);
+    draft.waiting = "accept";
+    return turn.reply(
+      buildButtons({
+        body: tidy([flowLine(turn, flow, "price", "text", "quote.price", { price, gst: Math.round((Number(quote.gstRate) || 0.18) * 100), scenario: shortScenario(quote.scenario), time: firstLower(localTimeline(quote.time, turn.lang)) }), flowLine(turn, flow, "accept", "text", "quote.accept_note", { price })].join("\n\n")),
+        buttons: [
+          { id: `wa_accept:${quote.amount}`, title: flowLine(turn, flow, "accept", "button", "quote.btn_accept", { price: formatInr(quote.amount) }) },
+          { id: "wa_human", title: turn.t("other.btn_talk_team") },
+        ],
+      })
+    );
+  };
+
+  /**
+   * Runs the Sales flow steps after the questions in the admin's order (Bot Control → Sales flow): the
+   * price (waits at Accept when Accept follows it), Accept, the proposal (written with the one price),
+   * the pay link. `after`: the step just done (Accept), the next ones run.
+   */
+  const runSalesSteps = async (turn, { after = null } = {}) => {
+    const flow = await salesFlowFor(turn);
+    const steps = activeSalesSteps(flow);
+    const draft = (turn.session.draft = turn.session.draft || {});
+    const payable = hasPayStep(turn) && steps.includes("payment");
+    // A price the work has no row for: the summary with "Prepare my proposal" first (turn.noPriceGo: tapped).
+    const noPrice = async () => !draft.quote && !(await ensureQuote(turn));
+    let index = 0;
+    if (after) {
+      index = steps.indexOf(after) + 1;
+      // The step was switched off while the client was at it: on from the proposal or the payment.
+      if (index === 0) index = Math.max(0, steps.findIndex((step) => step === "proposal" || step === "payment"));
+      if (index === 0 && !steps.some((step) => step === "proposal" || step === "payment")) index = steps.length;
+    }
+    for (; index < steps.length; index += 1) {
+      const step = steps[index];
+      if (step === "price" || step === "accept") {
+        if (step === "accept" && draft.quote?.accepted) continue;
+        const quote = step === "price" ? await ensureQuote(turn) : draft.quote || (await ensureQuote(turn));
+        if (!quote) {
+          if (turn.noPriceGo) continue;
+          return sendSummaryCard(turn);
+        }
+        if (step === "accept") return sendAcceptCard(turn);
+        const waits = steps[index + 1] === "accept";
+        await sendPriceCard(turn, { accept: waits });
+        if (waits) return null;
+      } else if (step === "proposal") {
+        if (!turn.noPriceGo && (await noPrice())) return sendSummaryCard(turn);
+        const result = await generateAndSave(turn, { announce: !(payable && steps[index + 1] === "payment") });
+        if (!result.ok) return askNextDraftField(turn);
+      } else if (step === "payment") {
+        if (!payable) break;
+        return payForQuote(turn);
+      }
+    }
+    // No pay step (switched off, or WhatsApp can't take the payment): the proposal is saved and shown once.
+    if (turn.proposalSaved) return null;
+    if (!turn.noPriceGo && (await noPrice())) return sendSummaryCard(turn);
+    const result = await generateAndSave(turn, { announce: true });
+    if (!result.ok) return askNextDraftField(turn);
+    return null;
+  };
+
+  /** Accept (a tap on [Accept ₹X], or "yes" / "accept" typed at the price): the price is the project's. */
+  const acceptQuote = async (turn, amountArg = null) => {
+    const draft = turn.session.draft || {};
+    const quote = draft.quote;
+    if (!quote || !draft.serviceKey) {
+      // An Accept from a chat that moved on (a new project, a saved proposal): the menu.
+      if (turn.session.state.offer?.single && turn.session.state.offer.chosen) return resumeChat(turn);
+      return sendMenu(turn);
+    }
+    const amount = Math.round(Number(amountArg) || 0) || quote.amount;
+    // A second tap on the same Accept once the proposal is saved: the pay step again, never a second proposal.
+    const offer = turn.session.state.offer;
+    if (quote.accepted && amount === quote.amount && offer?.single && offer.projectId && offer.projectId === turn.session.lastProjectId) return payForQuote(turn);
+    let chosen = null;
+    if (amount === quote.amount) chosen = { ...quote };
+    else if (quote.smaller && amount === quote.smaller.amount) chosen = { ...quote, ...quote.smaller, picked: "smaller", budgetLow: false, reason: "smaller" };
+    if (!chosen) {
+      await turn.reply(buildText(turn.t("quote.stale")));
+      return sendPriceCard(turn, { accept: true });
+    }
+    delete chosen.smaller;
+    draft.quote = { ...chosen, accepted: true, acceptedAt: now() };
+    draft.clientBudget = Number(quote.budget) > 0 ? Number(quote.budget) : null;
+    draft.budget = chosen.amount;
+    draft.budgetRecommended = false;
+    draft.budgetAccepted = true;
+    draft.budgetUnit = chosen.unit === "month" ? "month" : null;
+    draft.waiting = null;
+    // The funnel's option_picked: here when the proposal is already saved (Accept after it in the Sales
+    // flow), else once the proposal with this price is saved (generateAndSave), after proposal_made.
+    if (offer?.single && offer.projectId && offer.projectId === turn.session.lastProjectId) {
+      projectStep(turn, "option_picked", {
+        service: draft.serviceKey || null,
+        serviceName: draft.serviceName || null,
+        projectId: offer.projectId,
+        amount: chosen.amount,
+        once: `option_picked:${chosen.amount}`,
+        data: { option: "accepted", scope: chosen.scope },
+      });
+    }
+    return runSalesSteps(turn, { after: "accept" });
+  };
+
+  /** "The price is high" at the price: what it includes and one smaller start with its own Accept (once). */
+  const priceHigh = async (turn) => {
+    const { t } = turn;
+    const draft = turn.session.draft || {};
+    const quote = draft.quote;
+    if (!quote) return sendSummaryCard(turn);
+    const price = quotePrice(turn, quote.amount, quote.unit);
+    const acceptNow = { id: `wa_accept:${quote.amount}`, title: t("quote.btn_accept", { price: formatInr(quote.amount) }) };
+    const human = { id: "wa_human", title: t("other.btn_talk_team") };
+    if (draft.priceHighShown) {
+      const buttons = quote.smaller ? [{ id: `wa_accept:${quote.smaller.amount}`, title: t("quote.btn_accept", { price: formatInr(quote.smaller.amount) }) }, acceptNow, human] : [acceptNow, human];
+      return turn.reply(buildButtons({ body: t("quote.high_again"), buttons }));
+    }
+    draft.priceHighShown = now();
+    const includes = (quote.lists?.[turn.lang] || []).slice(0, 4).join(", ");
+    const table = await loadPriceTable(turn);
+    const row = await rowOfQuote(turn, quote, draft);
+    const offer = row ? smallerOffer({ table: Array.isArray(table) ? { rows: table } : table, quote: { ...quote, row } }) : null;
+    if (!offer) return turn.reply(buildButtons({ body: t("quote.no_smaller", { price, includes }), buttons: [acceptNow, human] }));
+    const plan = await planFor(turn, draft, turn.lang, offer.row);
+    const smallerIncludes = (plan?.basic?.includes || []).slice(0, 4);
+    quote.smaller = {
+      amount: offer.amount,
+      rowId: offer.rowId,
+      scope: "basic",
+      rowChanged: offer.rowChanged,
+      unit: offer.row.unit === "month" ? "month" : "one_time",
+      scenario: String(offer.row.scenario || ""),
+      time: String(offer.row.time || ""),
+      lists: { [turn.lang]: smallerIncludes },
+    };
+    const scopeName = offer.rowChanged ? shortScenario(offer.row.scenario) : `${shortScenario(offer.row.scenario)} (basic)`;
+    const body = t("quote.high", {
+      price,
+      includes,
+      smaller_scope: scopeName,
+      smaller_price: quotePrice(turn, offer.amount, quote.smaller.unit),
+      smaller_includes: smallerIncludes.join(", "),
+      gst: Math.round((Number(quote.gstRate) || 0.18) * 100),
+    });
+    return turn.reply(buildButtons({ body: tidy(body), buttons: [{ id: `wa_accept:${offer.amount}`, title: t("quote.btn_accept", { price: formatInr(offer.amount) }) }, acceptNow, human] }));
+  };
   const askService = async (turn, body = null, { page = 0 } = {}) => {
     const { t } = turn;
     turn.session.step = "wiz_service";
@@ -1226,7 +1739,10 @@ export const createAgent = ({
       const capPass = (question) => atCap && !question.required && !(draft.askedIds || []).includes(question.slug);
       for (let guard = 0; guard <= flowDef.questions.length && flow.index < flowDef.questions.length; guard += 1) {
         const question = flowDef.questions[flow.index];
-        if (isBudgetQuestion(question)) flow.answers[question.slug] = { q: clamp(question.text, 300), a: null, auto: true, budgetSkip: true };
+        // Locked rules (question-guard.js): a budget question ("How much can you invest?") or an
+        // "Anything else?" row of the team's is never sent; it is passed over like a budget question.
+        const locked = isBudgetQuestion(question) ? "budget" : anythingElseIn(question.text) ? "anything_else" : null;
+        if (locked) flow.answers[question.slug] = { q: clamp(question.text, 300), a: null, auto: true, budgetSkip: true, guard: locked };
         else if (!capPass(question)) break;
         flow.index = nextOpenIndex(flowDef.questions, flow.index, flowAnswerValues(flow), { pass: capPass });
       }
@@ -1253,7 +1769,7 @@ export const createAgent = ({
         index: flow.index,
         number: editPosition >= 0 ? editPosition + 1 : answeredSlugs.length + 1,
         total: branching ? null : total,
-        intro: [intro, note].filter(Boolean).join("\n\n"),
+        intro: [intro, takeIntro(turn), note].filter(Boolean).join("\n\n"),
         t: turn.t,
       })
     );
@@ -1265,6 +1781,8 @@ export const createAgent = ({
   // text or examples and a timeline are matched without the model; the model reads the first message
   // (and longer ones) for the rest. Never a guess: what is not clearly said is asked.
   const fillAllowed = (turn, question) => (typeof question.prefill === "boolean" ? question.prefill : turn.settings.questions.prefillFromMessage);
+  /** A multi-select answer keeps every option picked, and the summary lists them all (summary.js). */
+  const multiMark = (question) => (question?.type === "multi_option" ? { multi: true } : {});
 
   /** The timeline the client gave in any message, onto the draft (the timeline buttons are then not asked). */
   const noteTimeline = (turn, text) => {
@@ -1287,7 +1805,7 @@ export const createAgent = ({
       if (!isQuestionShown(flowDef.questions, question, flowAnswerValues(flow))) continue;
       const value = answerSaidIn(question, text);
       if (!value) continue;
-      flow.answers[question.slug] = { q: clamp(question.text, 300), a: clamp(value, 1500), auto: true };
+      flow.answers[question.slug] = { q: clamp(question.text, 300), a: clamp(value, 1500), auto: true, ...multiMark(question) };
       count += 1;
     }
     return count;
@@ -1351,16 +1869,19 @@ export const createAgent = ({
         if (!indexes.length) continue;
         value = (question.type === "single_option" ? indexes.slice(0, 1) : indexes).map((i) => question.options[i].label).join(", ");
       }
-      draft.flow.answers[question.slug] = { q: clamp(question.text, 300), a: clamp(value, 1500), auto: true };
+      draft.flow.answers[question.slug] = { q: clamp(question.text, 300), a: clamp(value, 1500), auto: true, ...multiMark(question) };
       count += 1;
     }
     return count;
   };
 
-  /** "What's your name?" is known from the account: filled in, not asked (Settings → autoFillName). */
+  /**
+   * "What's your name?" is known from the account: filled in, not asked (Settings → autoFillName).
+   * Only a name that reads like a person's: a WhatsApp profile name such as "Gouravmoksh" is asked.
+   */
   const fillNameAnswers = (turn, flowDef) => {
-    const fullName = String(turn.user?.fullName || "").trim();
-    if (!turn.settings.questions.autoFillName || !fullName || /^whatsapp user$/i.test(fullName)) return;
+    const fullName = knownClientName(turn.user);
+    if (!turn.settings.questions.autoFillName || !fullName) return;
     for (const question of (flowDef?.questions || []).filter(isPersonNameQuestion)) {
       turn.session.draft.flow.answers[question.slug] = { q: clamp(question.text, 300), a: clamp(fullName, 120), auto: true };
     }
@@ -1383,10 +1904,17 @@ export const createAgent = ({
     projectStep(turn, "service_picked", { service: service.id, serviceName: service.name, once: `service_picked:${service.id}` });
     // "Need it in 2 weeks" / "do hafte mein" in the first message: the timeline is not asked again.
     if (draft.seed) noteTimeline(turn, draft.seed);
+    // The price range, once, in the first reply now that the service is clear (Settings → Show the
+    // price range in the first reply): it goes above the first question.
+    turn.pendingIntro = await firstPriceText(turn, service);
     const flowDef = await loadServiceFlow(service.id);
     // Settings → Questions → AI conversation: the AI asks them (works without admin questions too).
     if (interviewOn(turn)) return startInterview(turn, service, flowDef);
-    if (!flowDef?.questions?.length) return askNextDraftField(turn); // no admin questions: built-in steps
+    if (!flowDef?.questions?.length) {
+      // No admin questions: the built-in steps, the range on top of the first one.
+      if (turn.pendingIntro) turn.leadIn = takeIntro(turn);
+      return askNextDraftField(turn);
+    }
     draft.flow = { serviceKey: service.id, index: 0, answers: {} };
     fillNameAnswers(turn, flowDef);
     const prefilled = fillFromText(turn, flowDef, draft.seed) + (await prefillAnswers(turn, flowDef));
@@ -1398,10 +1926,33 @@ export const createAgent = ({
       .filter(Boolean)
       .join(" ");
     if (draft.flow.index >= flowDef.questions.length) {
-      await turn.reply(buildText(intro));
+      await turn.reply(buildText([intro, takeIntro(turn)].filter(Boolean).join("\n\n")));
       return finishServiceQuestions(turn, flowDef);
     }
     return askFlowQuestion(turn, flowDef, { intro });
+  };
+
+  /** The text waiting to go above the first question (the price range), taken once. */
+  const takeIntro = (turn) => {
+    const intro = turn.pendingIntro || "";
+    turn.pendingIntro = "";
+    return intro;
+  };
+
+  /**
+   * "Most *Business website* projects cost ₹10,000 to ₹25,000 + 18% GST and take 2 to 3 weeks…"
+   * (Messages → Prices → price.first) for the service's price-table row; "" when it is off, already
+   * shown in this project, the Sales Bot runs projects, or the table has no row for the work.
+   */
+  const firstPriceText = async (turn, service) => {
+    const draft = turn.session.draft || {};
+    if (!turn.settings.questions.showPriceRange || draft.priceAnswered || turn.priceShown || salesRunsProjects(turn)) return "";
+    const price = await priceOfDraft(turn, { ...draft, serviceKey: service.id });
+    if (!price || !(price.range.low > 0 || price.range.high > 0)) return "";
+    draft.priceAnswered = true;
+    projectStep(turn, "price_shown", { service: service.id, serviceName: service.name || null });
+    const vars = { scenario: price.scenario, range: formatRange(price.range, turn.lang), gst: Math.round(price.gstRate * 100), time: localTimeline(price.time, turn.lang) };
+    return price.time ? turn.t("price.first", vars) : turn.t("price.first_no_time", vars);
   };
 
   /** Short model answer to a side question outside the questionnaire; null when unavailable. */
@@ -1539,7 +2090,7 @@ export const createAgent = ({
       if (!parsed.ok) return askFlowQuestion(turn, flowDef, { note: turn.t("questions.pick_option") });
       value = parsed.value;
     }
-    flow.answers[question.slug] = { q: clamp(question.text, 300), a: value };
+    flow.answers[question.slug] = { q: clamp(question.text, 300), a: value, ...(value !== null ? multiMark(question) : {}) };
     if (flow.editing) return finishServiceQuestions(turn, flowDef);
     if (optionIndex === null && value !== null) {
       // A typed answer can say more ("Sweet Crumbs in Pune, need it in 2 weeks"): those questions are not asked.
@@ -1580,6 +2131,9 @@ export const createAgent = ({
     fillNameAnswers(turn, def);
     // What the first message already says through an option's text or examples, or a timeline.
     if (draft.seed) fillFromText(turn, def, draft.seed);
+    // Settings → Fill answers from the first message (both modes, and per question in Service
+    // Questions): the model reads the first message for the rest, so nothing it says is asked.
+    if (draft.seed) await prefillAnswers(turn, def);
     // The client's first message ("I need a website for my bakery") is where the AI starts from.
     if (draft.seed) draft.flow.transcript.push({ role: "user", content: clamp(draft.seed, 800) });
     // A price question in that message was already answered from the price table: the AI sees it.
@@ -1588,11 +2142,20 @@ export const createAgent = ({
   };
 
   /** Sends the AI's question with its tap options, and keeps it for "hi" or a voice note later. */
-  const sendInterviewPrompt = async (turn, { reply, options = [] }, { intro = "", record = true } = {}) => {
+  const sendInterviewPrompt = async (turn, { reply, options = [], asking = null }, { intro = "", record = true } = {}) => {
     const flow = turn.session.draft.flow;
     turn.session.step = "q_ai";
     flow.lastPrompt = { reply, options };
-    if (record) flow.transcript = trimTranscript([...(flow.transcript || []), { role: "assistant", content: reply }]);
+    // The price range waiting for the first question goes on top of it (and into the AI's chat, so
+    // it knows the range was said).
+    const lead = record ? takeIntro(turn) : "";
+    if (record) {
+      flow.transcript = trimTranscript([...(flow.transcript || []), { role: "assistant", content: [lead, reply].filter(Boolean).join("\n\n") }]);
+      // Every question asked, so none is asked twice (and the fixed questions skip what the AI asked).
+      const asked = questionSentences(reply).map((text) => ({ id: asking || null, text: clamp(text, 300) }));
+      flow.askedLog = [...(Array.isArray(flow.askedLog) ? flow.askedLog : []), ...asked].slice(-20);
+    }
+    if (lead) turn.leadIn = lead; // on top of the question when it fits, else just before it
     const body = [intro, reply].filter(Boolean).join("\n\n");
     if (options.length) {
       return turn.reply(buildButtons({ body, buttons: options.map((title, index) => ({ id: `wa_qai:${index}`, title })) }));
@@ -1615,14 +2178,20 @@ export const createAgent = ({
           flow.extra.budget = value;
         }
       } else if (id === TIMELINE_ID) {
+        if (NOT_SURE_RE.test(value.trim())) {
+          // "Not sure yet": nothing to record and never asked again; the price table's usual time is used.
+          draft.timelineAsked = true;
+          continue;
+        }
         draft.timeline = clamp(value, 60);
         flow.extra.timeline = value;
       } else if (id === DETAILS_ID) {
         flow.answers[DETAILS_ID] = { q: turn.t("questions.ai_details_label"), a: value };
       } else if (id === EXTRA_ID) {
-        flow.answers[EXTRA_ID] = { q: turn.t("questions.ai_extra_label"), a: value };
+        // Notes for the expert: kept for the proposal, never shown as "Other details" in the summary.
+        flow.answers[EXTRA_ID] = { q: turn.t("questions.ai_extra_label"), a: value, hidden: true };
       } else if (bySlug.has(id)) {
-        flow.answers[id] = { q: clamp(bySlug.get(id).text, 300), a: value };
+        flow.answers[id] = { q: clamp(bySlug.get(id).text, 300), a: value, ...multiMark(bySlug.get(id)) };
       }
     }
     for (const id of decision.skipped) {
@@ -1642,6 +2211,8 @@ export const createAgent = ({
     flow.editing = false;
     delete flow.transcript;
     delete flow.lastPrompt;
+    // What the AI already asked is never asked again by the fixed questions (passed over, unanswered).
+    skipAskedItems(turn, flowDef);
     // No service questions: the summary step asks for whatever is still missing (description, budget, timeline).
     if (!flowDef.questions.length) return finishServiceQuestions(turn, flowDef);
     flow.index = firstOpenIndex(flowDef.questions, flowAnswerValues(flow));
@@ -1662,8 +2233,66 @@ export const createAgent = ({
     });
   };
 
+  /**
+   * The checklist item the AI's question is about: the id it gave ("asking"), else the item whose
+   * question it repeats in (almost) the same words. null when unknown.
+   */
+  const askedItemOf = (decision, items) => {
+    const byId = decision.asking ? items.find((item) => item.id === decision.asking) : null;
+    if (byId) return byId;
+    const sentences = questionSentences(decision.reply);
+    return items.find((item) => item.ask && item.id !== EXTRA_ID && sentences.some((sentence) => sameQuestion(sentence, item.ask))) || null;
+  };
+
+  /**
+   * Locked rules on the AI's next question (question-guard.js): never the budget, never "anything
+   * else?", never an item already answered, never the same question twice. → { kind, id?, note } | null
+   */
+  const questionProblem = (flow, decision, items) => {
+    const reply = decision.reply;
+    const budget = budgetAskIn(reply);
+    if (budget) {
+      return { kind: "budget", note: `Your question asked about money ("${clamp(budget, 120)}"). Locked rule: never ask the budget or how much they can spend or invest (a monthly ad spend for the ads is fine). Ask about the next open item instead, or set done: true when no required item is open.` };
+    }
+    if (anythingElseIn(reply)) {
+      return { kind: "anything_else", note: `Locked rule: never ask "anything else?" or for other details: the summary lets the client add more. Ask about the next open item, or set done: true when no required item is open.` };
+    }
+    const item = askedItemOf(decision, items);
+    if (item && item.status !== "open" && !flow.editing) {
+      return { kind: "answered", id: item.id, note: `The checklist item "${item.id}" is already ${item.status}: never ask it again. Ask about the next open item, or set done: true when no required item is open.` };
+    }
+    if (!flow.editing) {
+      const repeat = repeatedQuestion(reply, (flow.askedLog || []).map((entry) => entry.text));
+      if (repeat) {
+        const id = item?.id || (flow.askedLog || []).find((entry) => entry.text === repeat)?.id || null;
+        return { kind: "repeat", id, note: `You already asked: "${clamp(repeat, 160)}". Never ask the same question twice. Record what the client said; if that item is still unclear, move on to the next open item, or set done: true when no required item is open.` };
+      }
+    }
+    return null;
+  };
+
+  /** The item behind a question that broke a locked rule twice is passed over (never asked again). */
+  const passOverItem = (turn, flowDef, id) => {
+    const draft = turn.session.draft;
+    const flow = draft.flow;
+    if (!id || id === EXTRA_ID || id === BUDGET_ID) return;
+    if (id === TIMELINE_ID) {
+      if (!draft.timeline) draft.timelineAsked = true;
+      return;
+    }
+    if (id === DETAILS_ID || Object.prototype.hasOwnProperty.call(flow.answers || {}, id)) return;
+    const question = flowDef.questions.find((entry) => entry.slug === id);
+    if (question) flow.answers[id] = { q: clamp(question.text, 300), a: null, auto: true, askedByAi: true };
+  };
+
+  /** At the hand-over to the fixed questions: what the AI already asked (and got no answer to) is passed over. */
+  const skipAskedItems = (turn, flowDef) => {
+    const ids = new Set((turn.session.draft.flow?.askedLog || []).map((entry) => entry.id).filter(Boolean));
+    for (const id of ids) passOverItem(turn, flowDef, id);
+  };
+
   /** One turn: the model reads the conversation and the checklist, the code records and decides. */
-  const interviewStep = async (turn, flowDef, { note = "", retried = false } = {}) => {
+  const interviewStep = async (turn, flowDef, { note = "", retried = false, guardRetried = false } = {}) => {
     const draft = turn.session.draft;
     const flow = draft.flow;
     const config = turn.settings.questions;
@@ -1675,7 +2304,7 @@ export const createAgent = ({
       const message = await turn.llm.complete({
         messages: buildInterviewMessages({
           serviceName: draft.serviceName || flowDef.name,
-          clientName: turn.user?.fullName,
+          clientName: knownClientName(turn.user),
           items,
           transcript: flow.transcript,
           guide: turn.content?.interview?.guide || "",
@@ -1713,7 +2342,6 @@ export const createAgent = ({
       // gets a question.
       const atLimit = flow.editing ? editTurns >= MAX_EDIT_TURNS : Math.max(asked, askedSoFar(draft)) >= config.maxQuestions;
       if (finished || atLimit) {
-        if ((decision.done || closing) && decision.reply) await turn.reply(buildText(clamp(decision.reply, 400)));
         delete flow.transcript;
         delete flow.lastPrompt;
         return finishServiceQuestions(turn, flowDef);
@@ -1729,6 +2357,30 @@ export const createAgent = ({
     } else if (asked >= config.maxQuestions + EXTRA_TURNS || editTurns >= MAX_EDIT_TURNS + EXTRA_TURNS) {
       return interviewFallback(turn, flowDef, "question limit passed");
     }
+    // The question itself must keep the locked rules: one retry with a note to the model, then the
+    // item is passed over and the questions go on without it (the summary when nothing required is open).
+    const problem = questionProblem(flow, decision, items);
+    if (problem) {
+      if (!guardRetried) return interviewStep(turn, flowDef, { note: [note, problem.note].filter(Boolean).join(" "), retried, guardRetried: true });
+      logger.warn?.(`[WhatsApp Agent] AI question dropped twice (${problem.kind}); passed over.`);
+      passOverItem(turn, flowDef, problem.id);
+      if (!missingItems(interviewChecklist(turn, flowDef)).length) {
+        delete flow.transcript;
+        delete flow.lastPrompt;
+        return finishServiceQuestions(turn, flowDef);
+      }
+      return interviewFallback(turn, flowDef, `the AI broke a locked rule twice (${problem.kind})`);
+    }
+    // Tap options (Settings → Questions → Tap options): the asked item's own options (3 at most) when
+    // the model gave none, or when its question was cut to one and its options may be the second one's.
+    const askedItem = askedItemOf(decision, items);
+    const itemOptions = (askedItem?.options || []).filter((label) => label.length <= 20);
+    const fitsItem = (options) => options.every((option) => itemOptions.some((label) => label.toLowerCase() === option.toLowerCase()));
+    if (config.quickReplies && itemOptions.length && itemOptions.length === (askedItem.options || []).length && itemOptions.length <= 3) {
+      if (!decision.options.length || (decision.cut && !fitsItem(decision.options))) decision.options = [...itemOptions];
+    }
+    if (decision.cut && decision.options.length && itemOptions.length && !fitsItem(decision.options)) decision.options = [];
+    if (askedItem && !decision.asking) decision.asking = askedItem.id;
     if (flow.editing) flow.editTurns = editTurns + 1;
     else {
       flow.asked = asked + 1;
@@ -1924,8 +2576,10 @@ export const createAgent = ({
       return turn.reply(buildText(turn.t("draft.ask_description", { service: draft.serviceName })));
     }
     // The budget is never asked (a client who names one keeps it); see recommendDraftBudget below.
-    // Nor the timeline when the client already gave one, or the service needs none.
-    if (!draft.timeline && needsTimeline(turn, draft)) {
+    // Nor the timeline when the client already gave one, the service needs none, or it was already
+    // asked (by the AI or these buttons): never the same question twice.
+    const timelineAsked = draft.timelineAsked || (Array.isArray(draft.askedIds) && draft.askedIds.includes("__timeline"));
+    if (!draft.timeline && needsTimeline(turn, draft) && !timelineAsked) {
       turn.session.step = "wiz_timeline";
       noteAsked(draft, "__timeline");
       return turn.reply(
@@ -1935,6 +2589,8 @@ export const createAgent = ({
         })
       );
     }
+    // No timeline from the client: the price table's usual time, never "To be discussed".
+    await fillTimelineFromPrice(turn, draft);
     await recommendDraftBudget(turn);
     return showReview(turn);
   };
@@ -2001,6 +2657,77 @@ export const createAgent = ({
     turn.session.mode = "freelancer";
     turn.session.step = null;
     return sendFreelancerMenu(turn, turn.t("expert_side.mode_on"));
+  };
+
+  // ---------------------------------------------------------------- a client who wants to get hired
+  // Round 4 (1.14): a client without the expert role who says they want work ("I want to get hired",
+  // "mujhe kaam chahiye", "Get hired") gets the expert sign-up in the same chat: the email when the
+  // account has none (Settings → Sign-up → Ask for email), then the expert role is added (the client
+  // role and their projects stay) and the expert profile link follows, as for a new expert.
+  // Settings → Sign-up → "Clients can sign up as experts" switches it off.
+
+  /** A "Get hired" tap from someone with an account but no expert role. */
+  const wantsToGetHiredByTap = (turn) => Boolean(turn.user) && !hasRole(turn.user, "FREELANCER") && turn.settings.signup.clientToExpert;
+
+  /** True when this client message asks to get hired (and the chat can sign them up as an expert). */
+  const wantsToGetHired = (turn) => {
+    if (turn.session.mode !== "client" || !turn.user || hasRole(turn.user, "FREELANCER") || !turn.settings.signup.clientToExpert) return false;
+    const text = turn.text;
+    if (TO_EXPERT_SIGNUP_RE.test(text)) return true;
+    return !inForm(turn) && WANTS_WORK_RE.test(text);
+  };
+
+  const startExpertSignup = async (turn) => {
+    turn.session.state.expertSignup = { at: now() };
+    turn.session.step = null;
+    if (turn.settings.signup.askEmail && needsEmail(turn.user)) {
+      turn.session.step = "exp_email";
+      return turn.reply(
+        buildButtons({
+          body: `${turn.t("signup.to_expert")}\n\n${turn.t("signup.ask_email")}`,
+          buttons: [{ id: "wa_skip_email", title: turn.t("signup.btn_skip_email") }],
+        })
+      );
+    }
+    await turn.reply(buildText(turn.t("signup.to_expert")));
+    return finishExpertSignup(turn);
+  };
+
+  /** The email typed at the expert sign-up (anything else: asked once more, with Skip). */
+  const expertSignupEmail = async (turn) => {
+    const email = String(turn.text.match(EMAIL_IN_TEXT_RE)?.[0] || "").toLowerCase();
+    if (!email || !EMAIL_RE.test(email)) {
+      return turn.reply(buildButtons({ body: turn.t("signup.email_invalid"), buttons: [{ id: "wa_skip_email", title: turn.t("signup.btn_skip_email") }] }));
+    }
+    let note = "";
+    if (typeof platform.setUserEmail === "function") {
+      const result = await platform.setUserEmail({ userId: turn.user.id, email }).catch((error) => {
+        logger.warn?.("[WhatsApp Agent] Email not saved:", error?.message || error);
+        return null;
+      });
+      if (result?.ok && result.user) turn.user = result.user;
+      else if (result?.reason === "taken") note = turn.t("signup.email_taken");
+    }
+    return finishExpertSignup(turn, { note });
+  };
+
+  /** The expert role is added (the client role and projects stay), then the profile link. */
+  const finishExpertSignup = async (turn, { note = "" } = {}) => {
+    turn.session.step = null;
+    if (!hasRole(turn.user, "FREELANCER") && typeof platform.addUserRole === "function") {
+      const updated = await platform.addUserRole(turn.user.id, "FREELANCER").catch((error) => {
+        logger.warn?.("[WhatsApp Agent] Could not add the expert role:", error?.message || error);
+        return null;
+      });
+      if (updated) turn.user = updated;
+    }
+    if (!hasRole(turn.user, "FREELANCER")) return turn.reply(buildText(clientError(turn.t)));
+    delete turn.session.state.expertSignup;
+    turn.session.mode = "freelancer";
+    applyLanguage(turn); // the expert side keeps the English texts
+    const first_name = firstName(knownClientName(turn.user) || turn.user.fullName);
+    await turn.reply(buildText([note, turn.t("signup.ready_expert", { first_name })].filter(Boolean).join("\n\n")));
+    return sendWebsiteLink(turn, "onboarding", { body: turn.t("signup.expert_profile"), displayText: turn.t("signup.btn_fill_profile") });
   };
 
   /** Freelancer text handled without the model. Returns true when handled. */
@@ -2116,12 +2843,13 @@ export const createAgent = ({
    * for (sales/options-api.js tailorPlanOptions, one model call; the table's lists when it fails).
    * The prices are always the table's. Never throws.
    */
-  const planFor = async (turn, draft, language = turn.lang) => {
+  const planFor = async (turn, draft, language = turn.lang, rowOverride = null) => {
     if (typeof salesOptions.buildPlanOptions !== "function") return null;
     const text = [draft.seed, draft.description, draft.title].filter(Boolean).join("\n");
     try {
       const table = await loadPriceTable(turn);
-      const price = priceFor(table, { serviceId: draft.serviceKey, text });
+      // rowOverride: the row of the one price (a smaller row that fits the budget, or the smaller start).
+      const price = rowOverride ? { row: rowOverride } : priceFor(table, { serviceId: draft.serviceKey, text });
       if (!price) return null;
       const plan = salesOptions.buildPlanOptions({ row: price.row, language, business: draft.businessName || null, text, table: Array.isArray(table) ? null : table });
       if (!(Number(plan?.basic?.amount) > 0 && Number(plan?.recommended?.amount) > 0)) return null;
@@ -2174,27 +2902,52 @@ export const createAgent = ({
     }
   };
 
+  /** "20%" in a built-in text → the plan's first part ("25%"); unchanged for 20. */
+  const withAdvancePercent = (text, percent) =>
+    Number(percent) > 0 && Number(percent) !== 20 ? String(text || "").replace(/(?<![\d.])20%/g, `${Number(percent)}%`) : String(text || "");
+
   /**
-   * "## Options" for the proposal saved on the website: the same options and promises as the chat, in
-   * the team's English words (Bot Control → Messages → Proposal options), the Sales Bot's when empty.
+   * The project's payment plan (its own copy, else its service's in Admin → Services, else the default
+   * for the work) and its first part with GST: { percent, base, gst, total }. An old project without a
+   * copy keeps the plan it was made with (platform.getProjectPaymentPlan). Never throws.
    */
-  const optionsMarkdown = (turn, plan, rounds, planWords) => {
+  const firstPartFor = async (turn, { projectId = null, serviceKey = null, serviceName = null, amount = 0, gstRate = null } = {}) => {
+    const key = serviceKey || turn.session.draft?.serviceKey || null;
+    const name = serviceName || turn.session.draft?.serviceName || null;
+    const read = async (method, input) => {
+      if (typeof platform[method] !== "function") return null;
+      return Promise.resolve()
+        .then(() => platform[method](input))
+        .then((value) => (value && typeof value === "object" ? value : null))
+        .catch(() => null);
+    };
+    let raw = projectId ? await read("getProjectPaymentPlan", projectId) : null;
+    if (!raw && key) raw = await read("getServicePaymentPlan", { serviceKey: key, serviceName: name });
+    const plan = planOrDefault(raw, defaultPaymentPlanFor(key, salesKeyFor(key), name));
+    const percent = Number(plan?.parts?.[0]?.percentage) > 0 ? Number(plan.parts[0].percentage) : 20;
+    const rate = Number(gstRate) > 0 ? Number(gstRate) : 0.18;
+    const base = Math.round((Math.round(Number(amount) || 0) * percent) / 100);
+    const gst = Math.round(base * rate);
+    return { percent, base, gst, total: base + gst };
+  };
+
+  /**
+   * "## Price" for the proposal saved on the website: the one accepted price and what it includes, with the
+   * same promises as the chat, in the team's English words. Never two options.
+   */
+  const priceMarkdown = (turn, plan, rounds, planWords, { percent = 20 } = {}) => {
     const t = turn.tEn || turn.t;
     const said = (key, vars, fallback) => tidy(t(key, vars)) || fallback;
-    const gst = gstPercent(plan);
-    const price = (amount) => `${optionPrice(amount, plan.unit, t)} + ${gst}% GST`;
-    const option = (name, entry) => [`### ${name}: ${price(entry.amount)}`, ...(entry.includes || []).map((item) => `- ${item}`)].join("\n"); // a markdown list on the website
     const scenario = shortScenario(plan.scenario);
     return [
-      `## ${said("proposal.md_heading", {}, "Options")}`,
+      `## ${said("proposal.md_price_heading", {}, "Price")}`,
+      [`### ${optionPrice(plan.amount, plan.unit, t)} + ${gstPercent(plan)}% GST`, ...(plan.includes || []).map((item) => `- ${item}`)].join("\n"),
       scenario ? `${scenario}${plan.time ? ` (${firstLower(plan.time)})` : ""}.` : null,
-      option(said("proposal.label_recommended", {}, "Recommended"), plan.recommended),
-      option(said("proposal.label_basic", {}, "Smaller start"), plan.basic),
       plan.adSpendNote && getMessageEntry("sales.ad_spend") ? said("sales.ad_spend", {}, "") : null,
       `**${said("proposal.md_plan_label", {}, "Payment plan")}:** ${said("proposal.plan", { plan: planWords }, paymentPlanLine("en"))}`,
       said("proposal.rounds", { rounds }, salesLine("changeRoundsText", "", "en", rounds, { free: true })),
       said("proposal.pm", {}, salesLine("pmUpdatesText", "", "en")),
-      said("proposal.refund", {}, salesLine("REFUND_48H_TEXT", "", "en")),
+      withAdvancePercent(said("proposal.refund", {}, salesLine("REFUND_48H_TEXT", "", "en")), percent),
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -2244,6 +2997,8 @@ export const createAgent = ({
     if (!project) return turn.reply(buildText(turn.t("projects.not_found")));
     // A card of an earlier proposal: its options are no longer the current ones.
     if (!offer?.plan || offer.projectId !== project.id) return payOnWebsite(turn, project);
+    // An old two-option button with a one-price proposal (round 4): the one price's pay step.
+    if (offer.single) return payForQuote(turn);
     const key = choice === "basic" ? "basic" : "recommended";
     const plan = offer.plan;
     const amount = Math.round(Number(plan[key]?.amount) || 0);
@@ -2267,13 +3022,16 @@ export const createAgent = ({
       marks: (offer.steps = offer.steps && typeof offer.steps === "object" ? offer.steps : {}),
       data: { option: key },
     });
-    const advance = installments(amount, Number(plan.gstRate) > 0 ? Number(plan.gstRate) : 0.18)[0];
-    const payBody = turn.t("pay.intro", {
-      option: turn.t(`proposal.label_${key}`),
-      price: optionPrice(amount, plan.unit, turn.t),
-      gst: gstPercent(plan),
-      advance: formatInr(advance.total),
-    });
+    const advance = await firstPartFor(turn, { projectId: project.id, serviceKey: offer.serviceKey, serviceName: offer.serviceName, amount, gstRate: plan.gstRate });
+    const payBody = withAdvancePercent(
+      turn.t("pay.intro", {
+        option: turn.t(`proposal.label_${key}`),
+        price: optionPrice(amount, plan.unit, turn.t),
+        gst: gstPercent(plan),
+        advance: formatInr(advance.total),
+      }),
+      advance.percent
+    );
     if (preview) return turn.reply(buildText(`${payBody}\n\n${turn.t("pay.preview")}`));
     if (salesOn(turn.phone) && typeof salesFlow.startFromProposal === "function") {
       const referral = pendingReferral(turn);
@@ -2326,7 +3084,30 @@ export const createAgent = ({
     return null;
   };
 
-  const generateAndSave = async (turn) => {
+  /** The one price on the draft: the proposal's budget (the client's own budget is kept for a later change). */
+  const applyPrice = (draft, quote) => {
+    if (!draft.budgetAccepted) draft.clientBudget = Number(quote.budget) > 0 ? Number(quote.budget) : null;
+    draft.budget = quote.amount;
+    draft.budgetRecommended = false;
+    draft.budgetAccepted = true;
+    draft.budgetUnit = quote.unit === "month" ? "month" : null;
+  };
+
+  /** A message with buttons now (not deferred: a step may follow); long text goes first, the buttons under a short line. */
+  const sendCard = async (turn, { header = null, body, close, buttons }) => {
+    const whole = [body, close].filter(Boolean).join("\n\n");
+    if (whole.length <= 1024) return turn.reply(buildButtons({ header, body: whole, buttons }));
+    await turn.reply(buildText(body));
+    return turn.reply(buildButtons({ header, body: close || turn.t("other.pick_option"), buttons }));
+  };
+
+  /**
+   * Writes and saves the proposal with the one price (accepted, or chosen now when the Sales flow has no
+   * Accept): its "## Price" has only that price, so the website, the lead, the prepayment and the AI PM all
+   * read the same number. announce: a "proposal ready" message now; else its line goes on top of the pay
+   * message (turn.proposalLine). Work without a price: the proposal with [Open website] [Edit] [Talk to a human].
+   */
+  const generateAndSave = async (turn, { announce = true } = {}) => {
     const draft = turn.session.draft || {};
     if (draft.flow && !draft.flow.done) return { ok: false, error: "Some questions are still open." };
     const missing = missingDraftFields(draft, { timelineNeeded: needsTimeline(turn, draft) });
@@ -2335,15 +3116,12 @@ export const createAgent = ({
     }
     if (!draft.title) draft.title = titleFromDescription(draft.description, draft.serviceName);
     await turn.reply(buildText(turn.t("review.writing")));
-    // The options (English for the website; the card is in the client's language). The project's
-    // budget is the Recommended price until an option is picked; a budget the client named stays.
-    const plan = await planFor(turn, draft, "en");
-    if (plan && (draft.budgetRecommended || !(Number(draft.budget) > 0))) {
-      draft.budget = plan.recommended.amount;
-      draft.budgetRecommended = true;
-      draft.budgetUnit = plan.unit === "month" ? "month" : null;
-    }
-    const payStep = Boolean(plan) && hasPayStep(turn);
+    const quote = draft.quote || (await ensureQuote(turn));
+    // English for the website's proposal page; the chat shows the client's language.
+    const plan = quote ? await singlePlanFor(turn, draft, quote, "en") : null;
+    if (plan) applyPrice(draft, quote);
+    const flow = await salesFlowFor(turn);
+    const payStep = Boolean(plan) && hasPayStep(turn) && activeSalesSteps(flow).includes("payment");
     const rounds = plan ? await changeRounds(turn) : DEFAULT_CHANGE_ROUNDS;
     const service = await loadServiceFlow(draft.serviceKey);
     const entries = visibleEntries(draft.flow);
@@ -2357,16 +3135,20 @@ export const createAgent = ({
           ]),
         ]
       : (turn.session.state.history || []).map((entry) => ({ role: entry.role, content: entry.content }));
-    const { markdown } = await platform.generateProposalMarkdown({ draft, clientName: turn.user.fullName, chatHistory, service });
+    const written = (await platform.generateProposalMarkdown({ draft, clientName: turn.user.fullName, chatHistory, service }))?.markdown;
+    // Never a "(Brand Name)": the business name, else the business type and the service.
+    const fallbackName = draft.businessName || brandFromText([draft.seed, draft.description].filter(Boolean).join("\n")) || namedWorkTitle(draft);
+    const markdown = withoutPlaceholders(written, fallbackName);
     // The questionnaire's business name already gave a title ("Ravi's Bakery – SEO"): keep it unless
     // the proposal names the project itself.
     const heading = titleFromMarkdown(markdown, { useBusinessName: !draft.businessName, exclude: [turn.user.fullName] });
     if (heading) draft.title = heading;
+    else if (isPlaceholderText(draft.title)) draft.title = namedWorkTitle(draft);
     const editingId = turn.session.state.editingProjectId;
-    // The website's proposal page shows the same options and promises as the chat ({plan}: the
-    // service's payment plan; a saved project keeps its own).
+    // {plan}: the service's payment plan; a saved project keeps its own.
     const planWordsEn = plan ? await planWordsFor(turn, { projectId: editingId || null, serviceKey: draft.serviceKey, serviceName: draft.serviceName, language: "en" }) : "";
-    const saved = plan ? `${String(markdown || "").trim()}\n\n${optionsMarkdown(turn, plan, rounds, planWordsEn)}` : markdown;
+    const first = plan ? await firstPartFor(turn, { projectId: editingId || null, serviceKey: draft.serviceKey, serviceName: draft.serviceName, amount: plan.amount, gstRate: plan.gstRate }) : null;
+    const saved = plan ? `${String(markdown || "").trim()}\n\n${priceMarkdown(turn, plan, rounds, planWordsEn, { percent: first.percent })}` : markdown;
     // A WhatsApp payment follows: the project waits as a DRAFT (like the Sales Bot's) until it is paid.
     const project = editingId
       ? await platform.updateProjectFromDraft({ user: turn.user, projectId: editingId, draft, markdown: saved })
@@ -2378,9 +3160,11 @@ export const createAgent = ({
     delete draft.reviewEdit;
     turn.session.state.lastMatches = [];
     turn.session.step = "proposal_ready";
+    turn.proposalSaved = true;
     if (plan) {
       turn.session.state.offer = {
         projectId,
+        single: true,
         plan,
         payStep,
         // A service the old code list doesn't know (one made in Admin → Services): the chosen row's price group.
@@ -2391,36 +3175,171 @@ export const createAgent = ({
         answers: offerAnswers(draft),
         at: now(),
       };
-    } else {
-      delete turn.session.state.offer;
-    }
-    const overview = clamp(stripMarkdown(markdown).split("\n").filter((line) => line.trim()).slice(1, 8).join("\n"), 420);
-    const summary = `${draftSummary({ ...draft, description: "" }, turn.t).trim()}\n\n${overview}`.trim();
-    const cardPlan = plan && turn.lang !== "en" ? (await planFor(turn, draft, turn.lang)) || plan : plan;
-    // The card in the client's language, kept so a "Continue" after a follow-up shows the same card.
-    if (plan && cardPlan !== plan) turn.session.state.offer.card = { lang: turn.lang, plan: cardPlan };
-    const planWords = cardPlan ? await planWordsFor(turn, { projectId, serviceKey: draft.serviceKey, serviceName: draft.serviceName }) : "";
-    const optionsText = cardPlan ? optionsCardText(turn.t, cardPlan, rounds, planWords) : "";
-    const header = (editingId ? turn.t("review.updated_header") : turn.t("review.ready_header")) || null;
-    // No experts before the 20% payment: never a "Find experts" button here.
-    deferCard(turn, {
-      header,
-      body: [summary, optionsText].filter(Boolean).join("\n\n"),
-      close: payStep ? turn.t("proposal.pick") : turn.t("review.ready_next"),
-      buttons: cardButtons(turn, { payStep, plan, projectId }),
-    });
-    if (plan) {
       projectStep(turn, "proposal_made", {
         service: draft.serviceKey || null,
         serviceName: draft.serviceName || null,
         projectId,
-        amount: plan.recommended.amount,
+        amount: plan.amount,
         once: `proposal_made:${projectId}`,
       });
+      // Accepted before the proposal: the funnel's option_picked (Accept), after proposal_made.
+      if (draft.quote?.accepted) {
+        projectStep(turn, "option_picked", {
+          service: draft.serviceKey || null,
+          serviceName: draft.serviceName || null,
+          projectId,
+          amount: plan.amount,
+          once: `option_picked:${plan.amount}`,
+          data: { option: "accepted", scope: plan.scope || null },
+        });
+      }
+    } else {
+      delete turn.session.state.offer;
     }
-    // A new client's email: asked once, now that they have a proposal (never before helping them).
-    if (!editingId) askEmailAfterProposal(turn);
+    const title = clamp(draft.title || turn.t("labels.your_project"), 80);
+    const readyLine = flowLine(turn, flow, "proposal", "text", "proposal.ready_line", { project: title });
+    if (plan && !announce) {
+      turn.proposalLine = readyLine;
+      return { ok: true, project_id: projectId, title: draft.title, ui_sent: true };
+    }
+    turn.proposalAnnounced = true;
+    // A new client's email: asked once, after the proposal; never after a pay link (nothing follows it).
+    if (!editingId && !payStep) askEmailAfterProposal(turn);
+    const header = (editingId ? turn.t("review.updated_header") : turn.t("review.ready_header")) || null;
+    const human = { id: "wa_human", title: turn.t("other.btn_talk_team") };
+    if (plan) {
+      const price = optionPrice(plan.amount, plan.unit, turn.t);
+      await sendCard(turn, {
+        header,
+        body: tidy([readyLine, flowLine(turn, flow, "price", "text", "quote.price", { price, gst: gstPercent(plan), scenario: shortScenario(plan.scenario), time: firstLower(localTimeline(plan.time, turn.lang)) })].join("\n\n")),
+        close: activeSalesSteps(flow).includes("accept") && !draft.quote?.accepted ? null : turn.t("review.ready_next"),
+        buttons: [
+          { id: `wa_site:project:${projectId}`, title: flowLine(turn, flow, "proposal", "button", "proposal.btn_view") },
+          { id: `wa_edit:${projectId}`, title: turn.t("review.btn_edit") },
+          human,
+        ],
+      });
+    } else {
+      const overview = clamp(stripMarkdown(markdown).split("\n").filter((line) => line.trim()).slice(1, 8).join("\n"), 420);
+      const summary = `${draftSummary({ ...draft, description: "" }, turn.t).trim()}\n\n${overview}`.trim();
+      // No experts before the 20% payment: never a "Find experts" button here.
+      await sendCard(turn, { header, body: summary, close: turn.t("review.ready_next"), buttons: cardButtons(turn, { payStep: false, plan: null, projectId }) });
+    }
     return { ok: true, project_id: projectId, title: draft.title, ui_sent: true };
+  };
+
+  /**
+   * After Accept: the pay link for the one price (the Sales Bot makes it and sends it with our words:
+   * the proposal-ready line and the payment message), never an extra confirm step. The preview shows the
+   * text and where the link goes. WhatsApp can't take the payment: the proposal on the website, or the team.
+   */
+  const payForQuote = async (turn) => {
+    const draft = turn.session.draft || {};
+    let offer = turn.session.state.offer;
+    const current = offer?.single && offer.projectId && offer.projectId === turn.session.lastProjectId && Number(offer.plan?.amount) === Number(draft.quote?.amount);
+    if (!current) {
+      // The Sales flow has no proposal step: the proposal is saved now, its line goes with the pay message.
+      const result = await generateAndSave(turn, { announce: false });
+      if (!result.ok) return askNextDraftField(turn);
+      offer = turn.session.state.offer;
+    }
+    if (!offer?.single) return null; // work without a price: the card with the website went out
+    const project = await assertOwnProject(turn, offer.projectId);
+    if (!project) return turn.reply(buildText(turn.t("projects.not_found")));
+    const plan = offer.plan;
+    const amount = Math.round(Number(plan.amount) || 0);
+    if (!(amount > 0)) return payOnWebsite(turn, project);
+    if (typeof platform.setProjectBudget === "function") {
+      await Promise.resolve()
+        .then(() => platform.setProjectBudget({ user: turn.user, projectId: project.id, amount }))
+        .catch((error) => logger.warn?.("[WhatsApp Agent] Project budget not set:", error?.message || error));
+    }
+    offer.chosen = "accepted";
+    turn.session.step = "proposal_ready";
+    // Accept is the "option picked" of the funnel (recorded once, also when the Sales flow has no Accept).
+    projectStep(turn, "option_picked", {
+      service: offer.serviceKey || null,
+      serviceName: offer.serviceName || null,
+      projectId: project.id,
+      amount,
+      once: `option_picked:${amount}`,
+      data: { option: "accepted", scope: plan.scope || null },
+    });
+    const first = await firstPartFor(turn, { projectId: project.id, serviceKey: offer.serviceKey, serviceName: offer.serviceName, amount, gstRate: plan.gstRate });
+    const flow = await salesFlowFor(turn);
+    const payText = flowLine(turn, flow, "payment", "text", "pay.accepted", {
+      price: optionPrice(amount, plan.unit, turn.t),
+      gst: gstPercent(plan),
+      advance: formatInr(first.total),
+      percent: first.percent,
+    });
+    // The project's own payment plan in words (Admin → Services → Payment plan; an old project keeps its own).
+    const planWords = await planWordsFor(turn, { projectId: project.id, serviceKey: offer.serviceKey || null, serviceName: offer.serviceName || null });
+    const planLine = planWords ? turn.t("proposal.plan", { plan: planWords }) : null;
+    const parts = [turn.proposalLine || null, payText, planLine].filter(Boolean);
+    // WhatsApp's limit for the text above a link button: the plan line goes first when it is too long.
+    const payBody = (parts.join("\n\n").length <= 1000 ? parts : parts.filter((part) => part !== planLine)).join("\n\n");
+    delete turn.proposalLine;
+    if (preview) return turn.reply(buildText(`${payBody}\n\n${withAdvancePercent(turn.t("pay.preview"), first.percent)}`));
+    if (salesOn(turn.phone) && typeof salesFlow?.startFromProposal === "function") {
+      const referral = pendingReferral(turn);
+      const payButton = flowStepText(flow, "payment", "button", turn.lang);
+      let result = null;
+      try {
+        result = await salesFlow.startFromProposal({
+          turn,
+          user: turn.user,
+          project,
+          amount,
+          chosenOption: plan.scope === "basic" ? "basic" : "recommended",
+          options: plan,
+          salesKey: offer.salesKey || null,
+          serviceName: offer.serviceName || null,
+          answers: offer.answers || [],
+          referral,
+          payBody,
+          language: turn.lang,
+          business: offer.business || null,
+          ...(payButton ? { payButton } : {}),
+        });
+      } catch (error) {
+        logger.warn?.("[WhatsApp Agent] Payment step failed:", error?.message || error);
+      }
+      if (result?.ok) {
+        if (referral) delete turn.session.state.pendingReferral;
+        return null;
+      }
+      if (result?.error && result.error !== "LATE_STAGE") logger.warn?.(`[WhatsApp Agent] Payment step not started (${result.error}).`);
+    }
+    return payOnWebsite(turn, project);
+  };
+
+  // "accept", "I accept", "ok accept", "accept karo", "manzoor", "deal": takes the price (also the button text typed).
+  const ACCEPT_TEXT_RE = /^(?:(?:ok(?:ay)?|yes|haan|ji)[\s,]+)?(?:i\s+)?(?:accept(?:ed)?|accept (?:it|this|karo|kar(?:\s+(?:diya|do|liya|raha|rahi))?|kiya|hai)|manzoor(?: hai)?|deal(?: done)?|done deal|स्वीकार(?: है)?)(?:\s+(?:₹|rs\.?)?\s*[\d,]+)?[\s!.]*$/i;
+
+  /** The client typed at the one price (waiting for Accept): accept it, or "the price is high". true when handled. */
+  const answerAtPrice = async (turn) => {
+    const draft = turn.session.draft || {};
+    if (!draft.quote || draft.waiting !== "accept") return false;
+    if (isPriceHighText(turn.text)) {
+      await priceHigh(turn);
+      return true;
+    }
+    if (ACCEPT_TEXT_RE.test(turn.text) || isGoAheadText(turn.text, turn.t)) {
+      await acceptQuote(turn, draft.quote.amount);
+      return true;
+    }
+    return false;
+  };
+
+  /** "Yes" / "Prepare my proposal" (the summary, or a card sent before the one price): on with the Sales flow. */
+  const goAhead = async (turn) => {
+    const draft = turn.session.draft || {};
+    if (!draft.serviceKey || (draft.flow && !draft.flow.done)) return askNextDraftField(turn);
+    if (draft.quote && draft.waiting === "accept") return acceptQuote(turn, draft.quote.amount);
+    turn.noPriceGo = true;
+    turn.session.step = "draft_review";
+    return runSalesSteps(turn);
   };
 
   /** The proposal card's buttons: the two options (WhatsApp takes the 20%), else the website and Edit; always Talk to a human. */
@@ -2445,6 +3364,13 @@ export const createAgent = ({
   const resendProposalCard = async (turn, offer) => {
     const project = await assertOwnProject(turn, offer.projectId).catch(() => null);
     if (!project) return sendMenu(turn);
+    if (offer.single) {
+      // The one price: its Accept again while it waits for one, else the pay step again.
+      turn.session.lastProjectId = project.id;
+      const draft = turn.session.draft || {};
+      if (draft.quote && draft.waiting === "accept") return sendAcceptCard(turn);
+      return payForQuote(turn);
+    }
     const rounds = await changeRounds(turn);
     const cardPlan = offer.card?.lang === turn.lang && offer.card?.plan ? offer.card.plan : offer.plan;
     const planWords = await planWordsFor(turn, { projectId: project.id, serviceKey: offer.serviceKey || null, serviceName: offer.serviceName || null });
@@ -2716,7 +3642,8 @@ export const createAgent = ({
       title: draft.title || project.title,
       description: draft.description || project.description,
       features: draft.features || [],
-      budget: draft.budget || project.budget || null,
+      // The client's own budget (an accepted price is not a budget: the change gets a fresh price).
+      budget: draft.budgetAccepted ? draft.clientBudget || null : draft.budget || (turn.session.state.offer?.single ? null : project.budget) || null,
       timeline: draft.timeline || project.timeline || null,
       businessName: draft.businessName || null,
       ...(draft.seed ? { seed: draft.seed } : {}),
@@ -2958,6 +3885,8 @@ export const createAgent = ({
     }
     // The email question after the proposal is optional: any other button carries on as usual.
     if (turn.session.step === "ask_email" && parsed.action !== "skip_email") turn.session.step = "proposal_ready";
+    // Another button during the expert sign-up's email question: the sign-up waits (it can start again).
+    if (turn.session.step === "exp_email" && parsed.action !== "skip_email") turn.session.step = null;
     switch (parsed.action) {
       case "hire": {
         const seed = turn.session.state.pendingSeed || "";
@@ -3027,15 +3956,22 @@ export const createAgent = ({
         turn.session.draft = { ...(turn.session.draft || {}), timeline: label || null };
         return askNextDraftField(turn);
       }
+      case "role":
+        // "Get hired" on an old welcome message, tapped by someone who already has an account.
+        if (parsed.args[0] === "freelancer" && wantsToGetHiredByTap(turn)) return startExpertSignup(turn);
+        return sendMenu(turn);
       case "skip_email":
+        // The expert sign-up of a client: no email, the expert role all the same.
+        if (turn.session.step === "exp_email") return finishExpertSignup(turn);
         // The email question after the proposal (the onboarding one is handled before this).
         if (turn.session.step === "ask_email") turn.session.step = "proposal_ready";
         return turn.reply(buildText(turn.t("signup.email_skipped")));
-      case "gen": {
-        const result = await generateAndSave(turn);
-        if (!result.ok) return askNextDraftField(turn);
-        return null;
-      }
+      case "gen":
+        // "Prepare my proposal" (the summary of work without a price, or a summary sent before the one price).
+        return goAhead(turn);
+      case "accept":
+        // [Accept ₹X] under the one price (or under the smaller start): wa_accept:<amount>.
+        return acceptQuote(turn, arg0);
       case "opt":
         // An option on the proposal card: wa_opt:<recommended|basic>:<project id>.
         return chooseOption(turn, arg0, arg1 || null);
@@ -3245,11 +4181,15 @@ export const createAgent = ({
     if (step === "wiz_timeline") {
       if (turn.text.length > 20 && !TIMELINE_CUE_RE.test(turn.text) && !findTimeline(turn.text, { loose: true })) {
         // "5 pages with a menu and a contact form" at the timeline question tells more about the work,
-        // not when: it joins the description and the timeline is asked again, once. The second time
-        // the timeline is left to be discussed, so the question never loops.
+        // not when: it joins the description. The timeline is never asked twice: the price table's
+        // usual time is used (askNextDraftField), else the summary has no timeline line.
         draft.description = clamp(`${draft.description || ""}\n${turn.text}`.trim(), 4000);
-        draft.timelineMisses = (draft.timelineMisses || 0) + 1;
-        if (draft.timelineMisses >= 2) draft.timeline = clamp(turn.tEn("review.timeline_open"), 60);
+        draft.timelineAsked = true;
+        return askNextDraftField(turn);
+      }
+      // "Not sure" / "pata nahi": nothing to record, and never asked again (the price table's time).
+      if (NOT_SURE_RE.test(turn.text.trim())) {
+        draft.timelineAsked = true;
         return askNextDraftField(turn);
       }
       draft.timeline = clamp(turn.text, 60);
@@ -3257,9 +4197,8 @@ export const createAgent = ({
     }
     if (step === "edit") {
       if (isGoAheadText(turn.text, turn.t)) {
-        // "OK, prepare it" after "What would you like to change?": the proposal.
-        const result = await generateAndSave(turn);
-        if (!result.ok) await askNextDraftField(turn);
+        // "OK, prepare it" after "What would you like to change?": on with the Sales flow (the price first).
+        await goAhead(turn);
         return null;
       }
       startReviewEdit(turn);
@@ -3280,6 +4219,11 @@ export const createAgent = ({
    */
   const handleClientText = async (turn) => {
     const step = turn.session.step;
+    if (step === "exp_email") {
+      // The expert sign-up of a client: their email.
+      await expertSignupEmail(turn);
+      return true;
+    }
     if (step === "ask_email") {
       // Asked once after the proposal: an email is saved; anything else carries on as usual.
       turn.session.step = "proposal_ready";
@@ -3292,7 +4236,10 @@ export const createAgent = ({
     if (turn.session.step === "proposal_ready") {
       // Under the proposal card: "go with 23000" / "smaller" picks an option, "edit" changes the proposal.
       const offer = turn.session.state.offer;
-      const choice = offer?.payStep && offer.projectId === turn.session.lastProjectId ? typedOption(turn.text, offer.plan) : null;
+      // A Sales flow with Accept after the proposal: "yes" / "accept" / "price is high" at it.
+      if (await answerAtPrice(turn)) return true;
+      // Only an older two-option card has options to type.
+      const choice = offer?.payStep && !offer.single && offer.projectId === turn.session.lastProjectId ? typedOption(turn.text, offer.plan) : null;
       if (choice) {
         await chooseOption(turn, choice, offer.projectId);
         return true;
@@ -3315,10 +4262,11 @@ export const createAgent = ({
       return true;
     }
     if (step === "draft_review") {
+      // At the one price: "accept" / "yes" takes it, "the price is high" gets the smaller start (once).
+      if (await answerAtPrice(turn)) return true;
       // "Yes" in any words or language (no length limit when it asks for no change), or a button text typed.
       if (isGoAheadText(turn.text, turn.t)) {
-        const result = await generateAndSave(turn);
-        if (!result.ok) await askNextDraftField(turn);
+        await goAhead(turn);
         return true;
       }
       if (/^(no|nope|nah|not now|wait)\b/i.test(turn.text)) {
@@ -3839,7 +4787,10 @@ export const createAgent = ({
     }
     const text = turn.text;
     const recent = Array.isArray(state.inbound) ? state.inbound : [];
-    const automated = Boolean(text) && !MEDIA_PLACEHOLDER_RE.test(text) && looksAutomated(text, recent);
+    // The bot just asked something (a question, buttons, or a step waiting for an answer): the same
+    // text again is the client answering again, not a bot's repeat (see looksAutomated).
+    const botJustAsked = Boolean(state.botAsked) || Boolean(turn.session.step);
+    const automated = Boolean(text) && !MEDIA_PLACEHOLDER_RE.test(text) && looksAutomated(text, recent, { botAsked: botJustAsked });
     if (text && !MEDIA_PLACEHOLDER_RE.test(text)) state.inbound = [...recent, { text: clamp(text, 300), at: now() }].slice(-RECENT_INBOUND);
     if (state.botSuspected) {
       const pausedFor = now() - Number(state.botSuspected.at || 0);
@@ -3992,6 +4943,9 @@ export const createAgent = ({
         await handoff(turn);
       } else if (!inForm(turn) && DASHBOARD_RE.test(turn.text)) {
         await sendWebsiteLink(turn, "dashboard");
+      } else if (wantsToGetHired(turn)) {
+        // A client who wants work: the expert sign-up in this chat (round 4, 1.14).
+        await startExpertSignup(turn);
       } else if (
         turn.session.mode === "client" &&
         TO_FREELANCER_RE.test(turn.text) &&

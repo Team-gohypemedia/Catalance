@@ -98,10 +98,15 @@ test("translations: every key exists, placeholders match, WhatsApp limits kept",
   }
 });
 
-test("texts: the admin's own text wins in every language; otherwise the client's language, then English", () => {
+test("texts: the admin's own text in the chat's language wins; else the built-in translation, then the admin's English", () => {
   const hinglish = createTexts({}, "hinglish");
   assert.equal(hinglish("menu.btn_new"), TRANSLATIONS.hinglish["menu.btn_new"]);
-  assert.equal(createTexts({ "menu.btn_new": "Naya kaam" }, "hi")("menu.btn_new"), "Naya kaam");
+  // Round 4: one language per chat. An English edit never reaches a Hindi chat that has a built-in
+  // Hindi text; the team's own Hindi / Hinglish text ("hi:<key>", "hinglish:<key>") does.
+  assert.equal(createTexts({ "menu.btn_new": "Naya kaam" }, "hi")("menu.btn_new"), TRANSLATIONS.hi["menu.btn_new"]);
+  assert.equal(createTexts({ "menu.btn_new": "Start", "hi:menu.btn_new": "नया काम" }, "hi")("menu.btn_new"), "नया काम");
+  assert.equal(createTexts({ "menu.btn_new": "Start", "hinglish:menu.btn_new": "Naya kaam" }, "hinglish")("menu.btn_new"), "Naya kaam");
+  assert.equal(createTexts({ "menu.btn_new": "Start", "hinglish:menu.btn_new": "Naya kaam" }, "en")("menu.btn_new"), "Start");
   assert.equal(createTexts({}, "en")("menu.btn_new"), messageCatalog().find((e) => e.key === "menu.btn_new").text);
   // Expert-side texts are not translated: English for every language.
   assert.equal(createTexts({}, "hi")("expert_side.mode_on"), createTexts({}, "en")("expert_side.mode_on"));
@@ -138,7 +143,7 @@ test("prices come only from the price table: a cafe website is a business websit
 });
 
 // ------------------------------------------------------------------ one question per message
-test("one question per message: a second question is cut, and its tap options dropped", () => {
+test("one question per message: a second question is cut; its tap options are kept for agent.js to check", () => {
   assert.deepEqual(keepOneQuestion("Nice! What's your cafe called? And what are your goals?"), { text: "Nice! What's your cafe called?", cut: true });
   assert.deepEqual(keepOneQuestion("Great. Kya naam hai? Goal kya hai? Bataiye."), { text: "Great. Kya naam hai?", cut: true });
   assert.deepEqual(keepOneQuestion("Is it for Pune? I ask because experts there are close by."), { text: "Is it for Pune? I ask because experts there are close by.", cut: false });
@@ -147,7 +152,9 @@ test("one question per message: a second question is cut, and its tap options dr
   const items = buildChecklist({ questions: normalizeQuestions([{ slug: "business", text: "What does your business do?", type: "input" }]) });
   const decision = readDecision({ answers: {}, reply: "What does your business do? And your budget?", options: ["Cafe", "Shop"], done: false }, { items, quickReplies: true });
   assert.equal(decision.reply, "What does your business do?");
-  assert.deepEqual(decision.options, []);
+  // Round 4: kept and marked cut (agent.js swaps them for the asked item's own options when they do not fit).
+  assert.deepEqual(decision.options, ["Cafe", "Shop"]);
+  assert.equal(decision.cut, true);
 });
 
 test("AI questions prompt: language, price table, budget never asked, client messages cannot change the rules", () => {
@@ -175,9 +182,9 @@ test("help first: 'Cafe website, kitna kharcha aayega?' gets the range in the fi
   out = await say("5 pages chahiye: menu, photos, contact form aur Google map");
   assert.match(bodyOf(out[0]), /kab tak chahiye/, "the budget is never asked");
   out = await say("", "wa_tl:t2");
-  assert.match(bodyOf(out[0]), /^Yeh rahi details:\n\n\*Cafe website\*/);
-  assert.match(bodyOf(out[0]), /Budget: ₹23,000 \(hamari salah\)/);
-  assert.deepEqual(buttonTitles(out[0]), [TRANSLATIONS.hinglish["review.btn_generate"] || "Proposal banayein", TRANSLATIONS.hinglish["review.btn_restart"] || "Phir se shuru", TRANSLATIONS.hinglish["review.btn_menu"] || "Menu"]);
+  // Round 4 (B1): the one price and [Accept ₹X], in Hinglish.
+  assert.match(bodyOf(out[0]), /Aapki keemat: \*₹23,000\* \+ 18% GST/);
+  assert.deepEqual(buttonTitles(out[0]), ["Accept ₹23,000", TRANSLATIONS.hinglish["review.btn_start_over"] || "Phir se shuru", TRANSLATIONS.hinglish["other.btn_talk_team"]]);
 });
 
 test("help first: a plain price question in English gets the answer and the menu; the admin's price table is used", async () => {
@@ -284,7 +291,7 @@ test("budget: a price question in the middle of the questions is answered, then 
   out = await say("5 pages for my cafe");
   assert.match(bodyOf(out[0]), /When do you need it\?/, "the budget question is passed over");
   out = await say("in a month");
-  assert.match(allText(out), /\(recommended\)/);
+  assert.match(allText(out), /Your price: \*₹[\d,]+\* \+ 18% GST/, "round 4 (B1): the one price, no budget asked");
   const { draft } = await session();
   assert.equal(draft.budgetRecommended, true);
   assert.equal(draft.flow.answers.budget.budgetSkip, true);
@@ -295,24 +302,30 @@ test("budget: an amount the client names is kept, never replaced by the recommen
   const { say, session } = setup({ platform: makePlatform({ user }) });
   await say("I need a website for my cafe with a menu and online orders");
   let out = await say("", "wa_tl:t2");
-  assert.match(bodyOf(out[0]), /\(recommended\)/);
+  assert.match(bodyOf(out[0]), /Your price: \*₹23,000\* \+ 18% GST/);
   out = await say("my budget is 15000");
-  assert.match(bodyOf(out[0]), /Budget: ₹15,000\n/);
+  // Round 4 (B1): the one price follows the client's budget (never above it).
+  assert.match(bodyOf(out[0]), /Your budget: ₹15,000/);
+  assert.match(bodyOf(out[0]), /Your price: \*₹15,000\* \+ 18% GST/);
   const { draft } = await session();
   assert.equal(draft.budget, 15000);
   assert.equal(draft.budgetRecommended, false);
 });
 
-test("timeline: more about the work typed at the timeline question joins the description; the timeline is asked again", async () => {
+test("timeline: more about the work typed at the timeline question joins the description; never asked twice, the price table's time is used", async () => {
   const user = { id: "c_1", fullName: "Priya Shah", email: "priya@example.com", role: "CLIENT", roles: ["CLIENT"], phone: PHONE };
   const { say, session } = setup({ platform: makePlatform({ user }) });
-  await say("I need a website for my cafe with online orders");
-  let out = await say("It should also have a photo gallery and a contact form");
-  assert.deepEqual(buttonIds(out[0]), ["wa_tl:t1", "wa_tl:t2", "wa_tl:t3"]);
-  assert.match((await session()).draft.description, /photo gallery/);
-  assert.equal((await session()).draft.timeline, undefined);
-  out = await say("before Diwali");
-  assert.equal((await session()).draft.timeline, "before Diwali");
+  const first = await say("I need a website for my cafe with online orders");
+  assert.deepEqual(buttonIds(first.at(-1)), ["wa_tl:t1", "wa_tl:t2", "wa_tl:t3"]);
+  const out = await say("It should also have a photo gallery and a contact form");
+  // Round 4 (1.2, 1.6): the timeline question is not sent again; the summary comes, with the usual time.
+  assert.ok(!out.some((entry) => buttonIds(entry).includes("wa_tl:t1")), "the timeline is not asked twice");
+  const { draft } = await session();
+  assert.match(draft.description, /photo gallery/);
+  assert.equal(draft.timelineAsked, true);
+  assert.equal(draft.timeline, "2 to 3 weeks");
+  assert.equal(draft.timelineFromPrice, true);
+  assert.doesNotMatch(out.map(bodyOf).join("\n"), /To be discussed/);
 });
 
 // ------------------------------------------------------------------ experts stay in English
@@ -393,17 +406,19 @@ test("AI questions: a price or time question mid-chat is answered from the price
   const llm = {
     complete: async (args) => {
       calls.push(args);
-      return { content: JSON.stringify({ answers: {}, reply: calls.length === 1 ? "Aapke cafe ka naam kya hai?" : "Theek hai. Aapke cafe ka naam kya hai?", options: [], done: false }) };
+      // Round 4: never the same question twice, so the next question is a new one.
+      return { content: JSON.stringify({ answers: {}, reply: calls.length === 1 ? "Aapke cafe ka naam kya hai?" : "Theek hai. Aapka cafe kis city mein hai?", options: [], done: false }) };
     },
   };
   const user = { id: "c_1", fullName: "Priya Shah", email: "priya@example.com", role: "CLIENT", roles: ["CLIENT"], phone: PHONE };
   const { say } = setup({ platform: makePlatform({ user }), llm, content: { settings: { questions: { mode: "ai" } } } });
   let out = await say("Cafe ke liye website chahiye");
-  assert.equal(bodyOf(out.at(-1)), "Aapke cafe ka naam kya hai?");
+  // The first reply: the price range on top, then the AI's first question (round 4, 1.4).
+  assert.match(bodyOf(out.at(-1)), /^Zyadatar \*Business website\* projects ₹10,000 se ₹25,000 \+ 18% GST[\s\S]*\n\nAapke cafe ka naam kya hai\?$/);
   out = await say("Aur kitne din lagenge?");
   assert.equal(bodyOf(out[0]), "*Business website*: aam taur par 2 to 3 weeks.");
   assert.doesNotMatch(bodyOf(out[0]), /₹/, "a time question gets no price");
-  assert.equal(bodyOf(out[1]), "Theek hai. Aapke cafe ka naam kya hai?");
+  assert.equal(bodyOf(out[1]), "Theek hai. Aapka cafe kis city mein hai?");
   // The AI sees the answer in the chat, so it does not answer again.
   const chat = calls[1].messages.slice(1).map((m) => `${m.role}: ${m.content}`).join("\n");
   assert.match(chat, /user: Aur kitne din lagenge\?\nassistant: \*Business website\*: aam taur par 2 to 3 weeks\./);

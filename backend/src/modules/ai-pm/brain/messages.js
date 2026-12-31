@@ -17,7 +17,9 @@
 // into a fixed message through training.
 
 import { checkOutgoing } from "../guard.js";
+import { withoutRoundCount } from "../change-limit.js"; // round 4 (C2): no round numbers with "No limit"
 import { PAYMENT_MESSAGE_GROUPS, PAYMENT_MESSAGES, PAYMENT_SAMPLE_VARS } from "./messages-payments.js"; // WS-D
+import { BILLING_MESSAGE_GROUPS, BILLING_MESSAGES, BILLING_SAMPLE_VARS } from "./messages-billing.js"; // round 4 (F): monthly services
 
 /** Characters allowed per kind of text. Messages go to the project chat, WhatsApp and email. */
 export const KIND_LIMITS = Object.freeze({
@@ -56,6 +58,7 @@ export const AI_PM_MESSAGE_GROUPS = Object.freeze([
   // WS-B2
   { id: "inputs", title: "Files and access from the client", description: "Asking the client for the logo, photos, page text or access a step needs (SOP steps marked \"Needs the client\"), the reminders, and what the expert is told." },
   ...PAYMENT_MESSAGE_GROUPS, // WS-D
+  ...BILLING_MESSAGE_GROUPS, // round 4 (F)
 ]);
 
 const m = (key, group, kind, label, text, options = {}) => ({
@@ -143,7 +146,7 @@ const CATALOG = [
   m("fact.task_approved", "updates", "line", "Fact: a task is approved", "\"{task}\" is approved and done.", { ...C, vars: ["task"] }),
   m("fact.phase_approved", "updates", "line", "Fact: a part is approved", "\"{phase}\" is approved.", { ...C, vars: ["phase"] }),
   m("fact.task_ready", "updates", "line", "Fact: ready for review", "\"{task}\" is ready for your review.", { ...C, vars: ["task"] }),
-  m("fact.change_added", "updates", "line", "Fact: a change was added", "Your change request was added for the expert (change round {round} of {max}).", { ...C, vars: ["round", "max"], hint: "{max} is the number of change rounds included (Rules)." }),
+  m("fact.change_added", "updates", "line", "Fact: a change was added", "Your change request was added for the expert.", { ...C, vars: ["round", "max"], hint: "{round} is the change number, {max} the change rounds included (Rules). With Rules → \"Change rounds included in each part\" on \"No limit\", {round} and {max} are left out of the sent text (with the words around them in brackets)." }),
   m("fact.phase_ongoing", "updates", "line", "Fact: work is going on", "Work on \"{phase}\" is going on.", { ...C, vars: ["phase"] }),
   m("fact.phase_checking", "updates", "line", "Fact: the team is checking the work", "Our team is checking the work on \"{phase}\" today and will update you soon.", { ...C, vars: ["phase"], hint: "Used instead of \"Work is going on\" when the expert has not replied or work is late. Never says the work is on track." }),
 
@@ -186,10 +189,10 @@ const CATALOG = [
   m("subject.hold", "holding", "subject", "Email subject of a holding reply", "{title}: we got your message", { ...C, vars: ["title"] }),
 
   // ------------------------------------------------------------ WS-B1: changes and rework
-  m("change.confirm", "changes", "text", "Client: change noted", "Noted. Your change was sent to the expert (change round {round} of {max}): \"{change}\". I'll share the new version with you when it is ready.", { ...C, vars: ["round", "max", "change"], hint: "{change} is the client's own words, shortened. {max} is the change rounds included in each part (Rules)." }),
-  m("change.rework_confirm", "changes", "text", "Client: rework noted", "Noted. The expert will rework this to match your feedback: \"{change}\". This does not use one of your change rounds.", { ...C, vars: ["change"], hint: "Sent when the work did not match the brief or earlier feedback." }),
+  m("change.confirm", "changes", "text", "Client: change noted", "Noted. Your change was sent to the expert: \"{change}\". I'll share the new version with you when it is ready.", { ...C, vars: ["round", "max", "change"], hint: "{change} is the client's own words, shortened. {round} is the change number, {max} the change rounds included in each part (Rules). With Rules → \"Change rounds included in each part\" on \"No limit\", {round} and {max} are left out of the sent text (with the words around them in brackets)." }),
+  m("change.rework_confirm", "changes", "text", "Client: rework noted", "Noted. The expert will rework this to match your feedback: \"{change}\". This is a fix, not a new change.", { ...C, vars: ["change"], hint: "Sent when the work did not match the brief or earlier feedback." }),
   m("change.over_limit", "changes", "text", "Client: no change rounds left", "Noted. This part has already used its {max} included change rounds, so our team will check this change and reply to you shortly ({hours}).", { ...C, vars: ["max", "hours"], hint: "The project manager gets a decision about an extra round." }),
-  m("change.expert_round", "changes", "text", "Expert: a new change from the client", "Hi {name}, the client asked for a change on {project} (change round {round} of {max}). Please do it first.", { ...E, vars: ["name", "project", "round", "max"], hint: `Sent right away (in working hours), not only in the next morning's list. ${PROJECT_HINT}` }),
+  m("change.expert_round", "changes", "text", "Expert: a new change from the client", "Hi {name}, the client asked for a change on {project}. Please do it first.", { ...E, vars: ["name", "project", "round", "max"], hint: `Sent right away (in working hours), not only in the next morning's list. With Rules → "Change rounds included in each part" on "No limit", {round} and {max} are left out of the sent text (with the words around them in brackets). ${PROJECT_HINT}` }),
   m("change.expert_extra", "changes", "text", "Expert: an extra change approved by Catalance", "Hi {name}, Catalance approved an extra change from the client on {project}. Please do it first.", { ...E, vars: ["name", "project"], hint: PROJECT_HINT }),
   m("change.expert_rework", "changes", "text", "Expert: rework on earlier feedback", "Hi {name}, the client says this does not match the brief or their feedback yet, so please rework it on {project}. This is rework, not a new change round.", { ...E, vars: ["name", "project"], hint: PROJECT_HINT }),
   m("change.expert_reply", "changes", "line", "Expert: how to reply (numbered)", "When it is ready, reply here with \"{number} done\" and the link to the new version.", { ...E, vars: ["number"], hint: "{number} is the task's number in today's list." }),
@@ -240,6 +243,8 @@ const CATALOG = [
   m("subject.input_expert", "inputs", "subject", "Email subject: about the client's files", "{title}: files from the client", { ...E, vars: ["title"] }),
   // ------------------------------------------------------------ approvals, payment points, handover (WS-D)
   ...PAYMENT_MESSAGES,
+  // ------------------------------------------------------------ monthly services (round 4, F)
+  ...BILLING_MESSAGES,
 ];
 
 const BY_KEY = new Map(CATALOG.map((entry) => [entry.key, entry]));
@@ -273,6 +278,7 @@ export const SAMPLE_VARS = Object.freeze({
   due: "Wednesday",
   client: "Priya",
   ...PAYMENT_SAMPLE_VARS, // WS-D
+  ...BILLING_SAMPLE_VARS, // round 4 (F)
 });
 
 export const getMessageEntry = (key) => BY_KEY.get(key) || null;
@@ -300,7 +306,11 @@ export const hasOverride = (overrides, key) => {
 /** t(key, vars): the team's wording when they changed it, otherwise the built-in English text. */
 export const createAiPmTexts = (overrides = {}) => {
   const own = ownMap(overrides);
-  return (key, vars = {}) => fillPlaceholders(hasOverride(own, key) ? own[key] : BY_KEY.has(key) ? BY_KEY.get(key).text : key, vars);
+  return (key, vars = {}) => {
+    const template = hasOverride(own, key) ? own[key] : BY_KEY.has(key) ? BY_KEY.get(key).text : key;
+    // Round 4: max "" = no limit on change rounds → a team text that still uses {round}/{max} drops them.
+    return fillPlaceholders(vars && vars.max === "" ? withoutRoundCount(template) : template, vars);
+  };
 };
 
 const cleanText = (value) =>

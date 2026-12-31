@@ -14,9 +14,10 @@
 
 import { PAYMENT_STEP, PHASE_STATUS, TASK_STATUS, WAITING_ON } from "./constants.js";
 
-// The most change rounds per phase AI PM Control → Rules can include (brain/settings.js maxRevisionRounds).
-// The engine decides when a round needs a person; the store only refuses nonsense numbers.
-const REVISION_ROUND_CEILING = 10;
+// A sanity ceiling on a phase's numbered change rounds. The engine decides when a round needs a person
+// (Rules → "Change rounds included in each part", 0 = no limit since round 4); the store only refuses
+// nonsense numbers, so with no limit a part can take many changes.
+const REVISION_ROUND_CEILING = 200;
 import { atIst, isWorkingDay, istDateKey, istParts } from "./clock.js";
 
 export const DUE_HOUR = 18; // 6 pm IST on the due day

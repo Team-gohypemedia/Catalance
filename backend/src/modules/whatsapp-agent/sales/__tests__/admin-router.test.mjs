@@ -41,7 +41,7 @@ const createFakePrisma = () => {
   };
 };
 
-const startApp = async ({ admin = true, prisma = createFakePrisma(), settings = createMemorySettingsStore() } = {}) => {
+const startApp = async ({ admin = true, prisma = createFakePrisma(), settings = createMemorySettingsStore(), archivedPhones } = {}) => {
   const app = express();
   const fakeAuth = (req, _res, next) => {
     if (!admin) {
@@ -53,7 +53,7 @@ const startApp = async ({ admin = true, prisma = createFakePrisma(), settings = 
     return next();
   };
   app.use(express.json());
-  app.use("/admin", createSalesAdminRouter({ getPrisma: async () => prisma, getSettings: () => settings, auth: [fakeAuth] }));
+  app.use("/admin", createSalesAdminRouter({ getPrisma: async () => prisma, getSettings: () => settings, auth: [fakeAuth], ...(archivedPhones ? { archivedPhones } : {}) }));
   app.use((error, _req, res, _next) => res.status(error.statusCode || 500).json({ message: error.message }));
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
@@ -162,6 +162,29 @@ test("GET /leads: filters by stage and q, caps the limit at 200", async () => {
     assert.ok(!byName.OR.some((c) => c.phone));
   } finally {
     await app.close();
+  }
+});
+
+test("GET /leads (round 4): archived chats are hidden; ?archived=1 lists only them", async () => {
+  const app = await startApp({ archivedPhones: async () => ["919822222222", "9822222222"] });
+  try {
+    await app.call("GET", "/leads");
+    assert.deepEqual(app.prisma.calls.findMany.at(-1).where.phone, { notIn: ["919822222222", "9822222222"] });
+    assert.deepEqual(app.prisma.calls.count.at(-1).where.phone, { notIn: ["919822222222", "9822222222"] }, "not counted either");
+    await app.call("GET", "/leads?archived=1&stage=paid");
+    const where = app.prisma.calls.findMany.at(-1).where;
+    assert.deepEqual(where.phone, { in: ["919822222222", "9822222222"] });
+    assert.equal(where.stage, "paid");
+  } finally {
+    await app.close();
+  }
+  const none = await startApp({ archivedPhones: async () => { throw new Error("down"); } });
+  try {
+    const res = await none.call("GET", "/leads");
+    assert.equal(res.status, 200, "the list still works when the archive can't be read");
+    assert.equal(none.prisma.calls.findMany.at(-1).where.phone, undefined);
+  } finally {
+    await none.close();
   }
 });
 

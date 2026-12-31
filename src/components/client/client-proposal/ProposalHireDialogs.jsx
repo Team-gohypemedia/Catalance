@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { formatINR } from "@/shared/lib/currency";
 import { resolveKickoffAmount } from "@/shared/lib/project-pricing";
+import { isMonthlyPlan, resolvePlanSchedule } from "@/shared/lib/proposal-plan-schedule";
 import { resolveProposalTitle } from "./proposal-utils.js";
 
 export const PAYMENT_GUARANTEE_COPY =
@@ -41,6 +42,42 @@ const AmountRow = ({ label, amount, emphasize = false }) => (
   </div>
 );
 
+// round 4 (B2, doc 2.3): each part of the project's payment plan (its own copy of the service plan, or the
+// older 20/40/40 plan for a project without one) with its amount and GST, before the client pays.
+const PlanSchedule = ({ schedule, monthly = false }) => {
+  if (!schedule.length) return null;
+  return (
+    <div className="space-y-1.5 border-t border-border/70 pt-2.5">
+      <p className="text-xs font-medium text-foreground">{monthly ? "Payment plan (month 1)" : "Payment plan"}</p>
+      {schedule.map((part) => (
+        <div key={part.sequence} className="flex items-start justify-between gap-3 text-xs leading-5">
+          <span className="text-muted-foreground">
+            {part.percentage}%{part.label ? ` ${part.label}` : ""}
+          </span>
+          <span className="shrink-0 text-right text-foreground">
+            {formatINR(part.base)} + {formatINR(part.gst)} GST
+            <span className="block text-muted-foreground">= {formatINR(part.total)}</span>
+          </span>
+        </div>
+      ))}
+      {monthly ? (
+        <p className="text-xs leading-5 text-muted-foreground">
+          Each next month is billed in full (+ 18% GST) before it starts.
+        </p>
+      ) : null}
+    </div>
+  );
+};
+
+const planFor = (clientPrice, source) => {
+  const schedule = resolvePlanSchedule(clientPrice, source);
+  return {
+    schedule,
+    monthly: isMonthlyPlan(source),
+    firstPayment: schedule[0]?.base || resolveKickoffAmount(clientPrice, source),
+  };
+};
+
 export const HireQuoteDialog = memo(function HireQuoteDialog({
   candidate,
   isHiring,
@@ -49,6 +86,7 @@ export const HireQuoteDialog = memo(function HireQuoteDialog({
 }) {
   const invitee = candidate?.invitee || null;
   const clientPrice = Number(invitee?.clientPrice) || 0;
+  const plan = planFor(clientPrice, candidate?.proposal?.project || candidate?.proposal || null);
 
   return (
     <AlertDialog open={Boolean(invitee)} onOpenChange={onOpenChange}>
@@ -65,7 +103,8 @@ export const HireQuoteDialog = memo(function HireQuoteDialog({
         </AlertDialogHeader>
         <div className="space-y-2 rounded-[16px] border border-border/70 bg-muted/30 p-3.5">
           <AmountRow label="Project price" amount={clientPrice} emphasize />
-          <AmountRow label="First payment" amount={resolveKickoffAmount(clientPrice, candidate?.proposal?.project || candidate?.proposal || null)} />
+          <AmountRow label="First payment" amount={plan.firstPayment} />
+          <PlanSchedule schedule={plan.schedule} monthly={plan.monthly} />
         </div>
         <AlertDialogFooter className="gap-2 sm:gap-0 mt-2">
           <AlertDialogCancel className={cancelClassName} disabled={isHiring}>
@@ -93,8 +132,9 @@ export const PayAndStartDialog = memo(function PayAndStartDialog({
   onPay,
 }) {
   const clientPrice = resolveClientPrice(proposal || {});
-  // The project's own first part when the proposal carries its plan, else 20%.
-  const kickoffAmount = resolveKickoffAmount(clientPrice, proposal?.project || proposal || null);
+  // The project's own first part when the proposal carries its plan, else 20% (older projects).
+  const plan = planFor(clientPrice, proposal?.project || proposal || null);
+  const kickoffAmount = plan.firstPayment;
   const expertName = proposal?.recipientName || "";
 
   return (
@@ -112,6 +152,7 @@ export const PayAndStartDialog = memo(function PayAndStartDialog({
         <div className="space-y-2 rounded-[16px] border border-border/70 bg-muted/30 p-3.5">
           <AmountRow label="Project price" amount={clientPrice} />
           <AmountRow label="Pay now" amount={kickoffAmount} emphasize />
+          <PlanSchedule schedule={plan.schedule} monthly={plan.monthly} />
         </div>
         <div className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />

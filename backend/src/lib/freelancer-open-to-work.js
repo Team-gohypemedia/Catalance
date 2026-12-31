@@ -5,10 +5,20 @@ export const OPEN_TO_WORK_MIN_ACTIVE_PROJECT_COUNT = 5;
 
 const normalizeFreelancerId = (freelancerId) => String(freelancerId || "").trim();
 
+// round 4 (D): the admin "Open to Work" switch (FreelancerProfile.openToWorkOverride): "ON" / "OFF" win over
+// the automatic rule below; null (or anything else) = automatic (open while active projects < the limit).
+export const openToWorkFromOverride = (profile) => {
+  const value = String(profile?.openToWorkOverride || "").trim().toUpperCase();
+  if (value === "ON") return true;
+  if (value === "OFF") return false;
+  return null;
+};
+
 export const collectActiveProjectCounts = async () => {
   const activeProjects = await prisma.project.findMany({
     where: {
       status: { notIn: NON_ACTIVE_PROJECT_STATUSES },
+      deletedAt: null, // round 4 (D): deleted projects are no work
       proposals: {
         some: {
           status: "ACCEPTED",
@@ -52,6 +62,7 @@ export const syncFreelancerOpenToWorkStatus = async (freelancerId) => {
   const activeProjectCount = await prisma.project.count({
     where: {
       status: { notIn: NON_ACTIVE_PROJECT_STATUSES },
+      deletedAt: null, // round 4 (D): deleted projects are no work
       proposals: {
         some: {
           status: "ACCEPTED",
@@ -63,12 +74,12 @@ export const syncFreelancerOpenToWorkStatus = async (freelancerId) => {
 
   const existingProfile = await prisma.freelancerProfile.findUnique({
     where: { userId: targetFreelancerId },
-    select: { userId: true, openToWork: true, customProjectLimit: true },
+    select: { userId: true, openToWork: true, customProjectLimit: true, openToWorkOverride: true },
   });
 
   const limit = existingProfile?.customProjectLimit ?? OPEN_TO_WORK_MIN_ACTIVE_PROJECT_COUNT;
   const shouldBeOpenToWork =
-    activeProjectCount < limit;
+    openToWorkFromOverride(existingProfile) ?? activeProjectCount < limit;
 
   if (existingProfile?.openToWork === shouldBeOpenToWork) {
     return {
@@ -107,7 +118,7 @@ export const reconcileFreelancerOpenToWorkStatuses = async () => {
     select: {
       id: true,
       freelancerProfile: {
-        select: { userId: true, openToWork: true, customProjectLimit: true },
+        select: { userId: true, openToWork: true, customProjectLimit: true, openToWorkOverride: true },
       },
     },
   });
@@ -122,7 +133,7 @@ export const reconcileFreelancerOpenToWorkStatuses = async () => {
     const profile = user.freelancerProfile;
     const limit = profile?.customProjectLimit ?? OPEN_TO_WORK_MIN_ACTIVE_PROJECT_COUNT;
     const shouldBeOpenToWork =
-      activeProjectCount < limit;
+      openToWorkFromOverride(profile) ?? activeProjectCount < limit;
 
     if (profile) {
       if (profile.openToWork === shouldBeOpenToWork) {

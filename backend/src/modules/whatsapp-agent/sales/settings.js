@@ -23,6 +23,9 @@ import {
   MIN_QUESTIONS,
   NO_ACCEPT_REFUND_HOURS,
   NO_ACCEPT_UPDATE_HOURS,
+  INTERNAL_ROUND_HOURS,
+  PM_ALERT_HOURS,
+  ROUND2_EXPERTS,
   SERVICE_KEYS,
   SETTING_KEYS,
 } from "./constants.js";
@@ -32,6 +35,12 @@ import { toStoredPhone } from "../stored-phone.js";
 /** Who gets which team alert (talk_to_expert.routes): each route falls back to alertWhatsapp / alertEmails when empty. */
 export const ALERT_TYPES = Object.freeze(["talk", "high_value", "payment_failed", "new_lead"]);
 export const DEFAULT_PAYMENT_REMINDER_HOURS = 24;
+// Round 4 (B2): one sequence of exactly 3 follow-ups per lead, each this many hours after the chat went
+// quiet (senior's doc 1.12: 6 h, 36 to 48 h, 3 to 4 days). Each step has its own text in Bot Control →
+// Messages (sales.followup_1/2/3) and its own template (followups.templates.followup_1/2/3).
+export const FOLLOWUP_STEPS = 3;
+export const DEFAULT_FOLLOWUP_SEQUENCE_HOURS = Object.freeze([6, 42, 84]);
+export const MAX_FOLLOWUP_HOURS = 336; // 14 days
 
 // ------------------------------------------------------------------ helpers
 const isPlainObject = (value) =>
@@ -75,9 +84,15 @@ export const DEFAULT_SETTINGS = deepFreeze({
     routes: Object.fromEntries(ALERT_TYPES.map((type) => [type, { whatsapp: [], emails: [] }])),
   },
   // samples: { [price service]: [{ title, url }] } (up to 3 each), sent before the pay link with the reviews link.
-  [SETTING_KEYS.LINKS]: { reviewsUrl: "", expertSignupPath: EXPERT_SIGNUP_PATH, samples: {} },
+  // round 4 (B1): onlyWhenAsked = the reviews and samples go out only when the client asks for them (never
+  // before the pay link); afterPayQuestion = "Any questions? I'm here." after the pay link (off: nothing follows it).
+  [SETTING_KEYS.LINKS]: { reviewsUrl: "", expertSignupPath: EXPERT_SIGNUP_PATH, samples: {}, onlyWhenAsked: true, afterPayQuestion: false },
   [SETTING_KEYS.FOLLOWUPS]: {
     enabled: true,
+    // The 3 follow-ups of a lead's life, each `afterHours` after the chat went quiet (a reply cancels the
+    // pending one; later silence goes on with the ones left, the count never restarts).
+    sequence: DEFAULT_FOLLOWUP_SEQUENCE_HOURS.map((afterHours) => ({ afterHours })),
+    // The older rule (2 per stage), kept only for follow-ups planned before the sequence existed.
     firstAfterHours: [...FOLLOW_UP.firstAfterHours],
     secondAfterDays: [...FOLLOW_UP.secondAfterDays],
     maxPerStage: FOLLOW_UP.maxPerStage,
@@ -85,13 +100,18 @@ export const DEFAULT_SETTINGS = deepFreeze({
     // The approved template per follow-up (Admin → Templates): { name, language } plus what it needs (from Meta's list).
     // Empty name = templateName above, then the server default (catalance_notification_v2).
     templates: Object.fromEntries(TEMPLATE_KINDS.map((kind) => [kind, { name: "", language: "" }])),
-    // The pay link went out and is not paid after this many hours: one reminder (0 = never).
+    // No longer used (round 4: the payment reminder is folded into the 3 follow-ups); kept so saved values stay valid.
     paymentReminderHours: DEFAULT_PAYMENT_REMINDER_HOURS,
   },
   [SETTING_KEYS.REFUNDS]: {
     autoRefundNoAccept: false,
     noAcceptUpdateHours: NO_ACCEPT_UPDATE_HOURS,
     noAcceptRefundHours: NO_ACCEPT_REFUND_HOURS,
+    // round 4 (C2): expert rounds (sales/followups.js). Hours count from when round 1 was sent; 0 = that step is off.
+    round2Experts: ROUND2_EXPERTS,
+    expireUnansweredAtRound2: true,
+    internalAfterHours: INTERNAL_ROUND_HOURS,
+    pmAfterHours: PM_ALERT_HOURS,
   },
   // The only source of the company details (receipt, website invoice, trust answers, Razorpay). Empty = left out.
   [SETTING_KEYS.COMPANY]: { legalName: "", gstin: "", address: "", invoiceFromEmail: "" },
@@ -226,6 +246,17 @@ const priceRow = z
       .optional(),
     // "Ad spend is paid by you directly to Meta or Google." with the plan; unset = on for ads rows.
     adSpendNote: z.boolean().optional(),
+    // round 4 (B1): words that mean a small version of this row's work ("8 posts", "logo only"): the one
+    // price is then the row's Basic price. Empty = the bot's own words for the row's group (quote.js).
+    smallWords: z
+      .preprocess(
+        (value) => {
+          const list = typeof value === "string" ? value.split(/\r?\n|,/) : value;
+          return Array.isArray(list) ? list.map((item) => (typeof item === "string" ? item.trim().toLowerCase() : item)).filter((item) => item !== "") : list;
+        },
+        z.array(shortText(40, "Small scope word").pipe(z.string().min(2, "Small scope word: at least 2 letters"))).max(20, "At most 20 small scope words")
+      )
+      .optional(),
   })
   .superRefine((row, ctx) => {
     if (row.low > row.high) ctx.addIssue({ code: "custom", path: ["high"], message: "High must be ≥ low" });
@@ -246,6 +277,7 @@ const priceRow = z
     if (out.recommended == null) delete out.recommended;
     if (!out.includes || (!out.includes.basic.length && !out.includes.recommended.length)) delete out.includes;
     if (typeof out.adSpendNote !== "boolean") delete out.adSpendNote;
+    if (!Array.isArray(out.smallWords) || !out.smallWords.length) delete out.smallWords;
     if (!out.serviceId) delete out.serviceId;
     return out;
   });
@@ -297,6 +329,26 @@ const templatePick = z
   })
   .transform((value) => (value.name ? value : { name: "", language: "" }));
 
+// Round 4 (B2): exactly 3 follow-ups, each a whole number of hours after the chat went quiet, each later
+// than the one before (they count from the same moment).
+const followUpStep = z.object({
+  afterHours: z
+    .number({ invalid_type_error: "Hours must be a number", required_error: "Hours are required" })
+    .int("Hours must be a whole number")
+    .min(1, "At least 1 hour")
+    .max(MAX_FOLLOWUP_HOURS, `At most ${MAX_FOLLOWUP_HOURS} hours (14 days)`),
+});
+const followUpSequence = z
+  .array(followUpStep)
+  .length(FOLLOWUP_STEPS, `Exactly ${FOLLOWUP_STEPS} follow-ups per lead`)
+  .superRefine((steps, ctx) => {
+    steps.forEach((step, index) => {
+      if (index > 0 && step.afterHours <= steps[index - 1].afterHours) {
+        ctx.addIssue({ code: "custom", path: [index, "afterHours"], message: `Follow-up ${index + 1} must come later than follow-up ${index} (both count from when the chat went quiet)` });
+      }
+    });
+  });
+
 const SCHEMAS = {
   [SETTING_KEYS.PRICE_TABLE]: z
     .object({
@@ -319,6 +371,8 @@ const SCHEMAS = {
   }),
   [SETTING_KEYS.LINKS]: z.object({
     reviewsUrl: optionalHttpsUrl,
+    onlyWhenAsked: z.boolean(),
+    afterPayQuestion: z.boolean(),
     expertSignupPath: sitePathOrUrl,
     samples: z
       .record(priceServiceKey, z.array(sampleLink).max(3, "At most 3 sample links per service"))
@@ -328,6 +382,7 @@ const SCHEMAS = {
   }),
   [SETTING_KEYS.FOLLOWUPS]: z.object({
     enabled: z.boolean(),
+    sequence: followUpSequence,
     firstAfterHours: rangePair(1, 72, "First follow-up hours"),
     secondAfterDays: rangePair(1, 30, "Second follow-up days"),
     maxPerStage: z.number().int().min(0).max(2, "The spec allows at most 2 follow-ups per stage"),
@@ -344,11 +399,18 @@ const SCHEMAS = {
       autoRefundNoAccept: z.boolean(),
       noAcceptUpdateHours: z.number().int().min(1).max(168),
       noAcceptRefundHours: z.number().int().min(1).max(336),
+      // round 4 (C2): expert rounds
+      round2Experts: z.number().int().min(0, "Use 0 for no second round").max(5, "At most 5 (a project has at most 5 open invites)"),
+      expireUnansweredAtRound2: z.boolean(),
+      internalAfterHours: z.number().int().min(0, "Use 0 to skip the internal team step").max(336),
+      pmAfterHours: z.number().int().min(0, "Use 0 to skip telling the project manager").max(336),
     })
     .refine((value) => value.noAcceptUpdateHours <= value.noAcceptRefundHours, {
       path: ["noAcceptRefundHours"],
       message: "The refund time must be after the update time",
     }),
+  // round 4 (C2): the internal team and project manager steps run between round 2 and the refund (the
+  // scheduler keeps them inside that window), so an hours value saved before never resets the section.
   [SETTING_KEYS.COMPANY]: z.object({
     legalName: shortText(200, "Legal name"),
     gstin: z

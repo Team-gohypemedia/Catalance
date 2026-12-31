@@ -162,7 +162,8 @@ const loadViewer = async (db, req) => {
   return { id: userId, isLead: isActiveAdmin(user) };
 };
 
-const projectScopeFor = (viewer) => (viewer.isLead ? {} : { managerId: viewer.id });
+// round 4 (D): deleted / cancelled projects are left out
+const projectScopeFor = (viewer) => (viewer.isLead ? { deletedAt: null } : { managerId: viewer.id, deletedAt: null });
 
 // ------------------------------------------------------------------------------------------ health
 

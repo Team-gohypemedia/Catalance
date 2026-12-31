@@ -185,7 +185,11 @@ const EMPTY_ROW_FORM = {
   includesRecommended: "",
   // null = default (on for Performance Marketing rows, off for the rest).
   adSpendNote: null,
+  // round 4 (B1): words that mean a small version of this work ("8 posts"): the one price is then the
+  // row's Basic price. One per line; empty = the bot's own words for the service.
+  smallWords: "",
 };
+const MAX_SMALL_WORDS = 20;
 
 const MAX_INCLUDES = 5;
 const MAX_INCLUDE_CHARS = 48;
@@ -201,12 +205,18 @@ const adSpendDefault = (service) => service === "ads";
 
 // Follow-up templates (settings followups.templates) and team alert routes (talk_to_expert.routes).
 // Keep in step with backend sales/wa-templates.js TEMPLATE_KINDS and sales/settings.js ALERT_TYPES.
+// Round 4 (B2): one template per follow-up number; quiet_price / quiet_proposal (older picks by stage) stay saved
+// and are used when a follow-up number has no pick of its own.
 const TEMPLATE_KINDS = [
-  { value: "quiet_price", label: "Quiet after the price", hint: "The follow-up after the lead saw the prices and went quiet." },
-  { value: "quiet_proposal", label: "Quiet after the proposal", hint: "The follow-up after the proposal or the name question." },
-  { value: "payment_reminder", label: "Payment reminder", hint: "The one reminder when the first-part pay link is still unpaid." },
+  { value: "followup_1", label: "Follow-up 1", hint: "The first follow-up after the lead went quiet." },
+  { value: "followup_2", label: "Follow-up 2", hint: "The second follow-up (usually outside the 24-hour window, so a template goes out)." },
+  { value: "followup_3", label: "Follow-up 3", hint: "The last follow-up. Nothing more is sent after it." },
   { value: "expert_accepted", label: "Expert accepted", hint: "The message that an expert accepted the project." },
+  { value: "payment_reminder", label: "Payment link sent by the team", hint: "Resend link in the WhatsApp Inbox, when the chat is older than 24 hours." },
 ];
+const FOLLOWUP_STEP_COUNT = 3;
+const DEFAULT_SEQUENCE_HOURS = [6, 42, 84]; // settings.js DEFAULT_FOLLOWUP_SEQUENCE_HOURS
+const BOT_CONTROL_MESSAGES_PATH = "/admin/whatsapp-bot/training";
 const ALERT_ROUTES = [
   { value: "talk", label: "Talk to a human", hint: "A lead taps Talk to a human." },
   { value: "high_value", label: "High-value proposal", hint: "A proposal at or above the high-value threshold." },
@@ -231,8 +241,21 @@ const templatePickOf = (template) => {
     buttonIndex: Math.min(Number.isInteger(shape.buttonIndex) ? shape.buttonIndex : 0, MAX_BUTTON_INDEX),
   };
 };
-const fullTemplatePicks = (templates) =>
-  Object.fromEntries(TEMPLATE_KINDS.map(({ value }) => [value, templates?.[value] || { name: "", language: "" }]));
+const fullTemplatePicks = (templates) => ({
+  ...(templates || {}),
+  ...Object.fromEntries(TEMPLATE_KINDS.map(({ value }) => [value, templates?.[value] || { name: "", language: "" }])),
+});
+const sequenceOf = (followups) => {
+  const list = Array.isArray(followups?.sequence) ? followups.sequence : [];
+  return Array.from({ length: FOLLOWUP_STEP_COUNT }, (_, index) => ({ afterHours: list[index]?.afterHours ?? DEFAULT_SEQUENCE_HOURS[index] }));
+};
+const describeHours = (hours) => {
+  const value = Number(hours);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  if (value < 24) return `${value} hours`;
+  const days = Math.round((value / 24) * 10) / 10;
+  return `${value} hours (about ${days} day${days === 1 ? "" : "s"})`;
+};
 const fullAlertRoutes = (routes) =>
   Object.fromEntries(ALERT_ROUTES.map(({ value }) => [value, { whatsapp: [], emails: [], ...(routes?.[value] || {}) }]));
 
@@ -285,6 +308,7 @@ const rowToForm = (row) => ({
   includesBasic: (row?.includes?.basic || []).join("\n"),
   includesRecommended: (row?.includes?.recommended || []).join("\n"),
   adSpendNote: typeof row?.adSpendNote === "boolean" ? row.adSpendNote : null,
+  smallWords: (Array.isArray(row?.smallWords) ? row.smallWords : []).join("\n"),
   serviceId: row?.serviceId ?? "",
 });
 
@@ -316,6 +340,9 @@ const validateRowForm = (form, rows, editingIndex, { serviceIds = null } = {}) =
     if (items.some((item) => INCLUDE_DASH_RE.test(item))) errors.push(`${label}: no dashes, please.`);
     if (items.some((item) => INCLUDE_EMOJI_RE.test(item))) errors.push(`${label}: no emojis, please.`);
   }
+  const small = includeLines(form.smallWords);
+  if (small.length > MAX_SMALL_WORDS) errors.push(`Small scope words: at most ${MAX_SMALL_WORDS}.`);
+  if (small.some((item) => item.length > 40 || item.length < 2)) errors.push("Small scope words: 2 to 40 characters each.");
   return errors;
 };
 
@@ -338,6 +365,8 @@ const formToRow = (form) => {
   if (includes.basic.length || includes.recommended.length) row.includes = includes;
   // Stored only when it differs from the default of the service.
   if (typeof form.adSpendNote === "boolean" && form.adSpendNote !== adSpendDefault(form.service)) row.adSpendNote = form.adSpendNote;
+  const small = includeLines(form.smallWords).map((item) => item.toLowerCase());
+  if (small.length) row.smallWords = small;
   return row;
 };
 
@@ -498,7 +527,7 @@ function ListInput({ id, value, onChange, placeholder, rows = 3 }) {
 }
 
 /** One follow-up's template: Meta's approved list, what each {{n}} gets and plain warnings. */
-function TemplatePicker({ kind, pick, catalog, onChange }) {
+function TemplatePicker({ kind, pick, catalog, values = [], onChange }) {
   const list = catalog.list;
   const value = pick?.name ? templateKey(pick) : DEFAULT_TEMPLATE;
   const selected = pick?.name ? list.find((template) => templateKey(template) === value) || null : null;
@@ -536,6 +565,19 @@ function TemplatePicker({ kind, pick, catalog, onChange }) {
         </SelectContent>
       </Select>
       <p className="text-xs text-muted-foreground">{kind.hint}</p>
+      {values.length ? (
+        <div className="rounded-md border border-dashed p-2 text-xs">
+          <p className="mb-1 font-medium">What this message fills (make the template in Meta with these values):</p>
+          <ul className="space-y-0.5">
+            {values.map((value) => (
+              <li key={value.param}>
+                <span className="font-mono">{value.param}</span> = {value.gets}
+                {value.example ? <span className="text-muted-foreground">, for example &ldquo;{value.example}&rdquo;</span> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {selected ? (
         <div className="space-y-2 text-xs">
           {selected.body ? (
@@ -892,7 +934,7 @@ export default function AdminWhatsappSalesBot() {
   };
 
   // ---------------------------------------------------------------- follow-up templates (Meta's approved list)
-  const [templateCatalog, setTemplateCatalog] = useState({ loading: false, loaded: false, ok: true, list: [], message: "" });
+  const [templateCatalog, setTemplateCatalog] = useState({ loading: false, loaded: false, ok: true, list: [], kinds: [], message: "" });
 
   const fetchTemplates = useCallback(async () => {
     setTemplateCatalog((current) => ({ ...current, loading: true }));
@@ -904,17 +946,96 @@ export default function AdminWhatsappSalesBot() {
         loaded: true,
         ok: data.ok !== false,
         list: Array.isArray(data.templates) ? data.templates : [],
+        kinds: Array.isArray(data.kinds) ? data.kinds : [],
         message: data.ok === false ? data.message || "Meta didn't send the template list." : "",
       });
     } catch (error) {
       console.error("Failed to load WhatsApp templates:", error);
-      setTemplateCatalog({ loading: false, loaded: true, ok: false, list: [], message: error?.message || "Failed to load the templates" });
+      setTemplateCatalog({ loading: false, loaded: true, ok: false, list: [], kinds: [], message: error?.message || "Failed to load the templates" });
     }
   }, [api]);
 
   useEffect(() => {
     void fetchTemplates();
   }, [fetchTemplates]);
+
+  // ---------------------------------------------------------------- round 4 (B2): follow-ups history (undo)
+  const [followupsHistoryOpen, setFollowupsHistoryOpen] = useState(false);
+  const [followupsVersions, setFollowupsVersions] = useState([]);
+  const [followupsVersionsLoading, setFollowupsVersionsLoading] = useState(false);
+  const [followupsVersionsError, setFollowupsVersionsError] = useState("");
+  const savedFollowups = saved?.followups;
+
+  const fetchFollowupsVersions = useCallback(async () => {
+    setFollowupsVersionsLoading(true);
+    setFollowupsVersionsError("");
+    try {
+      const json = await api(`${SALES_ADMIN_API}/settings/followups/versions`);
+      setFollowupsVersions(Array.isArray(json?.data?.versions) ? json.data.versions : []);
+    } catch (error) {
+      console.error("Failed to load the follow-ups history:", error);
+      setFollowupsVersions([]);
+      setFollowupsVersionsError(error?.message || "Failed to load the follow-ups history");
+    } finally {
+      setFollowupsVersionsLoading(false);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (followupsHistoryOpen) void fetchFollowupsVersions();
+  }, [followupsHistoryOpen, fetchFollowupsVersions, savedFollowups]);
+
+  const askRestoreFollowups = (version) => {
+    setConfirm({
+      title: "Restore these follow-ups?",
+      description: `The follow-ups go back to the copy kept on ${formatDateTime(version.createdAt)}${version.note ? ` (${version.note})` : ""}. The follow-ups as they are now are kept in the history first, so this can be undone. Unsaved follow-up changes are lost.`,
+      actionLabel: "Restore",
+      onConfirm: async () => {
+        const json = await api(`${SALES_ADMIN_API}/settings/followups/versions/${encodeURIComponent(version.id)}/restore`, { method: "POST", body: {} });
+        applySaved("followups", json?.data?.value);
+        toast.success("Follow-ups restored");
+      },
+    });
+  };
+
+  // ---------------------------------------------------------------- round 4 (C2): refunds history (undo)
+  const [refundsHistoryOpen, setRefundsHistoryOpen] = useState(false);
+  const [refundsVersions, setRefundsVersions] = useState([]);
+  const [refundsVersionsLoading, setRefundsVersionsLoading] = useState(false);
+  const [refundsVersionsError, setRefundsVersionsError] = useState("");
+  const savedRefunds = saved?.refunds;
+
+  const fetchRefundsVersions = useCallback(async () => {
+    setRefundsVersionsLoading(true);
+    setRefundsVersionsError("");
+    try {
+      const json = await api(`${SALES_ADMIN_API}/settings/refunds/versions`);
+      setRefundsVersions(Array.isArray(json?.data?.versions) ? json.data.versions : []);
+    } catch (error) {
+      console.error("Failed to load the refunds history:", error);
+      setRefundsVersions([]);
+      setRefundsVersionsError(error?.message || "Failed to load the refunds history");
+    } finally {
+      setRefundsVersionsLoading(false);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (refundsHistoryOpen) void fetchRefundsVersions();
+  }, [refundsHistoryOpen, fetchRefundsVersions, savedRefunds]);
+
+  const askRestoreRefunds = (version) => {
+    setConfirm({
+      title: "Restore these refund and expert round settings?",
+      description: `The refunds and expert rounds go back to the copy kept on ${formatDateTime(version.createdAt)}${version.note ? ` (${version.note})` : ""}. The settings as they are now are kept in the history first, so this can be undone. Unsaved changes in this card are lost.`,
+      actionLabel: "Restore",
+      onConfirm: async () => {
+        const json = await api(`${SALES_ADMIN_API}/settings/refunds/versions/${encodeURIComponent(version.id)}/restore`, { method: "POST", body: {} });
+        applySaved("refunds", json?.data?.value);
+        toast.success("Refund settings restored");
+      },
+    });
+  };
 
   // ---------------------------------------------------------------- alert routes: a test alert
   const [testingAlert, setTestingAlert] = useState("");
@@ -1108,6 +1229,10 @@ export default function AdminWhatsappSalesBot() {
   const flow = drafts?.flow || {};
   const alertRoutes = fullAlertRoutes(talk.routes);
   const templatePicks = fullTemplatePicks(followups.templates);
+  const followupSequence = sequenceOf(followups);
+  const setSequenceHours = (index, value) =>
+    updateDraft("followups", { sequence: followupSequence.map((step, i) => (i === index ? { afterHours: numberOrBlank(value) } : step)) });
+  const templateValues = Object.fromEntries((templateCatalog.kinds || []).map((entry) => [entry.kind, entry.values || []]));
   const setAlertRoute = (type, patch) =>
     updateDraft("talk_to_expert", { routes: { ...alertRoutes, [type]: { ...alertRoutes[type], ...patch } } });
   const setTemplatePick = (kind, pick) => updateDraft("followups", { templates: { ...templatePicks, [kind]: pick } });
@@ -1518,10 +1643,25 @@ export default function AdminWhatsappSalesBot() {
                 </div>
                 <Field
                   label="Sample work per service"
-                  hint="Up to 3 per service, https links only. Sent once, with the reviews link, just before the pay link of a client who picked that service. Nothing is sent when both are empty."
+                  hint="Up to 3 per service, https links only. Sent with the reviews link when the client asks for reviews or past work (or, with the switch below off, once just before the pay link). Nothing is sent when both are empty."
                 >
                   <SampleLinksEditor value={links.samples} onChange={(samples) => updateDraft("links", { samples })} />
                 </Field>
+                {/* round 4 (B1): nothing unasked before the pay link, nothing after it */}
+                <SwitchRow
+                  id="links-only-when-asked"
+                  label="Send reviews and samples only when asked"
+                  hint="On (default): the reviews link and samples go only when the client asks for them. Off: they also go once, just before the pay link."
+                  checked={links.onlyWhenAsked !== false}
+                  onCheckedChange={(checked) => updateDraft("links", { onlyWhenAsked: checked })}
+                />
+                <SwitchRow
+                  id="links-after-pay-question"
+                  label="Send “Any questions?” after the payment link"
+                  hint="Off (default): nothing is sent after the payment message. On: “Any questions? I'm here.” with Talk to a human and View proposal."
+                  checked={links.afterPayQuestion === true}
+                  onCheckedChange={(checked) => updateDraft("links", { afterPayQuestion: checked })}
+                />
                 <WarningNote>
                   The reviews link must point to real client reviews only (for example your Google reviews page). Never link to
                   reviews that were written or edited by the team. Samples must be real work done through Catalance.
@@ -1533,15 +1673,69 @@ export default function AdminWhatsappSalesBot() {
                 <SectionCard
                   title="Follow-ups"
                   icon={Timer}
-                  description="At most 2 per stage: one after 3 to 6 hours, one after 3 to 4 days. Never between 9pm and 9am, and never after a reply, “later” or STOP."
+                  description="Exactly 3 per lead, then never again. Each one invites the client to start the project (at the payment link step it carries the pay button). Never between 9pm and 9am, and never after a reply, “later” or STOP: a reply cancels the next one and later silence goes on with the ones left."
                   {...sectionProps("followups", "follow-ups")}
+                  footerNote="The hours count from when the chat went quiet. Follow-ups planned before this change finish under the older rule."
                 >
+                  <div className="flex justify-end">
+                    <Button variant="outline" size="sm" onClick={() => setFollowupsHistoryOpen((open) => !open)}>
+                      <HistoryIcon className="mr-2 h-4 w-4" />
+                      {followupsHistoryOpen ? "Hide history" : "History"}
+                    </Button>
+                  </div>
+                  {followupsHistoryOpen ? (
+                    <div className="space-y-2 rounded-lg border p-3">
+                      <p className="text-xs text-muted-foreground">
+                        A copy is kept before every save, reset and restore (newest first). Restore puts one back.
+                      </p>
+                      {followupsVersionsLoading ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /> : null}
+                      {followupsVersionsError ? <p className="text-xs text-red-600">{followupsVersionsError}</p> : null}
+                      {!followupsVersionsLoading && !followupsVersionsError && !followupsVersions.length ? (
+                        <p className="text-xs text-muted-foreground">No saved copies yet.</p>
+                      ) : null}
+                      {followupsVersions.map((version) => (
+                        <div key={version.id} className="flex items-center justify-between gap-2 text-sm">
+                          <span>
+                            {formatDateTime(version.createdAt)}
+                            {version.note ? <span className="text-muted-foreground"> · {version.note}</span> : null}
+                          </span>
+                          <Button variant="outline" size="sm" onClick={() => askRestoreFollowups(version)} disabled={savingKey === "followups"}>
+                            <RotateCcw className="mr-2 h-4 w-4" />
+                            Restore
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                   <SwitchRow
                     id="followups-enabled"
                     label="Send follow-ups"
                     checked={followups.enabled}
                     onCheckedChange={(checked) => updateDraft("followups", { enabled: checked })}
                   />
+                  <div className="space-y-2">
+                    {followupSequence.map((step, index) => (
+                      <div key={`followup-step-${index + 1}`} className="grid items-end gap-3 rounded-lg border p-3 md:grid-cols-[1fr_auto]">
+                        <Field
+                          label={`Follow-up ${index + 1}: hours after the chat went quiet`}
+                          htmlFor={`followups-step-${index + 1}`}
+                          hint={describeHours(step.afterHours) || "Whole hours, 1 to 336."}
+                        >
+                          <Input
+                            id={`followups-step-${index + 1}`}
+                            type="number"
+                            min="1"
+                            max="336"
+                            value={numberOrBlank(step.afterHours)}
+                            onChange={(event) => setSequenceHours(index, event.target.value)}
+                          />
+                        </Field>
+                        <Button variant="link" size="sm" className="justify-start px-0" asChild>
+                          <a href={`${BOT_CONTROL_MESSAGES_PATH}?messages=sales.followup_${index + 1}`}>Edit text</a>
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
                   <Field
                     label="WhatsApp template name"
                     htmlFor="followups-template"
@@ -1552,20 +1746,6 @@ export default function AdminWhatsappSalesBot() {
                       value={followups.templateName || ""}
                       onChange={(event) => updateDraft("followups", { templateName: event.target.value })}
                       placeholder="catalance_notification_v2"
-                    />
-                  </Field>
-                  <Field
-                    label="Payment reminder after (hours)"
-                    htmlFor="followups-payment-reminder"
-                    hint="One reminder when the first-part pay link is still unpaid this long after it was sent. 0 = no reminder. Never sent when follow-ups are off, and never between 9pm and 9am."
-                  >
-                    <Input
-                      id="followups-payment-reminder"
-                      type="number"
-                      min="0"
-                      max="168"
-                      value={numberOrBlank(followups.paymentReminderHours)}
-                      onChange={(event) => updateDraft("followups", { paymentReminderHours: numberOrBlank(event.target.value) })}
                     />
                   </Field>
                   <div className="space-y-3">
@@ -1597,6 +1777,7 @@ export default function AdminWhatsappSalesBot() {
                         kind={kind}
                         pick={templatePicks[kind.value]}
                         catalog={templateCatalog}
+                        values={templateValues[kind.value] || []}
                         onChange={(pick) => setTemplatePick(kind.value, pick)}
                       />
                     ))}
@@ -1606,9 +1787,39 @@ export default function AdminWhatsappSalesBot() {
                 <SectionCard
                   title="Refunds"
                   icon={Undo2}
-                  description="If no expert accepts, the lead is updated after the first time and the 20% refund starts after the second."
+                  description="If no expert accepts: round 2 of experts and a lead update, then an internal team member, then the project manager is told, then the 20% refund starts. Hours count from when the first experts were invited."
                   {...sectionProps("refunds", "refunds")}
                 >
+                  <div className="flex justify-end">
+                    <Button variant="outline" size="sm" onClick={() => setRefundsHistoryOpen((open) => !open)}>
+                      <HistoryIcon className="mr-2 h-4 w-4" />
+                      {refundsHistoryOpen ? "Hide history" : "History"}
+                    </Button>
+                  </div>
+                  {refundsHistoryOpen ? (
+                    <div className="space-y-2 rounded-lg border p-3">
+                      <p className="text-xs text-muted-foreground">
+                        A copy is kept before every save, reset and restore (newest first). Restore puts one back.
+                      </p>
+                      {refundsVersionsLoading ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /> : null}
+                      {refundsVersionsError ? <p className="text-xs text-red-600">{refundsVersionsError}</p> : null}
+                      {!refundsVersionsLoading && !refundsVersionsError && !refundsVersions.length ? (
+                        <p className="text-xs text-muted-foreground">No saved copies yet.</p>
+                      ) : null}
+                      {refundsVersions.map((version) => (
+                        <div key={version.id} className="flex items-center justify-between gap-2 text-sm">
+                          <span>
+                            {formatDateTime(version.createdAt)}
+                            {version.note ? <span className="text-muted-foreground"> · {version.note}</span> : null}
+                          </span>
+                          <Button variant="outline" size="sm" onClick={() => askRestoreRefunds(version)} disabled={savingKey === "refunds"}>
+                            <RotateCcw className="mr-2 h-4 w-4" />
+                            Restore
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                   <SwitchRow
                     id="refunds-auto"
                     label="Refund automatically when no expert accepts"
@@ -1623,7 +1834,7 @@ export default function AdminWhatsappSalesBot() {
                     </WarningNote>
                   ) : null}
                   <div className="grid gap-4 md:grid-cols-2">
-                    <Field label="Update the lead after (hours)" htmlFor="refunds-update">
+                    <Field label="Round 2 and the lead update after (hours)" htmlFor="refunds-update" hint="Default 24.">
                       <Input
                         id="refunds-update"
                         type="number"
@@ -1632,7 +1843,51 @@ export default function AdminWhatsappSalesBot() {
                         onChange={(event) => updateDraft("refunds", { noAcceptUpdateHours: numberOrBlank(event.target.value) })}
                       />
                     </Field>
-                    <Field label="Start the refund after (hours)" htmlFor="refunds-refund">
+                    <Field
+                      label="Experts in round 2"
+                      htmlFor="refunds-round2"
+                      hint="The next best experts invited at round 2 (0 to 5, default 4; 0 = no round 2). A project has at most 5 open invites."
+                    >
+                      <Input
+                        id="refunds-round2"
+                        type="number"
+                        min="0"
+                        max="5"
+                        value={numberOrBlank(refunds.round2Experts)}
+                        onChange={(event) => updateDraft("refunds", { round2Experts: numberOrBlank(event.target.value) })}
+                      />
+                    </Field>
+                    <Field
+                      label="Invite an internal team member after (hours)"
+                      htmlFor="refunds-internal"
+                      hint="One approved expert from the internal team list (default 36; 0 = off). Kept between round 2 and the refund."
+                    >
+                      <Input
+                        id="refunds-internal"
+                        type="number"
+                        min="0"
+                        value={numberOrBlank(refunds.internalAfterHours)}
+                        onChange={(event) => updateDraft("refunds", { internalAfterHours: numberOrBlank(event.target.value) })}
+                      />
+                    </Field>
+                    <Field
+                      label="Tell the project manager after (hours)"
+                      htmlFor="refunds-pm"
+                      hint="The project's manager (else the one set per service) gets WhatsApp, email and a dashboard notice; the team is alerted too (default 42; 0 = off)."
+                    >
+                      <Input
+                        id="refunds-pm"
+                        type="number"
+                        min="0"
+                        value={numberOrBlank(refunds.pmAfterHours)}
+                        onChange={(event) => updateDraft("refunds", { pmAfterHours: numberOrBlank(event.target.value) })}
+                      />
+                    </Field>
+                    <Field
+                      label="Start the refund after (hours)"
+                      htmlFor="refunds-refund"
+                      hint="Default 48. The bot's “full refund in … hours” answers say this number."
+                    >
                       <Input
                         id="refunds-refund"
                         type="number"
@@ -1642,6 +1897,13 @@ export default function AdminWhatsappSalesBot() {
                       />
                     </Field>
                   </div>
+                  <SwitchRow
+                    id="refunds-expire"
+                    label="Free unanswered round-1 invites at round 2"
+                    hint="The first experts who did not answer see “This invite expired: it was not answered within … hours”, so the next experts can be invited."
+                    checked={refunds.expireUnansweredAtRound2 !== false}
+                    onCheckedChange={(checked) => updateDraft("refunds", { expireUnansweredAtRound2: checked })}
+                  />
                 </SectionCard>
               </div>
 
@@ -2311,6 +2573,19 @@ export default function AdminWhatsappSalesBot() {
                 value={rowForm.includesRecommended}
                 onChange={(event) => setRowForm((form) => ({ ...form, includesRecommended: event.target.value }))}
                 placeholder={"a product gallery\na WhatsApp order button\nonline orders\nGoogle Maps"}
+              />
+            </Field>
+            <Field
+              label="Small scope words (optional)"
+              htmlFor="row-small-words"
+              hint="One per line. When the client's answers have one of these, the bot's one price is this row's Basic price (the client's budget still caps it). Empty: the bot's own words for the service."
+            >
+              <Textarea
+                id="row-small-words"
+                rows={3}
+                value={rowForm.smallWords}
+                onChange={(event) => setRowForm((form) => ({ ...form, smallWords: event.target.value }))}
+                placeholder={"8 posts\nlogo only\njust one page"}
               />
             </Field>
             <div className="md:col-span-2">

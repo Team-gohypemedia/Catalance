@@ -2,6 +2,7 @@ import nodemailer from "nodemailer";
 import { resend } from "./resend.js";
 import { env } from "../config/env.js";
 import { describeMailError, maskEmailAddress, maskEmailsInText } from "./mask-email.js";
+import { stripEmojis } from "../modules/admin-ops/emails/email-text.js";
 
 const createSmtpTransporter = () => {
   const host = env.SMTP_HOST || "smtp.hostinger.com";
@@ -69,7 +70,28 @@ const cleanReplyTo = (value) => {
   return /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(address) ? address : null;
 };
 
-export const sendEmail = async ({ to, subject, title, html, text, rawHtml = false, replyTo = null }) => {
+// Round 4 (E2): every automatic email names its kind (emailKey, see modules/admin-ops/emails/catalog.js) so
+// Admin → Emails can switch it off, change its words and merge repeats; no email carries emojis.
+// sendEmail = through that gate when an emailKey is given; sendEmailNow = straight to the provider
+// (the gate itself, tests from the admin screen). The gate never blocks an email: if it fails, the
+// email goes as the code wrote it.
+export const sendEmail = async (payload = {}) => {
+  if (payload?.emailKey) {
+    try {
+      const { getEmailGate } = await import("../modules/admin-ops/emails/email-gate.js");
+      return await getEmailGate().deliver(payload);
+    } catch (error) {
+      console.warn("[EmailService] email settings not applied:", error?.message || error);
+    }
+  }
+  return sendEmailNow(payload);
+};
+
+export const sendEmailNow = async ({ to, subject: rawSubject, title: rawTitle, html: rawHtmlBody, text: rawText, rawHtml = false, replyTo = null }) => {
+  const subject = stripEmojis(rawSubject);
+  const title = stripEmojis(rawTitle);
+  const html = stripEmojis(rawHtmlBody);
+  const text = stripEmojis(rawText);
   const reply = cleanReplyTo(replyTo);
   const fromEmail = env.SMTP_FROM_EMAIL || env.RESEND_FROM_EMAIL || `"Catalance" <${env.SMTP_USER || "info@catalance.in"}>`;
   const finalHtml = rawHtml ? (html || text) : wrapHtml(title || subject, html || `<p>${text}</p>`);

@@ -1,3 +1,4 @@
+import { APPROVED_EXPERT_WHERE } from "../modules/experts/approval.js";
 import { prisma } from "../lib/prisma.js";
 
 const MIN_QUERY_LENGTH = 2;
@@ -65,7 +66,7 @@ const toFreelancerCard = (user) => {
 /**
  * Finds freelancers by name for the client's "Find Freelancers" picker, so a
  * client can invite someone the matcher did not rank. Uses the matcher's pool
- * rules (finished onboarding, not suspended) and returns public card fields only.
+ * rules (approved: ACTIVE + finished onboarding) and returns public card fields only.
  */
 export const searchFreelancersByName = async ({ query, excludeUserId, limit = DEFAULT_LIMIT } = {}) => {
   const trimmed = String(query || "").trim();
@@ -85,8 +86,8 @@ export const searchFreelancersByName = async ({ query, excludeUserId, limit = DE
     where: {
       AND: [
         { OR: [{ role: "FREELANCER" }, { roles: { has: "FREELANCER" } }] },
-        { status: { not: "SUSPENDED" } },
-        { onboardingComplete: true },
+        // Round 4 approval gate: approved experts only (ACTIVE + onboarding complete, experts/approval.js).
+        { ...APPROVED_EXPERT_WHERE },
         ...(excludeUserId ? [{ id: { not: String(excludeUserId) } }] : []),
         ...tokens.map(nameMatches),
       ],

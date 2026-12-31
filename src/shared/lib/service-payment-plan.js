@@ -12,7 +12,10 @@
 //     label                    when it is due, in plain words: "to start", "after the design is
 //                              approved". A string (English) or { en, hi?, hinglish? }
 //
-// Monthly renewals are not part of this yet (decided 29 Dec 2026: skip for now).
+//   billing                  optional (round 4, 31 Dec 2026): { mode: "monthly", linkDaysBefore,
+//                            reminderAfterDays }. Left out = one-time (paid once, as before). Monthly: the
+//                            parts above are month 1; before each next month the client pays the full
+//                            monthly fee + GST (see BILLING below).
 
 export const PLAN_LANGUAGES = Object.freeze(["en", "hinglish", "hi"]);
 export const MAX_PLAN_PARTS = 5;
@@ -86,7 +89,69 @@ export const validatePaymentPlan = (input) => {
     value.parts.push({ percentage, dueAfterCompletedPhases: phase, label });
   });
   if (total !== 100) errors.push(`The parts add up to ${total}%. They must add up to 100%.`);
+  // Round 4 (F): monthly billing rides along on the plan (left out for a one-time plan).
+  const billing = validateBilling(input?.billing);
+  errors.push(...billing.errors);
+  if (billing.value) value.billing = billing.value;
   return errors.length ? { value: null, errors } : { value, errors: [] };
+};
+
+// ------------------------------------------------------------------ billing (round 4, F)
+// Monthly services (social media, SEO, ads): the plan's parts are month 1. Before each next month the
+// client gets a payment link for the full monthly fee + GST `linkDaysBefore` days before that month
+// starts, ONE reminder `reminderAfterDays` days after the link while it is unpaid, and the AI project
+// manager starts the month's plan after the payment. A project copies this when it is made, so a change
+// in Admin → Services never changes a running project.
+
+export const BILLING_MODES = Object.freeze(["one_time", "monthly"]);
+export const BILLING_LIMITS = Object.freeze({
+  linkDaysBefore: Object.freeze({ min: 1, max: 10 }),
+  reminderAfterDays: Object.freeze({ min: 1, max: 10 }),
+});
+export const DEFAULT_MONTHLY_BILLING = Object.freeze({ mode: "monthly", linkDaysBefore: 3, reminderAfterDays: 2 });
+
+/**
+ * Checks a plan's billing. → { value, errors }: value null = one-time (nothing stored), else
+ * { mode: "monthly", linkDaysBefore, reminderAfterDays } with the defaults filled in.
+ */
+export const validateBilling = (input) => {
+  if (input === undefined || input === null || input === "") return { value: null, errors: [] };
+  const mode = String(typeof input === "string" ? input : input?.mode || "").trim().toLowerCase();
+  if (!mode || mode === "one_time" || mode === "onetime" || mode === "once") return { value: null, errors: [] };
+  if (mode !== "monthly") return { value: null, errors: ['Billing must be "one-time" or "monthly".'] };
+  const source = typeof input === "object" ? input : {};
+  const errors = [];
+  const read = (key, label) => {
+    const raw = source[key];
+    if (raw === undefined || raw === null || raw === "") return DEFAULT_MONTHLY_BILLING[key];
+    const number = Number(raw);
+    const { min, max } = BILLING_LIMITS[key];
+    if (!Number.isInteger(number) || number < min || number > max) {
+      errors.push(`${label} must be a whole number of days from ${min} to ${max}.`);
+      return DEFAULT_MONTHLY_BILLING[key];
+    }
+    return number;
+  };
+  const value = {
+    mode: "monthly",
+    linkDaysBefore: read("linkDaysBefore", "Days before the month to send the link"),
+    reminderAfterDays: read("reminderAfterDays", "Days after the link for the reminder"),
+  };
+  return errors.length ? { value: null, errors } : { value, errors: [] };
+};
+
+/** The plan's monthly billing ({ mode, linkDaysBefore, reminderAfterDays }) or null (one-time). */
+export const planBilling = (plan) => {
+  if (!plan || typeof plan !== "object") return null;
+  return validateBilling(plan.billing).value;
+};
+
+/** Billing in plain words for the admin page. */
+export const describeBilling = (billing) => {
+  const value = validateBilling(billing).value;
+  if (!value) return "One-time: the client pays this plan once.";
+  const days = (n) => `${n} day${n === 1 ? "" : "s"}`;
+  return `Monthly: this plan is month 1. Before each next month the client gets a link for the full monthly fee + GST ${days(value.linkDaysBefore)} before it starts, one reminder ${days(value.reminderAfterDays)} later if unpaid, and the AI project manager starts the new month's plan after the payment.`;
 };
 
 /** The plan to use: a valid admin plan, else the default. Never throws. */
@@ -146,10 +211,15 @@ export const defaultPaymentPlanFor = (...serviceValues) =>
   isWebsiteService(...serviceValues) ? WEBSITE_PAYMENT_PLAN : DEFAULT_PAYMENT_PLAN;
 
 /** A plain, editable copy of a plan (frozen defaults included), e.g. to store it as JSON. */
-export const clonePaymentPlan = (plan) => ({
-  parts: planOrDefault(plan).parts.map((entry) => ({
-    percentage: entry.percentage,
-    dueAfterCompletedPhases: entry.dueAfterCompletedPhases,
-    label: typeof entry.label === "string" ? { en: entry.label } : { ...entry.label },
-  })),
-});
+export const clonePaymentPlan = (plan) => {
+  const source = planOrDefault(plan);
+  return {
+    parts: source.parts.map((entry) => ({
+      percentage: entry.percentage,
+      dueAfterCompletedPhases: entry.dueAfterCompletedPhases,
+      label: typeof entry.label === "string" ? { en: entry.label } : { ...entry.label },
+    })),
+    // Round 4 (F): a monthly plan stays monthly in the copy (a one-time plan has no billing key).
+    ...(source.billing ? { billing: { ...source.billing } } : {}),
+  };
+};

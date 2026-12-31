@@ -488,11 +488,12 @@ test("client asks for changes: a change task in the client's words, change round
     change.changes.includes("New task for the expert: “Change: Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story” (a change the client asked for)"),
     change.changes.join(" | ")
   );
-  assert.ok(change.changes.includes("Phase “Onboarding & Requirements”: change round 1 of 2"));
+  // Round 4: no limit on change rounds by default.
+  assert.ok(change.changes.includes("Phase “Onboarding & Requirements”: change 1 (no limit)"), change.changes.join(" | "));
   const confirm = change.messages.find((message) => message.kind === "CHANGE_CONFIRM");
   assert.equal(confirm.to, "CLIENT");
   assert.equal(confirm.status, "SENT");
-  assert.match(confirm.body, /change round 1 of 2/);
+  assert.doesNotMatch(confirm.body, /round/);
   assert.match(confirm.body, /Gallery before the Menu page and rename About to Our Story/);
   const toExpert = change.messages.find((message) => message.kind === "CHANGE_TASK");
   assert.equal(toExpert.to, "FREELANCER");

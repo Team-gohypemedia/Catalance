@@ -155,13 +155,41 @@ const setup = ({ platform = makePlatform(), salesFlow = makeSales(), content = n
   return { say, session, store, platform, salesFlow, clock };
 };
 
-/** A client with an account up to the proposal card (Start a project → service → questions → summary). */
+/**
+ * A client with an account up to the proposal (Start a project → service → questions → the one price
+ * with [Accept ₹X] → Accept → the proposal and the pay step). Round 4: no two-option card any more.
+ */
 const toProposal = async (run) => {
   await run.say("", "wa_new");
   await run.say("", "wa_svc:website_uiux");
   await run.say(STORE_TEXT);
-  const summary = await run.say("", "wa_tl:t2");
-  return { summary, card: await run.say("", "wa_gen") };
+  const price = await run.say("", "wa_tl:t2");
+  const accept = buttonIds(cardOf(price))[0];
+  return { price, summary: price, accept, card: await run.say("", accept) };
+};
+
+/** An old two-option card (sent before round 4) in the session: its buttons must keep working. */
+const seedOldCard = async (run, { projectId = "proj_1" } = {}) => {
+  run.platform.box.projects.set(projectId, { id: projectId, ownerId: CLIENT.id, title: "Bakery store", budget: 36000, status: "DRAFT" });
+  await run.say("hi");
+  const session = await run.store.load(PHONE);
+  session.step = "proposal_ready";
+  session.lastProjectId = projectId;
+  session.draft = { serviceKey: "website_uiux", serviceName: "Web Development", description: STORE_TEXT, title: "Bakery store", timeline: "1 month", budget: 36000 };
+  session.state = {
+    ...(session.state || {}),
+    offer: {
+      projectId,
+      payStep: true,
+      salesKey: "website",
+      serviceKey: "website_uiux",
+      serviceName: "Web Development",
+      answers: [{ question: "What do you need?", answer: STORE_TEXT }],
+      plan: { rowId: "store_basic", unit: "one_time", gstRate: 0.18, scenario: "Shopify or WooCommerce", time: "2 to 3 weeks", basic: { amount: 18500, includes: ["Product pages"] }, recommended: { amount: 36000, includes: ["Product pages", "Online payment"] } },
+      at: T0,
+    },
+  };
+  await run.store.save(session);
 };
 
 const CLIENT = { id: "c1", fullName: "Priya Shah", role: "CLIENT", roles: ["CLIENT"], phone: PHONE, email: "p@x.in" };
@@ -184,7 +212,7 @@ test("G1: 'Start a project runs on' defaults to the Bot Control flow; old string
 });
 
 // ================================================================== G2 + G3: the whole live journey
-test("live: hi → welcome → Hire an expert → service → questions → 'Prepare my proposal' → two options → Go with → 20% pay step", async () => {
+test("live: hi → welcome → Hire an expert → service → questions → one price [Accept ₹X] → the proposal and the 20% pay step (no extra confirm)", async () => {
   const run = setup({ platform: makePlatform(), rounds: 2 });
   const { platform, salesFlow } = run;
 
@@ -198,39 +226,35 @@ test("live: hi → welcome → Hire an expert → service → questions → 'Pre
   out = await run.say("", "wa_new");
   assert.ok(rowIds(out[0]).includes("wa_svc:website_uiux"));
   out = await run.say("", "wa_svc:website_uiux");
-  assert.match(bodyOf(out[0]), /Describe what you need/);
+  assert.match(allText(out), /Describe what you need/);
   await run.say(STORE_TEXT);
+  // Round 4 (B1): one message with the short summary, ONE price, what's included and [Accept ₹X].
   out = await run.say("", "wa_tl:t2");
-  assert.equal(buttonsOf(out[0])[0].id, "wa_gen");
-  assert.equal(buttonsOf(out[0])[0].title, "Prepare my proposal");
-  assert.match(bodyOf(out[0]), /Budget: ₹36,000 \(recommended\)/);
+  assert.equal(out.length, 1);
+  assertLimits(out);
+  assert.deepEqual(buttonIds(out[0]), ["wa_accept:36000", "wa_new", "wa_human"]);
+  assert.equal(buttonsOf(out[0])[0].title, "Accept ₹36,000");
+  assert.match(bodyOf(out[0]), /Your price: \*₹36,000\* \+ 18% GST/);
+  assert.match(bodyOf(out[0]), /What's included:\n• payments\n• delivery slots/, "the features the client named first");
+  assert.doesNotMatch(bodyOf(out[0]), /Recommended|Smaller start|₹18,500/);
+  assert.equal(platform.box.calls.filter((c) => c[0] === "create").length, 0, "no proposal before Accept");
 
-  out = await run.say("", "wa_gen");
+  out = await run.say("", "wa_accept:36000");
   assert.equal(salesFlow.calls.handle.length, 0);
   assertLimits(out);
   const created = platform.box.calls.find((c) => c[0] === "create")[1];
   assert.equal(created.status, "DRAFT", "unpaid until the 20% is paid");
-  assert.equal(created.draft.budget, 36000, "the Recommended price until an option is picked");
-  // The proposal saved for the website has the same options and promises.
-  assert.match(created.markdown, /## Options[\s\S]*### Recommended: ₹36,000 \+ 18% GST\n- [\s\S]*### Smaller start: ₹18,500 \+ 18% GST/);
+  assert.equal(created.draft.budget, 36000, "the accepted price");
+  // The proposal saved for the website has the one price and the same promises.
+  assert.match(created.markdown, /## Price\n\n### ₹36,000 \+ 18% GST\n- payments\n- delivery slots/);
+  assert.doesNotMatch(created.markdown, /## Options|Recommended|Smaller start/);
   assert.ok(created.markdown.includes(`**Payment plan:** ${PLAN}`));
-  assert.ok(created.markdown.includes("Up to 2 rounds of changes in each phase, free."), "the AI PM's change rounds");
+  assert.match(created.markdown, /Free changes in each phase until you approve it\.|Up to 2 rounds of changes in each phase, free\./, "the AI PM's change rounds");
   assert.match(created.markdown, /project manager/);
   assert.ok(created.markdown.includes(REFUND_48H));
+  assert.ok(!out.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_find") || id.startsWith("wa_opt"))), "never Find experts before the payment, never two options");
 
-  const text = allText(out);
-  assert.match(text, /\*Recommended: ₹36,000\* \+ 18% GST/);
-  assert.match(text, /\*Smaller start: ₹18,500\* \+ 18% GST/);
-  assert.ok(text.includes(PLAN));
-  assert.ok(text.includes("Up to 2 rounds of changes in each phase, free."));
-  assert.ok(text.includes(REFUND_48H));
-  assert.doesNotMatch(text, /don't like the design|invoice/i);
-  const card = cardOf(out);
-  assert.deepEqual(buttonIds(card), ["wa_opt:recommended:proj_1", "wa_opt:basic:proj_1", "wa_human"]);
-  assert.deepEqual(buttonsOf(card).map((b) => b.title), ["Go with ₹36,000", "Smaller start", "Talk to a human"]);
-  assert.ok(!out.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_find"))), "never Find experts before the payment");
-
-  out = await run.say("", "wa_opt:recommended:proj_1");
+  // Straight to the pay step: no second confirm.
   assert.deepEqual(platform.box.calls.find((c) => c[0] === "budget")[1], { projectId: "proj_1", amount: 36000 });
   assert.equal(salesFlow.calls.start.length, 1);
   const start = salesFlow.calls.start[0];
@@ -238,15 +262,18 @@ test("live: hi → welcome → Hire an expert → service → questions → 'Pre
   assert.equal(start.amount, 36000);
   assert.equal(start.chosenOption, "recommended");
   assert.equal(start.options.recommended.amount, 36000);
-  assert.equal(start.options.basic.amount, 18500);
+  assert.equal(start.options.basic.amount, 36000, "one price: the lead reads the same number");
   assert.equal(start.user.id, "u_1");
   assert.equal(start.salesKey, "website");
   assert.equal(start.referral, null);
   assert.ok(Array.isArray(start.answers) && start.answers.length > 0);
-  assert.ok(start.payBody.includes("You chose *Recommended*: ₹36,000 + 18% GST."));
+  assert.match(start.payBody, /^Your proposal \*.+\* is ready and saved in your Catalance account\./);
+  assert.ok(start.payBody.includes("Your price: *₹36,000* + 18% GST."));
   assert.ok(start.payBody.includes("pay the 20% advance: *₹8,496* (with GST)"), "20% of ₹36,000 + 18% GST on it");
   assert.ok(start.payBody.includes(REFUND_48H), "the documents' 48-hour words");
-  assert.match(bodyOf(out[0]), /\[PAY LINK\]/);
+  assert.ok(start.payBody.includes(PLAN), "the project's own payment plan");
+  assert.doesNotMatch(start.payBody, /don't like the design|invoice/i);
+  assert.match(allText(out), /\[PAY LINK\]/);
   assert.equal(platform.box.calls.filter((c) => c[0] === "match").length, 0);
 
   // Now a lead the Bot Control flow started: typed messages stay here, "pay" gets the link again.
@@ -262,44 +289,76 @@ test("live: hi → welcome → Hire an expert → service → questions → 'Pre
   assert.equal(salesFlow.calls.handle.at(-1).buttonId, "ws_retry");
 });
 
-test("live: 'Smaller start' and a typed choice; Edit shows the options again; a stale card goes to the website", async () => {
+test("live: 'the price is high' → what's included + one smaller start with its own Accept (once); a typed 'accept' takes a price", async () => {
   const run = setup({ platform: makePlatform({ user: CLIENT }) });
   const { salesFlow, platform } = run;
-  await toProposal(run);
+  await run.say("", "wa_new");
+  await run.say("", "wa_svc:website_uiux");
+  await run.say(STORE_TEXT);
+  await run.say("", "wa_tl:t2");
 
-  // Edit → change → summary → the proposal again, with its options.
-  let out = await run.say("edit");
-  assert.match(allText(out), /What would you like to change/i);
-  out = await run.say("Add a page for custom cake orders");
-  assert.equal(buttonIds(out[0])[0], "wa_gen");
-  out = await run.say("", "wa_gen");
-  assert.ok(platform.box.calls.some((c) => c[0] === "update"));
-  assert.deepEqual(buttonIds(cardOf(out)), ["wa_opt:recommended:proj_1", "wa_opt:basic:proj_1", "wa_human"]);
+  let out = await run.say("this is too expensive");
+  assert.equal(out.length, 1);
   assertLimits(out);
+  assert.match(bodyOf(out[0]), /^I understand\. ₹36,000 includes /);
+  assert.match(bodyOf(out[0]), /₹18,500/);
+  assert.deepEqual(buttonIds(out[0]), ["wa_accept:18500", "wa_accept:36000", "wa_human"]);
+  out = await run.say("price zyada hai");
+  assert.doesNotMatch(bodyOf(out[0]), /₹18,500\* \+ 18% GST mein, jismein/, "the smaller offer only once");
+  assert.equal(platform.box.calls.filter((c) => c[0] === "create").length, 0);
 
-  out = await run.say("smaller start");
+  out = await run.say("", "wa_accept:18500");
   assert.equal(salesFlow.calls.start.length, 1);
   assert.equal(salesFlow.calls.start[0].amount, 18500);
   assert.equal(salesFlow.calls.start[0].chosenOption, "basic");
-  assert.ok(salesFlow.calls.start[0].payBody.includes("You chose *Smaller start*: ₹18,500 + 18% GST."));
+  assert.ok(salesFlow.calls.start[0].payBody.includes("Your price: *₹18,500* + 18% GST."));
   assert.ok(salesFlow.calls.start[0].payBody.includes("*₹4,366*"), "20% of ₹18,500 + 18% GST");
+  assert.match(platform.box.calls.find((c) => c[0] === "create")[1].markdown, /### ₹18,500 \+ 18% GST/);
+
+  // Typed at the price: "accept" takes it.
+  const typed = setup({ platform: makePlatform({ user: CLIENT }) });
+  await typed.say("", "wa_new");
+  await typed.say("", "wa_svc:website_uiux");
+  await typed.say(STORE_TEXT);
+  await typed.say("", "wa_tl:t2");
+  await typed.say("ok accept");
+  assert.equal(typed.salesFlow.calls.start.length, 1);
+  assert.equal(typed.salesFlow.calls.start[0].amount, 36000);
+});
+
+test("live: old two-option cards keep working: [Go with ₹X] / [Smaller start] / a typed choice; a stale card goes to the website", async () => {
+  const run = setup({ platform: makePlatform({ user: CLIENT }) });
+  await seedOldCard(run);
+  await run.say("smaller start");
+  assert.equal(run.salesFlow.calls.start.length, 1);
+  assert.equal(run.salesFlow.calls.start[0].amount, 18500);
+  assert.equal(run.salesFlow.calls.start[0].chosenOption, "basic");
+  assert.ok(run.salesFlow.calls.start[0].payBody.includes("You chose *Smaller start*: ₹18,500 + 18% GST."));
+  assert.ok(run.salesFlow.calls.start[0].payBody.includes("*₹4,366*"), "20% of ₹18,500 + 18% GST");
+
+  const tap = setup({ platform: makePlatform({ user: CLIENT }) });
+  await seedOldCard(tap);
+  await tap.say("", "wa_opt:recommended:proj_1");
+  assert.equal(tap.salesFlow.calls.start[0].amount, 36000);
+  assert.equal(tap.salesFlow.calls.start[0].chosenOption, "recommended");
+  assert.ok(tap.salesFlow.calls.start[0].payBody.includes("You chose *Recommended*: ₹36,000 + 18% GST."));
 
   // A card of an earlier proposal: its options are not the current ones.
   const other = setup({ platform: makePlatform({ user: CLIENT }) });
-  await toProposal(other);
+  await seedOldCard(other);
   other.platform.box.projects.set("proj_9", { id: "proj_9", ownerId: CLIENT.id, title: "Old project", status: "DRAFT" });
-  out = await other.say("", "wa_opt:recommended:proj_9");
+  const out = await other.say("", "wa_opt:recommended:proj_9");
   assert.equal(other.salesFlow.calls.start.length, 0);
   assert.deepEqual(buttonIds(out[0]), ["wa_site:project:proj_9", "wa_human"]);
 });
 
 test("live: the sales flow cannot take the payment (a paid project in progress): the website and the team instead", async () => {
   const run = setup({ platform: makePlatform({ user: CLIENT }), salesFlow: makeSales({ start: { ok: false, linkSent: false, error: "LATE_STAGE" } }) });
-  await toProposal(run);
-  const out = await run.say("", "wa_opt:basic:proj_1");
+  const { card: out } = await toProposal(run);
   assert.equal(run.salesFlow.calls.start.length, 1);
-  assert.match(bodyOf(out[0]), /Your proposal \*.+\* is saved\. To pay the 20% advance and continue, open it on the website, or talk to our team\./);
-  assert.deepEqual(buttonIds(out[0]), ["wa_site:project:proj_1", "wa_human"]);
+  const site = cardOf(out);
+  assert.match(bodyOf(site), /Your proposal \*.+\* is saved\. To pay the 20% advance and continue, open it on the website, or talk to our team\./);
+  assert.deepEqual(buttonIds(site), ["wa_site:project:proj_1", "wa_human"]);
 });
 
 test("live: without the sales flow there is no pay step: the proposal is saved (OPEN) with [Open website] [Edit] [Talk to a human]", async () => {
@@ -307,12 +366,14 @@ test("live: without the sales flow there is no pay step: the proposal is saved (
   const { card } = await toProposal(run);
   const created = run.platform.box.calls.find((c) => c[0] === "create")[1];
   assert.equal(created.status, undefined, "the platform's default (OPEN)");
-  assert.match(created.markdown, /## Options/);
+  assert.match(created.markdown, /## Price\n\n### ₹36,000 \+ 18% GST/);
   assert.deepEqual(buttonIds(cardOf(card)), ["wa_site:project:proj_1", "wa_edit:proj_1", "wa_human"]);
+  assert.equal(buttonsOf(cardOf(card))[0].title, "View proposal");
+  assert.match(bodyOf(cardOf(card)), /is ready and saved in your Catalance account\.\n\n\*Shopify or WooCommerce\*\nYour price: \*₹36,000\* \+ 18% GST/);
   assert.ok(!card.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_find") || id.startsWith("wa_opt"))));
 });
 
-test("preview: the same options and the payment message, with '(Preview) The 20% payment link is sent here.'", async () => {
+test("preview: the same one price, Accept and the payment message, with '(Preview) The 20% payment link is sent here.'", async () => {
   const base = {
     listServices: async () => SERVICES.map((service) => ({ ...service })),
     getServiceFlow: async () => null,
@@ -323,15 +384,14 @@ test("preview: the same options and the payment message, with '(Preview) The 20%
   r = await step(r.state, { buttonId: "wa_svc:website_uiux" });
   r = await step(r.state, { text: STORE_TEXT });
   r = await step(r.state, { buttonId: "wa_tl:t2" });
-  r = await step(r.state, { buttonId: "wa_gen" });
+  const card = r.messages.find((entry) => buttonIds(entry).length);
+  assert.deepEqual(buttonIds(card), ["wa_accept:36000", "wa_new", "wa_human"]);
+  assert.equal(r.state.sandbox.projects?.length || 0, 0, "no proposal before Accept");
+  r = await step(r.state, { buttonId: "wa_accept:36000" });
   const project = r.state.sandbox.projects[0];
   assert.equal(project.status, "DRAFT");
-  const card = r.messages.find((entry) => buttonIds(entry).length);
-  assert.deepEqual(buttonIds(card), [`wa_opt:recommended:${project.id}`, `wa_opt:basic:${project.id}`, "wa_human"]);
-  assert.ok(allText(r.messages).includes("Up to 4 rounds of changes in each phase, free."));
-  r = await step(r.state, { buttonId: `wa_opt:recommended:${project.id}` });
   const text = allText(r.messages);
-  assert.ok(text.includes("You chose *Recommended*: ₹36,000 + 18% GST."));
+  assert.ok(text.includes("Your price: *₹36,000* + 18% GST."));
   assert.ok(text.includes(REFUND_48H));
   assert.ok(text.includes("(Preview) The 20% payment link is sent here."));
   assert.equal(r.state.sandbox.projects[0].budget, 36000);
@@ -351,8 +411,7 @@ test("live: an ad lead starts that ad's service questions straight away; the ref
 
   await run.say(STORE_TEXT);
   await run.say("", "wa_tl:t2");
-  await run.say("", "wa_gen");
-  await run.say("", "wa_opt:recommended:proj_1");
+  await run.say("", "wa_accept:36000");
   assert.deepEqual(run.salesFlow.calls.start[0].referral, referral);
   assert.equal((await run.session()).state.pendingReferral, undefined, "handed over with the payment");
 });
@@ -445,13 +504,15 @@ test("money words: the admin's defaults are the Sales Bot's own texts, in Englis
     check(lang, "proposal.refund", salesOptions.REFUND_48H_TEXT(lang));
     check(lang, "proposal.pm", salesOptions.pmUpdatesText(lang));
     assert.ok((lang === "en" ? defaultText("pay.intro") : TRANSLATIONS[lang]["pay.intro"]).includes(salesOptions.REFUND_48H_TEXT(lang)), `${lang} pay.intro`);
-    const rounds = (lang === "en" ? defaultText("proposal.rounds") : TRANSLATIONS[lang]["proposal.rounds"]).replace("{rounds}", "3");
-    assert.equal(rounds, salesOptions.changeRoundsText(lang, 3, { free: true }), `${lang} proposal.rounds`);
+    // Round 4 (C2): "No limit" (the default) has no number; a limit switched on uses proposal.rounds_limited.
+    const rounds = (lang === "en" ? defaultText("proposal.rounds_limited") : TRANSLATIONS[lang]["proposal.rounds_limited"]).replace("{rounds}", "3");
+    assert.equal(rounds, salesOptions.changeRoundsText(lang, 3, { free: true }), `${lang} proposal.rounds_limited`);
+    assert.doesNotMatch(lang === "en" ? defaultText("proposal.rounds") : TRANSLATIONS[lang]["proposal.rounds"], /\d|\{rounds\}/, `${lang} proposal.rounds has no number`);
   }
   assert.equal(REFUND_48H, salesOptions.REFUND_48H_TEXT("en"));
 });
 
-test("Hinglish client: the options card and its buttons in Hinglish, within WhatsApp's limits", async () => {
+test("Hinglish client: the price card, its buttons and the pay message in Hinglish, within WhatsApp's limits", async () => {
   const run = setup({ platform: makePlatform({ user: CLIENT }) });
   const session = await run.store.load(PHONE);
   session.state = { ...(session.state || {}), lang: "hinglish" };
@@ -459,11 +520,14 @@ test("Hinglish client: the options card and its buttons in Hinglish, within What
   await run.say("", "wa_new");
   await run.say("", "wa_svc:website_uiux");
   await run.say("Meri bakery ke liye online store chahiye, cake order aur delivery slots ke saath");
-  await run.say("", "wa_tl:t2");
-  const out = await run.say("", "wa_gen");
-  assertLimits(out);
+  const price = await run.say("", "wa_tl:t2");
+  assertLimits(price);
   assert.equal((await run.session()).state.lang, "hinglish");
-  assert.deepEqual(buttonsOf(cardOf(out)).map((b) => b.title).slice(0, 2), ["₹36,000 chunein", "Chhoti shuruaat"]);
-  assert.ok(allText(out).includes(PLAN_HINGLISH));
-  assert.ok(allText(out).includes(salesOptions.REFUND_48H_TEXT("hinglish")));
+  assert.deepEqual(buttonsOf(cardOf(price)).map((b) => b.title), ["Accept ₹36,000", "Phir se shuru", "Insaan se baat karo"]);
+  assert.match(bodyOf(price[0]), /Aapki keemat: \*₹36,000\* \+ 18% GST/);
+  const out = await run.say("", "wa_accept:36000");
+  assertLimits(out);
+  const payBody = run.salesFlow.calls.start[0].payBody;
+  assert.ok(payBody.includes(PLAN_HINGLISH));
+  assert.ok(payBody.includes(salesOptions.REFUND_48H_TEXT("hinglish")));
 });

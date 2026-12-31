@@ -316,15 +316,16 @@ test("agent: question wording comes from the admin's texts", async () => {
   const flows = { website_uiux: { id: "website_uiux", name: "Web Development", questions: [{ slug: "pages", text: "How many pages?", type: "input", required: false }] } };
   const { say } = setup({
     platform: makePlatform({ user: CLIENT, flows }),
-    content: { messages: { "questions.btn_skip": "Chhodo", "questions.intro": "Chaliye, *{service}* ki planning karte hain." } },
+    content: { messages: { "questions.skip_hint": "_Na ho to *chhodo* likhiye._", "questions.intro": "Chaliye, *{service}* ki planning karte hain." } },
   });
   const out = await say("", "wa_svc:website_uiux");
   assert.match(bodyOf(out[0]), /^Chaliye, \*Web Development\* ki planning karte hain\./);
-  assert.match(bodyOf(out[0]), /_Optional: type your answer or tap Chhodo\._/);
-  assert.deepEqual(buttonTitles(out[0]), ["Chhodo"]);
-  // Without admin texts renderQuestion is unchanged.
+  // Round 4: an optional question gets the typed hint (no Skip button); "chhodo" is understood.
+  assert.match(bodyOf(out[0]), /_Na ho to \*chhodo\* likhiye\._$/);
+  assert.deepEqual(buttonTitles(out[0]), []);
+  // Without admin texts renderQuestion uses the built-in hint.
   const plain = renderQuestion({ slug: "x", text: "Q?", type: "input", required: false, options: [] }, { index: 0 });
-  assert.equal(plain.interactive.action.buttons[0].reply.title, "Skip");
+  assert.equal(plain.text.body, "Q?\n\n_Type *skip* if it doesn't apply._");
 });
 
 test("agent: experts shown and the match score follow the settings", async () => {
@@ -385,10 +386,12 @@ test("preview: a new number signs up and starts a project with the admin's texts
   r = await step(r.state, { text: "Rank my bakery website on Google in Pune" });
   assert.deepEqual(buttonIds(r.messages[0]).slice(0, 1), ["wa_tl:t1"], "the budget is not asked");
   r = await step(r.state, { buttonId: "wa_tl:t2" });
-  r = await step(r.state, { buttonId: "wa_gen" });
+  // Round 4 (B1): the one price; Accept → the proposal and the (preview) pay message.
+  const accept = buttonIds(r.messages.find((entry) => buttonIds(entry).length))[0];
+  assert.match(accept, /^wa_accept:\d+$/);
+  r = await step(r.state, { buttonId: accept });
   assert.equal(r.state.sandbox.projects.length, 1);
-  const card = r.messages.find((entry) => entry.message.interactive?.header?.text === "Proposal ready");
-  assert.ok(card);
+  assert.ok(r.messages.some((entry) => /\(Preview\) The 20% payment link is sent here\./.test(bodyOf(entry))));
   const projectId = r.state.sandbox.projects[0].id;
   r = await step(r.state, { buttonId: `wa_find:${projectId}` });
   assert.ok(rowsOf(r.messages[0]).some((row) => /Sample Expert A/.test(row.title)));

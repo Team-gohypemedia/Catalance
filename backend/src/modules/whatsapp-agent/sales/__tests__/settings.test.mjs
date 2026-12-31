@@ -54,14 +54,35 @@ test("defaults: shapes from CONTRACTS.md built from constants.js", () => {
     number: "918447788703", alertWhatsapp: ["918447788703"], alertEmails: [], highValueThreshold: 30000,
     routes: { talk: emptyRoute, high_value: emptyRoute, payment_failed: emptyRoute, new_lead: emptyRoute },
   });
-  assert.deepEqual(DEFAULT_SETTINGS.links, { reviewsUrl: "", expertSignupPath: EXPERT_SIGNUP_PATH, samples: {} });
+  // round 4 (B1): reviews/samples only when asked; nothing after the pay link.
+  assert.deepEqual(DEFAULT_SETTINGS.links, { reviewsUrl: "", expertSignupPath: EXPERT_SIGNUP_PATH, samples: {}, onlyWhenAsked: true, afterPayQuestion: false });
   const noTemplate = { name: "", language: "" };
+  // round 4 (B2): one sequence of 3 follow-ups per lead (6 / 42 / 84 h), a template pick per follow-up number;
+  // the older per-stage fields stay for follow-ups planned before the change.
   assert.deepEqual(DEFAULT_SETTINGS.followups, {
-    enabled: true, firstAfterHours: [3, 6], secondAfterDays: [3, 4], maxPerStage: 2, templateName: "",
-    templates: { quiet_price: noTemplate, quiet_proposal: noTemplate, payment_reminder: noTemplate, expert_accepted: noTemplate },
+    enabled: true, sequence: [{ afterHours: 6 }, { afterHours: 42 }, { afterHours: 84 }],
+    firstAfterHours: [3, 6], secondAfterDays: [3, 4], maxPerStage: 2, templateName: "",
+    templates: {
+      followup_1: noTemplate, followup_2: noTemplate, followup_3: noTemplate, expert_accepted: noTemplate,
+      payment_reminder: noTemplate, quiet_price: noTemplate, quiet_proposal: noTemplate,
+    },
     paymentReminderHours: 24,
   });
-  assert.deepEqual(DEFAULT_SETTINGS.refunds, { autoRefundNoAccept: false, noAcceptUpdateHours: 24, noAcceptRefundHours: 48 });
+  assert.equal(validateSetting("followups", { sequence: [{ afterHours: 6 }, { afterHours: 6 }, { afterHours: 84 }] }).ok, false, "each later than the one before");
+  assert.equal(validateSetting("followups", { sequence: [{ afterHours: 6 }, { afterHours: 42 }, { afterHours: 400 }] }).ok, false, "at most 14 days");
+  assert.equal(validateSetting("followups", { sequence: [{ afterHours: 2 }, { afterHours: 24 }, { afterHours: 72 }] }).ok, true);
+  // round 4 (C2, senior's doc 3.1): round 2 experts, the internal team step and the PM step.
+  assert.deepEqual(DEFAULT_SETTINGS.refunds, {
+    autoRefundNoAccept: false,
+    noAcceptUpdateHours: 24,
+    noAcceptRefundHours: 48,
+    round2Experts: 4,
+    expireUnansweredAtRound2: true,
+    internalAfterHours: 36,
+    pmAfterHours: 42,
+  });
+  assert.equal(validateSetting("refunds", { round2Experts: 6 }).ok, false, "at most 5 open invites");
+  assert.equal(validateSetting("refunds", { internalAfterHours: 0, pmAfterHours: 0, round2Experts: 0 }).ok, true, "0 = off");
   assert.deepEqual(DEFAULT_SETTINGS.company, { legalName: "", gstin: "", address: "", invoiceFromEmail: "" });
   assert.equal(DEFAULT_SETTINGS.add_ons.offers.website.service, "seo");
   assert.equal(DEFAULT_SETTINGS.add_ons.offers.social.fromPrice, 2000);

@@ -41,6 +41,21 @@ const alertTeam = async ({ projectId = null, linkId = null, subject, details }) 
   );
 };
 
+// Round 4 (F): after a month is paid the AI PM runs that project's billing (thanks, or starts the month).
+// Fire-and-forget: the payment never waits for the AI PM.
+const notifyAiPmPeriodPaid = async ({ projectId }) => {
+  const { isAiPmEnabled } = await import("../constants.js");
+  if (!isAiPmEnabled()) return;
+  void Promise.resolve()
+    .then(async () => {
+      const aiProject = await prisma.aiPmProject.findUnique({ where: { projectId: String(projectId) }, select: { id: true } });
+      if (!aiProject) return;
+      const ai = (await import("../index.js")).getAiPm();
+      await ai.runBilling?.(aiProject.id, { trigger: "period_paid" });
+    })
+    .catch((error) => console.warn("[billing] AI PM run after a month's payment failed:", error?.message || error));
+};
+
 export const getRealInstallmentLinkService = () => {
   if (singleton) return singleton;
   // Meta "Purchase" tracking and the AI PM payment hook run for link payments too (both register once).
@@ -52,6 +67,11 @@ export const getRealInstallmentLinkService = () => {
     webhookSecret: () => process.env.RAZORPAY_WEBHOOK_SECRET,
     frontendUrl: resolveFrontendUrl(),
     recordPayment: (args) => recordProjectInstallmentPayment({ prisma, guardConcurrent: true, ...args }),
+    // Round 4 (F): a paid month link (monthly billing); the AI PM then thanks the client / starts the month.
+    recordPeriodPayment: async (args) => {
+      const { recordProjectPeriodPayment } = await import("../../projects/monthly-billing/billing-service.js");
+      return recordProjectPeriodPayment({ prisma, ...args, deps: { onPeriodPaid: notifyAiPmPeriodPaid } });
+    },
     alertTeam,
     getLegalName,
   });

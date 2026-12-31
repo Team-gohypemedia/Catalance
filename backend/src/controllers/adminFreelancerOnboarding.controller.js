@@ -10,6 +10,7 @@ import {
   updateUserProfile,
 } from "../modules/users/user.service.js";
 import { AppError } from "../utils/app-error.js";
+import { checkExpertProfileById, describeMissing } from "../modules/experts/profile-completeness.js";
 import { asyncHandler } from "../utils/async-handler.js";
 
 const ACCOUNT_STATUSES = new Set(["ACTIVE", "PENDING_APPROVAL", "SUSPENDED"]);
@@ -45,7 +46,8 @@ const USER_SELECT = Object.freeze({
   createdAt: true,
   updatedAt: true,
   freelancerProfile: {
-    select: FREELANCER_PROFILE_WITH_PROFILE_DETAILS_SELECT,
+    // round 4 (C1): + the KYC review and the account review (Rejected with its reason)
+    select: { ...FREELANCER_PROFILE_WITH_PROFILE_DETAILS_SELECT, kycStatus: true, reviewStatus: true, reviewNote: true },
   },
 });
 const DETAIL_SELECT = Object.freeze({
@@ -315,6 +317,8 @@ const resolveSubmissionStatus = (user = {}) => {
   const accountStatus = normalizeText(user.status).toUpperCase();
 
   if (accountStatus === "SUSPENDED") {
+    // round 4 (C1): a rejected profile says so (it is SUSPENDED with reviewStatus REJECTED).
+    if (normalizeText(user.freelancerProfile?.reviewStatus).toUpperCase() === "REJECTED") return "REJECTED";
     return "ARCHIVED";
   }
 
@@ -354,6 +358,11 @@ const mapOnboardingSubmission = (user = {}, { detail = false } = {}) => {
     submissionStatus: resolveSubmissionStatus(user),
     onboardingComplete: Boolean(user.onboardingComplete),
     kycVerified: Boolean(user.isVerified),
+    // round 4 (C1): isVerified also means "code verified"; the KYC review is kycStatus.
+    codeVerified: Boolean(user.isVerified),
+    kycStatus: freelancerProfile.kycStatus || "PENDING",
+    reviewStatus: freelancerProfile.reviewStatus || null,
+    reviewNote: freelancerProfile.reviewNote || null,
     profileVerified: Boolean(freelancerProfile.isVerified),
     suspendedAt: user.suspendedAt,
     createdAt: user.createdAt,
@@ -760,7 +769,28 @@ const updateSubmissionState = async ({
   }
 };
 
-const notifySubmissionStatus = async ({ userId, action, reason }) => {
+/**
+ * round 4 (C1): the account review on the profile (approve → APPROVED, reject → REJECTED with the reason,
+ * reopen / mark_draft → cleared), so admin shows "Rejected" instead of "Suspended". Never blocks the action.
+ */
+const recordAccountReview = async ({ userId, action, reason, actorId }) => {
+  const data =
+    action === "approve"
+      ? { reviewStatus: "APPROVED", reviewNote: null, reviewedAt: new Date(), reviewedById: actorId }
+      : action === "reject"
+        ? { reviewStatus: "REJECTED", reviewNote: normalizeText(reason) || null, reviewedAt: new Date(), reviewedById: actorId }
+        : action === "reopen" || action === "mark_draft"
+          ? { reviewStatus: null, reviewNote: null }
+          : null;
+  if (!data) return;
+  try {
+    await prisma.freelancerProfile.upsert({ where: { userId }, update: data, create: { userId, ...data } });
+  } catch (error) {
+    console.error("[onboarding] could not save the account review:", error?.message || error);
+  }
+};
+
+const notifySubmissionStatus = async ({ userId, action, reason, message = "" }) => {
   const messageByAction = {
     approve: "Your freelancer onboarding was approved. You can now access freelancer workspace features.",
     reject: "Your freelancer onboarding was rejected. Please contact Catalance support for next steps.",
@@ -782,7 +812,7 @@ const notifySubmissionStatus = async ({ userId, action, reason }) => {
     await sendNotificationToUser(userId, {
       type: "system",
       title: titleByAction[action] || "Freelancer onboarding updated",
-      message: reasonText ? `${baseMessage} Reason: ${reasonText}` : baseMessage,
+      message: normalizeText(message) || (reasonText ? `${baseMessage} Reason: ${reasonText}` : baseMessage),
       data: {
         module: "freelancer_onboarding",
         action,
@@ -925,9 +955,14 @@ export const updateFreelancerOnboardingStatus = asyncHandler(async (req, res) =>
   const { submissionId } = req.params;
   const action = normalizeText(req.body.action).toLowerCase();
   const reason = normalizeText(req.body.reason);
+  // round 4 (C1): the reject dialog's own message to the expert (else the default text + the reason).
+  const message = normalizeText(req.body.message).slice(0, 1000);
 
   if (!STATUS_ACTIONS.has(action)) {
     throw new AppError("Invalid onboarding status action.", 400);
+  }
+  if (action === "reject" && reason.length < 3) {
+    throw new AppError("Please write why the profile is rejected (a few words).", 400);
   }
 
   const submission = await getSubmissionOrThrow(submissionId);
@@ -941,6 +976,14 @@ export const updateFreelancerOnboardingStatus = asyncHandler(async (req, res) =>
       email: submission.email,
       profileDetails,
     });
+    // round 4 (C1): the shared "profile complete before approval" check (bio, work samples, skills),
+    // the same one as Admin → Approvals. Only for a new approval (an approved expert is not re-checked).
+    if (!(submission.status === "ACTIVE" && submission.onboardingComplete === true)) {
+      const check = await checkExpertProfileById(prisma, submissionId);
+      if (check.found && !check.complete) {
+        throw new AppError(describeMissing(check), 400, { code: "PROFILE_INCOMPLETE", missing: check.missing, counts: check.counts });
+      }
+    }
   }
 
   const stateByAction = {
@@ -974,7 +1017,8 @@ export const updateFreelancerOnboardingStatus = asyncHandler(async (req, res) =>
     userId: submissionId,
     ...stateByAction[action],
   });
-  await notifySubmissionStatus({ userId: submissionId, action, reason });
+  await recordAccountReview({ userId: submissionId, action, reason, actorId: req.user?.sub || req.user?.id || null });
+  await notifySubmissionStatus({ userId: submissionId, action, reason, message });
 
   const updatedSubmission = await getSubmissionOrThrow(submissionId);
   res.json({

@@ -501,7 +501,7 @@ const phaseChange = (before, after, maxRounds) => {
     else if (after.status === "APPROVED") out.push(after.paymentStepStatus === "CONFIRMED" ? `Phase ${name} is approved by the client and complete in Catalance` : `Phase ${name} is approved by the client; a Catalance project manager confirms it next`);
     else out.push(`Phase ${name} is now ${PHASE_STATUS_TEXT[after.status] || after.status}`);
   }
-  if ((after.revisionRounds || 0) > (before.revisionRounds || 0)) out.push(`Phase ${name}: change round ${after.revisionRounds} of ${maxRounds}`);
+  if ((after.revisionRounds || 0) > (before.revisionRounds || 0)) out.push(maxRounds > 0 ? `Phase ${name}: change round ${after.revisionRounds} of ${maxRounds}` : `Phase ${name}: change ${after.revisionRounds} (no limit)`);
   if (!before.approvalRequestedAt && after.approvalRequestedAt) out.push(`The client was asked to approve phase ${name}`);
   return out;
 };

@@ -37,6 +37,7 @@ test("getExpertLoad: two queries for any number of experts, every expert in the 
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0][1].where, {
     status: { notIn: NON_ACTIVE_PROJECT_STATUSES },
+    deletedAt: null,
     proposals: { some: { status: "ACCEPTED", freelancerId: { in: ["e1", "e2", "e3"] } } },
   });
   assert.deepEqual(loads.get("e1"), { active: 2, limit: 5, over: false }, "one project counts once");

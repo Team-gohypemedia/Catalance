@@ -35,7 +35,9 @@ export const buildStarterContent = (settings = resolveAiPmSettings({})) => {
   const followup = hourText(settings.followupHour);
   const from = hourText(settings.workStartHour);
   const until = hourText(settings.workEndHour);
-  const rounds = plural(settings.maxRevisionRounds, "round", "rounds");
+  // Round 4: 0 = no limit on change rounds (the default): the texts then carry no number.
+  const limited = Number.isInteger(settings.maxRevisionRounds) && settings.maxRevisionRounds > 0;
+  const rounds = limited ? plural(settings.maxRevisionRounds, "round", "rounds") : "";
   const whatsappToo = Array.isArray(settings.expertChannels) && settings.expertChannels.includes("WHATSAPP");
   const pmConfirms = settings.pmConfirmsApproval === true; // WS-D: Rules "Project manager confirms each approval"
 
@@ -117,7 +119,9 @@ export const buildStarterContent = (settings = resolveAiPmSettings({})) => {
       question: "Client: how do I ask for a change?",
       answer:
         "Reply in the project chat and say what you would like changed: which page or item, and what should be different. " +
-        `I add it to the expert's tasks. Each part of the work includes ${rounds} of changes. If you need more, a Catalance project manager decides.`,
+        (limited
+          ? `I add it to the expert's tasks. Each part of the work includes ${rounds} of changes. If you need more, a Catalance project manager decides.`
+          : "I add it to the expert's tasks. You can ask for changes until you approve the part."),
     },
     {
       question: "Client: can I ask for something new that was not in the plan?",
@@ -166,7 +170,9 @@ export const buildStarterContent = (settings = resolveAiPmSettings({})) => {
         [
           "Changes and new requests:",
           "- The client asks for changes in the project chat and I add them to the expert's tasks.",
-          `- Each part of the work includes ${rounds} of changes. One more goes to a Catalance project manager, who decides.`,
+          limited
+            ? `- Each part of the work includes ${rounds} of changes. One more goes to a Catalance project manager, who decides.`
+            : "- The client can ask for changes until they approve the part. Never mention a number of change rounds.",
           "- Anything outside the agreed plan goes to the Catalance team. I never add it to the plan myself.",
         ].join("\n"),
         [

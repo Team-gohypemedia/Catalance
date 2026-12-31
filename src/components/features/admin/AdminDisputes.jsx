@@ -24,6 +24,8 @@ import ShieldCheck from "lucide-react/dist/esm/icons/shield-check";
 import User from "lucide-react/dist/esm/icons/user";
 import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 import DisputeDetailsDialog from "./DisputeDetailsDialog";
+import AdminPmServiceSettingsCard from "./AdminPmServiceSettingsCard";
+import { serviceAllowed } from "@/shared/lib/service-aliases";
 
 const initialPmFormState = {
   fullName: "",
@@ -174,11 +176,10 @@ const getAllowedServiceKeys = (profileDetails = {}) => {
 const getProjectServiceKey = (project = {}) =>
   normalizeServiceKey(project?.serviceKey) || normalizeServiceKey(project?.serviceType);
 
+// Same rule as the server (alias groups on both sides: "seo" = "seo-gmb").
 const managerCanHandleProject = (manager, project) => {
-  const projectServiceKey = getProjectServiceKey(project);
-  if (!projectServiceKey) return true;
-  const allowedServiceKeys = getAllowedServiceKeys(manager?.profileDetails);
-  return allowedServiceKeys.length === 0 || allowedServiceKeys.includes(projectServiceKey);
+  if (!getProjectServiceKey(project)) return true;
+  return serviceAllowed(getAllowedServiceKeys(manager?.profileDetails), [project?.serviceKey, project?.serviceType]);
 };
 
 const buildProfileFormState = (manager) => {
@@ -1145,6 +1146,9 @@ const AdminDisputes = () => {
               </Button>
             </div>
           </div>
+
+          {/* round 4: project manager per service + max active projects per manager */}
+          <AdminPmServiceSettingsCard />
 
           <div className="grid gap-6 xl:grid-cols-[360px_minmax(0,1fr)]">
             <Card className="h-fit">

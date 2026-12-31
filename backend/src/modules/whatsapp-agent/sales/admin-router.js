@@ -22,12 +22,25 @@
 //   POST /settings/price_table/versions/:id/restore → { data: { key, value, preview } }
 // Saving or resetting the price table first keeps a copy of the current one (../setting-versions.js);
 // a restore keeps a copy of the current one too, so it can be undone.
+//
+// Round 4 (B2):
+//   GET  /settings/followups/versions                → { data: { versions } }   (a copy before each save / reset / restore)
+//   POST /settings/followups/versions/:id/restore    → { data: { key, value, restoredFrom } }
+//   GET  /settings/refunds/versions                  → { data: { versions } }   (round 4, C2: refunds + expert rounds)
+//   POST /settings/refunds/versions/:id/restore      → { data: { key, value, restoredFrom } }
+//   PUT  /settings/followups checks the template picks: Meta's real shape is saved; a template missing from
+//        Meta's list or one that can't be filled (more than 3 values, a media header, another button value) is
+//        refused with a plain error (400).
+//   GET  /templates also returns kinds: [{ kind, label, values: [{ param, gets, example }] }] (what goes into
+//        {{1}}, {{2}}, {{3}} for each follow-up and "expert accepted", shown before a template is picked).
+//   GET  /leads hides archived chats (../lead-admin.js); ?archived=1 lists only them.
 
 import express, { Router } from "express";
 import { SETTING_KEYS } from "./constants.js";
 import { DEFAULT_SETTINGS, SettingsValidationError, getSettingsStore, isSettingKey, validateSetting } from "./settings.js";
 import { rowPrices } from "./pricing.js";
-import { describeTemplate } from "./wa-templates.js";
+import { TEMPLATE_KINDS, TEMPLATE_KIND_LABELS, checkTemplatePicks, describeTemplate, templateValuesFor } from "./wa-templates.js";
+import { salesText } from "./bot-texts.js";
 import { describePriceLinks, loadServiceRecords, prepareRowsForSave } from "../price-links.js";
 
 const MAX_LEADS = 200;
@@ -138,6 +151,25 @@ const defaultGetHandoff = async () => {
 // What the admin is told when Meta's list can't be read: fetchApprovedTemplates' own plain sentence, else this.
 const TEMPLATES_UNAVAILABLE = "Meta didn't send the template list. Try Refresh in a moment.";
 
+// round 4 (B2): follow-ups history scope, the Bot Control texts for the template examples, archived chats.
+const FOLLOWUPS_SCOPE = "followups";
+// round 4 (C2): refunds and expert rounds history scope (senior's doc 3.1).
+const REFUNDS_SCOPE = "refunds";
+const defaultGetBotTexts = async () => {
+  const { createLiveBotReaders } = await import("./bot-texts.js");
+  return createLiveBotReaders().getBotTexts("en");
+};
+const defaultArchivedPhones = async (prisma) => (await import("../lead-admin.js")).archivedPhoneList(prisma);
+// Sample values for the examples ({service}, {expert}, ...).
+const EXAMPLE_VARS = Object.freeze({ service: "website", expert: "Rahul", start: "tomorrow", project: "Bakery website", amount: "₹4,248", count: "2" });
+/** What goes into {{1}}, {{2}}, {{3}} for each kind the admin sees (the older picks by stage are left out). */
+const templateKindsView = (botT) =>
+  TEMPLATE_KINDS.filter((kind) => !kind.startsWith("quiet_")).map((kind) => ({
+    kind,
+    label: TEMPLATE_KIND_LABELS[kind] || kind,
+    values: templateValuesFor(kind, (key) => salesText(botT, key, "en", EXAMPLE_VARS)),
+  }));
+
 /**
  * Builds the router. Tests inject `getPrisma`, `getSettings`, `auth` (an array of middlewares),
  * `versions` ({ save, list, get }), `listTemplates` and `getHandoff`; production uses the defaults.
@@ -151,6 +183,9 @@ export const createSalesAdminRouter = ({
   getHandoff = defaultGetHandoff,
   // Admin → Services ([{ id, slug, name, active }]); [] when unreadable. Fresh on every admin request.
   getServices = async () => loadServiceRecords({ prisma: await getPrisma(), force: true }),
+  // round 4 (B2): the Bot Control texts (template examples) and the archived chats' phones.
+  getBotTexts = defaultGetBotTexts,
+  archivedPhones = defaultArchivedPhones,
 } = {}) => {
   const router = Router();
   const servicesOrEmpty = async () => {
@@ -171,6 +206,43 @@ export const createSalesAdminRouter = ({
     } catch {
       // the change still goes through (setting-versions.js logs its own failures)
     }
+  };
+  // round 4 (B2): the same undo for the follow-ups (sequence hours, templates).
+  const keepFollowupsCopy = async (note, userId) => {
+    try {
+      const current = await getSettings().get(SETTING_KEYS.FOLLOWUPS);
+      await versions.save({ scope: FOLLOWUPS_SCOPE, value: current, note, userId });
+    } catch {
+      // the change still goes through
+    }
+  };
+  // round 4 (C2): the same undo for the refunds and expert rounds (round 2, internal team, PM, refund hours).
+  const keepRefundsCopy = async (note, userId) => {
+    try {
+      const current = await getSettings().get(SETTING_KEYS.REFUNDS);
+      await versions.save({ scope: REFUNDS_SCOPE, value: current, note, userId });
+    } catch {
+      // the change still goes through
+    }
+  };
+  /** The follow-up template picks checked against Meta's list (the picks that changed only). */
+  const checkedFollowups = async (value) => {
+    if (!value?.templates || typeof value.templates !== "object") return { ok: true, value, errors: [] };
+    const current = (await getSettings().get(SETTING_KEYS.FOLLOWUPS))?.templates || {};
+    const changed = Object.entries(value.templates).some(([kind, pick]) => {
+      const before = current[kind] || {};
+      return String(pick?.name || "") !== String(before.name || "") || String(pick?.language || "") !== String(before.language || "");
+    });
+    let catalog = null;
+    if (changed) {
+      try {
+        catalog = await listTemplates();
+      } catch {
+        catalog = null;
+      }
+    }
+    const check = checkTemplatePicks(value.templates, { catalog, current });
+    return check.ok ? { ok: true, value: { ...value, templates: { ...value.templates, ...check.templates } }, errors: [] } : { ok: false, value, errors: check.errors };
   };
   if (Array.isArray(auth) && auth.length) router.use(...auth);
   router.use(express.json({ limit: "1mb" }));
@@ -219,6 +291,21 @@ export const createSalesAdminRouter = ({
           if (!check.ok) return sendError(res, 400, "Validation failed", check.errors || []);
           await keepPriceCopy("Before a change", userIdOf(req));
         }
+        if (key === SETTING_KEYS.FOLLOWUPS) {
+          // round 4 (B2): template picks checked against Meta (never saved with the wrong number of values).
+          const checked = await checkedFollowups(value);
+          if (!checked.ok) return sendError(res, 400, "Validation failed", checked.errors);
+          value = checked.value;
+          const check = validateSetting(key, value);
+          if (!check.ok) return sendError(res, 400, "Validation failed", check.errors || []);
+          await keepFollowupsCopy("Before a change", userIdOf(req));
+        }
+        if (key === SETTING_KEYS.REFUNDS) {
+          // round 4 (C2): keep the refunds as they are now, only for a change that will be saved.
+          const check = validateSetting(key, value);
+          if (!check.ok) return sendError(res, 400, "Validation failed", check.errors || []);
+          await keepRefundsCopy("Before a change", userIdOf(req));
+        }
         const saved = await getSettings().set(key, value, { userId: userIdOf(req) });
         const data = { key, value: saved };
         if (key === SETTING_KEYS.PRICE_TABLE) {
@@ -241,6 +328,8 @@ export const createSalesAdminRouter = ({
       const { key } = req.params;
       if (!isSettingKey(key)) return sendError(res, 400, "Unknown setting key", [{ path: "key", message: `Unknown setting key "${key}"` }]);
       if (key === SETTING_KEYS.PRICE_TABLE) await keepPriceCopy("Before reset to defaults", userIdOf(req));
+      if (key === SETTING_KEYS.FOLLOWUPS) await keepFollowupsCopy("Before reset to defaults", userIdOf(req));
+      if (key === SETTING_KEYS.REFUNDS) await keepRefundsCopy("Before reset to defaults", userIdOf(req)); // round 4 (C2)
       const value = await getSettings().reset(key);
       const data = { key, value };
       if (key === SETTING_KEYS.PRICE_TABLE) {
@@ -286,6 +375,74 @@ export const createSalesAdminRouter = ({
     }),
   );
 
+  // ---------------------------------------------------------------- round 4 (B2): follow-ups history (undo)
+  router.get(
+    "/settings/followups/versions",
+    asyncRoute(async (req, res) => {
+      const requested = Number.parseInt(String(req.query.limit || ""), 10);
+      try {
+        const rows = await versions.list(FOLLOWUPS_SCOPE, { limit: Number.isFinite(requested) && requested > 0 ? requested : 20 });
+        const list = (Array.isArray(rows) ? rows : []).map(({ id, note, createdById, createdAt }) => ({ id, note: note || null, createdById: createdById || null, createdAt }));
+        return res.json({ data: { versions: list } });
+      } catch (error) {
+        return sendError(res, 503, error?.message || "The follow-ups history is not available.");
+      }
+    }),
+  );
+
+  router.post(
+    "/settings/followups/versions/:id/restore",
+    asyncRoute(async (req, res) => {
+      const id = String(req.params.id || "").trim();
+      let version = null;
+      try {
+        version = id ? await versions.get(id) : null;
+      } catch (error) {
+        return sendError(res, 503, error?.message || "The follow-ups history is not available.");
+      }
+      if (!version || version.scope !== FOLLOWUPS_SCOPE) return sendError(res, 404, "That saved copy of the follow-ups was not found.");
+      const check = validateSetting(SETTING_KEYS.FOLLOWUPS, version.value);
+      if (!check.ok) return sendError(res, 400, "That saved copy can't be used any more", check.errors || []);
+      await keepFollowupsCopy("Before restore", userIdOf(req));
+      const saved = await getSettings().set(SETTING_KEYS.FOLLOWUPS, version.value, { userId: userIdOf(req) });
+      return res.json({ data: { key: SETTING_KEYS.FOLLOWUPS, value: saved, restoredFrom: version.id } });
+    }),
+  );
+
+  // ---------------------------------------------------------------- round 4 (C2): refunds history (undo)
+  router.get(
+    "/settings/refunds/versions",
+    asyncRoute(async (req, res) => {
+      const requested = Number.parseInt(String(req.query.limit || ""), 10);
+      try {
+        const rows = await versions.list(REFUNDS_SCOPE, { limit: Number.isFinite(requested) && requested > 0 ? requested : 20 });
+        const list = (Array.isArray(rows) ? rows : []).map(({ id, note, createdById, createdAt }) => ({ id, note: note || null, createdById: createdById || null, createdAt }));
+        return res.json({ data: { versions: list } });
+      } catch (error) {
+        return sendError(res, 503, error?.message || "The refunds history is not available.");
+      }
+    }),
+  );
+
+  router.post(
+    "/settings/refunds/versions/:id/restore",
+    asyncRoute(async (req, res) => {
+      const id = String(req.params.id || "").trim();
+      let version = null;
+      try {
+        version = id ? await versions.get(id) : null;
+      } catch (error) {
+        return sendError(res, 503, error?.message || "The refunds history is not available.");
+      }
+      if (!version || version.scope !== REFUNDS_SCOPE) return sendError(res, 404, "That saved copy of the refunds was not found.");
+      const check = validateSetting(SETTING_KEYS.REFUNDS, version.value);
+      if (!check.ok) return sendError(res, 400, "That saved copy can't be used any more", check.errors || []);
+      await keepRefundsCopy("Before restore", userIdOf(req));
+      const saved = await getSettings().set(SETTING_KEYS.REFUNDS, version.value, { userId: userIdOf(req) });
+      return res.json({ data: { key: SETTING_KEYS.REFUNDS, value: saved, restoredFrom: version.id } });
+    }),
+  );
+
   // ---------------------------------------------------------------- WhatsApp templates (Meta)
   router.get(
     "/templates",
@@ -296,8 +453,16 @@ export const createSalesAdminRouter = ({
       } catch {
         result = { ok: false, reason: "meta_error" };
       }
-      if (!result?.ok) return res.json({ data: { ok: false, templates: [], reason: result?.reason || "meta_error", message: result?.error || TEMPLATES_UNAVAILABLE } });
-      return res.json({ data: { ok: true, templates: (result.templates || []).map(describeTemplate) } });
+      // round 4 (B2): what goes into {{1}}, {{2}}, {{3}} for each message, also when Meta's list can't be read.
+      let botT = null;
+      try {
+        botT = await getBotTexts();
+      } catch {
+        botT = null;
+      }
+      const kinds = templateKindsView(botT);
+      if (!result?.ok) return res.json({ data: { ok: false, templates: [], kinds, reason: result?.reason || "meta_error", message: result?.error || TEMPLATES_UNAVAILABLE } });
+      return res.json({ data: { ok: true, templates: (result.templates || []).map(describeTemplate), kinds } });
     }),
   );
 
@@ -328,6 +493,16 @@ export const createSalesAdminRouter = ({
       const limit = Number.isFinite(requested) && requested > 0 ? Math.min(requested, MAX_LEADS) : DEFAULT_LEADS;
 
       const where = {};
+      // round 4 (B2): archived chats are hidden (Inbox → Archive); ?archived=1 lists only them.
+      let hidden = [];
+      try {
+        hidden = (await archivedPhones(prisma)) || [];
+      } catch {
+        hidden = [];
+      }
+      const onlyArchived = ["1", "true", "yes"].includes(String(req.query.archived || "").toLowerCase());
+      if (onlyArchived) where.phone = { in: hidden };
+      else if (hidden.length) where.phone = { notIn: hidden };
       if (stage && stage.toLowerCase() !== "all") {
         const stages = stage.split(",").map((s) => s.trim()).filter(Boolean);
         where.stage = stages.length === 1 ? stages[0] : { in: stages };

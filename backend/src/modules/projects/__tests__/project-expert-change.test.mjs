@@ -46,8 +46,8 @@ const makeDb = ({ managerId = "pm_1", status = "IN_PROGRESS", coverLetter = "Pro
       { id: "pm_1", fullName: "Swarn PM", role: "PROJECT_MANAGER", status: "ACTIVE", email: "pm@example.com" },
       { id: "pm_2", fullName: "Other PM", role: "PROJECT_MANAGER", status: "ACTIVE", email: "pm2@example.com" },
       { id: "client_1", fullName: "Priya Sharma", role: "CLIENT", status: "ACTIVE", email: "priya@example.com" },
-      { id: "fl_old", fullName: "Arjun Mehta", role: "FREELANCER", status: "ACTIVE", email: "arjun@example.com", freelancerProfile: { services: ["website"], serviceTitle: "Web developer", profileRole: null, rating: 4.5, openToWork: false, isVerified: true, serviceKeywords: [] } },
-      { id: "fl_new", fullName: "Neha Rao", role: "FREELANCER", status: "ACTIVE", email: "neha@example.com", freelancerProfile: { services: ["website", "wordpress"], serviceTitle: "WordPress expert", profileRole: null, rating: 4.8, openToWork: true, isVerified: true, serviceKeywords: ["react"] } },
+      { id: "fl_old", onboardingComplete: true, fullName: "Arjun Mehta", role: "FREELANCER", status: "ACTIVE", email: "arjun@example.com", freelancerProfile: { services: ["website"], serviceTitle: "Web developer", profileRole: null, rating: 4.5, openToWork: false, isVerified: true, serviceKeywords: [] } },
+      { id: "fl_new", onboardingComplete: true, fullName: "Neha Rao", role: "FREELANCER", status: "ACTIVE", email: "neha@example.com", freelancerProfile: { services: ["website", "wordpress"], serviceTitle: "WordPress expert", profileRole: null, rating: 4.8, openToWork: true, isVerified: true, serviceKeywords: ["react"] } },
       { id: "fl_off", fullName: "Sita Off", role: "FREELANCER", status: "SUSPENDED", email: "sita@example.com" },
     ],
     projects: [

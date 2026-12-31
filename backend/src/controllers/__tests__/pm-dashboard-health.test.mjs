@@ -184,7 +184,7 @@ test("projects list: health and openIssues on every project (old fields kept); t
   assert.equal(royal.health.progressPercent, 50);
   assert.deepEqual(ai.openIssues, { disputes: 0, decisions: 2, total: 2 });
   assert.equal(done.health.status, "FINISHED");
-  assert.deepEqual(world.calls[0].where, { managerId: "pm1" });
+  assert.deepEqual(world.calls[0].where, { managerId: "pm1", deletedAt: null });
 
   const lead = await invoke(createGetAssignedProjects({ db: makeDb().db, now: () => NOW }), { user: { id: "admin1" }, query: {} });
   assert.equal(lead.body.data.length, 4);

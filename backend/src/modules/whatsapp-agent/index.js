@@ -98,6 +98,8 @@ export const buildWhatsappAgent = async ({ dryRun = false, useLlm = true } = {})
     getPriceTable: loadPriceTable,
     // The AI PM's free change rounds per phase (admin-editable), quoted on the proposal.
     getChangeRounds: () => liveChangeRounds(),
+    // round 4 (B1): Bot Control → Sales flow (the order of the steps after the questions; never throws).
+    getSalesFlow: async () => (await import("./sales-flow-settings.js")).readSalesFlow({ prisma }),
     // Not in dry runs (simulator): the Inbox's "Take over" and the funnel report are about real chats.
     ...(dryRun ? {} : { takeover: { isTakenOver }, recordFunnelStep }),
     ...(sales || {}),

@@ -6,6 +6,31 @@ const PLACEHOLDER_RE = /\{([^{}\s]{1,40})\}/g;
 
 // ---------------------------------------------------------------- messages
 
+// A text in another language is stored under "hinglish:<key>" / "hi:<key>" (backend brain/messages.js):
+// the team's own Hinglish (or Hindi) text of that message. Without one, the built-in translation is sent.
+export const MESSAGE_LANGUAGES = [
+  { id: "en", label: "English" },
+  { id: "hinglish", label: "Hinglish" },
+  { id: "hi", label: "Hindi" },
+];
+const LANGUAGE_KEY_RE = /^(hinglish|hi):(.+)$/;
+
+/** "hinglish:menu.btn_new" → { lang: "hinglish", key: "menu.btn_new" }; a plain key → { lang: "en", key }. */
+export const splitLanguageKey = (raw) => {
+  const match = LANGUAGE_KEY_RE.exec(String(raw ?? ""));
+  return match ? { lang: match[1], key: match[2] } : { lang: "en", key: String(raw ?? "") };
+};
+
+/**
+ * A catalog entry as edited in a language: English is the entry itself; Hinglish / Hindi use the key
+ * "<lang>:<key>" and the built-in translation as their text (the English text when there is none).
+ */
+export const entryInLanguage = (entry, lang = "en") => {
+  if (lang === "en" || !entry) return entry;
+  const translated = String(entry[lang] || "");
+  return { ...entry, key: `${lang}:${entry.key}`, baseKey: entry.key, text: translated || entry.text, translated: Boolean(translated), lang };
+};
+
 /** The text the bot sends for a catalog entry: the admin's change, else the built-in text. */
 export const currentText = (entry, messages) =>
   Object.prototype.hasOwnProperty.call(messages || {}, entry.key) ? messages[entry.key] : entry.text;
@@ -36,10 +61,13 @@ export const effectiveMessages = (messages, catalog = []) => {
   const byKey = new Map(catalog.map((entry) => [entry.key, entry]));
   const kept = {};
   for (const [key, raw] of Object.entries(messages || {})) {
-    const entry = byKey.get(key);
+    const { lang, key: baseKey } = splitLanguageKey(key);
+    const entry = byKey.get(baseKey);
     if (!entry || typeof raw !== "string") continue;
     const text = raw.trim();
-    if (text === String(entry.text || "").trim()) continue;
+    // A Hinglish / Hindi text equal to the built-in translation is no change (as on the server).
+    const builtIn = lang === "en" ? entry.text : entry[lang] || "";
+    if (text === String(builtIn || "").trim()) continue;
     if (!text && !entry.optional) continue;
     kept[key] = text;
   }
@@ -50,7 +78,7 @@ export const effectiveMessages = (messages, catalog = []) => {
 export const messagesWithProblems = (messages, catalog = []) => {
   const byKey = new Map(catalog.map((entry) => [entry.key, entry]));
   return Object.entries(messages || {}).filter(([key, value]) => {
-    const entry = byKey.get(key);
+    const entry = byKey.get(splitLanguageKey(key).key);
     return entry && messageProblems(entry, value).length > 0;
   }).length;
 };

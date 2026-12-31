@@ -18,11 +18,12 @@ const matchWhere = (row, where = {}) =>
   });
 
 const detail = (price, extra = {}) => ({ serviceKey: "web_development", averageProjectPrice: price, pricingUnit: "project", deliveryTime: "2 weeks", caseStudies: [], ...extra });
-const expert = (id, { price = "INR 5,000", status = "ACTIVE", avatar = null, profilePhoto = null, headline = null, detailExtra = {}, rating = 0, reviewCount = 0, startingPrice = null, details = null } = {}) => ({
+const expert = (id, { price = "INR 5,000", status = "ACTIVE", onboardingComplete = true, avatar = null, profilePhoto = null, headline = null, detailExtra = {}, rating = 0, reviewCount = 0, startingPrice = null, details = null } = {}) => ({
   id,
   fullName: `${id.toUpperCase()} Kumar`,
   avatar,
   status,
+  onboardingComplete, // round 4 (C1): approved = ACTIVE + onboarding complete
   role: "FREELANCER",
   freelancerProfile: {
     profilePhoto,

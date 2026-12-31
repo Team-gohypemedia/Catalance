@@ -54,7 +54,8 @@ const EXPERT_DONE = scenario("expert-finishes-task").steps[2].text;
 
 test("Rules and kinds: 2 change rounds by default, the WS-B1 fields, the new outbox kinds and decision type", () => {
   assert.equal(MAX_REVISION_ROUNDS, 2);
-  assert.equal(DEFAULT_AI_PM_SETTINGS.maxRevisionRounds, 2);
+  // Round 4: "No limit" (0) by default, under a new key so a number saved before is not used.
+  assert.equal(DEFAULT_AI_PM_SETTINGS.changeRoundsLimit, 0);
   assert.equal(DEFAULT_AI_PM_SETTINGS.holdingReplies, true);
   assert.equal(DEFAULT_AI_PM_SETTINGS.holdingReplyGapMinutes, 60);
   assert.equal(DEFAULT_AI_PM_SETTINGS.sendChangesRightAway, true);
@@ -153,18 +154,18 @@ test("holding replies: each kind, the hours from Rules, Hinglish and Hindi built
 test("change confirmation and the expert's change: the client's words in quotes, money words never quoted", () => {
   const words = "[via WhatsApp] Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story.";
   const confirm = changeConfirm({ project: PROJECT, round: 1, max: 2, words });
-  assert.equal(confirm.body, 'Noted. Your change was sent to the expert (change round 1 of 2): "Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story". I\'ll share the new version with you when it is ready.');
+  assert.equal(confirm.body, 'Noted. Your change was sent to the expert: "Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story". I\'ll share the new version with you when it is ready.');
   assert.equal(confirm.subject, "Bloom Bakery website: your change is noted");
-  assert.match(changeConfirm({ project: PROJECT, words: "the menu is missing", rework: true }).body, /does not use one of your change rounds/);
+  assert.match(changeConfirm({ project: PROJECT, words: "the menu is missing", rework: true }).body, /This is a fix, not a new change\./);
   assert.equal(checkOutgoing("Show the project price on the home page", { role: "CLIENT" }).ok, false);
   const priced = changeConfirm({ project: PROJECT, round: 1, max: 2, words: "Show the project price on the home page" });
   assert.ok(checkOutgoing(priced.body, { role: "CLIENT" }).ok, priced.body);
-  assert.match(priced.body, /change round 1 of 2\): as written in your message\./);
+  assert.match(priced.body, /expert: as written in your message\./);
   assert.match(changeConfirm({ project: PROJECT, round: 1, max: 2, words: "menu badlo", language: "hinglish" }).body, /^Noted\. Aapka change expert ko bhej diya hai/);
 
   const expert = changeForExpert({ project: PROJECT, freelancer: { fullName: "Arjun Mehta" }, round: 1, max: 2, words, about: "Define website sitemap", number: 5 });
   assert.deepEqual(expert.body.split("\n"), [
-    "Hi Arjun, the client asked for a change on the Bloom Bakery website (change round 1 of 2). Please do it first.",
+    "Hi Arjun, the client asked for a change on the Bloom Bakery website. Please do it first.",
     'The client\'s words: "Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story"',
     "It is about: Define website sitemap.",
     'When it is ready, reply here with "5 done" and the link to the new version.',
@@ -546,7 +547,7 @@ test("Test lab: rework uses no change round; the same feedback a 3rd time goes t
   assert.equal(first.reads[0].type, "QUALITY");
   assert.ok(first.changes.some((change) => /^New task for the expert: “Fix to match the client's feedback: This is not what I asked for/.test(change)), first.changes.join(" | "));
   assert.ok(!first.changes.some((change) => /change round/.test(change)), "no change round used");
-  assert.match(toClient(first)[0].body, /This does not use one of your change rounds\./);
+  assert.match(toClient(first)[0].body, /This is a fix, not a new change\./);
   assert.ok(first.messages.some((message) => message.kind === "CHANGE_TASK" && /This is rework, not a new change round/.test(message.body)));
   assert.ok(!first.escalations.some((escalation) => escalation.type === "QUALITY"), "the first feedback needs no decision");
   assert.ok(third.escalations.some((escalation) => escalation.type === "QUALITY" && /3 times/.test(escalation.whatHappened)));
@@ -562,7 +563,7 @@ test("Test lab: a fact of a chat event (a button approval) reaches the next dail
 
 test("Test lab: past the included rounds, the client hears a person checks it and nothing asks for approval meanwhile", async () => {
   const result = await runAiPmSimulation({
-    content: { settings: { maxRevisionRounds: 1 } },
+    content: { settings: { changeRoundsLimit: 1 } },
     steps: [
       { action: "start" },
       { action: "daily" },

@@ -6,6 +6,8 @@
  * Used by POST /projects/:id/payments/manual (project.controller.js).
  */
 
+import { isMonthlyBillingProject } from "./monthly-billing/billing-periods.js"; // round 4 (F)
+
 export const MANUAL_PAYMENT_ROLES = Object.freeze(["SUBADMIN", "ADMIN"]);
 
 const normalizeRole = (value) => String(value || "").trim().toUpperCase();
@@ -31,7 +33,7 @@ export const resolveInstallmentPaymentUpdate = ({ project = {}, paymentPlan = {}
   const nextStatus =
     Number(installment.sequence) === 1
       ? "IN_PROGRESS"
-      : nextSpentAmount >= totalAmount && Number(paymentPlan.completedPhaseCount) >= 4
+      : nextSpentAmount >= totalAmount && Number(paymentPlan.completedPhaseCount) >= 4 && !isMonthlyBillingProject(project) // round 4 (F): monthly goes on
         ? "COMPLETED"
         : project.status;
 

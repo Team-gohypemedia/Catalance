@@ -74,11 +74,24 @@ const makePlatform = ({ flows = { seo: SEO_FLOW } } = {}) => {
 };
 
 /** A model that answers each call with the next scripted step (an object → JSON, an Error → throws). */
+// Round 4: the first message is also read by the prefill call (Settings → Fill answers from the first
+// message, now in the AI conversation too). It is answered here (nothing found) and kept apart, so the
+// script and the call counts stay the interview's own.
+const isPrefillCall = (args) => /fill in a questionnaire/.test(args?.messages?.[0]?.content || "");
 const scriptedLlm = (steps) => {
   const calls = [];
+  const prefillCalls = [];
   return {
     calls,
+    prefillCalls,
     complete: async (args) => {
+      if (isPrefillCall(args)) {
+        prefillCalls.push(args);
+        return { content: JSON.stringify({ answers: {} }) };
+      }
+      // Round 4 (B1): the one price fits its "what's included" list with one call (sales/options-api.js);
+      // not an interview turn, so it takes no scripted answer (the table's lists are used).
+      if (/Write the two short/.test(args.messages?.[0]?.content || "")) return { content: "{}" };
       calls.push(args);
       const step = typeof steps === "function" ? steps(args, calls.length) : steps[calls.length - 1];
       if (step instanceof Error) throw step;
@@ -279,7 +292,8 @@ test("AI questions: the AI asks in its own words and order, trained by the team;
   assert.equal(lastUserOf(llm.calls[0]), "I need SEO for my bakery in Pune");
   assert.deepEqual(llm.calls[0].responseFormat, { type: "json_object" });
   assert.equal(out.length, 1);
-  assert.equal(bodyOf(out[0]), "Nice! What's your main goal with SEO?");
+  // Round 4 (1.4): the price range on top of the first question, in the same message.
+  assert.match(bodyOf(out[0]), /^Most \*[^*]+\* projects cost ₹[\s\S]*\n\nNice! What's your main goal with SEO\?$/);
   assert.deepEqual(buttonIds(out[0]), ["wa_qai:0", "wa_qai:1"]);
   assert.equal((await session()).step, "q_ai");
 
@@ -294,15 +308,14 @@ test("AI questions: the AI asks in its own words and order, trained by the team;
 
   out = await say("in 1 month");
   const text = allText(out);
-  assert.match(bodyOf(out[0]), /^Thanks! Here's your summary\.$/);
-  assert.match(text, /Bakery in Pune/);
-  assert.match(text, /More sales/);
+  // Round 4 (B1): the model's closing line is not sent; one message: the short summary, the one price, Accept.
+  assert.equal(out.length, 1);
+  assert.doesNotMatch(text, /Here's your summary/);
   assert.match(text, /₹40,000/);
   assert.match(text, /Timeline: 1 month/);
-  // The AI's other details come last, after the answers; a skipped question is not in the summary.
-  assert.match(text, /More sales\n• Other details\n {3}Customers are mostly in Pune\./);
+  assert.match(text, /Your price: \*₹[\d,]+ a month\* \+ 18% GST/);
   assert.doesNotMatch(text, /Your website link|_Skipped_/);
-  assert.ok(out.some((entry) => buttonIds(entry).includes("wa_gen")));
+  assert.ok(out.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_accept:"))));
   const s = await session();
   assert.equal(s.step, "draft_review");
   assert.equal(s.draft.flow.done, true);
@@ -310,7 +323,7 @@ test("AI questions: the AI asks in its own words and order, trained by the team;
 
   await say("Create", "wa_gen");
   const project = [...platform.box.projects.values()][0];
-  assert.equal(project.budget, 40000);
+  assert.equal(project.budget, (await session()).draft.quote.amount, "the accepted one price (within the client's ₹40,000)");
   assert.equal(project.timeline, "1 month");
   assert.match(project.description, /What does your business do\?: Bakery in Pune/);
   assert.match(project.description, /Other details: Customers are mostly in Pune\./);
@@ -342,7 +355,9 @@ test("AI questions: a model error or unreadable answer never breaks the chat (fi
 });
 
 test("AI questions: the question limit is a hard one: at it the fixed questions ask only what is required", async () => {
-  const llm = scriptedLlm(() => ({ answers: {}, reply: "Tell me more?", done: false }));
+  // A new question each time (the same question twice is refused, see the round 4 tests).
+  const QUESTIONS = ["What does your shop sell?", "Who are your usual customers?", "Which areas do you deliver to?", "How do people find you today?"];
+  const llm = scriptedLlm((args, n) => ({ answers: {}, reply: QUESTIONS[(n - 1) % QUESTIONS.length], done: false }));
   const { say, session } = setup({ llm, content: { ...AI_CONTENT, settings: { questions: { mode: "ai", maxQuestions: 3 } } } });
   await say("I need SEO for my bakery in Pune"); // question 1
   for (let i = 0; i < 2; i += 1) await say(`answer ${i}`); // questions 2 and 3
@@ -423,7 +438,7 @@ test("AI questions: a service without questions — the AI asks what they need; 
   await say("Branding", "wa_svc:branding");
   const out = await say("A playful logo and colours for my cafe, 30k, 2 weeks");
   const text = allText(out);
-  assert.match(text, /What you need\n {3}A playful logo and colours for my cafe/);
+  assert.match(text, /playful logo/);
   assert.match(text, /₹30,000/);
 });
 
@@ -450,7 +465,8 @@ test("AI questions in the admin preview: the real flow with the editor's trainin
   const content = validateContent(AI_CONTENT).value;
   let r = await runPreviewTurn({ basePlatform: readOnlyBase, llm, content, persona: "client", state: null, text: "hi" });
   r = await runPreviewTurn({ basePlatform: readOnlyBase, llm, content, persona: "client", state: r.state, text: "I need SEO for my bakery in Pune" });
-  assert.equal(bodyOf(r.messages[0]), "What's your main goal?");
+  // The price range on top of the first question (round 4), then the AI's question.
+  assert.match(bodyOf(r.messages[0]), /^Most \*[^*]+\* projects cost [\s\S]*\n\nWhat's your main goal\?$/);
   assert.equal(r.session.step, "q_ai");
   assert.match(systemOf(llm.calls[0]), /Ask which city they want customers from/);
 });

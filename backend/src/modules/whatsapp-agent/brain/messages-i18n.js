@@ -27,6 +27,7 @@ const hinglish = {
   "signup.ready_client": "Sab ready hai, {first_name}! Aapka Catalance account ban gaya hai.",
   "signup.client_next": "Bas batayein aapko kya kaam chahiye (jaise: \"meri bakery ke liye cake bechne wali website\"), main project details likh kar aapke liye experts dhoondh dunga.",
   "signup.client_seed_next": "Chaliye, aapke message se proposal banate hain.",
+  "signup.to_expert": "Zaroor! Chaliye aapko Catalance par expert bhi bana dete hain. Aapka client account aur projects waise hi rahenge.",
 
   // main menu (client)
   "menu.client": "Hi {first_name}! Main Catalance assistant hoon. Bas batayein aapko kya kaam karwana hai, ya ek option chunein:",
@@ -85,6 +86,8 @@ const hinglish = {
   "price.time": "*{scenario}*: aam taur par {time}.",
   "price.depends": "Exact price aapki zaroorat par depend karega. Experts apne quote mein ise confirm karte hain.",
   "price.no_table": "{service} ka price kaam par depend karta hai. Project post hone ke baad experts aapko apna quote bhejte hain.",
+  "price.first": "Zyadatar *{scenario}* projects {range} + {gst}% GST mein hote hain (aam samay: {time}). Aapka exact price proposal ke saath aayega.",
+  "price.first_no_time": "Zyadatar *{scenario}* projects {range} + {gst}% GST mein hote hain. Aapka exact price proposal ke saath aayega.",
 
   // review and proposal
   "review.heading": "Yeh rahi details:",
@@ -107,13 +110,36 @@ const hinglish = {
   "review.budget_open": "Baat karke tay hoga",
   "review.timeline_open": "Baat karke tay hoga",
   "review.budget_note": "Is kaam ke liye yeh hamara suggested budget hai. Aapka budget alag hai? Bas likh dijiye (jaise \"budget 15000\").",
+  "summary.service": "*{service}*: {features}",
+  "summary.service_only": "*{service}*",
+  "summary.price": "Keemat: {range} + {gst}% GST",
+  "summary.timeline": "Samay: {timeline}",
+  "summary.budget": "Aapka budget: {budget}",
+
+  // round 4 (B1): one price, Accept, then the proposal
+  "quote.price": "*{scenario}*\nAapki keemat: *{price}* + {gst}% GST",
+  "quote.includes": "Ismein shamil hai:",
+  "quote.time": "Aam taur par samay: {time}",
+  "quote.accept_note": "Proposal aur payment link ke liye *Accept* dabayein.",
+  "quote.btn_accept": "Accept {price}",
+  "quote.btn_change": "Jawab badlein",
+  "quote.budget_fit": "Aapke {budget} ke budget mein fit hone ke liye yeh kaam ka chhota version hai.",
+  "proposal.budget_low": "Aapka {budget} ka budget is kaam ki keemat se thoda kam hai. Iski hamari sabse kam keemat {price} hai.",
+  "quote.high": "Samajh sakta hoon. {price} mein {includes} shamil hai.\n\nKam keemat mein chhoti shuruaat: *{smaller_scope}* sirf *{smaller_price}* + {gst}% GST mein, jismein {smaller_includes}.",
+  "quote.no_smaller": "Samajh sakta hoon. {price} mein {includes} shamil hai. Yeh pehle se is kaam ka sabse chhota version hai. Jab ready hon Accept dabayein, ya hamari team se baat karein.",
+  "quote.high_again": "Is kaam ke liye yeh pehle se hamari sabse achhi keemat hai. Jab ready hon Accept dabayein, ya hamari team se baat karein.",
+  "quote.stale": "Aapke jawabon se keemat badal gayi hai. Yeh rahi nayi keemat:",
+  "proposal.ready_line": "Aapka proposal *{project}* ready hai aur aapke Catalance account mein save ho gaya hai.",
+  "proposal.btn_view": "Proposal dekhein",
+  "pay.accepted": "Aapki keemat: *{price}* + {gst}% GST.\nShuru karne ke liye {percent}% advance dein: *{advance}* (GST ke saath).\n\n{percent}% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega.",
 
   // proposal options (plan, pm and refund: the Sales Bot's own words, sales/options-api.js)
   "proposal.options_intro": "*{scenario}* ({time}). Shuru karne ke do tareeke:",
   "proposal.option_recommended": "*Recommended: {price}* + {gst}% GST\n{includes}",
   "proposal.option_basic": "*Chhoti shuruaat: {price}* + {gst}% GST\n{includes}",
   "proposal.plan": "Payment hisson mein, har ek + 18% GST: {plan}.",
-  "proposal.rounds": "Har phase mein {rounds} rounds tak changes, free.",
+  "proposal.rounds": "Har phase mein changes free, jab tak aap approve na karein.",
+  "proposal.rounds_limited": "Har phase mein {rounds} rounds tak changes, free.",
   "proposal.pm": "Aapka apna project manager kaam ko track par rakhta hai aur aapko roz updates bhejta hai.",
   "proposal.refund": "20% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega.",
   "proposal.refund_policy": "Baaki sab ke liye hamari Refund Policy lagu hoti hai: {link}",
@@ -203,6 +229,7 @@ const hi = {
   "signup.ready_client": "सब तैयार है, {first_name}! आपका Catalance अकाउंट बन गया है।",
   "signup.client_next": "बस बताइए आपको क्या काम चाहिए (जैसे: \"मेरी बेकरी के लिए केक बेचने वाली वेबसाइट\"), मैं प्रोजेक्ट की डिटेल लिखकर आपके लिए एक्सपर्ट ढूँढ दूँगा।",
   "signup.client_seed_next": "चलिए, आपके मैसेज से प्रपोज़ल बनाते हैं।",
+  "signup.to_expert": "ज़रूर! चलिए आपको Catalance पर एक्सपर्ट भी बना देते हैं। आपका क्लाइंट अकाउंट और प्रोजेक्ट वैसे ही रहेंगे।",
 
   // main menu (client)
   "menu.client": "नमस्ते {first_name}! मैं Catalance असिस्टेंट हूँ। बस बताइए आपको क्या काम करवाना है, या एक विकल्प चुनें:",
@@ -264,6 +291,8 @@ const hi = {
   "price.time": "*{scenario}*: आम तौर पर {time}।",
   "price.depends": "सही कीमत आपकी ज़रूरत पर निर्भर करेगी। एक्सपर्ट अपने कोटेशन में इसे पक्का करते हैं।",
   "price.no_table": "{service} की कीमत काम पर निर्भर करती है। प्रोजेक्ट पोस्ट होने के बाद एक्सपर्ट आपको अपना कोटेशन भेजते हैं।",
+  "price.first": "ज़्यादातर *{scenario}* प्रोजेक्ट {range} + {gst}% GST में होते हैं (आम समय: {time})। आपकी सही कीमत प्रपोज़ल के साथ आएगी।",
+  "price.first_no_time": "ज़्यादातर *{scenario}* प्रोजेक्ट {range} + {gst}% GST में होते हैं। आपकी सही कीमत प्रपोज़ल के साथ आएगी।",
 
   // review and proposal
   "review.heading": "यह रही डिटेल:",
@@ -286,13 +315,36 @@ const hi = {
   "review.budget_open": "बात करके तय होगा",
   "review.timeline_open": "बात करके तय होगा",
   "review.budget_note": "इस काम के लिए यह हमारा सुझाया गया बजट है। आपका बजट अलग है? बस लिख दीजिए (जैसे \"budget 15000\")।",
+  "summary.service": "*{service}*: {features}",
+  "summary.service_only": "*{service}*",
+  "summary.price": "कीमत: {range} + {gst}% GST",
+  "summary.timeline": "समय: {timeline}",
+  "summary.budget": "आपका बजट: {budget}",
+
+  // round 4 (B1): one price, Accept, then the proposal
+  "quote.price": "*{scenario}*\nआपकी कीमत: *{price}* + {gst}% GST",
+  "quote.includes": "इसमें शामिल है:",
+  "quote.time": "आम तौर पर समय: {time}",
+  "quote.accept_note": "प्रपोज़ल और पेमेंट लिंक के लिए *Accept* दबाएँ।",
+  "quote.btn_accept": "Accept {price}",
+  "quote.btn_change": "जवाब बदलें",
+  "quote.budget_fit": "आपके {budget} के बजट में फिट होने के लिए यह काम का छोटा वर्ज़न है।",
+  "proposal.budget_low": "आपका {budget} का बजट इस काम की कीमत से थोड़ा कम है। इसकी हमारी सबसे कम कीमत {price} है।",
+  "quote.high": "समझ सकता हूँ। {price} में {includes} शामिल है।\n\nकम कीमत में छोटी शुरुआत: *{smaller_scope}* सिर्फ़ *{smaller_price}* + {gst}% GST में, जिसमें {smaller_includes}।",
+  "quote.no_smaller": "समझ सकता हूँ। {price} में {includes} शामिल है। यह पहले से इस काम का सबसे छोटा वर्ज़न है। जब तैयार हों Accept दबाएँ, या हमारी टीम से बात करें।",
+  "quote.high_again": "इस काम के लिए यह पहले से हमारी सबसे अच्छी कीमत है। जब तैयार हों Accept दबाएँ, या हमारी टीम से बात करें।",
+  "quote.stale": "आपके जवाबों से कीमत बदल गई है। यह रही नई कीमत:",
+  "proposal.ready_line": "आपका प्रपोज़ल *{project}* तैयार है और आपके Catalance अकाउंट में सेव हो गया है।",
+  "proposal.btn_view": "प्रपोज़ल देखें",
+  "pay.accepted": "आपकी कीमत: *{price}* + {gst}% GST।\nशुरू करने के लिए {percent}% एडवांस दें: *{advance}* (GST के साथ)।\n\n{percent}% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
 
   // proposal options (plan, pm and refund: the Sales Bot's own words, sales/options-api.js)
   "proposal.options_intro": "*{scenario}* ({time})। शुरू करने के दो तरीके:",
   "proposal.option_recommended": "*सुझाया गया: {price}* + {gst}% GST\n{includes}",
   "proposal.option_basic": "*छोटी शुरुआत: {price}* + {gst}% GST\n{includes}",
   "proposal.plan": "भुगतान हिस्सों में, हर एक + 18% GST: {plan}।",
-  "proposal.rounds": "हर फेज़ में {rounds} राउंड तक बदलाव, मुफ़्त।",
+  "proposal.rounds": "हर फेज़ में बदलाव मुफ़्त, जब तक आप मंज़ूर न करें।",
+  "proposal.rounds_limited": "हर फेज़ में {rounds} राउंड तक बदलाव, मुफ़्त।",
   "proposal.pm": "आपका अपना प्रोजेक्ट मैनेजर काम को सही रास्ते पर रखता है और आपको रोज़ अपडेट भेजता है।",
   "proposal.refund": "20% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",
   "proposal.refund_policy": "बाकी सब के लिए हमारी Refund Policy लागू होती है: {link}",

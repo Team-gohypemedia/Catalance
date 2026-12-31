@@ -448,11 +448,23 @@ export const registerAiPmOpsRoutes = (router, h) => {
       const client = await db();
       const full = (await client.aiPmProject.findUnique({ where: { id: aiProject.id }, select: { id: true, projectId: true, startDate: true } })) || aiProject;
       const limit = Number(req.query?.limit);
+      const max = Number.isFinite(limit) && limit > 0 ? limit : 200;
+      // Round 4 (E2): the whole project timeline (AI events + chat, payments, proposals, people changes);
+      // the AI-only one if the project part cannot be read.
+      try {
+        const { loadProjectTimeline, parseProjectTimelineTypes } = await import("../projects/project-timeline.js");
+        const merged = full.projectId
+          ? await loadProjectTimeline({ prisma: client, projectId: full.projectId, aiProject: full, types: parseProjectTimelineTypes(req.query?.types), limit: max })
+          : null;
+        if (merged) return send(res, merged);
+      } catch {
+        // below
+      }
       const result = await loadTimeline({
         prisma: client,
         aiProject: full,
         types: parseTimelineTypes(req.query?.types),
-        limit: Number.isFinite(limit) && limit > 0 ? limit : 200,
+        limit: max,
       });
       return send(res, result);
     })

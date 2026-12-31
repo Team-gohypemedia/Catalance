@@ -27,6 +27,7 @@ export const getExpertLoad = async (db, expertIds = []) => {
     db.project.findMany({
       where: {
         status: { notIn: NON_ACTIVE_PROJECT_STATUSES },
+        deletedAt: null, // round 4 (D): deleted projects are no work
         proposals: { some: { status: "ACCEPTED", freelancerId: { in: ids } } },
       },
       select: {

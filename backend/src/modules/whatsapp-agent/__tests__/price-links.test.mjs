@@ -174,7 +174,8 @@ const bodyOf = (entry) => entry.message.interactive?.body?.text ?? entry.message
 const buttonsOf = (entry) => (entry.message.interactive?.action?.buttons || []).map((b) => b.reply);
 const buttonIds = (entry) => buttonsOf(entry).map((b) => b.id);
 const allText = (out) => out.map(bodyOf).join("\n---\n");
-const cardOf = (out) => out.find((entry) => buttonIds(entry).some((id) => id.startsWith("wa_opt:")));
+// Round 4 (B1): the one price with [Accept ₹X] (no two-option card).
+const cardOf = (out) => out.find((entry) => buttonIds(entry).some((id) => id.startsWith("wa_accept:")));
 
 const makePlatform = () => {
   const box = { user: { id: "c1", fullName: "Priya Shah", role: "CLIENT", roles: ["CLIENT"], phone: PHONE, email: "p@x.in" }, projects: new Map(), calls: [] };
@@ -256,21 +257,23 @@ const toProposal = async (run, slug, need) => {
   await run.say("", `wa_svc:${slug}`);
   await run.say(need);
   const summary = await run.say("", "wa_tl:t2");
-  return { summary, card: await run.say("", "wa_gen") };
+  return { summary, card: summary };
 };
 
-test("live: a Mobile App Development (app_dev) proposal shows two priced options and the 20% payment link", async () => {
+test("live: a Mobile App Development (app_dev) price: one price with [Accept ₹X], then the 20% payment link", async () => {
   const run = setup(linkPriceTable(adminTable(), SERVICES));
   const { summary, card } = await toProposal(run, "app_dev", "A food delivery app for my restaurant with live order tracking and payments");
   assert.doesNotMatch(allText(summary), /To be discussed/);
   const text = allText(card);
-  assert.match(text, /\*Recommended: ₹\d[\d,]*\* \+ 18% GST/);
-  assert.match(text, /\*Smaller start: ₹\d[\d,]*\* \+ 18% GST/);
-  const options = cardOf(card);
-  assert.ok(options, "the card with the two options");
-  assert.deepEqual(buttonIds(options), ["wa_opt:recommended:proj_1", "wa_opt:basic:proj_1", "wa_human"]);
+  assert.match(text, /Your price: \*₹\d[\d,]*\* \+ 18% GST/);
+  assert.doesNotMatch(text, /Recommended|Smaller start/);
+  const price = cardOf(card);
+  assert.ok(price, "the card with the one price");
+  const accept = buttonIds(price)[0];
+  assert.match(accept, /^wa_accept:\d+$/);
+  assert.deepEqual(buttonIds(price).slice(1), ["wa_new", "wa_human"]);
 
-  const out = await run.say("", "wa_opt:recommended:proj_1");
+  const out = await run.say("", accept);
   assert.equal(run.salesFlow.calls.start.length, 1, "the payment step starts");
   const start = run.salesFlow.calls.start[0];
   assert.equal(start.salesKey, "app", "the app rows' group, though app_dev is not in the old code list");
@@ -283,16 +286,16 @@ test("live: a new service with rows of its own is priced without any code; one w
   const run = setup(linkPriceTable(adminTable(), SERVICES));
   const { card } = await toProposal(run, "interior-design", "Interior design for my 2 bedroom flat in Pune, modern look");
   const text = allText(card);
-  assert.match(text, /\*Recommended: ₹\d[\d,]*\* \+ 18% GST/);
+  assert.match(text, /Your price: \*₹\d[\d,]*\* \+ 18% GST/);
   assert.ok(cardOf(card));
-  await run.say("", "wa_opt:recommended:proj_1");
+  await run.say("", buttonIds(cardOf(card))[0]);
   assert.equal(run.salesFlow.calls.start.length, 1);
   assert.equal(run.salesFlow.calls.start[0].salesKey, null, "a new group: the Sales Bot treats it as 'something else'");
 
   const bare = setup(linkPriceTable(adminTable(), SERVICES));
   const unpriced = await toProposal(bare, "voice_agent", "A voice agent that answers calls for my clinic and books appointments");
   assert.match(allText(unpriced.summary), /To be discussed/);
-  assert.equal(cardOf(unpriced.card), undefined, "no options, no Go with");
+  assert.equal(cardOf(unpriced.card), undefined, "no price, no Accept");
 });
 
 // ------------------------------------------------------------------ admin API

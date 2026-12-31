@@ -56,7 +56,8 @@ test("spec words: English fixed texts are word for word", () => {
     assert.match(getAnswer("proposal", lang, { total: "₹18,000" }), /48/, `proposal.${lang}: the 48 h line`);
   }
   assert.equal(getAnswer("trust.changes", "en", { rounds: "4" }), "4 rounds of changes in each phase, and 7 days of free bug fixes after launch.");
-  assert.match(getAnswer("trust.changes"), /^3 rounds of changes in each phase/);
+  // Round 4: "No limit" by default, so the built-in text has no number.
+  assert.match(getAnswer("trust.changes"), /^Free changes in each phase until you approve it/);
   assert.equal(getAnswer("fixed.hours"), "Our team is available Mon to Sat, 9am to 9pm.");
   assert.equal(getAnswer("trust.improve_site"), "Yes. A redesign usually costs ₹8,000 to ₹30,000 depending on how much changes. Share the link and I'll suggest the best option.");
   assert.equal(getAnswer("price_range", "en", { services: "website", low: 5000, high: "₹1 lakh+" }), "Websites start at ₹5,000 and go up to ₹1 lakh+, depending on features and requirements.");

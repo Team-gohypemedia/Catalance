@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { prisma, prismaInitError } from "../lib/prisma.js";
 import { getCurrentRequest } from "../lib/request-context.js";
+import { currentAiCostSettings, resolveCallCost } from "../modules/admin-ops/ai-cost/ai-cost.js";
 
 const DEFAULT_INR_EXCHANGE_RATE = 85;
 const DEFAULT_PROMPT_COST_PER_TOKEN_USD = 0.0000025;
@@ -113,6 +114,7 @@ export const buildAiUsageContext = (overrides = {}) => {
   };
 };
 
+// The old flat estimate (kept for callers that pass it as costInRupees; new calls use the rate table).
 export const estimateAiCostInRupees = ({
   promptTokens = 0,
   completionTokens = 0,
@@ -152,9 +154,18 @@ export const recordAiUsageEvent = async ({
   const totalTokens =
     normalizeInteger(usage?.total_tokens || usage?.totalTokens, 0) ||
     promptTokens + completionTokens;
-  const resolvedCost =
-    normalizeNumber(costInRupees) ??
-    estimateAiCostInRupees({ promptTokens, completionTokens });
+  // Round 4 (E2): a missing cost (null / undefined) is no longer saved as 0 (Number(null) === 0): the
+  // given rupees, else OpenRouter's reported cost, else the estimate from the tokens with the per-model
+  // rates of Admin → AI Usage → Cost and budget.
+  const costSettings = await currentAiCostSettings();
+  const { costInRupees: resolvedCost, source: costSource } = resolveCallCost({
+    costInRupees,
+    usage,
+    model,
+    promptTokens,
+    completionTokens,
+    settings: costSettings,
+  });
 
   const payload = {
     userId: resolvedContext?.userId || null,
@@ -180,6 +191,7 @@ export const recordAiUsageEvent = async ({
     metadata: {
       ...normalizeObject(resolvedContext?.metadata),
       ...normalizeObject(metadata),
+      costSource,
     },
   };
 

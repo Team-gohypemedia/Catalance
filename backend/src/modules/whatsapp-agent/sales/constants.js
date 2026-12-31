@@ -215,6 +215,12 @@ export const QUIET_HOURS = Object.freeze({ tz: "Asia/Kolkata", startHour: 21, en
 export const FOLLOW_UP = Object.freeze({ maxPerStage: 2, firstAfterHours: [3, 6], secondAfterDays: [3, 4] });
 export const NO_ACCEPT_UPDATE_HOURS = 24; // "Still finding the best fit…", send to the next matches, alert the team
 export const NO_ACCEPT_REFUND_HOURS = 48; // tell the lead, start the 20% refund
+// Round 4 (C2): expert rounds when nobody accepts (Admin → WhatsApp Bot → Refunds). Round 1 = the client's
+// top 3; round 2 at noAcceptUpdateHours = the next ROUND2_EXPERTS (the unanswered round-1 invites expire
+// first so their slots are free: 5 open invites at most); then an internal team member; then the PM is told.
+export const ROUND2_EXPERTS = 4;
+export const INTERNAL_ROUND_HOURS = 36;
+export const PM_ALERT_HOURS = 42;
 
 // ------------------------------------------------------------------ admin settings keys (WhatsAppBotSetting.key)
 export const SETTING_KEYS = Object.freeze({

@@ -22,6 +22,7 @@ import ShieldAlert from "lucide-react/dist/esm/icons/shield-alert";
 import Hand from "lucide-react/dist/esm/icons/hand";
 import Bot from "lucide-react/dist/esm/icons/bot";
 import PanelRight from "lucide-react/dist/esm/icons/panel-right";
+import Archive from "lucide-react/dist/esm/icons/archive";
 import { toast } from "sonner";
 import InboxLeadPanel from "./whatsapp-bot/InboxLeadPanel";
 
@@ -49,11 +50,14 @@ export default function AdminWhatsappInbox() {
   const [leadError, setLeadError] = useState("");
   const [showLead, setShowLead] = useState(false);
   const [takeoverBusy, setTakeoverBusy] = useState(false);
+  // round 4 (B2): archived chats (hidden from the list and the numbers) are listed with the Archived filter.
+  const [showArchived, setShowArchived] = useState(false);
+  const showArchivedRef = useRef(false);
 
   const fetchConversations = async (silent = false) => {
     if (!silent) setLoadingConvs(true);
     try {
-      const res = await authFetch("/admin/whatsapp/conversations");
+      const res = await authFetch(`/admin/whatsapp/conversations${showArchivedRef.current ? "?archived=1" : ""}`);
       const data = await res.json();
       if (data?.success) {
         setConversations(data.conversations || []);
@@ -183,6 +187,33 @@ export default function AdminWhatsappInbox() {
   };
 
 
+  const clearSelection = () => {
+    setSelectedPhone(null);
+    selectedPhoneRef.current = null;
+    setLead(null);
+    setMessages([]);
+  };
+
+  const toggleArchived = () => {
+    const next = !showArchivedRef.current;
+    showArchivedRef.current = next;
+    setShowArchived(next);
+    setConversations([]);
+    clearSelection();
+    void fetchConversations();
+  };
+
+  /** After Archive / Restore the chat moves to the other list; after Reset the lead is gone. */
+  const handleNumberChanged = (change = {}) => {
+    if (typeof change.archived === "boolean") {
+      clearSelection();
+      void fetchConversations(true);
+      return;
+    }
+    void fetchConversations(true);
+    if (selectedPhoneRef.current) void fetchLead(selectedPhoneRef.current);
+  };
+
   const filteredConversations = conversations.filter(
     (c) =>
       c.phone.includes(searchQuery) ||
@@ -236,7 +267,7 @@ export default function AdminWhatsappInbox() {
                 <div className="flex size-8 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600">
                   <MessageSquare className="size-4" />
                 </div>
-                <span>Conversations</span>
+                <span>{showArchived ? "Archived chats" : "Conversations"}</span>
               </div>
               <Button
                 variant="ghost"
@@ -249,8 +280,8 @@ export default function AdminWhatsappInbox() {
             </div>
 
             {/* Search input */}
-            <div className="p-3 shrink-0">
-              <div className="relative">
+            <div className="flex items-center gap-2 p-3 shrink-0">
+              <div className="relative flex-1">
                 <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
                 <Input
                   type="text"
@@ -260,6 +291,16 @@ export default function AdminWhatsappInbox() {
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
               </div>
+              <Button
+                variant={showArchived ? "secondary" : "outline"}
+                size="sm"
+                className="h-9 shrink-0 gap-1 text-xs"
+                onClick={toggleArchived}
+                title={showArchived ? "Back to the chat list" : "Archived chats: hidden from the list, the leads list and the funnel"}
+              >
+                <Archive className="size-3.5" />
+                {showArchived ? "Back" : "Archived"}
+              </Button>
             </div>
 
             {/* Conversation list stream */}
@@ -272,9 +313,11 @@ export default function AdminWhatsappInbox() {
               ) : filteredConversations.length === 0 ? (
                 <div className="flex flex-col items-center justify-center p-8 text-center text-muted-foreground">
                   <MessageSquare className="mb-2 size-8 opacity-30" />
-                  <p className="text-sm font-medium">No messages yet</p>
+                  <p className="text-sm font-medium">{showArchived ? "No archived chats" : "No messages yet"}</p>
                   <p className="mt-1 text-xs">
-                    Messages sent to +91 8882855425 will appear here automatically.
+                    {showArchived
+                      ? "Archive a chat from the lead panel to hide it from the list and the numbers."
+                      : "Messages sent to +91 8882855425 will appear here automatically."}
                   </p>
                 </div>
               ) : (
@@ -397,6 +440,8 @@ export default function AdminWhatsappInbox() {
                     loading={leadLoading}
                     error={leadError}
                     onRefresh={() => fetchLead(selectedPhone)}
+                    archived={showArchived}
+                    onNumberChanged={handleNumberChanged}
                   />
                 ) : null}
 
@@ -508,7 +553,15 @@ export default function AdminWhatsappInbox() {
           {/* Lead: the proposal and the payment of the selected chat */}
           <div className="hidden min-h-0 border-l border-border xl:col-span-3 xl:flex xl:flex-col">
             {selectedConv ? (
-              <InboxLeadPanel className="flex-1" lead={lead} loading={leadLoading} error={leadError} onRefresh={() => fetchLead(selectedPhone)} />
+              <InboxLeadPanel
+                className="flex-1"
+                lead={lead}
+                loading={leadLoading}
+                error={leadError}
+                onRefresh={() => fetchLead(selectedPhone)}
+                archived={showArchived}
+                onNumberChanged={handleNumberChanged}
+              />
             ) : null}
           </div>
 

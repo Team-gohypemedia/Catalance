@@ -146,7 +146,7 @@ const startApp = async ({ admin = true, prisma = createFakePrisma(), llm = null,
 
 // ------------------------------------------------------------------ starter facts
 test("starter: every fact passes the safety check and validation, for default and changed rules", () => {
-  for (const settings of [{}, { maxRevisionRounds: 1, progressWhenNoNews: false, expertChannels: ["CHAT"], dailyRunHour: 9, followupHour: 16 }]) {
+  for (const settings of [{}, { changeRoundsLimit: 1, progressWhenNoNews: false, expertChannels: ["CHAT"], dailyRunHour: 9, followupHour: 16 }]) {
     const { content, changes, skipped } = withStarterContent({ settings });
     const checked = validateContent(content);
     assert.deepEqual(checked.errors, [], "zero validation errors");
@@ -166,9 +166,11 @@ test("starter: every fact passes the safety check and validation, for default an
   assert.match(text, /by 15:00 IST/); // WS-C: the afternoon reminder moved from 17:00 to 15:00
   assert.match(text, /between 09:00 and 21:00/);
   assert.match(text, /Monday to Saturday/);
-  assert.match(text, /2 rounds of changes/); // WS-B1: 2 included by default (was 3)
+  // Round 4: "No limit" on change rounds by default, so no number of rounds.
+  assert.match(text, /You can ask for changes until you approve the part\./);
+  assert.doesNotMatch(text, /\d+ rounds? of changes/);
   assert.equal((text.match(/freelanc/gi) || []).length, 1, 'only in the style rule (say "expert", never "freelancer")');
-  const changed = JSON.stringify(withStarterContent({ settings: { maxRevisionRounds: 1, dailyRunHour: 9, followupHour: 16 } }).content);
+  const changed = JSON.stringify(withStarterContent({ settings: { changeRoundsLimit: 1, dailyRunHour: 9, followupHour: 16 } }).content);
   assert.match(changed, /at 09:00 IST/, "times follow the rules being edited");
   assert.match(changed, /1 round of changes/);
 });

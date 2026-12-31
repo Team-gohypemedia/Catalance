@@ -29,6 +29,8 @@ export const AI_PM_SCHEDULES = Object.freeze({
   autoStart: "7-59/15 * * * *", // :07 :22 :37 :52, between sweeps
   // Round 3: grouped alerts to the PM go out when their short wait is over (messenger.flushPmAlerts).
   pmAlerts: "* * * * *",
+  // Round 4 (F): monthly billing (links before each new month, one reminder, overdue, start of the month).
+  billing: "20 * * * *",
 });
 
 // A timer that fires a moment before the full hour still counts as that hour's tick.
@@ -137,11 +139,17 @@ export const startAiPmScheduler = async (
   if (typeof ai.messenger?.flushPmAlerts === "function") {
     jobs.push(cronImpl.schedule(AI_PM_SCHEDULES.pmAlerts, guarded("PM alerts", () => ai.messenger.flushPmAlerts()), { ...options, name: "ai-pm-pm-alerts" }));
   }
+  // Round 4 (F): every hour at :20, the months of monthly projects (billing/monthly-billing.js). Messages
+  // still go out only inside the working hours (the messenger holds them).
+  const hasPmAlertsJob = jobs.length > 4;
+  if (typeof ai.runMonthlyBillingAll === "function") {
+    jobs.push(cronImpl.schedule(AI_PM_SCHEDULES.billing, guarded("monthly billing", () => ai.runMonthlyBillingAll({ trigger: "schedule" })), { ...options, name: "ai-pm-billing" }));
+  }
   const rules = await readRules();
   logger.log?.(
     `[AI PM] scheduler started (daily run ${hourText(rules.dailyRunHour ?? DAILY_RUN_HOUR)} and follow-up ${hourText(rules.followupHour ?? FOLLOWUP_HOUR)} IST, ` +
       `Monday to Saturday, as set in AI PM Control → Rules (checked every hour); sweep every 15 min; ` +
-      `auto-start ${isAiPmAutoStartEnabled(env) ? "on" : "off"}${jobs.length > 4 ? "; grouped PM alerts checked every minute" : ""}).`
+      `auto-start ${isAiPmAutoStartEnabled(env) ? "on" : "off"}${hasPmAlertsJob ? "; grouped PM alerts checked every minute" : ""}${typeof ai.runMonthlyBillingAll === "function" ? "; monthly billing every hour" : ""}).`
   );
   started = {
     jobs,

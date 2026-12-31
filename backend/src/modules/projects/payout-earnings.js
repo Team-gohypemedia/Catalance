@@ -133,7 +133,27 @@ export const loadFreelancerEarnings = async ({ prisma, freelancerId } = {}) => {
       ? { ...proposal, project: { ...proposal.project, otherReplacedAt: replacedAtByProject.get(proposal.projectId) } }
       : proposal,
   );
-  return summarizeFreelancerEarnings({ freelancerId, proposals: withReplacement, payoutRequests, payments });
+  // Round 4 (F): the paid months of monthly projects (each pays the expert's share once its work is checked).
+  // Without the table (migration not run) or for one-time projects there are none and nothing changes.
+  let monthsByProject = new Map();
+  const projectIds = [...new Set(withReplacement.map((proposal) => proposal.projectId).filter(Boolean))];
+  if (projectIds.length && typeof prisma.projectBillingPeriod?.findMany === "function") {
+    try {
+      const rows = await prisma.projectBillingPeriod.findMany({
+        where: { projectId: { in: projectIds }, status: "PAID" },
+        select: { projectId: true, periodNumber: true, status: true, amount: true, expertShare: true, paidAt: true, aiPlanStartedAt: true, workCheckedAt: true },
+      });
+      monthsByProject = (rows || []).reduce((map, row) => map.set(row.projectId, [...(map.get(row.projectId) || []), row]), new Map());
+    } catch (error) {
+      console.warn("[payouts] monthly billing months not read:", error?.message || error);
+    }
+  }
+  const withMonths = monthsByProject.size
+    ? withReplacement.map((proposal) =>
+        monthsByProject.has(proposal.projectId) ? { ...proposal, project: { ...proposal.project, billingPeriods: monthsByProject.get(proposal.projectId) } } : proposal,
+      )
+    : withReplacement;
+  return summarizeFreelancerEarnings({ freelancerId, proposals: withMonths, payoutRequests, payments });
 };
 
 /** Whether a new request for `amount` on `projectId` fits what is payable now. */

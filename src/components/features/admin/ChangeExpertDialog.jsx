@@ -207,6 +207,7 @@ export default function ChangeExpertDialog({ projectId, currentExpert = null, on
                                   {Number(item.rating).toFixed(1)}
                                 </span>
                               ) : null}
+                              {item.isTeam ? <Badge variant="secondary" className="text-[10px]">Team</Badge> : null /* round 4 (D): internal team members first */}
                               {item.openToWork ? null : <Badge variant="outline" className="text-[10px]">Busy</Badge>}
                             </span>
                           </div>

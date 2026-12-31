@@ -11,7 +11,7 @@ import { getAnswer, paymentPlanLine } from "./answers.js";
 import { salesBuiltIn } from "./bot-texts.js";
 import { defaultPaymentPlanFor, paymentPartLabel, validatePaymentPlan } from "../../projects/service-payment-plan.js";
 
-const DEFAULT_ROUNDS = 3;
+const DEFAULT_ROUNDS = 0; // round 4: 0 = "No limit" on change rounds (the AI PM default)
 
 const clean = (value, max = 300) => {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
@@ -189,7 +189,7 @@ export const buildProposal = ({
   const withWhen = Boolean(ownPlan) || planWords === builtInPlan;
   const whenOf = (index) => sentenceCase(paymentPartLabel(shownPlan.parts[index], { language: "en" })) || "—";
   const adSpend = options?.adSpendNote ? clean(adSpendText, 300) || salesBuiltIn("sales.ad_spend", "en") : null;
-  const changeRounds = Number.isInteger(Number(rounds)) && Number(rounds) > 0 ? Number(rounds) : DEFAULT_ROUNDS;
+  const changeRounds = Number.isInteger(Number(rounds)) && Number(rounds) >= 0 ? Number(rounds) : DEFAULT_ROUNDS; // 0 = no limit
   const combo = chosenOption === "combo" && Array.isArray(options?.parts) ? options.parts : null;
 
   const markdown = [

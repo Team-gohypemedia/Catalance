@@ -2,8 +2,11 @@
 // Bot → Follow-ups → Templates, senior's doc control 9). Pure: no env, Prisma or network of its own
 // (lib/whatsapp.js passes the config and fetch), so tests run on fakes.
 //
-//   TEMPLATE_KINDS                        the four follow-ups an admin picks a template for
-//   followUpKind(stage)                   → "quiet_price" (stage options) | "quiet_proposal" (name, proposal) | null
+//   TEMPLATE_KINDS                        the messages an admin picks a template for (follow-up 1/2/3, expert accepted, ...)
+//   followUpTemplateKind(n)               → "followup_1" | "followup_2" | "followup_3"
+//   templateValuesFor(kind, text)         → what goes into {{1}}, {{2}}, {{3}} for a kind (shown before a pick)
+//   checkTemplatePicks(templates, { catalog, current }) → { ok, templates, errors }   (save-time check)
+//   followUpKind(stage)                   → the older pick by stage: "quiet_price" | "quiet_proposal" | null
 //   fetchApprovedTemplates({ wabaId, accessToken, graphVersion, fetchImpl, maxPages })
 //                                         → { ok: true, templates } | { ok: false, reason, error }   (never throws)
 //   templateShape(template)               → { bodyParams, paramNames, header, button, buttonIndex }
@@ -17,14 +20,54 @@
 // A template needing more than 3 body values, a picture/video/document header or another button value
 // can't be filled: it is listed with a warning and the default template goes out instead.
 
-export const TEMPLATE_KINDS = Object.freeze(["quiet_price", "quiet_proposal", "payment_reminder", "expert_accepted"]);
+// Round 4 (B2): one template per follow-up number (followup_1/2/3) and "expert accepted". payment_reminder is the
+// payment link the team sends from the Inbox (admin-links.js). quiet_price / quiet_proposal are the older picks
+// (by stage): still used for follow-ups planned before the sequence, and when a follow-up number has no pick.
+export const FOLLOWUP_TEMPLATE_KINDS = Object.freeze(["followup_1", "followup_2", "followup_3"]);
+export const TEMPLATE_KINDS = Object.freeze([...FOLLOWUP_TEMPLATE_KINDS, "expert_accepted", "payment_reminder", "quiet_price", "quiet_proposal"]);
 export const TEMPLATE_KIND_LABELS = Object.freeze({
-  quiet_price: "Quiet after the price",
-  quiet_proposal: "Quiet after the proposal",
-  payment_reminder: "Payment reminder",
+  followup_1: "Follow-up 1",
+  followup_2: "Follow-up 2",
+  followup_3: "Follow-up 3",
   expert_accepted: "Expert accepted",
+  payment_reminder: "Payment link sent by the team",
+  quiet_price: "Older pick: quiet after the price",
+  quiet_proposal: "Older pick: quiet after the proposal",
 });
 export const BODY_FILLS = Object.freeze(["the client's first name", "the title", "the message"]);
+/** The template kind of follow-up number n (1, 2, 3). */
+export const followUpTemplateKind = (n) => FOLLOWUP_TEMPLATE_KINDS[Number(n) - 1] || null;
+
+// What each kind sends as {{2}} (the title) and {{3}} (the message): Bot Control → Messages keys.
+export const TEMPLATE_TEXT_KEYS = Object.freeze({
+  followup_1: { title: "sales.tpl_followup_title", message: "sales.followup_1" },
+  followup_2: { title: "sales.tpl_followup_title", message: "sales.followup_2" },
+  followup_3: { title: "sales.tpl_followup_title", message: "sales.followup_3" },
+  expert_accepted: { title: "sales.tpl_accepted_title", message: "sales.accepted_one" },
+  payment_reminder: { title: null, message: "sales.pay_link_resent", fixedTitle: "Payment link" },
+  quiet_price: { title: "sales.tpl_followup_title", message: "sales.followup_1" },
+  quiet_proposal: { title: "sales.tpl_followup_title", message: "sales.followup_1" },
+});
+
+/**
+ * What goes into {{1}}, {{2}} and {{3}} for a kind, before any template is picked, so a matching template can
+ * be made in Meta: [{ param, gets, example }]. text(key) → the current words of a Bot Control message (or "").
+ */
+export const templateValuesFor = (kind, text = () => "") => {
+  const keys = TEMPLATE_TEXT_KEYS[kind] || TEMPLATE_TEXT_KEYS.followup_1;
+  const read = (key) => {
+    try {
+      return key ? String(text(key) || "").replace(/\s*\n+\s*/g, " ").trim() : "";
+    } catch {
+      return "";
+    }
+  };
+  return [
+    { param: "{{1}}", gets: BODY_FILLS[0], example: "Priya" },
+    { param: "{{2}}", gets: `${BODY_FILLS[1]}${keys.title ? ` (Bot Control → Messages: ${keys.title})` : ""}`, example: keys.fixedTitle || read(keys.title) },
+    { param: "{{3}}", gets: `${BODY_FILLS[2]} (Bot Control → Messages: ${keys.message})`, example: read(keys.message) },
+  ];
+};
 export const NO_LINK_PATH = "client"; // a URL button's value when the message has no page of its own
 export const DEFAULT_GRAPH_VERSION = "v21.0";
 const MAX_BODY_FILLS = BODY_FILLS.length;
@@ -127,6 +170,72 @@ export const pickedTemplate = (followups, kind) => {
   };
   if (!usableShape(shape)) return null;
   return { name, language: cleanLanguage(entry?.language) || null, shape };
+};
+
+/** Why a template's shape can't be filled (a plain sentence for the admin), or null when it can. */
+export const unusableReason = (shape, name = "This template") => {
+  const label = `"${name}"`;
+  if (Number(shape?.bodyParams) > MAX_BODY_FILLS) {
+    return `${label} needs ${shape.bodyParams} values, but this message fills only ${MAX_BODY_FILLS}: {{1}} ${BODY_FILLS[0]}, {{2}} ${BODY_FILLS[1]}, {{3}} ${BODY_FILLS[2]}. Pick a template with at most ${MAX_BODY_FILLS} values.`;
+  }
+  if (shape?.header === "media") return `${label} has a picture, video, document or location header, which this message can't send. Pick a template with a text header or none.`;
+  if (shape?.button === "other") return `${label} has a button that needs a value this message can't fill (a code, a catalogue or a second link). Pick another template.`;
+  return null;
+};
+
+/**
+ * Round 4 (B2): checks the admin's template picks before they are saved. catalog: Meta's approved list
+ * ({ ok, templates }), or null when it can't be read. A pick that is in Meta's list gets Meta's real shape (so
+ * the saved number of values is always right); a pick missing from a list Meta did send, or one that can't be
+ * filled, is refused. Only picks that changed (vs `current`) are checked against Meta.
+ * → { ok, templates, errors: [{ path, message }] }
+ */
+export const checkTemplatePicks = (templates = {}, { catalog = null, current = {} } = {}) => {
+  const out = {};
+  const errors = [];
+  const list = catalog?.ok && Array.isArray(catalog.templates) ? catalog.templates : null;
+  for (const [kind, raw] of Object.entries(templates || {})) {
+    const pick = raw && typeof raw === "object" ? { ...raw } : { name: "", language: "" };
+    const name = cleanName(pick.name);
+    if (!name) {
+      out[kind] = { name: "", language: "" };
+      continue;
+    }
+    const before = current?.[kind] || {};
+    const changed = cleanName(before.name) !== name || cleanLanguage(before.language) !== cleanLanguage(pick.language);
+    const label = TEMPLATE_KIND_LABELS[kind] || kind;
+    let shape = {
+      bodyParams: Number.isInteger(pick.bodyParams) ? pick.bodyParams : MAX_BODY_FILLS,
+      ...(Array.isArray(pick.paramNames) && pick.paramNames.length ? { paramNames: pick.paramNames.map(String) } : {}),
+      header: pick.header || "",
+      button: pick.button || "",
+      buttonIndex: Number.isInteger(pick.buttonIndex) ? pick.buttonIndex : 0,
+    };
+    if (list && changed) {
+      const found = list.find((entry) => entry?.name === name && (!cleanLanguage(pick.language) || entry?.language === cleanLanguage(pick.language)));
+      if (!found) {
+        errors.push({ path: `templates.${kind}`, message: `${label}: "${name}" (${cleanLanguage(pick.language) || "no language"}) is not in WhatsApp's approved list. Refresh the list and pick again.` });
+        continue;
+      }
+      shape = templateShape(found);
+      pick.language = found.language;
+    }
+    const reason = changed ? unusableReason(shape, name) : null;
+    if (reason) {
+      errors.push({ path: `templates.${kind}`, message: `${label}: ${reason}` });
+      continue;
+    }
+    out[kind] = {
+      name,
+      language: cleanLanguage(pick.language),
+      bodyParams: shape.bodyParams,
+      ...(shape.paramNames ? { paramNames: shape.paramNames } : {}),
+      header: shape.header || "",
+      button: shape.button || "",
+      buttonIndex: shape.buttonIndex || 0,
+    };
+  }
+  return { ok: errors.length === 0, templates: out, errors };
 };
 
 /** A site path for a URL button value: "https://x/client/proposal?id=1" → "client/proposal?id=1". */

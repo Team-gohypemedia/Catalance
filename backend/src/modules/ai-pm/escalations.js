@@ -52,7 +52,8 @@ export const escalationThresholds = (rules = {}) => {
     expertSilentWorkingDays: positive(source.expertSilentWorkingDays, FREELANCER_SILENT_WORKING_DAYS),
     taskLateDays: positive(source.taskLateDays, TASK_LATE_ESCALATION_DAYS),
     answerSlaWorkingHours: positive(source.answerSlaWorkingHours, ANSWER_SLA_WORKING_HOURS),
-    maxRevisionRounds: positive(source.maxRevisionRounds, MAX_REVISION_ROUNDS),
+    // Round 4: 0 = no limit on change rounds (change-limit.js); only a missing or broken value takes the default.
+    maxRevisionRounds: Number.isInteger(Number(source.maxRevisionRounds)) && Number(source.maxRevisionRounds) >= 0 && source.maxRevisionRounds !== null && source.maxRevisionRounds !== "" ? Number(source.maxRevisionRounds) : MAX_REVISION_ROUNDS,
     followupHour: hourOf(source.followupHour, FOLLOWUP_HOUR),
     silentEscalationHour: hourOf(source.silentEscalationHour, SILENT_ESCALATION_HOUR),
     expertFirmReminderHours: firm,

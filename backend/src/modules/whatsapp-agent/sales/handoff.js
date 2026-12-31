@@ -168,7 +168,7 @@ export const createRealNotify = ({ logger = console } = {}) => ({
   },
   email: async ({ to, subject, text, html }) => {
     const { sendEmail } = await import("../../../lib/email-service.js");
-    return sendEmail({ to, subject, title: subject, text, html });
+    return sendEmail({ to, subject, title: subject, text, html, emailKey: "team.whatsapp_alert" }); // round 4 (E2)
   },
   adminHandoff: async ({ phone, name, note }) => {
     const { notifyAdminsOfHandoff } = await import("../platform.js");

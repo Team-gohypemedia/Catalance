@@ -21,6 +21,7 @@ import { AppError } from "../utils/app-error.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
 import { createChatContactPrivacy } from "../lib/chat-contact-privacy.js";
 import { sendEmail } from "../lib/email-service.js";
+import { checkExpertProfileById, describeMissing } from "../modules/experts/profile-completeness.js"; // round 4 (C1)
 import { buildFreelancerProfileDetailsObject } from "../modules/users/freelancer-profile-details.mapper.js";
 import { hashPassword } from "../modules/users/password.utils.js";
 import {
@@ -230,30 +231,23 @@ const buildMilestonesForAdminProject = (project = {}) => {
 // Get dashboard stats
 export const getDashboardStats = asyncHandler(async (req, res) => {
   try {
-    // Get basic counts - these should always work
-    const totalUsers = await prisma.user.count({
-      where: {
-        role: { not: 'ADMIN' }
-      }
-    });
-    const totalProjects = await prisma.project.count();
-    const totalProposals = await prisma.proposal.count();
+    // round 4 (D): real numbers only. Deleted / cancelled projects, internal projects, test accounts (and
+    // their projects), AI PM test projects and voided payments are left out (modules/projects/dashboard-numbers.js).
+    // Revenue = what clients paid (Project.spent) on the counted projects, minus voided payments.
+    const { computeDashboardNumbers, computeExcludedSummary } = await import("../modules/projects/dashboard-numbers.js");
+    const { countableProjectWhere } = await import("../modules/projects/project-flags.js");
+    const { listTestProjectIds } = await import("../modules/ai-pm/test-projects.js");
+    const testProjectIds = await listTestProjectIds({ prisma }).catch(() => []);
+    const [stats, excluded] = await Promise.all([
+      computeDashboardNumbers({ prisma, testProjectIds }),
+      computeExcludedSummary({ prisma, testProjectIds }),
+    ]);
 
-    // Get revenue - sum of actual 'spent' amounts from all projects (actual payments made)
-    let totalRevenue = 0;
-    try {
-      const revenueResult = await prisma.project.aggregate({
-        _sum: { spent: true }
-      });
-      totalRevenue = revenueResult._sum?.spent || 0;
-    } catch (e) {
-      console.error("Revenue query failed:", e);
-    }
-
-    // Get recent users: the 5 newest (ordered in the database, not 50 arbitrary rows sorted here)
+    // Recent users: the 5 newest real accounts (no test or deleted accounts)
     let recentUsers = [];
     try {
       recentUsers = await prisma.user.findMany({
+        where: { isTest: false, deletedAt: null },
         orderBy: { createdAt: "desc" },
         take: 5,
         select: { id: true, fullName: true, email: true, role: true, createdAt: true }
@@ -262,10 +256,11 @@ export const getDashboardStats = asyncHandler(async (req, res) => {
       console.error("Recent users query failed:", e);
     }
 
-    // Get recent projects: the 5 newest
+    // Recent projects: the 5 newest counted projects
     let recentProjects = [];
     try {
       recentProjects = await prisma.project.findMany({
+        where: countableProjectWhere({ testProjectIds }),
         orderBy: { createdAt: "desc" },
         take: 5,
         include: { owner: { select: { fullName: true } } }
@@ -276,12 +271,8 @@ export const getDashboardStats = asyncHandler(async (req, res) => {
 
     res.json({
       data: {
-        stats: {
-          totalUsers,
-          totalProjects,
-          totalProposals,
-          totalRevenue
-        },
+        stats,
+        excluded,
         recentUsers,
         recentProjects
       }
@@ -293,15 +284,12 @@ export const getDashboardStats = asyncHandler(async (req, res) => {
 });
 
 export const getContactInquiries = asyncHandler(async (req, res) => {
-  const requestedLimit = Number(req.query.limit) || 20;
-  const limit = Math.min(Math.max(requestedLimit, 1), 100);
+  // Round 4 (E2): status filter (?status=NEW|REPLIED|CLOSED), search and counts; same { inquiries } shape.
+  const { getContactInquiryService } = await import("../modules/contact/contact-inquiries.js");
+  const service = await getContactInquiryService();
+  const result = await service.list({ status: req.query.status, limit: req.query.limit, search: req.query.search });
 
-  const inquiries = await prisma.contactInquiry.findMany({
-    orderBy: { createdAt: "desc" },
-    take: limit,
-  });
-
-  res.json({ data: { inquiries } });
+  res.json({ data: result });
 });
 
 // Get all users with pagination and filtering
@@ -328,6 +316,8 @@ export const getUsers = asyncHandler(async (req, res) => {
       ...(role && role !== "ALL" ? { role } : {}),
       ...(status && status !== "ALL" ? { status } : {}),
       ...(isVerified !== undefined && { isVerified }),
+      // round 4 (D): accounts deleted from admin show only under the Suspended filter
+      ...(status === "SUSPENDED" ? {} : { deletedAt: null }),
       ...(search && {
         OR: [
           { fullName: { contains: search, mode: 'insensitive' } },
@@ -342,6 +332,7 @@ export const getUsers = asyncHandler(async (req, res) => {
     if (view === 'approvals') {
       where = {
         ...(role ? { role } : { role: { not: 'ADMIN' } }),
+        deletedAt: null, // round 4 (D)
         OR: [
           { status: 'PENDING_APPROVAL' },
           {
@@ -379,10 +370,14 @@ export const getUsers = asyncHandler(async (req, res) => {
         isVerified: true,
         avatar: true,
         onboardingComplete: true,
+        isTest: true, // round 4 (D)
+        deletedAt: true, // round 4 (D)
         createdAt: true,
         updatedAt: true,
         freelancerProfile: {
           select: {
+            openToWorkOverride: true, // round 4 (D)
+            openToWork: true,
             profileRole: true,
             professionalBio: true,
             services: true,
@@ -408,7 +403,7 @@ export const getUsers = asyncHandler(async (req, res) => {
           },
         },
         proposals: {
-          where: { status: 'ACCEPTED' },
+          where: { status: 'ACCEPTED', project: { deletedAt: null } }, // round 4 (D): deleted projects left out
           select: {
             id: true,
             status: true,
@@ -1397,8 +1392,28 @@ export const updateUserStatus = asyncHandler(async (req, res) => {
     throw new Error("Invalid status");
   }
 
+  // round 4 (C1): approving a pending expert needs a complete profile (the shared check, same as
+  // Admin → Freelancer onboarding "Approve"). Reactivating any other account is unchanged.
+  if (status === "ACTIVE") {
+    const current = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, roles: true, status: true } });
+    const isExpert = current && (current.role === "FREELANCER" || (Array.isArray(current.roles) && current.roles.includes("FREELANCER")));
+    if (isExpert && current.status === "PENDING_APPROVAL") {
+      const check = await checkExpertProfileById(prisma, userId);
+      if (check.found && !check.complete) {
+        throw new AppError(describeMissing(check), 400, { code: "PROFILE_INCOMPLETE", missing: check.missing, counts: check.counts });
+      }
+    }
+  }
+
   // Build update data
   const updateData = { status };
+  // Lead fix: approving an expert here marks onboarding complete too, the same as Admin → Approvals and
+  // Freelancer onboarding "Approve" (approval.js needs ACTIVE + onboardingComplete).
+  if (status === "ACTIVE") {
+    const target = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, roles: true, status: true } });
+    const targetIsExpert = target && (target.role === "FREELANCER" || (Array.isArray(target.roles) && target.roles.includes("FREELANCER")));
+    if (targetIsExpert && target.status === "PENDING_APPROVAL") updateData.onboardingComplete = true;
+  }
 
   // Set or clear suspendedAt based on status
   if (status === "SUSPENDED") {
@@ -1424,23 +1439,25 @@ export const updateUserStatus = asyncHandler(async (req, res) => {
     let message = `Your account status has been updated to ${status}.`;
 
     if (status === "ACTIVE") {
-      title = "Account Activated! 🎉";
+      title = "Account Activated";
       message = "Congratulations! Your account has been approved and is now active. You can now access all features.";
     } else if (status === "SUSPENDED") {
       title = "Account Suspended";
-      message = "Your account has been suspended. You have 90 days to verify your account, otherwise it will be permanently deleted. Please contact support for more information.";
+      // round 4 (D): nothing deletes suspended accounts, so the message no longer promises a 90-day deletion.
+      message = "Your account has been suspended. Please contact support if you think this is a mistake or to have it reviewed.";
 
       // Send suspension email
       try {
         await sendEmail({
           to: updatedUser.email,
-          subject: "Account Suspended - Action Required",
+          subject: "Your Catalance account is suspended",
+          emailKey: "account.suspended", // round 4 (E2): Admin → Emails
           title: "Your Account Has Been Suspended",
           html: `
                 <p>Dear ${updatedUser.fullName},</p>
                 <p>Your Catalance account has been suspended.</p>
-                <p><strong>Important:</strong> You have <strong>90 days</strong> to verify your account. If you do not take action within this period, your account and all associated data will be permanently deleted.</p>
-                <p>If you believe this was a mistake or would like to appeal this decision, please contact our support team immediately.</p>
+                <p>While it is suspended you can't sign in or take new work. Your account and its records are kept.</p>
+                <p>If you believe this was a mistake or would like to appeal this decision, please contact our support team.</p>
                 <p>Thank you,<br>The Catalance Team</p>
               `
         });
@@ -1504,10 +1521,22 @@ export const updateUserVerification = asyncHandler(async (req, res) => {
 // Get all projects for admin
 export const getProjects = asyncHandler(async (req, res) => {
   try {
+    // round 4 (D): deleted / cancelled projects are left out; ?view=deleted lists only them (restore within 7 days).
+    const showDeleted = String(req.query?.view || "").toLowerCase() === "deleted";
+    const { describeRemoval } = await import("../modules/projects/project-flags.js");
     const projects = await prisma.project.findMany({
+      where: showDeleted ? { deletedAt: { not: null } } : { deletedAt: null },
       select: {
         id: true,
         title: true,
+        isInternal: true,
+        deletedAt: true,
+        deletedById: true,
+        deleteReason: true,
+        deleteKind: true,
+        statusBeforeDelete: true,
+        serviceKey: true,
+        serviceType: true,
         description: true,
         budget: true,
         spent: true,
@@ -1522,7 +1551,8 @@ export const getProjects = asyncHandler(async (req, res) => {
           select: {
             id: true,
             fullName: true,
-            email: true
+            email: true,
+            isTest: true
           }
         },
         manager: {
@@ -1555,16 +1585,18 @@ export const getProjects = asyncHandler(async (req, res) => {
           select: { proposals: true }
         }
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: showDeleted ? { deletedAt: 'desc' } : { createdAt: 'desc' }
     });
 
     // Transform to include freelancer at top level for easier frontend access.
     // clientPrice = what the client pays; freelancerPay = half the client price.
+    const now = new Date();
     const transformedProjects = projects.map(project => {
       const priced = presentProjectPricingForViewer(project, { viewerRole: "ADMIN" });
       return {
         ...priced,
         freelancer: project.proposals?.[0]?.freelancer || null,
+        removal: describeRemoval(project, now),
         proposals: undefined // Remove proposals from response
       };
     });
@@ -1624,6 +1656,7 @@ export const getUserDetails = asyncHandler(async (req, res) => {
           }
         },
         ownedProjects: {
+          where: { deletedAt: null }, // round 4 (D): deleted projects are left out
           select: {
             id: true,
             title: true,
@@ -1644,6 +1677,7 @@ export const getUserDetails = asyncHandler(async (req, res) => {
           }
         },
         proposals: {
+          where: { project: { deletedAt: null } }, // round 4 (D)
           select: {
             id: true,
             amount: true,
@@ -2052,6 +2086,7 @@ export const getProjectDetails = asyncHandler(async (req, res) => {
           email: true,
           role: true,
           status: true,
+          isTest: true,
           createdAt: true
         }
       },
@@ -2124,7 +2159,9 @@ export const getProjectDetails = asyncHandler(async (req, res) => {
     // Adds clientPrice / freelancerPay / platformShare and per-proposal prices.
     ...presentProjectPricingForViewer(project, { viewerRole: "ADMIN" }),
     freelancer: acceptedProposal ? acceptedProposal.freelancer : null,
-    conversation: conversation
+    conversation: conversation,
+    // round 4 (D): deleted / cancelled (admin still opens it here and can restore it within 7 days)
+    removal: (await import("../modules/projects/project-flags.js")).describeRemoval(project),
   };
 
   res.json({ data: { project: projectWithDetails } });
@@ -2264,6 +2301,15 @@ export const upsertService = asyncHandler(async (req, res) => {
   // Checked before anything is saved, so a plan with problems changes nothing.
   const paymentPlanInput = readServicePaymentPlanInput(req.body);
   const paymentPlanData = paymentPlanInput.set ? { paymentPlan: paymentPlanInput.value } : {};
+  // round 4 (E1): the website requirement box placeholder; left as saved when the body has none.
+  const { readRequirementPlaceholderInput } = await import("../modules/site-content/requirement-placeholder.js");
+  let placeholderInput;
+  try {
+    placeholderInput = readRequirementPlaceholderInput(req.body);
+  } catch (error) {
+    throw new AppError(error.message, 400);
+  }
+  const placeholderData = placeholderInput.set ? { requirementPlaceholder: placeholderInput.value } : {};
 
   let service;
   try {
@@ -2282,7 +2328,8 @@ export const upsertService = asyncHandler(async (req, res) => {
         proposalPrompt: proposalPrompt || null,
         minBudget: minBudget ? Number(minBudget) : 0,
         currency: currency || "INR",
-        ...paymentPlanData
+        ...paymentPlanData,
+        ...placeholderData
       },
       create: {
         slug: id,
@@ -2298,13 +2345,20 @@ export const upsertService = asyncHandler(async (req, res) => {
         proposalPrompt: proposalPrompt || null,
         minBudget: minBudget ? Number(minBudget) : 0,
         currency: currency || "INR",
-        ...paymentPlanData
+        ...paymentPlanData,
+        ...placeholderData
       }
     });
   } catch (error) {
     if (paymentPlanInput.set && /paymentPlan/i.test(String(error?.message || ""))) {
       throw new AppError(
         "The payment plan can't be saved on this server yet: apply the migration 20261229120000_add_whatsapp_admin_controls (npx prisma migrate deploy), run prisma generate and restart the backend.",
+        503
+      );
+    }
+    if (placeholderInput.set && /requirementPlaceholder/i.test(String(error?.message || ""))) {
+      throw new AppError(
+        "The requirement box placeholder can't be saved on this server yet: apply the migration 20261231122000_service_requirement_placeholder (npx prisma migrate deploy), run prisma generate and restart the backend.",
         503
       );
     }
@@ -2769,6 +2823,7 @@ export const getFreelancerLimits = asyncHandler(async (req, res) => {
         select: {
           openToWork: true,
           customProjectLimit: true,
+          openToWorkOverride: true, // round 4 (D)
         },
       },
     },
@@ -2791,6 +2846,8 @@ export const getFreelancerLimits = asyncHandler(async (req, res) => {
       systemLimit: systemLimit,
       effectiveLimit: limit,
       openToWork: profile.openToWork ?? false,
+      // round 4 (D): the admin Open to Work switch: ON | OFF | AUTO (the automatic rule)
+      openToWorkMode: String(profile.openToWorkOverride || "").toUpperCase() === "ON" ? "ON" : String(profile.openToWorkOverride || "").toUpperCase() === "OFF" ? "OFF" : "AUTO",
       isEligible: activeProjectCount < limit && profile.openToWork !== false
     };
   });

@@ -62,6 +62,18 @@ export const REQUIRED_PARTS = Object.freeze(["leadStore", "settings", "pricing",
 
 const defaultImporter = (name) => import(PART_PATHS[name]);
 
+// round 4 (C2): the AI PM's start at payment (idempotent: the AI PM's own payment hook may have started it
+// already), then the end of that run (its welcome + document request). Off when the AI PM is off.
+const waitForAiPmIntroDefault = async ({ projectId }) => {
+  const aiPm = await import("../../ai-pm/index.js");
+  if (!aiPm.isAiPmEnabled()) return { skipped: "ai_pm_off" };
+  const engine = aiPm.getAiPm();
+  if (typeof engine?.startAtPayment !== "function") return { skipped: "no_engine" };
+  const result = await engine.startAtPayment(String(projectId), { source: "whatsapp", installment: 1 });
+  if (typeof engine.whenIdle === "function") await engine.whenIdle(String(projectId));
+  return result;
+};
+
 // Hot-path timeouts (ms): understand/planner/responder LLM calls, the judge, and B's guard loop.
 export const HOT = Object.freeze({ llmTimeoutMs: 4000, judgeTimeoutMs: 2500, guardBudgetMs: 6000, guardAttemptMs: 4000 });
 
@@ -144,6 +156,7 @@ export const createSalesRuntime = async ({
   frontendUrl = "https://catalance.in",
   jwtSecret = null,
   notifyTemplate = null,
+  notifyPm = null, // round 4 (C2): ({ managerId, projectId, title, message, link }) → tells a project manager
   importer = defaultImporter,
   logger = console,
   now = () => Date.now(),
@@ -205,8 +218,17 @@ export const createSalesRuntime = async ({
   const acceptance = make(logger, "acceptance", () =>
     parts.acceptance?.createAcceptanceHandler?.({ prisma, leadStore, settings, sendToLead, platform, logger, now, getBotTexts: botTexts })
   );
+  // round 4 (C2): the sales scheduler tells the project manager when no expert accepted (senior's doc 3.1).
+  const tellPm =
+    notifyPm ||
+    (prisma
+      ? async ({ managerId, projectId, title, message, link }) => {
+          const { sendNotificationToUser } = await import("../../../lib/notification-util.js");
+          return sendNotificationToUser(managerId, { type: "project", title, message, data: { projectId, link } });
+        }
+      : null);
   const scheduler = make(logger, "scheduler", () =>
-    parts.followups?.createSalesScheduler?.({ prisma, leadStore, settings, sendToLead, experts, handoff, payments, now, logger, getBotTexts: botTexts })
+    parts.followups?.createSalesScheduler?.({ prisma, leadStore, settings, sendToLead, experts, handoff, payments, now, logger, getBotTexts: botTexts, notifyPm: tellPm })
   );
 
   let outSender = sender;
@@ -282,6 +304,9 @@ export const createSalesRuntime = async ({
     recordFunnelStep,
     isTakenOver,
     resolvePaymentPlan,
+    // round 4 (C2): after the payment the AI PM's intro + document request go before the experts. Only with
+    // a real prisma and the AI PM switched on (AI_PM_ENABLED); its own Rules (startAtPayment, test projects) apply.
+    waitForAiPmIntro: prisma && String(process.env.AI_PM_ENABLED || "").trim().toLowerCase() === "true" ? waitForAiPmIntroDefault : null,
   };
   const createFlow = (overrides = {}) => parts.flow.createSalesFlow({ ...deps, sender: outSender, ...overrides });
   const flow = createFlow();
@@ -308,7 +333,7 @@ const defaultRuntimeInput = async () => {
     import("../llm.js"),
     import("../config.js"),
   ]);
-  return { prisma, platform, llm: createLlmClient(), frontendUrl: resolveFrontendUrl(), jwtSecret: platform.getJwtSecret() };
+  return { prisma, platform, llm: createLlmClient({ featureKey: "whatsapp_sales_bot" }), frontendUrl: resolveFrontendUrl(), jwtSecret: platform.getJwtSecret() };
 };
 
 /** The shared runtime (created once; a failed build is retried after a minute). Never throws. */

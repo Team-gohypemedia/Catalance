@@ -9,6 +9,7 @@
 //   stripBudgetText(text)                                            → the text without budget lines
 //   stripMoneyKeys(value)                                            → JSON without budget/price keys
 //   stripUserSecrets(user)                                           → a user row without password/token fields
+//   (round 4) before hire the owner is only the business name: experts/client-label.js
 //
 // What changes for the expert: `budget` becomes their own pay (`freelancerPay`, flag `freelancerView`);
 // `spent`, the client price, the commission, the budget summary and budget lines of the brief are
@@ -17,6 +18,7 @@
 // Pure: no database.
 
 import { readProjectCommissionPercent } from "./commission.js";
+import { clientBusinessLabel, clientNamesOf, hideClientIdentity, isExpertHiredOnProject, presentOwnerForUnhiredExpert } from "../experts/client-label.js";
 import {
   resolveFreelancerPayForProposal,
   resolveFreelancerPayFromClientPrice,
@@ -269,7 +271,18 @@ export const presentProjectForFreelancer = (project = null, { viewerId = null, o
       .map(presentPaymentForFreelancer);
   }
 
-  if ("owner" in project) next.owner = stripUserSecrets(project.owner);
+  // Round 4 privacy: until the expert is hired they see only the client's business name (fallback:
+  // business type + service), never the client's name, email or phone (experts/client-label.js).
+  const hired = isExpertHiredOnProject(project, { viewerId, ownProposal });
+  if ("owner" in project) next.owner = hired ? stripUserSecrets(project.owner) : presentOwnerForUnhiredExpert(project.owner, project);
+  if (!hired) {
+    const hide = { names: clientNamesOf(project), label: clientBusinessLabel(project) };
+    if ("clientName" in project) next.clientName = hide.label;
+    for (const field of ["title", "description", "proposalContent", "projectOverview"]) {
+      if (typeof next[field] === "string") next[field] = hideClientIdentity(next[field], hide);
+    }
+    if (next.proposalJson && typeof next.proposalJson === "object") next.proposalJson = hideClientIdentity(next.proposalJson, hide);
+  }
   if ("manager" in project) next.manager = stripUserSecrets(project.manager);
   return next;
 };

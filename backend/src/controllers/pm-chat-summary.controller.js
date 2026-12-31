@@ -81,7 +81,7 @@ const loadAiPmLlm = () => {
         import("../modules/ai-pm/brain/store.js"),
         import("../modules/ai-pm/brain/settings.js"),
       ]);
-      const client = createLlmClient({ logger: console });
+      const client = createLlmClient({ logger: console, featureKey: "pm_summary" });
       if (!client) return null;
       return withLiveModel(client, async () => resolveAiPmSettings((await getLiveAiPmBrain())?.settings)?.aiModel);
     })().catch((error) => {

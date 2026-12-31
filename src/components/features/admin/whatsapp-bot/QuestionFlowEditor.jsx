@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, ExternalLink, Loader2, MessageCircleQuestion, Plus, Sparkles } from "lucide-react";
+import { AlertTriangle, ExternalLink, Loader2, Lock, MessageCircleQuestion, Plus, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -20,11 +20,19 @@ const NOTES_MAX = 3000;
 const GUIDE_IDEAS = [
   "Start by asking what their business does.",
   "Ask about one thing per message.",
-  "Keep budget and timeline for the end.",
+  "Keep the timeline for the end.",
   "When a question is unclear to them, give an example answer.",
   "Use their first name once, at the start.",
-  "If they are unsure about the budget, suggest our budget ranges.",
   "Ask a short follow-up when an answer is vague.",
+];
+
+// The rules no training, setting or client message can change (backend
+// whatsapp-agent/question-guard.js LOCKED_QUESTION_RULES, checked on every question before it is sent).
+const LOCKED_RULES = [
+  { title: "Never asks the budget", text: "No question asks how much the client will spend, pay or invest (a monthly ad spend for Google or Meta ads may be asked). A budget the client names is noted." },
+  { title: "Never asks \"anything else?\"", text: "No \"anything else?\" or \"other details?\" question: the summary lets the client add more." },
+  { title: "Never asks twice", text: "Nothing the client already said, and no question already asked (also in other words). A question that breaks a rule is rewritten once, then skipped." },
+  { title: "One question per message", text: "Each message asks one thing, with up to 3 tap options. More options become a list." },
 ];
 
 const MODES = [
@@ -222,8 +230,8 @@ export default function QuestionFlowEditor({ api, settings, interview, services 
             Train how the AI asks
           </CardTitle>
           <CardDescription>
-            Tell it like you would brief a new sales person: the tone, what to ask first, how much per message, when to ask the budget, what to
-            follow up on. One rule per line. Your general Instructions and Knowledge also apply.
+            Tell it like you would brief a new sales person: the tone, what to ask first, how much per message, what to follow up on. One rule
+            per line. Your general Instructions and Knowledge also apply. The locked rules below always win.
             {aiOn ? "" : " Used when the AI conversation is on."}
           </CardDescription>
         </CardHeader>
@@ -233,7 +241,7 @@ export default function QuestionFlowEditor({ api, settings, interview, services 
             onChange={(event) => setGuide(event.target.value)}
             rows={9}
             className="font-mono text-sm"
-            placeholder={"- Start by asking what their business does.\n- Ask about one thing per message.\n- Keep budget and timeline for the end.\n- If they are unsure about the budget, suggest our budget ranges."}
+            placeholder={"- Start by asking what their business does.\n- Ask about one thing per message.\n- Keep the timeline for the end."}
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-1.5">
@@ -252,6 +260,26 @@ export default function QuestionFlowEditor({ api, settings, interview, services 
             </div>
             <Count value={guide} max={GUIDE_MAX} />
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Lock className="h-5 w-5 text-primary" />
+            Locked rules
+          </CardTitle>
+          <CardDescription>Always followed, in the AI conversation and the fixed questions. They cannot be changed here or by the training.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <ul className="space-y-2">
+            {LOCKED_RULES.map((rule) => (
+              <li key={rule.title} className="rounded-lg border bg-muted/30 p-3 text-sm">
+                <p className="font-medium">{rule.title}</p>
+                <p className="text-xs text-muted-foreground">{rule.text}</p>
+              </li>
+            ))}
+          </ul>
         </CardContent>
       </Card>
 

@@ -27,12 +27,28 @@ import {
     parseClientBudgetAmount,
     scanBudgetCandidates,
 } from "../utils/client-chat-launch.js";
+// round 4 (E1): website chat style (Cata): requirement first, max questions, short replies.
+import { currentChatStyle, refreshChatStyle } from "../modules/site-content/site-content.js";
+import {
+    CATA_BRIEF_OPENING_MESSAGE,
+    buildReplyLinesRule,
+    compactReplyLines,
+    countClientAnswers,
+    isBriefStartSession,
+    isCataStyleSession,
+    isRequirementFirstSession,
+    newSessionStyleState,
+    orderRequirementFirst,
+    reachedQuestionLimit,
+    replyWordLimit,
+} from "../utils/website-chat-style.js";
 
 // Appended to the system message of every AI call that writes client-facing text.
 const CLIENT_WRITER_SYSTEM_RULES = [
     CLIENT_LANGUAGE_MIRROR_RULE,
     "Never ask a question the client has already answered earlier in the chat; use the saved answer instead.",
     "Never ask about tech stack (frontend, backend, database, hosting) and never ask whether the client is part of a famous company's team.",
+    "You are Cata (write the name exactly so). Never write raw markdown marks such as ** in a reply.",
 ].join("\n");
 
 const GREETING_ONLY_REGEX = /^(hi|hello|hey|yo|hola|good\s*(morning|afternoon|evening))[!.\s]*$/i;
@@ -552,8 +568,9 @@ const hasQuestionRouting = (question = {}) =>
     // Only jump rules count: "show_when" and "prefill" rules (WhatsApp bot) have no target.
     || (Array.isArray(question?.logic) && question.logic.some((rule) => Boolean(rule?.nextQuestionSlug)));
 
-const prepareClientFacingQuestions = (questions = []) => {
+const prepareClientFacingQuestions = (questions = [], { requirementFirst = false } = {}) => {
     if (!Array.isArray(questions) || questions.length === 0) return [];
+    if (requirementFirst) return prepareRequirementFirstQuestions(questions).questions;
 
     const visible = questions
         .filter((question) => !isClientHiddenQuestion(question))
@@ -580,16 +597,38 @@ const prepareClientFacingQuestions = (questions = []) => {
     return visible;
 };
 
-const prepareClientFacingService = (service = null) => {
+// round 4 (E1): new chats read the requirement before the brand name (utils/website-chat-style.js).
+// Falls back to the order above when the service has jump rules. → { questions, applied }
+const prepareRequirementFirstQuestions = (questions = []) => {
+    const visible = (Array.isArray(questions) ? questions : [])
+        .filter((question) => !isClientHiddenQuestion(question))
+        .map((question) => (
+            isClientBudgetChipQuestion(question)
+                ? { ...question, type: "single option" }
+                : question
+        ));
+    const ordered = orderRequirementFirst(visible, {
+        identityTypeOf: getQuestionIdentityType,
+        hasRouting: hasQuestionRouting,
+        isBudget: isClientBudgetChipQuestion,
+    });
+    return ordered.applied ? ordered : { questions: prepareClientFacingQuestions(questions), applied: false };
+};
+
+const prepareClientFacingService = (service = null, { requirementFirst = false } = {}) => {
     if (!service || typeof service !== "object") return service;
+    if (requirementFirst) {
+        const ordered = prepareRequirementFirstQuestions(service.questions);
+        return { ...service, questions: ordered.questions, requirementFirstApplied: ordered.applied };
+    }
     return {
         ...service,
         questions: prepareClientFacingQuestions(service.questions),
     };
 };
 
-const getServiceWithOrderedQuestions = async (options = {}) =>
-    prepareClientFacingService(await getServiceWithOrderedQuestionsFromStore(options));
+const getServiceWithOrderedQuestions = async ({ requirementFirst = false, ...options } = {}) =>
+    prepareClientFacingService(await getServiceWithOrderedQuestionsFromStore(options), { requirementFirst });
 
 const getServiceWithOrderedQuestionsFromStore = async ({
     identifier = "",
@@ -1613,7 +1652,7 @@ const isGreetingInsteadOfNameAnswer = (questionText = "", userText = "") => {
     return wordCount <= 8;
 };
 
-const CATA_OPENING_INTRO = "Hi! I'm CATA. Answer a few quick questions and get your free proposal.";
+const CATA_OPENING_INTRO = "Hi! I'm Cata. Answer a few quick questions and get your free proposal.";
 
 // Opening line of every client chat. When the first question is the business name (or a generic
 // name question) we use the fixed launch copy; otherwise the intro is followed by that question.
@@ -4181,11 +4220,13 @@ const buildLocalValidationAckMessage = (question = {}, normalizedAnswer = "") =>
     return pickFriendlyBridge(question?.text || answerText || "response");
 };
 
+// isOpeningIntakeQuestion / isPostFifthAckSuggestionMode no longer change the length (round 4, E1):
+// every reply follows Admin → Website content → Reply length.
 const buildQuestionReplyLengthPolicy = ({
     question = {},
-    isOpeningIntakeQuestion = false,
-    isPostFifthAckSuggestionMode = false,
-}) => {
+    isOpeningIntakeQuestion: _isOpeningIntakeQuestion = false,
+    isPostFifthAckSuggestionMode: _isPostFifthAckSuggestionMode = false,
+} = {}) => {
     const characterLimit = getQuestionReplyCharacterLimit(question);
     if (characterLimit) {
         return {
@@ -4196,15 +4237,13 @@ const buildQuestionReplyLengthPolicy = ({
         };
     }
 
+    // round 4 (E1): every reply stays within the admin's "Reply length" (default 2 short lines).
+    const { replyLines } = currentChatStyle();
     return {
         label: "universal",
-        wordLimit: isOpeningIntakeQuestion ? 50 : 150,
+        wordLimit: replyWordLimit(replyLines),
         characterLimit: null,
-        ruleText: isOpeningIntakeQuestion
-            ? "- Keep the full response under 50 words. Use up to two short lead-in sentences before the question: one acknowledgement or warm opener, plus one short bridge sentence."
-            : isPostFifthAckSuggestionMode
-            ? "- Keep it concise in post-question-5 mode and under 150 words total."
-            : "- Keep the full response under 150 words total while staying natural and conversational.",
+        ruleText: buildReplyLinesRule(replyLines),
     };
 };
 
@@ -5758,9 +5797,9 @@ Task:
         : `
 Task:
 1) Act like a human expert casually chatting with a client.
-2) Enthusiastically acknowledge their last answer in 2-3 sentences.
-3) Explain with 1-2 concrete reasons why their choice is a strong fit for their project.
-4) If options exist, give thoughtful but neutral guidance for this next question and explain it with a practical reason, benefit, or tradeoff.
+2) Acknowledge their last answer in one short sentence.
+3) Do not explain or praise their choice and do not list reasons.
+4) If options exist, give at most a few words of neutral guidance for this next question and explain it with a practical reason, benefit, or tradeoff.
 5) Do NOT tell the user which option is best, which one people should lean toward, or which option you recommend unless the user explicitly asks for a recommendation.
 6) If user seems unsure/confused, add helpful guidance before asking.
 7) Ask the required next question naturally (rephrase it; do not copy it verbatim).
@@ -5846,7 +5885,7 @@ Helper phrases you may reuse naturally:
 ${isInitial ? startTaskBlock : followupTaskBlock}
 
     Rules:
-    - Keep it highly human, conversational, and engaging. Avoid being overly brief.
+    - Keep it human, conversational and short.
 ${responseLengthRule}
 - NEVER sound like a robot or a questionnaire form. Do NOT use phrases like "I noted that", "It's helpful to know", "This helps me guide you", "So far you have shared", or "Before we continue".
 - Act like you are having a normal conversation with a friend about their project.
@@ -7122,6 +7161,9 @@ const buildServiceStartState = async ({
     prefilledAnswersBySlug = {},
     startContext = {},
     timingTracker = null,
+    // round 4 (E1): "brief" = the website brief follows as the first message (Cata only says hello);
+    // "requirement" = requirement-first chat (Cata's fixed hello + the first question).
+    openingMode = "",
 }) => {
     const serviceAiInstructions = buildServiceAiInstructions(service);
     let initialAnswersBySlug = Object.entries(prefilledAnswersBySlug || {}).reduce((acc, [slug, value]) => {
@@ -7147,6 +7189,17 @@ const buildServiceStartState = async ({
         service.questions,
         { existingPayload }
     );
+
+    if (openingMode === "brief" && firstQuestionDefinition) {
+        // The brief answers the first (requirement) question; no question and no AI call here.
+        return {
+            answersPayload,
+            firstQuestion: CATA_BRIEF_OPENING_MESSAGE,
+            firstQuestionConfig: { type: "text", options: [] },
+            runtimeOptionsByQuestionSlug,
+            currentStep,
+        };
+    }
 
     if (firstQuestionDefinition?.slug) {
         const runtimeOptions = await generateRuntimeOptionsForQuestion({
@@ -7205,7 +7258,7 @@ const buildServiceStartState = async ({
         )
         : `How can I help you regarding ${service?.name || "this service"}?`;
     const isBusinessNameFirstQuestion = getQuestionIdentityType(firstQuestionDefinition) === "business_name";
-    let firstQuestion = !startPrefillBridge && (isBusinessNameFirstQuestion || isNameFirstQuestion)
+    let firstQuestion = !startPrefillBridge && (isBusinessNameFirstQuestion || isNameFirstQuestion || openingMode === "requirement")
         ? buildServiceAwareOpeningMessage(service, firstQuestionDefinition)
         : sanitizedAiFirstQuestion;
     if (!firstQuestion) {
@@ -7786,6 +7839,9 @@ export const startGuestSession = asyncHandler(async (req, res) => {
     });
     const { serviceId, prefillName = "", sharedAnswers = {}, visitorId = null } = req.body; // Can be slug or ID
     const clientVisitorId = visitorId ? String(visitorId).trim() : null;
+    // round 4 (E1): the website brief follows as the first message (GuestAIDemo sends briefPending).
+    const briefPending = req.body?.briefPending === true;
+    await refreshChatStyle();
 
     if (!serviceId) {
         throw new AppError("Service ID is required", 400);
@@ -7798,6 +7854,7 @@ export const startGuestSession = asyncHandler(async (req, res) => {
             identifier: serviceId,
             lookup: "slug_or_id",
             activeOnly: true,
+            requirementFirst: true,
         }),
         {
             label: "Load selected service",
@@ -7829,10 +7886,15 @@ export const startGuestSession = asyncHandler(async (req, res) => {
             startContext: sessionStartPrefill,
             existingPayload: {
                 uiState: {
-                    [ACTIVE_SERVICE_STARTED_AT_KEY]: startedAt
+                    [ACTIVE_SERVICE_STARTED_AT_KEY]: startedAt,
+                    ...newSessionStyleState({
+                        requirementFirst: service.requirementFirstApplied === true,
+                        briefStart: briefPending,
+                    }),
                 }
             },
             timingTracker: requestTimingTracker,
+            openingMode: service.requirementFirstApplied === true ? (briefPending ? "brief" : "requirement") : "",
         }),
         {
             label: "Build starting chat state",
@@ -7960,6 +8022,7 @@ export const guestChat = asyncHandler(async (req, res) => {
     if (!session) {
         throw new AppError("Session not found", 404);
     }
+    await refreshChatStyle();
 
     // 2. Fetch Service Questions
     const service = await requestTimingTracker.measure(
@@ -7968,6 +8031,7 @@ export const guestChat = asyncHandler(async (req, res) => {
             identifier: session.serviceId,
             lookup: "slug",
             activeOnly: false,
+            requirementFirst: isRequirementFirstSession(session.answers),
         }),
         {
             label: "Load service context",
@@ -8640,8 +8704,7 @@ export const guestChat = asyncHandler(async (req, res) => {
         const validationResponseRules = isOpeningIntakeStep
             ? `
             - This is one of the first three questions.
-            - Keep the full response under 50 words.
-            - Use up to two short lead-in sentences.
+            ${buildReplyLinesRule(currentChatStyle().replyLines)}
             - Do not give best practices, feature ideas, or strategy advice.
             - If VALID: acknowledge briefly and stop. Do not ask any question.
             - If INVALID: be warm, then re-ask the current question naturally.
@@ -8653,11 +8716,11 @@ export const guestChat = asyncHandler(async (req, res) => {
             - For name questions, ask for "name" only, never "full name".
             - If the user sends only a greeting while name is asked, respond warmly and ask their name naturally.
             - Do not sound corrective or robotic. Avoid phrases like "invalid response", "wrong answer", or "still need".
-            - If INFO_REQUEST, "not sure", or "other": answer clearly in 2-4 short sentences, give a tailored recommendation, then ask the current question again. If the question has visible options, include them as a numbered list.
+            - If INFO_REQUEST, "not sure", or "other": answer in one short sentence, then ask the current question again. If the question has visible options, include them as a numbered list.
             - If VALID: acknowledge naturally with a short useful bridge tied to their answer or context. Do not ask any question. If this is the final question, just thank them and say you will put it together.
             - If INVALID: be warm, explain briefly, and re-ask the current question.
             - If the question has options, you may re-list them as guidance, but do not imply custom answers are forbidden unless the question explicitly requires fixed options.
-            - Keep the full response under 100 words.
+            ${buildReplyLinesRule(currentChatStyle().replyLines)}
             `;
         const minimumBudgetValidationRule = Number(service?.minBudget || 0) > 0
             ? `
@@ -9729,14 +9792,24 @@ export const guestChat = asyncHandler(async (req, res) => {
     });
 
     const hasAttachmentContext = Boolean(attachmentContextText.trim());
+    // round 4 (E1): after the admin's "Max questions" answers (default 3) Cata writes the proposal.
+    const questionLimitReached = isCataStyleSession(session.answers) && reachedQuestionLimit({
+        answeredCount: countClientAnswers({ priorMessages: session.messages, briefStart: isBriefStartSession(session.answers) }),
+        maxQuestions: currentChatStyle().maxQuestions,
+    });
     const hasEnoughDocumentOrCoverageInfo =
         (hasAttachmentContext && (coverageSummary.enoughForProposal || coverageSummary.answeredCount >= 2 || hasAnswerValue(updatedAnswersBySlug.project_budget) || hasAnswerValue(updatedAnswersBySlug.budget))) ||
         (coverageSummary.enoughForProposal && (explicitProposalRequest || hasAttachmentContext));
 
     if (
         nextStep < questions.length
-        && (explicitProposalRequest || hasEnoughDocumentOrCoverageInfo)
-        && (coverageSummary.enoughForExplicitRequest || coverageSummary.enoughForProposal || hasAttachmentContext)
+        && (
+            questionLimitReached
+            || (
+                (explicitProposalRequest || hasEnoughDocumentOrCoverageInfo)
+                && (coverageSummary.enoughForExplicitRequest || coverageSummary.enoughForProposal || hasAttachmentContext)
+            )
+        )
     ) {
         try {
             responseContent = await generateProposalResponseForSession({
@@ -9797,6 +9870,10 @@ export const guestChat = asyncHandler(async (req, res) => {
                 responseContent,
                 [attachmentInsightNote, urlInsightNote].filter(Boolean).join(" ")
             );
+        }
+        // round 4 (E1): a question reply stays within the admin's reply length (default 2 short lines).
+        if (isCataStyleSession(session.answers)) {
+            responseContent = compactReplyLines(responseContent, currentChatStyle().replyLines);
         }
     } else {
         // CASE B: All questions answered -> Generate Proposal
@@ -9893,6 +9970,7 @@ export const getGuestHistory = asyncHandler(async (req, res) => {
             identifier: session.serviceId,
             lookup: "slug",
             activeOnly: false,
+            requirementFirst: isRequirementFirstSession(session.answers),
         });
 
         const currentQuestion = service?.questions?.[session.currentStep];
@@ -9944,6 +10022,7 @@ export const getGuestAdvice = asyncHandler(async (req, res) => {
             identifier: resolvedServiceId,
             lookup: "slug_or_id",
             activeOnly: false,
+            requirementFirst: isRequirementFirstSession(session?.answers),
         });
     }
 
@@ -10149,6 +10228,8 @@ Do not use markdown formatting, code fences, or bold text.`;
 
 export const __testables = {
     prepareClientFacingQuestions,
+    prepareRequirementFirstQuestions,
+    buildQuestionReplyLengthPolicy,
     buildServiceAwareOpeningMessage,
     applyAdminControlsToOptions,
     applyExtractedAnswerUpdates,

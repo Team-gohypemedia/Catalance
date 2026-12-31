@@ -3,6 +3,7 @@ import {
   resolveProjectPaymentPlan,
 } from "../modules/projects/project-payment-plan.js";
 import { resolveFreelancerPayFromClientPrice } from "../modules/projects/project-pricing.js";
+import { isMonthlyBillingProject } from "../modules/projects/monthly-billing/billing-periods.js"; // round 4 (F)
 
 /**
  * CONTRACT (owner WS-D): records one paid project installment.
@@ -48,6 +49,8 @@ export const INSTALLMENT_PAYMENT_ERROR = Object.freeze({
 // Same formula as the website verify and manual-payment.js: never above the
 // project total; the first installment starts the project; the last one after
 // the fourth phase completes it; otherwise the status stays.
+// Round 4 (F): a project billed monthly is never completed by month 1's last payment (its next months
+// follow); someone completes it by hand when the client stops.
 export const resolveNextProjectPaymentState = ({ project, paymentPlan, installment }) => {
   const nextSpentAmount = Math.min(
     paymentPlan.totalAmount,
@@ -56,7 +59,7 @@ export const resolveNextProjectPaymentState = ({ project, paymentPlan, installme
   const nextStatus =
     installment.sequence === 1
       ? "IN_PROGRESS"
-      : nextSpentAmount >= paymentPlan.totalAmount && paymentPlan.completedPhaseCount >= 4
+      : nextSpentAmount >= paymentPlan.totalAmount && paymentPlan.completedPhaseCount >= 4 && !isMonthlyBillingProject(project)
         ? "COMPLETED"
         : project.status;
   return { nextSpentAmount, nextStatus };

@@ -331,7 +331,9 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
     String(project?.paymentStatus || "").toUpperCase() === "BYPASSED_SUBADMIN" ||
     String(project?.paymentStatus || "").toUpperCase() === "BYPASSED" ||
     Boolean(project?.isSubAdminAssignment) ||
-    Boolean(acceptedProposal?.coverLetter?.includes("Subadmin"));
+    Boolean(acceptedProposal?.coverLetter?.includes("Subadmin")) ||
+    // round 4 (D): an internal project (made from admin) has no payment steps: nothing is ever due on it
+    project?.isInternal === true;
 
   const totalAmount = resolveProjectAmount(project, acceptedProposal);
   const phaseSummary = getProjectPhaseCompletionSummary(project);

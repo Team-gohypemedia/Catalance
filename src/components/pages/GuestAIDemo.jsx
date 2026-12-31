@@ -87,7 +87,7 @@ import { useTheme } from '@/components/providers/theme-provider';
 import { API_BASE_URL, request, requestWhatsappOtp, verifyWhatsappOtp } from '@/shared/lib/api-client';
 import { getOtpErrorMessage, isOtpLockedError } from '@/shared/lib/otp-errors';
 import { ACCOUNT_ONBOARDING_PATH } from '@/shared/lib/dashboard-preference';
-import { buildClientProposalView, formatClientPriceWithGst } from '@/shared/lib/client-proposal-display';
+import { buildClientProposalView, formatClientPriceWithGst, isAdSpendText } from '@/shared/lib/client-proposal-display';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/shared/context/AuthContext';
 import { buildProjectDraftPayload } from '@/components/client/client-proposal/proposal-utils';
@@ -115,6 +115,7 @@ import '@/shared/lib/pdf-worker-setup';
 import { getVisitorId, trackClientActivity } from '@/shared/lib/activityTracker';
 import { getScopedGuestChatStorageKey } from '@/shared/lib/chat-storage';
 import { trackLead } from '@/shared/lib/meta-tracking';
+import { cleanChatTitle, requirementPlaceholderFor } from '@/shared/lib/site-content';
 
 const { primaryKey: GUEST_CHAT_SIDEBAR_SIZE_KEY } =
     getGuestChatSidebarSizeStorageKeys();
@@ -2728,8 +2729,10 @@ const buildBriefingSentenceParts = ({
     references: referenceCount > 0 ? `${referenceCount} reference${referenceCount === 1 ? '' : 's'} attached` : '',
 });
 
-const extractBudgetFromText = (str) => {
-    if (!str) return null;
+const extractBudgetFromText = (raw) => {
+    if (!raw) return null;
+    // Round 4 (2.5): an "Ad spend ₹X" line is paid by the client to Meta/Google, never the project price.
+    const str = String(raw).split(/\n/).filter((line) => !isAdSpendText(line)).join('\n');
     const match = str.match(/(?:Investment|Budget|Cost|Price|Total|Fee|Commercials?)\s*[:=]?\s*(?:₹|INR|Rs\.?)\s*([\d,]+)/i)
         || str.match(/(?:₹|INR|Rs\.?)\s*([\d,]{4,})/i)
         || str.match(/([\d,]{5,})\s*(?:₹|INR|Rs\.?|\+?\s*GST)/i);
@@ -3768,7 +3771,7 @@ const GuestAIDemo = () => {
         ? isNotSureFollowup
             ? "e.g. use the recommended answer..."
             : `Tell me a bit more about "${pendingOptionLabel}"...`
-        : "Message CATA AI...";
+        : "Message Cata...";
     const latestAssistantMessage = [...messages].reverse().find((message) => message?.role === 'assistant');
     const latestAssistantIsProposal = isProposalMessage(latestAssistantMessage?.content || '');
     const latestAssistantPrompt = latestAssistantMessage
@@ -3788,7 +3791,7 @@ const GuestAIDemo = () => {
             serviceName: selectedService?.name || '',
             historyContext: recentUserContext,
         })
-        : { notice: '', placeholder: 'Message CATA AI...' };
+        : { notice: '', placeholder: 'Message Cata...' };
     const contextualPendingOptionNotice = stripMarkdownDecorators(
         pendingOptionFollowup?.loadingAdvice
             ? ((pendingOptionFollowup?.autoSuggestion || isNotSureFollowup) ? "Asking AI for a recommendation..." : "Asking AI for advice...")
@@ -4861,7 +4864,7 @@ const GuestAIDemo = () => {
         });
 
         setScanProgress(98);
-        setScanStepText('Launching interactive CATA AI workspace...');
+        setScanStepText('Launching your chat with Cata...');
         await new Promise((resolve) => setTimeout(resolve, 600));
 
         setActiveDocPointsModalFile(null);
@@ -4869,6 +4872,7 @@ const GuestAIDemo = () => {
         const started = await startServiceConversation(targetService, {
             preserveExistingMessages: false,
             flowMode: SERVICE_SELECTION_MODES.FREELANCER,
+            briefPending: true,
         });
 
         if (!started) {
@@ -4980,6 +4984,8 @@ const GuestAIDemo = () => {
             : (preserveExistingMessages ? baseMessages.length : 0);
         const flowMode = options.flowMode || SERVICE_SELECTION_MODES.FREELANCER;
         const sharedAnswers = normalizeAgencySharedAnswers(options.sharedAnswers);
+        // A brief from the requirement box follows as the first message: Cata reads it before asking anything.
+        const briefPending = options.briefPending === true;
 
         dismissedAutoHelperKeysRef.current = new Set();
         shouldFocusAfterAssistantResponseRef.current = true;
@@ -5013,6 +5019,7 @@ const GuestAIDemo = () => {
                     visitorId,
                     ...(userPrefillName ? { prefillName: userPrefillName } : {}),
                     ...(Object.keys(sharedAnswers).length > 0 ? { sharedAnswers } : {}),
+                    ...(briefPending ? { briefPending: true } : {}),
                 })
             });
             const data = unwrapPayload(response);
@@ -6531,7 +6538,7 @@ const GuestAIDemo = () => {
                                                         value={briefingAnswers.goal}
                                                         onChange={(event) => updateBriefingAnswer('goal', event.target.value)}
                                                         aria-label="Project requirements"
-                                                        placeholder="What are you building? Share your goals, audience, and must-have features."
+                                                        placeholder={requirementPlaceholderFor(inferredBriefingService)}
                                                         className={`block min-h-40 w-full rounded-2xl border px-4 pt-3.5 pb-12 text-base leading-relaxed placeholder:text-xs placeholder:leading-relaxed sm:text-sm sm:placeholder:text-sm outline-none resize-y transition-colors duration-200 focus:border-primary/40 focus:ring-2 focus:ring-primary/20 ${briefingBudgetFieldClasses} ${briefingFieldTextClasses}`}
                                                     />
                                                     <div className="absolute bottom-2.5 right-3.5 flex items-center gap-2.5 z-10 select-none">
@@ -7434,7 +7441,7 @@ const GuestAIDemo = () => {
                                                 Agency Selection
                                             </p>
                                             <p className="mt-1 text-sm text-zinc-300">
-                                                Choose multiple services and CATA AI will collect each scope, then return one combined proposal.
+                                                Choose multiple services and Cata will collect each scope, then return one combined proposal.
                                             </p>
                                         </div>
                                         {agencySelectedServices.length > 0 ? (
@@ -7692,7 +7699,7 @@ const GuestAIDemo = () => {
                                     { icon: '🔒', title: 'Verified Professionals', desc: 'Every freelancer is vetted with portfolio review, skill assessments, and client references.' },
                                     { icon: '💰', title: 'Transparent Pricing', desc: 'No hidden fees. Budgets are defined upfront in your AI-generated proposal.' },
                                     { icon: '📈', title: 'Scope-Driven Matching', desc: 'Your project scope drives freelancer matching — we connect you with specialists.' },
-                                    { icon: '🕐', title: 'Save Hours of Discovery', desc: 'CATA AI compresses the entire discovery and briefing phase into minutes.' },
+                                    { icon: '🕐', title: 'Save Hours of Discovery', desc: 'Cata compresses the entire discovery and briefing phase into minutes.' },
                                     { icon: '🌐', title: 'Multi-Service Support', desc: 'From SEO to app dev, branding to CRM — one platform, one AI, unlimited combinations.' },
                                 ].map((card, i) => (
                                     <div
@@ -7789,10 +7796,10 @@ const GuestAIDemo = () => {
                                     <div className="relative z-10 flex min-h-[360px] items-center justify-center">
                                         <div className="w-full max-w-[760px] text-center">
                                             <h3 className="text-3xl font-semibold tracking-tight text-foreground sm:text-4xl lg:text-5xl">Ready to get started?</h3>
-                                            <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground" hidden={isAgencySelectionMode}>Pick a service above, chat with CATA AI, and receive a professional proposal — completely free.</p>
+                                            <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground" hidden={isAgencySelectionMode}>Pick a service above, chat with Cata, and receive a professional proposal — completely free.</p>
                                             {isAgencySelectionMode ? (
                                                 <p className="mx-auto mt-4 max-w-md text-sm text-muted-foreground">
-                                                    Select your services above, let CATA AI run through each scope, and receive one combined proposal at the end.
+                                                    Select your services above, let Cata run through each scope, and receive one combined proposal at the end.
                                                 </p>
                                             ) : null}
                                             <button onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} className="mt-10 inline-flex items-center gap-2 rounded-full bg-[#ffc800] px-8 py-3 text-sm font-bold text-black shadow-[0_8px_30px_-8px_rgba(255,200,0,0.6)] transition-colors hover:bg-[#ffd740]">
@@ -8064,7 +8071,7 @@ const GuestAIDemo = () => {
                 <div className="flex items-center justify-between px-4 pb-1 pt-3">
                     <div className="flex items-center gap-2.5 min-w-0">
                         <div className={`flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full ${isDark ? 'bg-white/8' : 'bg-slate-200/70'}`}>
-                            <img src={cataLogo} alt="CATA" className="h-3.5 w-3.5 object-contain" />
+                            <img src={cataLogo} alt="Cata" className="h-3.5 w-3.5 object-contain" />
                         </div>
                         <span className={`truncate text-sm font-medium ${isDark ? 'text-white' : 'text-slate-900'}`}>
                             {isAgencyFlowActive ? 'Agency Brief' : (selectedService?.name || 'Catalance AI')}
@@ -8172,7 +8179,7 @@ const GuestAIDemo = () => {
                         {sidebarDropdowns.proposals ? (
                             generatedProposals.length === 0 ? (
                                 <div className="px-9 pb-2 pt-1">
-                                    <p className={`text-xs ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>No proposals yet. Chat with CATA AI to generate one.</p>
+                                    <p className={`text-xs ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>No proposals yet. Chat with Cata to generate one.</p>
                                 </div>
                             ) : (
                                 <div className="space-y-0.5 pb-1 pl-8 pr-1">
@@ -8184,7 +8191,7 @@ const GuestAIDemo = () => {
                                             className={`w-full rounded-lg px-3 py-1.5 text-left transition-colors ${isDark ? 'hover:bg-white/4' : 'hover:bg-slate-200/40'}`}
                                         >
                                             <p className={`truncate text-[13px] font-medium ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
-                                                {proposal.projectTitle || 'AI Proposal'}
+                                                {cleanChatTitle(proposal.projectTitle, 'AI Proposal')}
                                             </p>
                                             {(proposal.budget || proposal.timeline) ? (
                                                 <p className={`mt-1 text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
@@ -8822,7 +8829,7 @@ const GuestAIDemo = () => {
                                 <div className="flex h-40 flex-col items-center justify-center gap-3 text-center">
                                     <Sparkles className={`h-8 w-8 ${isDark ? 'text-slate-600' : 'text-slate-300'}`} />
                                     <p className={`text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                                        No proposals yet. Chat with CATA AI to generate one.
+                                        No proposals yet. Chat with Cata to generate one.
                                     </p>
                                 </div>
                             ) : (
@@ -8842,7 +8849,7 @@ const GuestAIDemo = () => {
                                             </div>
                                             <div className="min-w-0 flex-1">
                                                 <p className={`font-semibold ${isDark ? 'text-slate-100 group-hover:text-white' : 'text-slate-800 group-hover:text-slate-900'}`}>
-                                                    {proposal.projectTitle || 'AI Proposal'}
+                                                    {cleanChatTitle(proposal.projectTitle, 'AI Proposal')}
                                                 </p>
                                                 {(proposal.budget || proposal.timeline) && (
                                                     <p className={`mt-1 text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
@@ -8992,7 +8999,7 @@ const GuestAIDemo = () => {
                                     {selectedProposalPreview.service || 'Proposal'}
                                 </p>
                                 <h3 className={`text-base font-semibold ${isDark ? 'text-white' : 'text-slate-900'}`}>
-                                    {selectedProposalPreview.projectTitle || 'AI Generated Proposal'}
+                                    {cleanChatTitle(selectedProposalPreview.projectTitle, 'AI Generated Proposal')}
                                 </h3>
                             </div>
                             <Button

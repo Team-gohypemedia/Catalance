@@ -263,11 +263,32 @@ export default function BotSettingsEditor({ settings, defaults, services = [], s
             onChange={(askEmail) => set("signup", { askEmail })}
           />
           <SettingRow
+            id="client-to-expert"
+            title="Clients can sign up as experts"
+            description='A client who taps or types "Get hired" ("I want to work with you") signs up as an expert in the same chat: email if needed, then the expert role is added and they wait for approval. Off: they are sent to the website.'
+            checked={settings.signup.clientToExpert !== false}
+            onChange={(clientToExpert) => set("signup", { clientToExpert })}
+          />
+          <SettingRow
             id="prefill"
-            title="Fill answers from the first message (fixed questions)"
-            description='"I need a 5-page website for my cafe" already answers some questions; the AI fills those in so they are not asked again. The AI conversation always does this.'
+            title="Fill answers from the first message"
+            description='"I need a 5-page website for my cafe in Pune" already answers some questions; the AI fills those in so they are never asked (AI conversation and fixed questions). A question can override this in Service Questions.'
             checked={settings.questions.prefillFromMessage}
             onChange={(prefillFromMessage) => set("questions", { prefillFromMessage })}
+          />
+          <SettingRow
+            id="show-price-range"
+            title="Show the price range in the first reply"
+            description='Once the service is known, the first reply starts with its price range and usual time from Sales Bot → Price table ("Price first" text in Messages). Off: the range comes later.'
+            checked={settings.questions.showPriceRange !== false}
+            onChange={(showPriceRange) => set("questions", { showPriceRange })}
+          />
+          <SettingRow
+            id="timeline-from-price"
+            title="Timeline from the price table"
+            description='When the client did not say a timeline (or could not say), the proposal uses the price table&apos;s usual time for the service. The timeline is never "To be discussed".'
+            checked={settings.questions.timelineFromPrice !== false}
+            onChange={(timelineFromPrice) => set("questions", { timelineFromPrice })}
           />
           <SettingRow
             id="side-questions"

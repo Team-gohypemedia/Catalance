@@ -175,10 +175,10 @@ const makeDb = ({ siblings = [], prepayments = null } = {}) => {
   ]);
   const users = new Map([
     ["client_1", { id: "client_1", fullName: "Priya Sharma", role: "CLIENT" }],
-    ["exp_1", { id: "exp_1", fullName: "Rohit Verma", role: "FREELANCER" }],
-    ["exp_2", { id: "exp_2", fullName: "Asha Rao", role: "FREELANCER" }],
-    ["exp_3", { id: "exp_3", fullName: "Kiran Das", role: "FREELANCER" }],
-    ["exp_4", { id: "exp_4", fullName: "Meena Iyer", role: "FREELANCER" }],
+    ["exp_1", { id: "exp_1", fullName: "Rohit Verma", role: "FREELANCER", status: "ACTIVE", onboardingComplete: true }],
+    ["exp_2", { id: "exp_2", fullName: "Asha Rao", role: "FREELANCER", status: "ACTIVE", onboardingComplete: true }],
+    ["exp_3", { id: "exp_3", fullName: "Kiran Das", role: "FREELANCER", status: "ACTIVE", onboardingComplete: true }],
+    ["exp_4", { id: "exp_4", fullName: "Meena Iyer", role: "FREELANCER", status: "ACTIVE", onboardingComplete: true }],
   ]);
   const calls = [];
   let seq = 0;
@@ -245,7 +245,11 @@ const makeDb = ({ siblings = [], prepayments = null } = {}) => {
           },
         }
       : {}),
-    user: { findMany: async ({ where }) => where.id.in.filter((id) => users.has(id)).map((id) => ({ id })) },
+    user: {
+      findMany: async ({ where }) => where.id.in.filter((id) => users.has(id)).map((id) => ({ id })),
+      // round 4 (C1): the approval gate reads the expert's status (all experts here are approved).
+      findUnique: async ({ where, select }) => (users.has(where.id) ? pick({ roles: [], ...users.get(where.id) }, select) : null),
+    },
     $queryRaw: async () => [{ locked: true }],
     $executeRaw: async () => 1,
     $transaction: async (fn) => fn(client),
@@ -403,7 +407,7 @@ test("controller: an expert accepting the client's proposal hires them (no quote
     db.calls.filter((c) => c[0] === "project.update"),
     [["project.update", "proj_1", { status: "AWAITING_PAYMENT", budget: 18000 }]]
   );
-  assert.ok(globalThis.__partENotifications.includes("Proposal Accepted! 🎉"), "the client is told to pay and start");
+  assert.ok(globalThis.__partENotifications.includes("Proposal Accepted"), "the client is told to pay and start (round 4: no emojis)");
   assert.ok(!globalThis.__partENotifications.includes("New quote received"));
 
   // Accepting again is a no-op.

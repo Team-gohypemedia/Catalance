@@ -74,6 +74,9 @@ export const aiPmApi = {
     request(authFetch, `/ai-pm/projects/${id(projectId)}/payments/send`, json("POST", { sequence })),
   cancelPaymentLink: (authFetch, projectId, linkId) =>
     request(authFetch, `/ai-pm/projects/${id(projectId)}/payments/links/${id(linkId)}/cancel`, json("POST", {})),
+  // Round 4 (F): Send / Resend the link of one month of a monthly service
+  sendMonthLink: (authFetch, projectId, periodNumber) =>
+    request(authFetch, `/ai-pm/projects/${id(projectId)}/payments/months/${id(periodNumber)}/send`, json("POST", {})),
   // Payment plan of a service (Services → plan), for the SOP editor
   getServicePaymentPlan: (authFetch, serviceKey) => request(authFetch, `/ai-pm/payments/plans/${id(serviceKey)}`),
 
@@ -119,8 +122,11 @@ export const normalizeAiPmRecord = (record) => {
     outbox: asArray(record.outbox),
     runLogs: asArray(record.runLogs || record.runs),
     summary: record.summary || null,
-    // The Rules limit of change rounds per part (null: not sent by an older server).
-    changeRoundsIncluded: Number.isInteger(Number(record.changeRoundsIncluded)) && Number(record.changeRoundsIncluded) > 0 ? Number(record.changeRoundsIncluded) : null,
+    // The Rules limit of change rounds per part: 0 = no limit (round 4); null: not sent by an older server.
+    changeRoundsIncluded:
+      record.changeRoundsIncluded !== null && record.changeRoundsIncluded !== undefined && Number.isInteger(Number(record.changeRoundsIncluded)) && Number(record.changeRoundsIncluded) >= 0
+        ? Number(record.changeRoundsIncluded)
+        : null,
   };
 };
 

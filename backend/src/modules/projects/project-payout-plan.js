@@ -28,6 +28,7 @@ import {
   resolveProjectPaymentPlan,
 } from "./project-payment-plan.js";
 import { resolveFreelancerPayFromClientPrice } from "./project-pricing.js";
+import { PERIOD_LINK_BASE } from "./monthly-billing/billing-periods.js"; // round 4 (F)
 
 export const ACTIVE_PAYOUT_REQUEST_STATUSES = Object.freeze(["PENDING", "APPROVED", "PAID"]);
 const ACTIVE_REQUEST_SET = new Set(ACTIVE_PAYOUT_REQUEST_STATUSES);
@@ -206,6 +207,45 @@ export const resolveProjectPayoutPlan = (project, options = {}) => {
     parts[parts.length - 1].amount = Math.max(0, freelancerTotalShare - others);
   }
 
+  // Round 4 (F): a monthly project's paid months (ProjectBillingPeriod rows, options.billingPeriods or
+  // project.billingPeriods). Each paid month pays the expert their share of it (the commission rule, stored
+  // when the month was paid) once the month's work is checked (every part of its AI PM plan approved).
+  // One-time projects have no months, so nothing below changes for them.
+  const monthRows = Array.isArray(options?.billingPeriods) ? options.billingPeriods : Array.isArray(project?.billingPeriods) ? project.billingPeriods : [];
+  const monthParts = monthRows
+    .filter((row) => upper(row?.status) === "PAID" && Number(row?.periodNumber) > 1)
+    .sort((left, right) => Number(left.periodNumber) - Number(right.periodNumber))
+    .map((row) => {
+      const number = Number(row.periodNumber);
+      const checkedAt = validDate(row.workCheckedAt) || (isCompletedProject && row.aiPlanStartedAt ? validDate(row.paidAt) : null);
+      const isApproved = Boolean(checkedAt) && inWindow(checkedAt);
+      const clientAmount = normalizeProjectAmount(row.amount);
+      return {
+        sequence: PERIOD_LINK_BASE + number,
+        key: `month_${number}`,
+        label: `Month ${number}`,
+        planLabel: `Month ${number}`,
+        percentage: null,
+        dueAfterCompletedPhases: null,
+        approvalPhase: null,
+        approvalPhaseName: `the work of month ${number}`,
+        clientAmount,
+        amount: row.expertShare !== null && row.expertShare !== undefined ? normalizeProjectAmount(row.expertShare) : shareOf(clientAmount),
+        isApproved,
+        approvedAt: isApproved ? checkedAt : null,
+        isOtherExpertsPart: until ? !isApproved : Boolean(checkedAt) && !isApproved,
+        isPaidByClient: true,
+        isEarned: isApproved,
+        isMonth: true,
+        periodNumber: number,
+      };
+    });
+  parts.push(...monthParts);
+  const monthsShare = monthParts.reduce((sum, part) => sum + part.amount, 0);
+  const monthsClient = monthParts.reduce((sum, part) => sum + part.clientAmount, 0);
+  const totalShare = freelancerTotalShare + monthsShare;
+  const baseValue = plan.totalAmount + monthsClient;
+
   // What was already asked for / paid out on this project, oldest first.
   const entries = [];
   for (const request of Array.isArray(payoutRequests) ? payoutRequests : []) {
@@ -262,17 +302,17 @@ export const resolveProjectPayoutPlan = (project, options = {}) => {
   const committedAmount = entries.reduce((sum, entry) => sum + entry.amount, 0);
   const paidOutAmount = entries.filter((entry) => entry.paid).reduce((sum, entry) => sum + entry.amount, 0);
   const availableAmount = Math.max(0, earnedAmount - committedAmount);
-  const clientPaidAmount = bypassed ? plan.totalAmount : Math.min(normalizeProjectAmount(project?.spent || 0), plan.totalAmount);
+  const clientPaidAmount = (bypassed ? plan.totalAmount : Math.min(normalizeProjectAmount(project?.spent || 0), plan.totalAmount)) + monthsClient;
 
   return {
     projectId: project?.id || null,
     freelancerId: expertId || null,
     commissionPercent,
-    projectBaseValue: plan.totalAmount,
-    platformShare: Math.max(0, plan.totalAmount - freelancerTotalShare),
-    freelancerTotalShare,
+    projectBaseValue: baseValue,
+    platformShare: Math.max(0, baseValue - totalShare),
+    freelancerTotalShare: totalShare,
     ownShareAmount,
-    totalAmount: freelancerTotalShare,
+    totalAmount: totalShare,
     clientPaidAmount,
     earnedAmount,
     committedAmount,
@@ -286,7 +326,7 @@ export const resolveProjectPayoutPlan = (project, options = {}) => {
     payouts: parts,
     allocations: byEntry,
     nextPayablePart: parts.find((part) => part.payableAmount > 0) || null,
-    isFullyPaidOut: freelancerTotalShare > 0 && paidOutAmount >= freelancerTotalShare,
+    isFullyPaidOut: totalShare > 0 && paidOutAmount >= totalShare,
     acceptedProposalId: acceptedProposal.id,
     acceptedProposalAmount: plan.totalAmount,
   };

@@ -45,6 +45,22 @@ function TestEditor({ test, services, onChange, onRemove, maxSteps }) {
         <Input value={test.businessName || ""} onChange={(event) => onChange({ businessName: event.target.value })} placeholder="Business name (asked)" maxLength={80} />
         <Input value={test.reply || ""} onChange={(event) => onChange({ reply: event.target.value })} placeholder="Answer to other questions" maxLength={300} />
       </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Input
+          value={test.budget ?? ""}
+          onChange={(event) => onChange({ budget: event.target.value.replace(/[^\d]/g, "") })}
+          placeholder="Client's budget in ₹ (optional, said in the first message)"
+          inputMode="numeric"
+          maxLength={10}
+          aria-label="Client's budget"
+        />
+        <select value={test.language || ""} onChange={(event) => onChange({ language: event.target.value || undefined })} className="h-9 rounded-md border bg-background px-2 text-sm" aria-label="Chat language">
+          <option value="">Language: from the first message</option>
+          <option value="en">Language: English</option>
+          <option value="hinglish">Language: Hinglish</option>
+          <option value="hi">Language: Hindi</option>
+        </select>
+      </div>
       <p className="text-xs text-muted-foreground">Steps, in order. After them the test answers on its own up to the proposal.</p>
       {test.steps.map((step, index) => (
         <div key={index} className="flex gap-2">

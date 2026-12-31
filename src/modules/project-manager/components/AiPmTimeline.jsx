@@ -9,6 +9,9 @@ import { Button } from "@/components/ui/button";
 // WS-A: "Project timeline" on the AI PM project page: everything that happened on the project,
 // newest first (messages and their status, decisions raised and closed, approvals, change requests,
 // pauses and mode changes, payments, the WhatsApp sales bot before the AI started), with filters.
+// Round 4 (E2): the server also adds chat messages, proposals / hire, payouts / refunds and PM / expert
+// changes (filters "Chat", "Proposals", "People", shown when there are any). `loadTimeline` lets the
+// admin project page load the same view from its own route (for projects without the AI PM too).
 
 const FILTERS = [
   { value: "", label: "Everything" },
@@ -19,6 +22,9 @@ const FILTERS = [
   { value: "control", label: "Settings" },
   { value: "payment", label: "Payments" },
   { value: "bot", label: "Sales bot" },
+  { value: "chat", label: "Chat", optional: true },
+  { value: "proposal", label: "Proposals", optional: true },
+  { value: "people", label: "People", optional: true },
 ];
 
 const DOT = {
@@ -41,12 +47,12 @@ const STATUS_TEXT = {
 
 const PAGE = 30;
 
-export const AiPmTimeline = ({ authFetch, projectId, refreshKey = null }) => {
+export const AiPmTimeline = ({ authFetch, projectId, refreshKey = null, loadTimeline = null }) => {
   const [type, setType] = useState("");
   const [limit, setLimit] = useState(PAGE);
   const timeline = useAsyncResource(
-    () => aiPmApi.getTimeline(authFetch, projectId, { types: type || undefined, limit }),
-    [authFetch, projectId, type, limit, refreshKey]
+    () => (loadTimeline ? loadTimeline({ types: type || undefined, limit }) : aiPmApi.getTimeline(authFetch, projectId, { types: type || undefined, limit })),
+    [authFetch, projectId, type, limit, refreshKey, loadTimeline]
   );
   const events = useMemo(() => (Array.isArray(timeline.data?.events) ? timeline.data.events : []), [timeline.data]);
   const counts = timeline.data?.counts || {};
@@ -65,6 +71,7 @@ export const AiPmTimeline = ({ authFetch, projectId, refreshKey = null }) => {
           {FILTERS.map((filter) => {
             const count = filter.value ? Number(counts[filter.value] || 0) : Number(timeline.data?.total || 0);
             const active = type === filter.value;
+            if (filter.optional && !count && !active) return null;
             return (
               <button
                 key={filter.value || "all"}

@@ -278,7 +278,7 @@ export const notifyAppointmentStatusChange = async ({ deps, appointment, status,
       continue;
     }
     try {
-      const sent = await deps.sendEmail({ to: recipient.email, ...notice.email });
+      const sent = await deps.sendEmail({ to: recipient.email, ...notice.email, emailKey: "appointment.status" }); // round 4 (E2)
       notified.email[recipient.key] = sent === true;
       if (sent !== true) {
         logger.warn?.(`[Appointments] status email to the ${recipient.key} (${maskEmailAddress(recipient.email)}) was not sent.`);

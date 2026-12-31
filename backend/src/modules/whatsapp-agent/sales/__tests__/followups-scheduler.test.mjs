@@ -1,5 +1,9 @@
-// Part E: follow-ups (3–6 h, then 3–4 days by template, max 2 per stage, quiet hours, stop rules),
-// "I'm busy" reminder exactly once, 24 h still_finding + next matches + team alert once, 48 h refund once.
+// Part E: follow-ups, "I'm busy" reminder exactly once, 24 h still_finding + next matches + team alert once,
+// 48 h refund once. Round 4 (B2, doc 1.12): one sequence of 3 follow-ups per lead for its life (6 / 42 / 84 h
+// from the quiet moment by default), quiet hours 21:00–9:00 IST, a reply cancels the pending one (the next
+// step is planned from the new quiet moment, never restarting), "later" / STOP stop them, the payment link
+// step gets the same 3 with the pay button, the chat's own language; follow-ups planned before the change
+// finish under the older rule.
 // Fake prisma over the memory lead store, fixed clock, fake sendToLead/experts/handoff/payments.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -16,7 +20,7 @@ const makeClock = (iso) => {
   return { now: () => t, set: (value) => (t = IST(value).getTime()), advance: (ms) => (t += ms) };
 };
 
-const makePrisma = (store, { proposals = [] } = {}) => {
+const makePrisma = (store, { proposals = [], prepayments = [], sessions = {} } = {}) => {
   const leads = store._leads;
   const same = (a, b) => (a == null || b == null ? a == null && b == null : a instanceof Date || b instanceof Date ? new Date(a).getTime() === new Date(b).getTime() : a === b);
   const matches = (lead, where) =>
@@ -24,6 +28,7 @@ const makePrisma = (store, { proposals = [] } = {}) => {
       if (cond && typeof cond === "object" && !(cond instanceof Date)) {
         if ("lte" in cond && !(lead[key] && new Date(lead[key]) <= cond.lte)) return false;
         if ("gte" in cond && !(lead[key] && new Date(lead[key]) >= cond.gte)) return false;
+        if ("gt" in cond && !(lead[key] && new Date(lead[key]) > cond.gt)) return false; // round 4 (C2)
         if ("notIn" in cond && cond.notIn.includes(lead[key])) return false;
         if ("in" in cond && !cond.in.includes(lead[key])) return false;
         return true;
@@ -52,13 +57,19 @@ const makePrisma = (store, { proposals = [] } = {}) => {
       findMany: async ({ where }) => proposals.filter((p) => p.projectId === where.projectId).map((p) => ({ freelancerId: p.freelancerId })),
     },
     project: { findUnique: async () => ({ ownerId: "client_1" }) },
+    whatsAppPrepayment: {
+      findFirst: async ({ where }) => prepayments.find((p) => p.projectId === where.projectId && p.status === where.status) || null,
+    },
+    whatsAppAgentSession: {
+      findUnique: async ({ where }) => (sessions[where.phone] ? { stateJson: sessions[where.phone] } : null),
+    },
   };
 };
 
-const makeWorld = ({ clockAt = "2026-12-23T12:00:00", proposals = [], prepayment = { id: "pp_1", status: "PAID" } } = {}) => {
+const makeWorld = ({ clockAt = "2026-12-23T12:00:00", proposals = [], prepayment = { id: "pp_1", status: "PAID" }, prepayments = [], sessions = {} } = {}) => {
   const clock = makeClock(clockAt);
   const store = createMemoryLeadStore({ now: clock.now });
-  const prisma = makePrisma(store, { proposals });
+  const prisma = makePrisma(store, { proposals, prepayments, sessions });
   const sent = [];
   const sendToLead = async (lead, messages, { template } = {}) => {
     const fresh = store._leads.get(lead.id);
@@ -76,6 +87,7 @@ const makeWorld = ({ clockAt = "2026-12-23T12:00:00", proposals = [], prepayment
   const payments = {
     latestForProject: async () => prepayment,
     requestRefund: async (input) => (calls.refunds.push(input), { ...prepayment, status: "REFUND_PENDING" }),
+    recheck: async (id) => ({ status: prepayments.find((p) => p.id === id)?.status || "CREATED" }),
   };
   const make = () =>
     createSalesScheduler({ prisma, leadStore: store, settings: null, sendToLead, experts, handoff, payments, now: clock.now, random: () => 0.5, logger: { error() {}, warn() {} } });
@@ -91,71 +103,98 @@ const seed = async (store, patch = {}) => {
 const bodyOf = (message) => message.interactive?.body?.text || message.text?.body || "";
 const english = async () => (await loadAnswers()) === null;
 
-test("planFollowUp: first after 3–6 h, quiet hours move it to 9:00+, counter resets on a new stage, max 2", async () => {
+const FOLLOWUP_EN = [
+  "Hi! Your website plan is ready. Shall we start your project? Tap below to continue.",
+  "Hi! Just checking in about your website. Your plan is saved, and we can start your project whenever you're ready.",
+  "Hi! One last note about your website: your plan is still saved. Tap below to start your project, or reply here with any question.",
+];
+const buttonsOf = (message) => (message.interactive?.action?.buttons || []).map((b) => b.reply.id);
+
+test("planFollowUp: one sequence per lead (6 / 42 / 84 h from the quiet moment), quiet hours move it to 9:00+, 3 for life", async () => {
   const w = makeWorld();
   const at = IST("2026-12-23T12:00:00").getTime();
   const plan = w.scheduler.planFollowUp({ stage: "options", followUpStage: null, followUpCount: 0 }, { now: at });
-  assert.deepEqual(plan, { followUpStage: "options", followUpCount: 0, nextFollowUpAt: IST("2026-12-23T16:30:00") }); // 4.5 h (random 0.5)
+  assert.deepEqual(plan, { followUpStage: "sequence", followUpCount: 0, nextFollowUpAt: IST("2026-12-23T18:00:00") });
 
   const evening = w.scheduler.planFollowUp({ stage: "options" }, { now: IST("2026-12-23T18:00:00").getTime() });
-  assert.deepEqual(evening.nextFollowUpAt, IST("2026-12-24T09:15:00"), "22:30 is quiet → next morning 9:00 + jitter");
+  assert.deepEqual(evening.nextFollowUpAt, IST("2026-12-24T09:15:00"), "00:00 is quiet → next morning 9:00 + jitter");
 
-  const second = w.scheduler.planFollowUp({ stage: "options", followUpStage: "options", followUpCount: 1 }, { now: at });
-  assert.deepEqual(second.nextFollowUpAt, outOfQuietHours(at + 3.5 * 24 * HOUR, () => 0.5), "second one 3–4 days later");
+  const second = w.scheduler.planFollowUp({ stage: "options", followUpStage: "sequence", followUpCount: 1 }, { now: at });
+  assert.deepEqual(second.nextFollowUpAt, outOfQuietHours(at + 42 * HOUR, () => 0.5), "follow-up 2 at 42 h");
+  const third = w.scheduler.planFollowUp({ stage: "name", followUpStage: "sequence", followUpCount: 2 }, { now: at });
+  assert.equal(third.followUpCount, 2, "a new stage never restarts the count");
+  assert.deepEqual(third.nextFollowUpAt, outOfQuietHours(at + 84 * HOUR, () => 0.5), "follow-up 3 at 84 h");
+  assert.equal(w.scheduler.planFollowUp({ stage: "options", followUpStage: "sequence", followUpCount: 3 }, { now: at }).nextFollowUpAt, null, "3 per lead for its life");
 
-  assert.equal(w.scheduler.planFollowUp({ stage: "options", followUpStage: "options", followUpCount: 2 }, { now: at }).nextFollowUpAt, null, "max 2 per stage");
-  const newStage = w.scheduler.planFollowUp({ stage: "name", followUpStage: "options", followUpCount: 2 }, { now: at });
-  assert.equal(newStage.followUpCount, 0, "counter resets when the stage changes");
-  assert.ok(newStage.nextFollowUpAt);
+  // A lead still on the older rule joins the sequence with the follow-ups it got at this stage (none at a new stage).
+  assert.equal(w.scheduler.planFollowUp({ stage: "options", followUpStage: "options", followUpCount: 1 }, { now: at }).followUpCount, 1);
+  assert.equal(w.scheduler.planFollowUp({ stage: "name", followUpStage: "options", followUpCount: 2 }, { now: at }).followUpCount, 0);
+
   for (const stage of ["sent", "hired", "stopped"]) assert.equal(w.scheduler.planFollowUp({ stage }, { now: at }).nextFollowUpAt, null, stage);
   assert.equal(w.scheduler.planFollowUp({ stage: "options", followUpsStopped: true }, { now: at }).nextFollowUpAt, null, "'later' stops");
+  assert.equal(w.scheduler.planFollowUp({ stage: "options", brief: { optOut: true } }, { now: at }).nextFollowUpAt, null, "STOP stops");
 });
 
-test("a reply resets the timer (the plan is made again from the latest turn)", async () => {
+test("a reply cancels the pending one; the next step is planned from the new quiet moment (never restarts)", async () => {
   const w = makeWorld();
-  const lead = { stage: "options", followUpStage: "options", followUpCount: 0, nextFollowUpAt: IST("2026-12-23T13:00:00") };
+  const lead = { stage: "options", followUpStage: "sequence", followUpCount: 1, nextFollowUpAt: IST("2026-12-25T06:00:00") };
   const replan = w.scheduler.planFollowUp(lead, { now: IST("2026-12-23T12:50:00").getTime() });
-  assert.deepEqual(replan.nextFollowUpAt, IST("2026-12-23T17:20:00"));
+  assert.equal(replan.followUpCount, 1);
+  assert.deepEqual(replan.nextFollowUpAt, outOfQuietHours(IST("2026-12-23T12:50:00").getTime() + 42 * HOUR, () => 0.5));
 });
 
-test("tick: follow-up 1 after the plan (session), follow-up 2 days later by template, then never a third", async () => {
+test("tick: the 3 follow-ups of the sequence, each with its own text and template kind, then never a fourth", async () => {
   const w = makeWorld();
   const lead = await seed(w.store, { stage: "options", lastInboundAt: IST("2026-12-23T11:59:00"), lastOutboundAt: IST("2026-12-23T12:00:00"), projectId: null });
   await w.store.update(lead.id, w.scheduler.planFollowUp(await w.store.getById(lead.id), { now: w.clock.now() }));
 
-  w.clock.set("2026-12-23T16:00:00");
+  w.clock.set("2026-12-23T17:59:00");
   assert.equal((await w.scheduler.tick()).followUps, 0, "not due yet");
-  w.clock.set("2026-12-23T16:31:00");
+  w.clock.set("2026-12-23T18:01:00");
   assert.equal((await w.scheduler.tick()).followUps, 1);
   assert.equal(w.sent[0].via, "session");
-  assert.deepEqual((w.sent[0].messages[0].interactive.action.buttons || []).map((b) => b.reply.id), ["ws_cont", "ws_talk"]);
-  if (await english()) assert.equal(bodyOf(w.sent[0].messages[0]), "Hi! Your website plan is saved. Shall we continue?");
+  assert.deepEqual(buttonsOf(w.sent[0].messages[0]), ["ws_cont", "ws_talk"]);
+  assert.equal(bodyOf(w.sent[0].messages[0]), FOLLOWUP_EN[0]);
+  assert.equal(w.sent[0].template.kind, "followup_1");
   let saved = await w.store.getById(lead.id);
+  assert.equal(saved.followUpStage, "sequence");
   assert.equal(saved.followUpCount, 1);
-  assert.deepEqual(saved.nextFollowUpAt, outOfQuietHours(IST("2026-12-23T16:31:00").getTime() + 3.5 * 24 * HOUR, () => 0.5));
-  assert.ok(saved.nextFollowUpAt.getTime() - IST("2026-12-23T16:31:00").getTime() >= 3 * 24 * HOUR);
+  assert.deepEqual(saved.nextFollowUpAt, outOfQuietHours(IST("2026-12-23T18:01:00").getTime() + 36 * HOUR, () => 0.5), "42 h − 6 h later");
 
-  w.clock.set("2026-12-26T12:00:00");
-  assert.equal((await w.scheduler.tick()).followUps, 0, "second not before 3 days + plan");
-  w.clock.set("2026-12-27T10:00:00");
+  w.clock.set("2026-12-25T09:20:00");
   assert.equal((await w.scheduler.tick()).followUps, 1);
   assert.equal(w.sent[1].via, "template", "outside the 24 h window");
-  assert.ok(w.sent[1].template.title && w.sent[1].template.message);
-  assert.equal(w.sent[1].template.message, bodyOf(w.sent[1].messages[0]));
+  assert.equal(w.sent[1].template.kind, "followup_2");
+  assert.equal(w.sent[1].template.fallbackKind, "quiet_price", "no pick for follow-up 2 → the older pick by stage");
+  assert.ok(w.sent[1].template.title);
+  assert.equal(w.sent[1].template.message, FOLLOWUP_EN[1]);
   saved = await w.store.getById(lead.id);
   assert.equal(saved.followUpCount, 2);
+  assert.deepEqual(saved.nextFollowUpAt, outOfQuietHours(IST("2026-12-25T09:20:00").getTime() + 42 * HOUR, () => 0.5), "84 h − 42 h later");
+
+  w.clock.set("2026-12-27T09:40:00");
+  assert.equal((await w.scheduler.tick()).followUps, 1);
+  assert.equal(w.sent[2].template.kind, "followup_3");
+  assert.equal(w.sent[2].template.message, FOLLOWUP_EN[2]);
+  saved = await w.store.getById(lead.id);
+  assert.equal(saved.followUpCount, 3);
   assert.equal(saved.nextFollowUpAt, null);
 
+  // A later bot turn plans again: nothing, the lead had its 3.
+  await w.store.update(lead.id, w.scheduler.planFollowUp(saved, { now: w.clock.now() }));
   w.clock.set("2027-01-05T12:00:00");
   assert.equal((await w.scheduler.tick()).followUps, 0);
-  assert.equal(w.sent.length, 2, "max 2 per stage");
-  assert.equal((await w.store.listEvents(lead.id, { type: "followup" })).length, 2);
+  assert.equal(w.sent.length, 3, "3 per lead");
+  const events = await w.store.listEvents(lead.id, { type: "followup" });
+  assert.deepEqual(events.map((event) => [event.data?.n ?? event.payload?.n, event.data?.rule ?? event.payload?.rule]).sort(), [[1, "sequence"], [2, "sequence"], [3, "sequence"]]);
 });
 
 test("tick: nothing between 21:00 and 9:00 IST; due follow-ups go after 9:00", async () => {
   const w = makeWorld({ clockAt: "2026-12-23T22:00:00" });
-  await seed(w.store, { stage: "proposal", projectId: "proj_1", followUpStage: "proposal", followUpCount: 0, nextFollowUpAt: IST("2026-12-23T20:30:00") });
-  assert.deepEqual(await w.scheduler.tick(), { followUps: 0, reminders: 0, paymentReminders: 0, noAccept24: 0, noAccept48: 0 });
+  await seed(w.store, { stage: "proposal", projectId: "proj_1", followUpStage: "sequence", followUpCount: 0, nextFollowUpAt: IST("2026-12-23T20:30:00") });
+  const quiet = await w.scheduler.tick();
+  assert.equal(quiet.followUps, 0);
+  assert.equal("paymentReminders" in quiet, false, "no separate payment reminder any more (round 4)");
   w.clock.set("2026-12-24T08:59:00");
   assert.equal((await w.scheduler.tick()).followUps, 0);
   w.clock.set("2026-12-24T09:05:00");
@@ -163,24 +202,72 @@ test("tick: nothing between 21:00 and 9:00 IST; due follow-ups go after 9:00", a
   assert.equal(w.sent[0].template.link, "/client/proposal?projectId=proj_1&action=view");
 });
 
-test("tick: 'later' (followUpsStopped) and a reply the flow has not answered stop follow-ups", async () => {
+test("tick: 'later' (followUpsStopped), STOP and a reply the flow has not answered stop the pending one", async () => {
   const w = makeWorld();
   const due = IST("2026-12-23T11:00:00");
-  await seed(w.store, { stage: "options", followUpStage: "options", nextFollowUpAt: due, followUpsStopped: true });
-  const replied = await seed(w.store, { stage: "options", followUpStage: "options", nextFollowUpAt: due, lastOutboundAt: IST("2026-12-23T08:00:00"), lastInboundAt: IST("2026-12-23T10:00:00") });
+  await seed(w.store, { stage: "options", followUpStage: "sequence", nextFollowUpAt: due, followUpsStopped: true });
+  const stop = await seed(w.store, { stage: "options", followUpStage: "sequence", nextFollowUpAt: due, brief: { services: ["website"], optOut: true } });
+  const replied = await seed(w.store, { stage: "options", followUpStage: "sequence", followUpCount: 1, nextFollowUpAt: due, lastOutboundAt: IST("2026-12-23T08:00:00"), lastInboundAt: IST("2026-12-23T10:00:00") });
   assert.equal((await w.scheduler.tick()).followUps, 0);
   assert.equal(w.sent.length, 0);
-  assert.equal((await w.store.getById(replied.id)).nextFollowUpAt, null);
+  assert.equal((await w.store.getById(stop.id)).followUpsStopped, true);
+  const cancelled = await w.store.getById(replied.id);
+  assert.equal(cancelled.nextFollowUpAt, null);
+  assert.equal(cancelled.followUpCount, 1, "the count stays: after the bot's answer the next step is follow-up 2");
+  assert.equal(w.scheduler.planFollowUp(cancelled, { now: w.clock.now() }).followUpCount, 1);
 });
 
-test("tick: the stage changed without a new plan → planned again for the new stage (counter 0)", async () => {
+test("tick: a new stage keeps the lead's count (follow-up 2 at the payment step, with the pay button)", async () => {
+  const w = makeWorld({ prepayments: [{ id: "pp_7", projectId: "proj_7", status: "CREATED", shortUrl: "https://rzp.io/l/pp_7", totalAmount: 5428 }] });
+  const lead = await seed(w.store, { stage: "proposal", projectId: "proj_7", followUpStage: "sequence", followUpCount: 1, nextFollowUpAt: IST("2026-12-23T11:00:00") });
+  assert.equal((await w.scheduler.tick()).followUps, 1);
+  const message = w.sent[0].messages[0];
+  assert.equal(message.interactive?.type, "cta_url");
+  assert.equal(message.interactive.action.parameters.url, "https://rzp.io/l/pp_7");
+  assert.match(message.interactive.action.parameters.display_text, /5,428/);
+  assert.equal(bodyOf(message), FOLLOWUP_EN[1], "the follow-up's own words, no separate payment reminder");
+  assert.equal(w.sent[0].template.kind, "followup_2");
+  assert.equal((await w.store.getById(lead.id)).followUpCount, 2);
+  const [event] = await w.store.listEvents(lead.id, { type: "followup" });
+  assert.equal(event.data?.payLink ?? event.payload?.payLink, true);
+});
+
+test("tick: a paid (or gone) link → the follow-up has the continue buttons, not a pay button", async () => {
+  const w = makeWorld({ prepayments: [{ id: "pp_8", projectId: "proj_8", status: "PAID", shortUrl: "https://rzp.io/l/pp_8", totalAmount: 5428 }] });
+  await seed(w.store, { stage: "proposal", projectId: "proj_8", followUpStage: "sequence", followUpCount: 0, nextFollowUpAt: IST("2026-12-23T11:00:00") });
+  assert.equal((await w.scheduler.tick()).followUps, 1);
+  assert.notEqual(w.sent[0].messages[0].interactive?.type, "cta_url");
+  assert.ok(buttonsOf(w.sent[0].messages[0]).length > 0);
+});
+
+test("tick: the follow-up is in the chat's locked language (the WhatsApp session), not the lead's older one", async () => {
+  const phone = "919800009991";
+  const w = makeWorld({ sessions: { [phone]: { lang: "hinglish" } } });
+  const lead = await w.store.ensure(phone, { displayName: "Priya" });
+  await w.store.update(lead.id, { language: "en", stage: "options", brief: { services: ["website"] }, followUpStage: "sequence", followUpCount: 0, nextFollowUpAt: IST("2026-12-23T11:00:00") });
+  assert.equal((await w.scheduler.tick()).followUps, 1);
+  const body = bodyOf(w.sent[0].messages[0]);
+  assert.match(body, /^Namaste! Aapka .+ plan ready hai\./);
+  assert.doesNotMatch(body, /\{|undefined/);
+  const [event] = await w.store.listEvents(lead.id, { type: "followup" });
+  assert.equal(event.data?.language ?? event.payload?.language, "hinglish");
+});
+
+test("tick: a follow-up planned before the change finishes under the older rule; a new stage moves it to the sequence", async () => {
   const w = makeWorld();
-  const lead = await seed(w.store, { stage: "paid", followUpStage: "proposal", followUpCount: 2, nextFollowUpAt: IST("2026-12-23T11:00:00") });
-  assert.equal((await w.scheduler.tick()).followUps, 0);
-  const saved = await w.store.getById(lead.id);
-  assert.equal(saved.followUpStage, "paid");
+  const older = await seed(w.store, { stage: "options", followUpStage: "options", followUpCount: 0, nextFollowUpAt: IST("2026-12-23T11:00:00") });
+  const moved = await seed(w.store, { stage: "paid", followUpStage: "proposal", followUpCount: 2, nextFollowUpAt: IST("2026-12-23T11:00:00") });
+  assert.equal((await w.scheduler.tick()).followUps, 1);
+  let saved = await w.store.getById(older.id);
+  assert.equal(saved.followUpStage, "options", "not rescheduled onto the new rule");
+  assert.equal(saved.followUpCount, 1);
+  assert.deepEqual(saved.nextFollowUpAt, outOfQuietHours(IST("2026-12-23T12:00:00").getTime() + 3.5 * 24 * HOUR, () => 0.5));
+  const [event] = await w.store.listEvents(older.id, { type: "followup" });
+  assert.equal(event.data?.rule ?? event.payload?.rule, "older");
+  saved = await w.store.getById(moved.id);
+  assert.equal(saved.followUpStage, "sequence");
   assert.equal(saved.followUpCount, 0);
-  assert.deepEqual(saved.nextFollowUpAt, IST("2026-12-23T16:30:00"));
+  assert.deepEqual(saved.nextFollowUpAt, IST("2026-12-23T18:00:00"));
 });
 
 test("reminder: sent exactly once at the chosen time, even with two servers ticking at once", async () => {
@@ -207,7 +294,7 @@ test("24 h without an acceptance: still_finding + next matches (excluding invite
   assert.equal(a.noAccept24 + b.noAccept24, 1);
   assert.equal(w.sent.length, 1);
   if (await english()) assert.equal(bodyOf(w.sent[0].messages[0]), "Still finding the best fit, I'll update you by tomorrow.");
-  assert.deepEqual(w.calls.top, [{ projectId: "proj_1", service: "website", business: "restaurant", businessText: null, amount: 18000, limit: 5, excludeIds: ["exp_1", "exp_2"] }]);
+  assert.deepEqual(w.calls.top, [{ projectId: "proj_1", service: "website", business: "restaurant", businessText: null, amount: 18000, limit: 4, excludeIds: ["exp_1", "exp_2"] }]); // round 4 (C2): "Experts in round 2" = 4
   assert.deepEqual(w.calls.sendRequests, [{ user: { id: "client_1" }, projectId: "proj_1", freelancerIds: ["exp_8", "exp_9"] }]);
   assert.equal(w.calls.alertTeam.length, 1);
   assert.match(w.calls.alertTeam[0].details, /Sent to 1 more expert.*limit_reached/);

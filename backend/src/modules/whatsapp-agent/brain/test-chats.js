@@ -7,12 +7,17 @@
 // message) or a button id (an exact id, or the start of one, such as "wa_tl:t2"). After the steps
 // the runner answers on its own like a cooperative client: it picks the test's service, taps the
 // first answer button (never Skip, Menu or Talk to a human), answers "1" to numbered options, types
-// a short answer to typed questions and taps "Prepare my proposal". It stops at the proposal card.
+// a short answer to typed questions, taps "Prepare my proposal" and [Accept ₹X] (round 4: the one price).
+// It stops at the proposal (the old two-option card, or the proposal with the pay message).
 //
-// Checks (TEST_CHECKS): the test's service, no question asked twice, a price range before the
-// proposal, the two options (Recommended and Smaller start), the service's payment plan words,
-// no experts before payment, Talk to a human on the card, no dashes or emojis, and the proposal
-// within Settings → Questions → "Most questions the bot asks".
+// Checks (TEST_CHECKS): the test's service, no question asked twice, a price before the proposal,
+// one price with an Accept button (old chats: the two options), the service's payment plan words,
+// no experts before payment, Talk to a human on the card, no dashes or emojis, the proposal
+// within Settings → Questions → "Most questions the bot asks", and (round 4) never asking what the
+// client already said, the budget or "anything else?", the timeline only when needed, never above
+// the test's budget, one language in the whole chat. Optional test fields: budget (rupees, said in
+// the first message) and language (en, hinglish, hi). The runner never answers a budget question
+// with a number ("Please suggest what fits."), and its other answers take turns.
 //
 //   runTestChat({ test, content, basePlatform, llm, getPriceTable, getChangeRounds, resume?, budgetMs? })
 //     → { done: true, result } | { done: false, resume }   (resume: send it back to carry on, so
@@ -21,8 +26,10 @@
 //              transcript: [{ from: "client" | "bot", text, buttonId?, message? }], turns, stopped }
 
 import { PLAN_LANGUAGES, defaultPaymentPlanFor, describePaymentPlan, planOrDefault } from "../../projects/service-payment-plan.js";
-import { salesKeyFor } from "../pricing-answers.js";
+import { DEFAULT_PRICE_TABLE, priceFor, salesKeyFor } from "../pricing-answers.js";
 import { toClientText, toPlainText } from "../plain-words.js";
+import { anythingElseIn, budgetAskIn, isAdSpendText, isBudgetAsk, sameQuestion } from "../question-guard.js";
+import { chatLanguage, confidentLanguage } from "../chat-language.js";
 import { DEFAULT_SERVICE_ORDER, resolveBotSettings } from "./settings.js";
 import { runPreviewTurn } from "./preview.js";
 
@@ -32,13 +39,21 @@ export const TEST_CHAT_BUDGET_MS = 40000;
 export const TEST_CHECKS = Object.freeze([
   { id: "right_service", label: "Works on the test's service" },
   { id: "no_repeat", label: "No question asked twice" },
-  { id: "range_first", label: "Price range shown before the proposal" },
-  { id: "two_options", label: "Proposal has Recommended and Smaller start" },
+  { id: "range_first", label: "Price shown before the proposal" },
+  // round 4 (B1): one price and [Accept ₹X] (no "Recommended" / "Smaller start" any more).
+  { id: "one_price", label: "One price with an Accept button" },
   { id: "right_plan", label: "Says this service's payment plan" },
   { id: "no_experts", label: "No experts shown before payment" },
-  { id: "talk_to_human", label: "Talk to a human offered on the proposal" },
+  { id: "talk_to_human", label: "Talk to a human offered with the price" },
   { id: "clean_text", label: "No dashes or emojis" },
   { id: "max_questions", label: "Proposal within the question limit" },
+  // Round 4: the senior's conversation rules.
+  { id: "asks_known", label: "Never asks what the client already said" },
+  { id: "asks_budget", label: "Never asks the budget" },
+  { id: "anything_else", label: "Never asks \"anything else?\"" },
+  { id: "asks_timeline", label: "Timeline asked only when needed" },
+  { id: "above_budget", label: "Never recommends above the client's budget" },
+  { id: "language_switch", label: "One language in the whole chat" },
 ]);
 
 // ------------------------------------------------------------------ starter tests
@@ -104,15 +119,34 @@ const normalizeWords = (text) =>
 const HELPER_IDS = /^wa_(human|menu|qskip|qedit|retry|site|edit|skip_email|projects|fprops|hire|back|role:freelancer)\b/;
 const ANSWER_IDS = /^wa_(qa|qai|tl|bud|name_ok|qtext|newseed):?/;
 
-const typedAnswer = (question, test) => {
+// The runner's other answers take turns, so it never sends the same text again and again (the bot
+// would take a repeated text for an auto-reply and pause the chat).
+const OTHER_REPLIES = Object.freeze([
+  "Nothing more to add, please go ahead with what works best.",
+  "Whatever you think is best for us.",
+  "No preference, you can decide.",
+  "That is all from my side.",
+  "Keep it simple please.",
+]);
+
+const typedAnswer = (question, test, memory = {}) => {
   const q = String(question || "").toLowerCase();
   if (/\bname\b/.test(q)) return test.businessName || "Sweet Crumbs";
   if (/website|url|link|instagram|facebook|page|handle/.test(q)) return "We do not have one yet.";
-  if (/budget|spend|cost|price/.test(q)) return "Around 20000";
+  // A monthly ad spend may be asked; the budget never is: the runner does not give a number to a
+  // budget question (the "Never asks the budget" check reports it).
+  if (isAdSpendText(question)) return "About 20000 a month for ads.";
+  if (isBudgetAsk(question) || /budget|cost|price/.test(q)) {
+    memory.budgetAsked = memory.budgetAsked || String(question || "").trim().slice(0, 200);
+    return "Please suggest what fits.";
+  }
   if (/when|timeline|deadline|how soon|start/.test(q)) return "In about a month";
   if (/where|city|location|area/.test(q)) return "Pune";
   if (/how many|number of|count/.test(q)) return "About 5";
-  return test.reply || "Nothing more to add, please go ahead with what works best.";
+  const replies = [test.reply, ...OTHER_REPLIES].filter(Boolean);
+  const next = Number(memory.replies) || 0;
+  memory.replies = next + 1;
+  return replies[next % replies.length];
 };
 
 /** The runner's next move from the bot's last messages: { buttonId, text } or null (stuck). */
@@ -132,7 +166,7 @@ const autopilotMove = (lastParts, test, memory) => {
     }
     return { text: test.serviceName || test.serviceId }; // not on the list: typed, as a client would
   }
-  for (const re of [/^wa_gen$/, /^wa_role:client$/, ANSWER_IDS]) {
+  for (const re of [/^wa_gen$/, /^wa_accept:/, /^wa_role:client$/, ANSWER_IDS]) {
     const choice = find(re);
     if (choice) return pick(choice);
   }
@@ -143,7 +177,7 @@ const autopilotMove = (lastParts, test, memory) => {
   const offersOnlyHelpers = choices.every((choice) => HELPER_IDS.test(choice.id) || choice.id === "wa_new");
   if (question && offersOnlyHelpers && memory.step && /^(q_|wiz_|edit|draft_review)/.test(memory.step)) {
     if (/^\s*1[.)]\s/m.test(question)) return { text: "1" };
-    return { text: typedAnswer(question.split("\n").filter((line) => line.includes("?")).at(-1) || question, test) };
+    return { text: typedAnswer(question.split("\n").filter((line) => line.includes("?")).at(-1) || question, test, memory) };
   }
   const start = find(/^wa_new$/);
   if (start && !memory.startedNew) {
@@ -152,7 +186,7 @@ const autopilotMove = (lastParts, test, memory) => {
   }
   const other = choices.find((choice) => !HELPER_IDS.test(choice.id) && choice.id !== "wa_new");
   if (other) return pick(other);
-  if (question && memory.step) return { text: typedAnswer(question, test) };
+  if (question && memory.step) return { text: typedAnswer(question, test, memory) };
   return null;
 };
 
@@ -167,6 +201,34 @@ const stepMove = (step, lastParts) => {
 
 // ------------------------------------------------------------------ checks
 const RANGE_RE = /₹\s?\d[\d,.]*\s*(?:k|lakhs?|crores?|लाख|करोड़)?\+?\s+(?:to|se|से)\s+₹\s?\d/iu;
+// Round 4 checks: what a question is about, and what the client already said.
+const BUSINESS_NAME_Q_RE = /\b(business|company|brand|shop|store|firm|clinic|cafe|startup)(\s+ka)?\s+(name|naam)\b|\bname of (your|the) (business|company|brand|shop|store)\b|\bwhat is it called\b/i;
+const CITY_Q_RE = /\b(which|what)\s+(city|town|location|area)\b|\bwhere (are you|is your|is the business|do you)\b|\b(kis|kaun\s?se)\s+(city|shehar|sheher)\b|\bkahan\s+(se|par|pe|hai|hain)\b|कहाँ|शहर/i;
+const CITY_RE =
+  /\b(pune|mumbai|delhi|new delhi|bengaluru|bangalore|hyderabad|chennai|kolkata|jaipur|kochi|indore|ahmedabad|lucknow|patna|noida|gurgaon|gurugram|surat|nagpur|bhopal|chandigarh|goa|kanpur|vadodara|nashik|coimbatore|visakhapatnam|thane)\b/i;
+const TIMELINE_Q_RE = /\b(when|timeline|deadline|how soon|by when|time ?frame|go[ -]?live|launch date|kab tak|kab se|kab chahiye|kitne din|kitna time|kitne time)\b|कब|कितने दिन/i;
+const DURATION_RE = /\b\d+\s*(days?|weeks?|months?|din|hafte|hafton|mahine|mahina)\b|\b(next|this|in a|within a)\s+(week|month)\b|\b(asap|urgent(ly)?|as soon as possible|ek mahine|jaldi)\b|\d+\s*(दिन|हफ्ते|महीने)/i;
+const LANGUAGE_LABELS = Object.freeze({ en: "English", hinglish: "Hinglish", hi: "Hindi" });
+const clampText = (text, size = 140) => {
+  const value = String(text || "").replace(/\s+/g, " ").trim();
+  return value.length > size ? `${value.slice(0, size - 1)}…` : value;
+};
+const RUPEES_RE = /₹\s?(\d[\d,]*(?:\.\d+)?)\s*(k|lakhs?|लाख)?/iu;
+const RANGE_ANY_RE = /₹\s?\d[\d,.]*\s*(?:k|lakhs?|crores?|लाख|करोड़)?\+?\s+(?:to|se|से)\s+₹\s?\d[\d,.]*\s*(?:k|lakhs?|crores?|लाख|करोड़)?/giu;
+/**
+ * The price on a proposal card, in rupees, or 0: the bold amount ("Your price: *₹23,000*"), else the
+ * first single amount (not a range) on a line that is not the client's budget.
+ */
+const firstRupees = (text) => {
+  const plain = String(text || "").replace(RANGE_ANY_RE, " ");
+  const bold = plain.match(/\*\s*₹\s?\d[\d,]*(?:\.\d+)?\s*(?:k|lakhs?|लाख)?\s*\*/iu);
+  const source = bold ? bold[0].replace(/\*/g, "") : plain.split("\n").filter((line) => !/budget|bajat|बजट/i.test(line)).join("\n");
+  const match = source.match(RUPEES_RE);
+  if (!match) return 0;
+  const amount = Number(match[1].replace(/,/g, ""));
+  const unit = (match[2] || "").toLowerCase();
+  return Math.round(amount * (unit === "k" ? 1000 : unit ? 100000 : 1));
+};
 const EXPERT_IDS = /^wa_(fl|find|prof|send)\b/;
 const EXPERT_WORDS = /\bSample (Expert|Studio)\b/;
 const KEPT_RE =
@@ -215,12 +277,14 @@ const planTextHasSlot = (content) => {
   return texts.every(([, text]) => String(text).includes("{plan}"));
 };
 
-const runChecks = async ({ run, test, service, content, basePlatform }) => {
+const runChecks = async ({ run, test, service, content, basePlatform, getPriceTable = null }) => {
   const settings = resolveBotSettings(content?.settings);
   const bot = run.transcript.map((entry, index) => ({ ...entry, index })).filter((entry) => entry.from === "bot");
   const withParts = bot.map((entry) => ({ ...entry, parts: messageParts(entry.message) }));
   // The proposal: the card with the options, else the last message of the turn the proposal was made in.
   const optionsCard = withParts.find((entry) => choicesOf(entry.parts).some((choice) => choice.id.startsWith("wa_opt:")));
+  // The one price (round 4): the card with [Accept ₹X], before the proposal.
+  const priceCard = withParts.find((entry) => choicesOf(entry.parts).some((choice) => choice.id.startsWith("wa_accept:")));
   const proposalTurn = optionsCard ? optionsCard.turn : run.proposalTurn ?? null;
   const inProposalTurn = withParts.filter((entry) => entry.turn === proposalTurn);
   const cardEntry = optionsCard || [...inProposalTurn].reverse().find((entry) => choicesOf(entry.parts).some((choice) => choice.id === "wa_human")) || inProposalTurn.at(-1) || null;
@@ -238,37 +302,114 @@ const runChecks = async ({ run, test, service, content, basePlatform }) => {
   }
   else add("right_service", Boolean(run.serviceUsed), run.serviceUsed ? `${service.name}.` : "No service was picked.");
 
-  // No question asked twice (in two different turns).
+  // No question asked twice (in two different turns), also in other words (question-guard.js).
   const seen = new Map();
   let repeat = "";
   for (const entry of upToCard) {
     for (const question of questionsIn(entry.parts)) {
-      if (seen.has(question) && seen.get(question) !== entry.turn) {
-        repeat = repeat || `Asked again: "${question}?"`;
-      } else if (!seen.has(question)) seen.set(question, entry.turn);
+      const earlier = [...seen.entries()].find(([asked, turn]) => turn !== entry.turn && (asked === question || sameQuestion(asked, question)));
+      if (earlier) repeat = repeat || (earlier[0] === question ? `Asked again: "${question}?"` : `Asked again in other words: "${earlier[0]}?" then "${question}?"`);
+      else if (!seen.has(question)) seen.set(question, entry.turn);
     }
   }
   add("no_repeat", !repeat, repeat || `${seen.size} question${seen.size === 1 ? "" : "s"}, none asked twice.`);
 
-  // A price range before the proposal card.
+  // Never asks what the client already said (their business name or city), never the budget, never
+  // "anything else?", the timeline only when it is needed.
+  const clientTexts = run.transcript.filter((entry) => entry.from === "client" && !entry.buttonId).map((entry) => ({ turn: entry.turn, text: entry.text || "" }));
+  const saidBefore = (turn) => clientTexts.filter((entry) => entry.turn < turn).map((entry) => entry.text).join("\n");
+  let known = "";
+  let timelineAsk = "";
+  let budgetAsk = "";
+  let anythingElse = "";
+  const noTimeline = (settings.questions.noTimeline || []).includes(test.serviceId);
+  // Round 4 (B1): the questions are over at the one price; its card and the pay message ("top experts for
+  // your budget") ask nothing.
+  const askPhase = priceCard ? upToCard.filter((entry) => entry.index < priceCard.index) : upToCard;
+  for (const entry of askPhase) {
+    const body = String(entry.parts.body || "");
+    budgetAsk = budgetAsk || budgetAskIn(body);
+    anythingElse = anythingElse || anythingElseIn(body);
+    const before = saidBefore(entry.turn);
+    for (const question of questionsIn(entry.parts)) {
+      if (!known && BUSINESS_NAME_Q_RE.test(question) && test.businessName && before.toLowerCase().includes(test.businessName.toLowerCase())) known = `Asked the business name after the client said "${test.businessName}": "${question}?"`;
+      if (!known && CITY_Q_RE.test(question) && CITY_RE.test(before)) known = `Asked the city after the client said "${before.match(CITY_RE)[0]}": "${question}?"`;
+      if (!timelineAsk && TIMELINE_Q_RE.test(question) && !isAdSpendText(question)) {
+        if (DURATION_RE.test(before)) timelineAsk = `Asked the timeline after the client said "${before.match(DURATION_RE)[0]}": "${question}?"`;
+        else if (noTimeline) timelineAsk = `Asked the timeline, but this service needs none (Settings → Questions): "${question}?"`;
+      }
+    }
+  }
+  const undecided = upToCard.find((entry) => /\bto be discussed\b/i.test(allWordsOf(entry.parts).join("\n")));
+  if (!timelineAsk && undecided) timelineAsk = `The timeline says "To be discussed": "${around(textOf(undecided.parts), textOf(undecided.parts).search(/to be discussed/i), 40)}"`;
+  add("asks_known", !known, known || "Nothing the client already said was asked again.");
+  if (!budgetAsk && run.memory?.budgetAsked) budgetAsk = run.memory.budgetAsked;
+  add("asks_budget", !budgetAsk, budgetAsk ? `Asked: "${clampText(budgetAsk)}"` : "The budget was never asked (a monthly ad spend may be).");
+  add("anything_else", !anythingElse, anythingElse ? `Asked: "${clampText(anythingElse)}"` : "Never asked.");
+  add("asks_timeline", !timelineAsk, timelineAsk || (noTimeline ? "Not asked (this service needs no timeline)." : "Asked only when the client had not said it."));
+
+  // Never above the client's budget: the price on the proposal is at most the budget (or the price
+  // table's lowest price for the client's need, when the budget is below it), with 5% leeway.
+  if (!(test.budget > 0)) add("above_budget", true, "This test has no budget (optional: add one to check it).");
+  else if (!cardEntry) add("above_budget", false, noCard);
+  else {
+    let table = DEFAULT_PRICE_TABLE;
+    try {
+      if (typeof getPriceTable === "function") table = (await getPriceTable()) || DEFAULT_PRICE_TABLE;
+    } catch {
+      table = DEFAULT_PRICE_TABLE;
+    }
+    const low = priceFor(table, { serviceId: test.serviceId, text: clientTexts.map((entry) => entry.text).join("\n") })?.range?.low || 0;
+    const cardText = allWordsOf((priceCard || cardEntry).parts).join("\n");
+    const price = firstRupees(cardText);
+    const allowed = Math.max(test.budget, low);
+    if (!price) add("above_budget", true, "No price on the proposal card to compare.");
+    else add("above_budget", price <= allowed * 1.05, `Price ₹${price.toLocaleString("en-IN")}; budget ₹${test.budget.toLocaleString("en-IN")}${low > test.budget ? `, lowest price for this need ₹${low.toLocaleString("en-IN")}` : ""}.`);
+  }
+
+  // One language in the whole chat: the test's language, else the client's first clear message;
+  // it changes only when the client asks ("English please", "Hindi mein").
+  const state = test.language ? { lang: test.language, langLocked: true } : { lang: "en", langLocked: false };
+  let switched = "";
+  for (const entry of run.transcript) {
+    if (entry.from === "client") {
+      if (!entry.buttonId) {
+        const next = chatLanguage({ state, text: entry.text || "" });
+        state.lang = next.lang;
+        state.langLocked = next.locked;
+      }
+      continue;
+    }
+    if (switched) continue;
+    const body = String(messageParts(entry.message).body || "").replace(/[*_~]/g, " ");
+    if (body.trim().split(/\s+/).length < 4) continue;
+    const lang = confidentLanguage(body);
+    if (lang && lang !== state.lang) switched = `Expected ${LANGUAGE_LABELS[state.lang]}, the bot wrote ${LANGUAGE_LABELS[lang]}: "${around(body, 0, 60)}"`;
+  }
+  add("language_switch", !switched, switched || `The whole chat was in ${LANGUAGE_LABELS[state.lang]}.`);
+
+  // A price before the proposal: the one price with Accept (round 4), else a price range (old chats).
   const rangeEntry = withParts.find((entry) => RANGE_RE.test(textOf(entry.parts)));
   if (!cardEntry) add("range_first", false, noCard);
-  else if (!rangeEntry || rangeEntry.index > cardEntry.index) add("range_first", false, "No price range (₹… to ₹…) before the proposal. Is the service in Sales Bot → Price table?");
+  else if (priceCard && priceCard.index <= cardEntry.index) add("range_first", true, `"${around(textOf(priceCard.parts), Math.max(0, textOf(priceCard.parts).search(/₹/)), 50)}"`);
+  else if (!rangeEntry || rangeEntry.index > cardEntry.index) add("range_first", false, "No price before the proposal. Is the service in Sales Bot → Price table?");
   else add("range_first", true, `"${around(textOf(rangeEntry.parts), textOf(rangeEntry.parts).search(RANGE_RE), 50)}"`);
 
-  // Both options on the card.
+  // One price with [Accept ₹X]; a chat with the old two-option card: both options.
   const cardIds = cardEntry ? choicesOf(cardEntry.parts).map((choice) => choice.id) : [];
+  const priceIds = priceCard ? choicesOf(priceCard.parts).map((choice) => choice.id) : [];
   const hasOption = (key) => cardIds.some((id) => id === `wa_opt:${key}` || id.startsWith(`wa_opt:${key}:`));
-  if (!cardEntry) add("two_options", false, noCard);
-  else if (!optionsCard) add("two_options", false, "The proposal came without options to pick (is the service in Sales Bot → Price table?).");
-  else add("two_options", hasOption("recommended") && hasOption("basic"), hasOption("recommended") && hasOption("basic") ? "Both options can be tapped." : `The card's buttons: ${choicesOf(cardEntry.parts).map((c) => c.title).join(", ")}.`);
+  if (!cardEntry) add("one_price", false, noCard);
+  else if (priceCard) add("one_price", true, `"${choicesOf(priceCard.parts).find((choice) => choice.id.startsWith("wa_accept:")).title}" can be tapped.`);
+  else if (optionsCard) add("one_price", hasOption("recommended") && hasOption("basic"), hasOption("recommended") && hasOption("basic") ? "An old card: both options can be tapped." : `The card's buttons: ${choicesOf(cardEntry.parts).map((c) => c.title).join(", ")}.`);
+  else add("one_price", false, "The proposal came without a price to accept (is the service in Sales Bot → Price table?).");
 
   // The service's payment plan words.
   const expected = await expectedPlanWords(basePlatform, service);
   const said = normalizeWords(upToCard.map((entry) => allWordsOf(entry.parts).join("\n")).join("\n"));
   const planFound = expected.some((words) => said.includes(normalizeWords(words)));
   if (!cardEntry) add("right_plan", false, noCard);
-  else if (!planFound && !optionsCard) add("right_plan", false, `The proposal came without options, so the payment plan ("${expected[0]}") was not shown.`);
+  else if (!planFound && !optionsCard && !priceCard) add("right_plan", false, `The proposal came without a price, so the payment plan ("${expected[0]}") was not shown.`);
   else if (planFound) add("right_plan", true, `"${expected[0]}"`);
   else {
     const hint = planTextHasSlot(content) ? "" : ' Your "The payment plan" text (Messages) has no {plan}: add it so each service says its own plan.';
@@ -281,6 +422,7 @@ const runChecks = async ({ run, test, service, content, basePlatform }) => {
 
   // Talk to a human on the card.
   if (!cardEntry) add("talk_to_human", false, noCard);
+  else if (priceIds.includes("wa_human")) add("talk_to_human", true, "With the price and Accept.");
   else add("talk_to_human", cardIds.includes("wa_human"), cardIds.includes("wa_human") ? "On the proposal card." : "The proposal card has no Talk to a human button.");
 
   // No dashes or emojis in anything the bot sent.
@@ -297,7 +439,8 @@ const runChecks = async ({ run, test, service, content, basePlatform }) => {
   if (!cardEntry) add("max_questions", false, noCard);
   else add("max_questions", run.maxAsked <= limit, `${run.maxAsked} question${run.maxAsked === 1 ? "" : "s"} asked; the limit is ${limit}.`);
 
-  return checks;
+  // In the order of TEST_CHECKS (the admin's list), whatever order they were checked in.
+  return TEST_CHECKS.map((check) => checks.find((entry) => entry.id === check.id)).filter(Boolean);
 };
 
 // ------------------------------------------------------------------ the runner
@@ -352,6 +495,11 @@ export const runTestChat = async ({
       const step = test.steps[run.stepIndex];
       const move = step ? stepMove(step, lastParts()) : autopilotMove(lastParts(), { ...test, serviceName: service.name }, run.memory);
       if (step) run.stepIndex += 1;
+      // The test's budget is said once, in the client's first message (unless the message has it).
+      if (step?.type === "text" && move?.text && test.budget > 0 && !run.memory.budgetSaid) {
+        run.memory.budgetSaid = true;
+        if (!move.text.replace(/[,\s]/g, "").includes(String(test.budget))) move.text = `${move.text} My budget is around ₹${Number(test.budget).toLocaleString("en-IN")}.`;
+      }
       if (!move) {
         run.stopped = "the runner did not know what to answer next";
         break;
@@ -399,7 +547,7 @@ export const runTestChat = async ({
     run.stopped = "the service is not in the bot's list";
   }
 
-  const checks = await runChecks({ run, test, service, content, basePlatform });
+  const checks = await runChecks({ run, test, service, content, basePlatform, getPriceTable });
   return {
     done: true,
     result: {

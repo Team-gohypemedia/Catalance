@@ -1074,7 +1074,7 @@ export const createProject = asyncHandler(async (req, res) => {
     const dedupWhere = buildDraftProjectDedupWhere({ ownerId: userId, title, description });
     const existingDraft = dedupWhere
       ? await prisma.project.findFirst({
-        where: dedupWhere,
+        where: { ...dedupWhere, deletedAt: null }, // round 4 (D): a deleted draft is never reused
         orderBy: { createdAt: "desc" },
       })
       : null;
@@ -1265,7 +1265,8 @@ export const listProjects = asyncHandler(async (req, res) => {
     }
 
     const projects = await prisma.project.findMany({
-      where,
+      // round 4 (D): deleted / cancelled projects are hidden from every list (admin restores them in Admin → Projects)
+      where: { ...where, deletedAt: null },
       include: {
         owner: {
           select: { id: true, fullName: true, email: true },
@@ -1314,6 +1315,12 @@ export const listProjects = asyncHandler(async (req, res) => {
 
 const PROJECT_READ_ANY_ROLES = new Set(["ADMIN", "SUBADMIN"]);
 
+/** round 4 (D): only Admin / Subadmin may still open a deleted project (to restore it). */
+export const canReadDeletedProject = (user) =>
+  [user?.role, ...(Array.isArray(user?.roles) ? user.roles : [])].some((role) =>
+    PROJECT_READ_ANY_ROLES.has(String(role || "").trim().toUpperCase())
+  );
+
 /**
  * May this user read the project (GET /projects/:id)? `project` carries ownerId, managerId and all its
  * proposals; `user` the viewer's role and extra roles.
@@ -1354,6 +1361,10 @@ export const getProject = asyncHandler(async (req, res) => {
   // invites and pending quotes still open), its manager, and Admin / Subadmin. Everyone else gets the
   // same 404 as a missing project, so an id never confirms that a project exists.
   if (!project || !canViewProject(project, { userId, user })) {
+    throw new AppError("Project not found", 404);
+  }
+  // round 4 (D): a deleted / cancelled project is gone for clients, experts and managers (same 404).
+  if (project.deletedAt && !canReadDeletedProject(user)) {
     throw new AppError("Project not found", 404);
   }
 
@@ -1453,8 +1464,18 @@ export const deleteProject = asyncHandler(async (req, res) => {
     if (error instanceof AppError) throw error;
   }
 
-  await prisma.project.delete({
-    where: { id },
+  // round 4 (D): soft delete (never a hard delete): the draft is hidden at once and an admin can restore it
+  // within 7 days in Admin → Projects → Deleted; after that it stays hidden (kept, never purged).
+  if (project.deletedAt) {
+    throw new AppError("Project not found", 404);
+  }
+  const { getProjectRemoval } = await import("../modules/projects/project-removal.js");
+  const removal = await getProjectRemoval();
+  await removal.removeProjects({
+    projectIds: [id],
+    actorId: userId,
+    reason: isAdmin ? "Draft deleted by an admin." : "Draft deleted by the client.",
+    kind: "DELETED",
   });
 
   res.json({
@@ -1486,6 +1507,10 @@ export const updateProject = asyncHandler(async (req, res) => {
 
   if (!existing) {
     throw new AppError("Project not found", 404);
+  }
+  // round 4 (D): a deleted / cancelled project can't be changed (admin restores it first in Admin → Projects).
+  if (existing.deletedAt) {
+    throw new AppError("This project is deleted. Restore it in Admin → Projects first.", 409);
   }
 
   // Allow owner OR accepted freelancer to update progress/tasks
@@ -1804,8 +1829,12 @@ export const updateProject = asyncHandler(async (req, res) => {
           400
         );
       }
-      if (targetManager.managedProjects.length >= 10) {
-        throw new AppError("This Project Manager has reached the maximum capacity of 10 active projects.", 403);
+      // Round 4 (C2): the admin setting "Max active projects per manager" (blank = no limit); an admin
+      // can force past it with { forcePmCapacity: true }.
+      const pmCapacity = await import("../modules/projects/pm-capacity.js");
+      const pmCapacityLimit = await pmCapacity.getMaxActiveProjects(prisma);
+      if (pmCapacity.isCountAtCapacity(targetManager.managedProjects.length, pmCapacityLimit) && req.body?.forcePmCapacity !== true) {
+        throw new AppError(`This Project Manager has reached the maximum capacity of ${pmCapacityLimit} active projects.`, 403);
       }
     }
 
@@ -2271,6 +2300,10 @@ const getProjectForUpfrontPayment = async (projectId) => {
 };
 
 const assertProjectOwnerCanPay = (project, userId) => {
+  // round 4 (D): no payments on a deleted / cancelled project
+  if (project?.deletedAt) {
+    throw new AppError("Project not found", 404);
+  }
   if (project.ownerId !== userId) {
     throw new AppError("Only the project owner can make payments", 403);
   }

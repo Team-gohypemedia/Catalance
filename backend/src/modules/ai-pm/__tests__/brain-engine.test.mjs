@@ -516,7 +516,7 @@ test("maxDailyTasks: the morning list and the first tasks follow Rules", async (
 });
 
 test("maxRevisionRounds 1: the second change request goes to a person, with the right words", async () => {
-  const w = makeWorld(brainWith({ maxRevisionRounds: 1 }));
+  const w = makeWorld(brainWith({ changeRoundsLimit: 1 }));
   const id = await startP1(w);
   w.say("p1", "client_1", "bigger logo", { type: "CHANGE_REQUEST", summary: "bigger logo" }, day(MON, 11));
   w.setTime(day(MON, 11, 1));
@@ -540,7 +540,7 @@ test("maxRevisionRounds 1: the second change request goes to a person, with the 
 });
 
 test("maxRevisionRounds 5: rounds 4 and 5 are included, the 6th goes to a person", async () => {
-  const w = makeWorld(brainWith({ maxRevisionRounds: 5 }));
+  const w = makeWorld(brainWith({ changeRoundsLimit: 5 }));
   const id = await startP1(w);
   for (let n = 1; n <= 6; n += 1) {
     w.say("p1", "client_1", `change ${n}`, { type: "CHANGE_REQUEST", summary: `change ${n}` }, day(MON, 10 + n));
@@ -557,7 +557,24 @@ test("maxRevisionRounds 5: rounds 4 and 5 are included, the 6th goes to a person
   assert.match(esc.whatHappened, /\(5 are included\)/);
 });
 
-// WS-B1: the 27 Dec fix plan includes 2 change rounds per part by default (was 3).
+// Round 4: "No limit" (the default): every change goes to the expert, nothing is escalated for the count,
+// and no message carries a round number.
+test("no limit (default Rules): 6 change requests are 6 change tasks, no person is asked, no round numbers", async () => {
+  const w = makeWorld(brainWith({}));
+  const id = await startP1(w);
+  for (let n = 1; n <= 6; n += 1) {
+    w.say("p1", "client_1", `change ${n}`, { type: "CHANGE_REQUEST", summary: `change ${n}` }, day(MON, 10 + n));
+    w.setTime(day(MON, 10 + n, 1));
+    await w.engine.handleEvent(id, {});
+  }
+  const changes = w.tasks(id).filter((task) => task.isChangeRequest);
+  assert.equal(changes.length, 6);
+  assert.deepEqual(changes.map((task) => task.revisionRound), [1, 2, 3, 4, 5, 6]);
+  assert.ok(changes.every((task) => /^Change: /.test(task.title)), "never an extra round");
+  assert.equal(w.escalations(id, "FOURTH_REVISION").length, 0);
+});
+
+// WS-B1: with a limit, fourthRevisionEscalation's own default is 2 included rounds.
 test("default Rules: the 3rd request, 2 included", () => {
   const spec = fourthRevisionEscalation({ projectTitle: "Site", message: { id: "m1", content: "x" }, phase: { id: "ph", name: "Design", revisionRounds: 2 } });
   assert.equal(spec.title, '3rd change request on "Design" (Site)');

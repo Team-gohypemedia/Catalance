@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,18 +20,9 @@ import AlertTriangle from "lucide-react/dist/esm/icons/alert-triangle";
  * @param {function} props.onOpenChange - Callback when dialog open state changes
  * @param {string|Date} props.suspendedAt - When the account was suspended
  */
+// round 4 (D): nothing deletes suspended accounts, so this no longer counts down to a deletion.
+// eslint-disable-next-line no-unused-vars
 export const SuspensionAlert = ({ open, onOpenChange, suspendedAt }) => {
-  const daysRemaining = useMemo(() => {
-    if (!suspendedAt) return 90;
-    
-    const suspendedDate = new Date(suspendedAt);
-    const now = new Date();
-    const diffTime = now.getTime() - suspendedDate.getTime();
-    const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-    
-    return Math.max(0, 90 - diffDays);
-  }, [suspendedAt]);
-
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent className="max-w-md">
@@ -49,10 +40,7 @@ export const SuspensionAlert = ({ open, onOpenChange, suspendedAt }) => {
         
         <div className="rounded-lg border border-destructive/20 bg-destructive/5 p-4 my-2">
           <p className="text-sm text-foreground">
-            <strong>⚠️ Important:</strong> You have{" "}
-            <span className="font-bold text-destructive">{daysRemaining} days</span>{" "}
-            remaining to verify your account. If you do not take action, your account will be{" "}
-            <strong>permanently deleted</strong>.
+            While your account is suspended you cannot take new work. Your account and its records are kept.
           </p>
         </div>
         

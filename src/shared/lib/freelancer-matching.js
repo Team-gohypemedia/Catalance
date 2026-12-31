@@ -304,7 +304,9 @@ const KEYWORD_STOP_WORDS = new Set([
 const SERVICE_ALIAS_LOOKUP = buildAliasLookup(SERVICE_KEY_ALIASES);
 const TECH_ALIAS_LOOKUP = buildAliasLookup(TECH_ALIASES, true);
 const TECH_ALIAS_TEXT_LOOKUP = buildTextAliasLookup(TECH_ALIASES);
-const ALLOWED_STATUSES = new Set(["ACTIVE", "PENDING_APPROVAL"]);
+// Round 4 approval gate: only approved experts (ACTIVE + onboarding complete) are matched;
+// PENDING_APPROVAL experts get no new work (same rule as backend/src/modules/experts/approval.js).
+const ALLOWED_STATUSES = new Set(["ACTIVE"]);
 
 function buildAliasLookup(aliasMap, stripUnderscore = false) {
   const lookup = {};

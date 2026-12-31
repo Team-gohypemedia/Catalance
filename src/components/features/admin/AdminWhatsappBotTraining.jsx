@@ -17,6 +17,7 @@ import {
   Save,
   Search,
   Send,
+  ShoppingCart,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -28,6 +29,7 @@ import MessagesEditor from "./whatsapp-bot/MessagesEditor";
 import BotSettingsEditor from "./whatsapp-bot/BotSettingsEditor";
 import BotSimulator from "./whatsapp-bot/BotSimulator";
 import QuestionFlowEditor from "./whatsapp-bot/QuestionFlowEditor";
+import SalesFlowEditor from "./whatsapp-bot/SalesFlowEditor";
 import {
   changedSettingSections,
   comparableSettings,
@@ -412,6 +414,21 @@ export default function AdminWhatsappBotTraining() {
     showTab("messages");
   };
 
+  // round 4 (B2): "Edit text" links from other admin pages (?messages=sales.followup_1,...) open those messages.
+  const linkedMessagesDone = useRef(false);
+  useEffect(() => {
+    if (loading || linkedMessagesDone.current) return;
+    linkedMessagesDone.current = true;
+    const keys = String(new URLSearchParams(window.location.search).get("messages") || "")
+      .split(",")
+      .map((key) => key.trim())
+      .filter((key) => /^[a-z0-9_.]{1,80}$/i.test(key));
+    if (keys.length) {
+      setFocusKeys(keys);
+      setTab("messages");
+    }
+  }, [loading]);
+
   // A question the AI wrote while asking about the project: it is trained, not edited word by word.
   const openQuestionTraining = () => {
     showTab("questions");
@@ -614,6 +631,11 @@ export default function AdminWhatsappBotTraining() {
                       <MessageCircleQuestion className="mr-1.5 h-4 w-4" />
                       Questions{content.settings?.questions?.mode === "ai" ? " (AI)" : ""}
                     </TabsTrigger>
+                    {/* round 4 (B1): the steps after the questions (one price, Accept, proposal, payment link) */}
+                    <TabsTrigger value="sales-flow">
+                      <ShoppingCart className="mr-1.5 h-4 w-4" />
+                      Sales flow
+                    </TabsTrigger>
                     <TabsTrigger value="messages">
                       <MessagesSquare className="mr-1.5 h-4 w-4" />
                       Messages{changedMessages ? ` (${changedMessages} changed)` : ""}
@@ -652,6 +674,11 @@ export default function AdminWhatsappBotTraining() {
                       onSettingsChange={(settings) => update({ settings })}
                       onInterviewChange={(interview) => update({ interview })}
                     />
+                  </TabsContent>
+
+                  {/* -------------------------------------------- sales flow (saved on its own, with History) */}
+                  <TabsContent value="sales-flow" className="mt-4">
+                    <SalesFlowEditor />
                   </TabsContent>
 
                   {/* -------------------------------------------- messages */}

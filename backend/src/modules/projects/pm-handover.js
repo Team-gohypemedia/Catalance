@@ -25,6 +25,7 @@ import {
   MAX_ACTIVE_PROJECTS,
   isProjectManagerEligibleForProject,
 } from "../../services/project-manager-assignment.service.js";
+import { capacityTake, describeLimit, getMaxActiveProjects, isCountAtCapacity } from "./pm-capacity.js";
 import { sendProjectManagerAssignmentNotifications } from "../../services/project-payment-success.service.js";
 import { ESCALATION_STATUS, PROJECT_STATUS as AI_STATUS, RUN_KIND, TASK_STATUS } from "../ai-pm/constants.js";
 import { bodyToHtml, resolveProjectConversation, serializeChatMessage } from "../ai-pm/messenger.js";
@@ -43,6 +44,8 @@ export const HISTORY_KIND = Object.freeze({
 });
 export const REASON_MIN_LENGTH = 3;
 export const REASON_MAX_LENGTH = 300;
+// The default limit (10). The live limit is the admin setting "Max active projects per manager"
+// (pm-capacity.js getMaxActiveProjects; blank = no limit), read on every check below.
 export const PM_CAPACITY = MAX_ACTIVE_PROJECTS;
 
 const PM_ROLE = "PROJECT_MANAGER";
@@ -184,6 +187,26 @@ export const createPmHandover = (deps = {}) => {
           if (io && conversationId) io.to(conversationId).emit("chat:message", message);
         };
   const loadHealth = deps.loadHealth === null ? null : typeof deps.loadHealth === "function" ? deps.loadHealth : loadHealthFromModule;
+  // The max active projects per manager (null = no limit). Tests may pass a fixed reader.
+  const maxActive = typeof deps.maxActiveProjects === "function" ? deps.maxActiveProjects : (db) => getMaxActiveProjects(db);
+
+  /**
+   * The same rules as "Assign human PM" and the admin change on the project page: the PM must be eligible
+   * for the project's service and under the max active projects. Throws a 400 / 409 AppError.
+   */
+  const checkManagerLimits = async (db, { project, target }) => {
+    if (!isProjectManagerEligibleForProject(target, project)) {
+      throw new AppError(`${nameOf(target)} is not eligible for this project's service.`, 400);
+    }
+    const limit = await maxActive(db);
+    if (limit === null) return;
+    const runningProjects = Array.isArray(target.managedProjects)
+      ? target.managedProjects.length
+      : await db.project.count({ where: { managerId: String(target.id), status: { notIn: [...ACTIVE_PROJECT_EXCLUDED_STATUSES] } } });
+    if (isCountAtCapacity(runningProjects, limit)) {
+      throw new AppError(`${nameOf(target)} already runs ${runningProjects} active projects (the limit is ${describeLimit(limit)}).`, 409);
+    }
+  };
   const frontendUrl =
     typeof deps.frontendUrl === "function"
       ? deps.frontendUrl
@@ -411,7 +434,7 @@ export const createPmHandover = (deps = {}) => {
     }
     if (text(toManager.email)) {
       try {
-        const sent = await sendEmail({ to: toManager.email, subject: words.subject, title: words.subject, text: words.body, html: bodyToHtml(words.body) });
+        const sent = await sendEmail({ to: toManager.email, subject: words.subject, title: words.subject, text: words.body, html: bodyToHtml(words.body), emailKey: "pm.project_assigned" }); // round 4 (E2)
         told = told || sent === true;
       } catch (error) {
         logger.warn?.("[PM handover] handover email failed:", error?.message || error);
@@ -452,6 +475,9 @@ export const createPmHandover = (deps = {}) => {
    *   setManager: also moves Project.managerId (only if it is still fromManagerId), in the same transaction.
    *   takeOver:   the AI hands the chat to the new PM (the "Take over" state) when it runs on the project.
    *   waitForNotices: false sends the notifications in the background; the chat notice is always awaited.
+   *   checkLimits: also check the new PM's service eligibility and "Max active projects per manager"
+   *               (pm-capacity.js) before changing anything; force: true (an admin) skips that check.
+   *               Off by default, so the automatic paths behave as before.
    * Returns { entry, notified: { newPm, client, expert }, takenOver, noticesDone }.
    */
   const applyManagerChange = async ({
@@ -465,6 +491,8 @@ export const createPmHandover = (deps = {}) => {
     takeOver = false,
     setManager = false,
     waitForNotices = false,
+    checkLimits = false,
+    force = false,
   } = {}) => {
     const now = new Date(nowFn());
     const project = await db.project.findUnique({ where: { id: String(projectId) }, select: PROJECT_SELECT });
@@ -477,6 +505,9 @@ export const createPmHandover = (deps = {}) => {
       findAiProject(db, project.id),
     ]);
     if (nextId && !toManager) throw new AppError("Project manager not found", 404);
+    if (nextId && checkLimits && force !== true && String(previousId || "") !== nextId) {
+      await checkManagerLimits(db, { project, target: toManager });
+    }
     const fromManager = previousId ? people.get(String(previousId)) || { id: String(previousId) } : null;
     const actor = actorId ? people.get(String(actorId)) || { id: String(actorId) } : null;
     const reasonText = clip(reason, 2000) || DEFAULT_REASON[source] || DEFAULT_REASON[MANAGER_CHANGE_SOURCE.ADMIN];
@@ -623,6 +654,7 @@ export const createPmHandover = (deps = {}) => {
     );
     if (!managers.length) return [];
     const ids = managers.map((manager) => String(manager.id));
+    const limit = await maxActive(prisma);
     const [projects, decisions] = await Promise.all([
       prisma.project.findMany({
         where: { managerId: { in: ids }, status: { notIn: [...ACTIVE_PROJECT_EXCLUDED_STATUSES] } },
@@ -650,8 +682,8 @@ export const createPmHandover = (deps = {}) => {
         name: nameOf(manager),
         runningProjects,
         waitingDecisions: waiting.get(id) || 0,
-        capacity: PM_CAPACITY,
-        atCapacity: runningProjects >= PM_CAPACITY,
+        capacity: limit,
+        atCapacity: isCountAtCapacity(runningProjects, limit),
         isYou: id === actor.id,
       };
     });
@@ -700,6 +732,7 @@ export const createPmHandover = (deps = {}) => {
     if (force === true && !actor.isAdmin) throw new AppError("Only an admin can skip the capacity and service checks.", 403);
 
     const project = await loadProjectFor(prisma, projectId, actor);
+    const limit = await maxActive(prisma);
     const target = await prisma.user.findUnique({
       where: { id: targetId },
       select: {
@@ -707,7 +740,7 @@ export const createPmHandover = (deps = {}) => {
         managedProjects: {
           where: { status: { notIn: [...ACTIVE_PROJECT_EXCLUDED_STATUSES] } },
           select: { id: true },
-          take: PM_CAPACITY + 1,
+          ...(capacityTake(limit) ? { take: capacityTake(limit) } : {}),
         },
       },
     });
@@ -725,8 +758,8 @@ export const createPmHandover = (deps = {}) => {
         throw new AppError(`${nameOf(target)} is not eligible for this project's service.`, 400);
       }
       const runningProjects = list(target.managedProjects).length;
-      if (runningProjects >= PM_CAPACITY) {
-        throw new AppError(`${nameOf(target)} already runs ${runningProjects} active projects (the limit is ${PM_CAPACITY}).`, 409);
+      if (isCountAtCapacity(runningProjects, limit)) {
+        throw new AppError(`${nameOf(target)} already runs ${runningProjects} active projects (the limit is ${describeLimit(limit)}).`, 409);
       }
     }
 

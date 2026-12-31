@@ -32,7 +32,7 @@ const ANSWERS = [
 ];
 
 /** The sales flow with a client account and a DRAFT project the Bot Control flow made. */
-const world = ({ failCreate = null, rounds = 3, brainFails = false, handoff = undefined, understander = undefined, responder = undefined } = {}) => {
+const world = ({ failCreate = null, rounds = 3, brainFails = false, handoff = undefined, understander = undefined, responder = undefined, settingsOverrides = {} } = {}) => {
   const platform = makePlatform();
   const user = { id: "u_bc", fullName: "Priya Sharma", email: "priya@example.com", role: "CLIENT", roles: ["CLIENT"] };
   platform.users.set(user.id, user);
@@ -47,7 +47,7 @@ const world = ({ failCreate = null, rounds = 3, brainFails = false, handoff = un
     },
     getAiPmBrain: async () => {
       if (brainFails) throw new Error("db down");
-      return { settings: { maxRevisionRounds: rounds } };
+      return { settings: { changeRoundsLimit: rounds } };
     },
     ...(responder ? { responder } : {}),
   };
@@ -57,6 +57,7 @@ const world = ({ failCreate = null, rounds = 3, brainFails = false, handoff = un
     ...(handoff ? { handoff: handoff() } : {}),
     ...(understander ? { understander } : {}),
     extraDeps,
+    settingsOverrides,
   });
   const turn = (extra = {}) => ({ phone: PHONE, text: "", buttonId: null, senderName: "Priya Sharma", user, ...extra });
   const tap = async (text, buttonId = null, extra = {}) => {
@@ -158,12 +159,11 @@ test("startFromProposal: a Bot Control lead at the proposal, budget set, the pay
   const { result, out, plan } = await w.start();
   assert.deepEqual(result, { ok: true, linkSent: true });
 
-  // 1. the engine's own words + the pay button, 2. [Talk to a human] [View proposal]
-  assert.equal(out.length, 2);
+  // 1. the engine's own words + the pay button; nothing after it (round 4: Links → "Any questions?" off)
+  assert.equal(out.length, 1);
   assert.equal(bodyOf(out[0]), "Here is your Recommended plan. Tap below to pay the 20% and start.");
   assert.equal(ctaUrl(out[0]), "https://rzp.io/l/pp_1");
   assert.match(ctaText(out[0]), /₹5,428/, "20% of ₹23,000 + 18% GST");
-  assert.deepEqual(buttonIds(out[1]), ["ws_talk", "ws_view"]);
 
   const lead = await w.salesFlow.getLead(PHONE);
   assert.equal(lead.stage, "proposal");
@@ -221,7 +221,7 @@ test("startFromProposal: a new Bot Control project replaces an unpaid proposal; 
   await w.start();
   const again = await w.start();
   assert.deepEqual(again.result, { ok: true, linkSent: true });
-  assert.equal(again.out.length, 2);
+  assert.equal(again.out.length, 1);
   const next = await w.start({ project: { id: "proj_2" }, chosenOption: "basic", amount: 12000, answers: [{ question: "Which app?", answer: "Orders app" }] });
   assert.deepEqual(next.result, { ok: true, linkSent: true });
   const lead = await w.salesFlow.getLead(PHONE);
@@ -229,6 +229,16 @@ test("startFromProposal: a new Bot Control project replaces an unpaid proposal; 
   assert.equal(lead.amount, 12000);
   assert.equal(lead.chosenOption, "basic");
   assert.deepEqual(lead.brief.answers, [{ q: "Which app?", a: "Orders app" }], "the old project's answers are gone");
+});
+
+test("round 4 (B1) startFromProposal: the Sales flow's own pay button words; Links → 'Any questions?' on → the buttons after the link; samples only when asked", async () => {
+  const w = world({ settingsOverrides: { links: { afterPayQuestion: true, onlyWhenAsked: true, reviewsUrl: "https://reviews.example.com", samples: {} } } });
+  const { result, out } = await w.start({ payButton: "Pay {amount} now" });
+  assert.deepEqual(result, { ok: true, linkSent: true });
+  assert.equal(ctaText(out[0]), "Pay ₹5,428 now", "{amount} is the link's amount");
+  assert.ok(!out.some((entry) => /reviews\.example\.com/.test(bodyOf(entry))), "no reviews link before the pay link");
+  assert.deepEqual(buttonIds(out[1]), ["ws_talk", "ws_view"]);
+  assert.equal(out.length, 2);
 });
 
 test("startFromProposal: LATE_STAGE for a paid project in progress (stage or a PAID 20% not processed yet), nothing changes", async () => {
@@ -511,8 +521,8 @@ test("change rounds and the Refund Policy link: live from the AI PM training and
   const down = world({ brainFails: true, understander });
   await down.start();
   ({ out } = await down.tap("Can I ask for changes?"));
-  // WS-B1: the AI PM default is 2 change rounds per part (27 Dec fix plan), so the bot promises 2.
-  assert.match(bodyOf(out[0]), /^2 rounds of changes in each phase/, "the AI PM training unavailable → 2");
+  // Round 4: the AI PM default is "No limit", so the bot promises free changes until approval (no number).
+  assert.match(bodyOf(out[0]), /^Free changes in each phase until you approve it/, "the AI PM training unavailable → no limit");
 });
 
 // ---------------------------------------------------------------- the scheduler with a Bot Control lead (no question fields)
@@ -612,7 +622,8 @@ test("scheduler: follow-ups, 24 h next matches and the 48 h refund work for Bot 
   assert.equal(result.noAccept48, 1);
   // The scheduler hands over bare messages (the outbox wraps them as { message }).
   const bodyFor = (lead) => sent.filter((entry) => entry.leadId === lead.id).map((entry) => bodyOf({ message: entry.messages[0] }));
-  assert.deepEqual(bodyFor(followUp), ["Hi! Just checking in about your website project. I'm here whenever you'd like to continue."]);
+  // round 4 (B2): follow-up 1's own words (a follow-up planned before the change finishes under the older rule).
+  assert.deepEqual(bodyFor(followUp), ["Hi! Your website plan is ready. Shall we start your project? Tap below to continue."]);
   assert.equal(bodyFor(other).length, 1);
   assert.doesNotMatch(bodyFor(other)[0], /\{|undefined|null/, "a service the Sales Bot has no key for still reads well");
   assert.deepEqual(buttonIds({ message: sent.find((entry) => entry.leadId === followUp.id).messages[0] }), ["ws_cont", "ws_talk"]);

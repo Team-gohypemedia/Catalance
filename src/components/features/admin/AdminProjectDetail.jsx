@@ -27,6 +27,10 @@ import ProjectDescriptionDialog from "./ProjectDescriptionDialog";
 import ChangeExpertDialog from "./ChangeExpertDialog"; // WS-E
 import { ProjectRefundsCard } from "@/components/features/refunds/ProjectRefundsCard";
 import { AiPmPaymentTracker } from "@/modules/project-manager/components/AiPmPaymentTracker";
+import AdminProjectTimeline from "./AdminProjectTimeline"; // round 4 (E2)
+// round 4 (D): delete / cancel / restore, internal badge, voided (test) payments
+import AdminProjectRemovalControls, { AdminProjectRemovalBanner } from "./AdminProjectRemovalControls";
+import AdminProjectPaymentsCard from "./AdminProjectPaymentsCard";
 import { SOP_TEMPLATES, getSopFromTitle } from "@/shared/data/sopTemplates";
 import {
   Accordion,
@@ -431,12 +435,16 @@ const AdminProjectDetail = () => {
                 <Badge variant={project.isAgencyProposal ? "default" : "outline"}>
                   Agency Proposal: {project.isAgencyProposal ? "Yes" : "No"}
                 </Badge>
+                {project.isInternal ? <Badge variant="secondary">Internal</Badge> : null}
+                {project.owner?.isTest ? <Badge variant="outline">Test account</Badge> : null}
               </div>
               <p className="text-muted-foreground">
                 Created on {format(new Date(project.createdAt), "PPP")}
               </p>
             </div>
+            <AdminProjectRemovalControls project={project} onChanged={fetchProjectDetails} />
           </div>
+          <AdminProjectRemovalBanner project={project} onChanged={fetchProjectDetails} />
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -512,6 +520,8 @@ const AdminProjectDetail = () => {
             </Card>
 
             <AiPmPaymentTracker projectId={project.id || id} />
+
+            <AdminProjectTimeline projectId={project.id || id} />
 
             {adminStructuredBriefRows.length > 0 && (
               <Card>
@@ -962,6 +972,8 @@ const AdminProjectDetail = () => {
             </Card>
 
             <ProjectRefundsCard projectId={project.id} onSpentChange={(spent) => setProject((prev) => ({ ...prev, spent }))} />
+
+            <AdminProjectPaymentsCard projectId={project.id} />
           </div>
         </div>
       </div>

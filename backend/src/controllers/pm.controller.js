@@ -111,7 +111,7 @@ export const getDashboard = asyncHandler(async (req, res) => {
     }
 
     const projects = await prisma.project.findMany({
-        where: { managerId: userId },
+        where: { managerId: userId, deletedAt: null }, // round 4 (D)
         include: {
             owner: { select: { id: true, fullName: true, avatar: true } },
             proposals: {
@@ -155,7 +155,7 @@ export const getDashboard = asyncHandler(async (req, res) => {
     }));
 
     const activeCount = await prisma.project.count({
-        where: { managerId: userId, status: { notIn: ["COMPLETED", "PAUSED"] } }
+        where: { managerId: userId, status: { notIn: ["COMPLETED", "PAUSED"] }, deletedAt: null } // round 4 (D)
     });
 
     const upcomingMeetingsCount = await prisma.appointment.count({

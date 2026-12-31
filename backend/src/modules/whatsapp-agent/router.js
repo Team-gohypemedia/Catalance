@@ -50,6 +50,8 @@ export const lazyRouter = (load, label = "router") => {
 whatsappAgentRouter.use("/sales/admin", lazyRouter(async () => (await import("./sales/admin-router.js")).salesAdminRouter, "sales admin"));
 whatsappAgentRouter.use("/sales/pay", lazyRouter(async () => (await import("./sales/payments-router.js")).salesPaymentsRouter, "sales payments"));
 whatsappAgentRouter.use("/brain/admin", lazyRouter(async () => (await import("./brain/admin-router.js")).brainAdminRouter, "bot training"));
+// round 4 (B1): Bot Control → Sales flow (the order of the steps, on/off, their texts; Save/History/Restore).
+whatsappAgentRouter.use("/sales-flow/admin", lazyRouter(async () => (await import("./sales-flow-router.js")).salesFlowAdminRouter, "sales flow"));
 
 const salesStatus = async () => {
   try {

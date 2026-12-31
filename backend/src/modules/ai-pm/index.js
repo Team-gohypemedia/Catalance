@@ -47,7 +47,7 @@ const buildDeps = () => {
   const logger = console;
   const now = () => new Date();
   // WS-A: the AI writing model picked in AI PM Control → Rules (published); "" = the server default.
-  const llm = withLiveModel(createLlmClient({ logger }), async () => (await liveRules()).aiModel);
+  const llm = withLiveModel(createLlmClient({ logger, featureKey: "ai_pm" }), async () => (await liveRules()).aiModel);
   const whatsappDryRun = String(process.env.AI_PM_WHATSAPP_DRY_RUN || "").trim().toLowerCase() === "true";
   const waSender = createWhatsappSender({
     prisma,
@@ -139,11 +139,17 @@ const buildDeps = () => {
     payments: () => getRealInstallmentLinkService(),
     getReviewsUrl,
     projectPageUrl: (projectId) => `${resolveFrontendUrl()}/client/project/${encodeURIComponent(String(projectId || ""))}`,
+    // Round 4 (C2): the PM dashboard page of the project, added to every escalation alert.
+    pmPageUrl: (projectId) => (projectId ? `${resolveFrontendUrl()}/project-manager/projects/${encodeURIComponent(String(projectId))}` : null),
   };
 };
 
 // WS-D: every recorded installment (website, payment link) lets the AI PM release the part that waited.
 registerAiPmPaymentHook().catch((error) => console.warn("[AI PM] payment hook not registered:", error?.message || error));
+// Round 4 (F): the first payment of a monthly project makes its month 2 (monthly billing).
+import("../projects/monthly-billing/payment-hook.js")
+  .then((module) => module.registerMonthlyBillingPaymentHook())
+  .catch((error) => console.warn("[billing] payment hook not registered:", error?.message || error));
 
 /** The process-wide engine (lazy). */
 export const getAiPm = () => {

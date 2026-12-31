@@ -417,19 +417,22 @@ export const createPaymentPoints = (api) => {
       /^https?:\/\//i.test(reviewsUrl) ? ctx.t("handover.review", { link: reviewsUrl }) : "",
       ctx.t("handover.offer", { offer: ctx.t(`offer.${kind}`) }),
     ].filter(Boolean);
+    // Round 4 (F): a monthly project hands over each month's work once (month 2 on: its own key).
+    const month = Number(ctx.settings?.billing?.month) || 0;
+    const monthKey = month > 1 ? `:m${month}` : "";
     const result = await sendMessage(ctx, {
       kind: OUTBOX_KIND.HANDOVER,
       toRole: SENDER_ROLE.CLIENT,
       toUserId: ctx.client?.id,
       composed: { subject: subject(ctx, "subject.handover"), body: parts.join("\n\n") },
-      dedupeKey: "handover:client",
+      dedupeKey: `handover:client${monthKey}`,
     });
     if (result?.skipped && result.skipped !== "blocked") return result;
     await toExpert(ctx, {
       kind: OUTBOX_KIND.HANDOVER,
       key: "handover.expert",
       vars: { name: firstName(ctx.freelancer), project: `the ${String(ctx.project?.title || "project").trim()}` },
-      dedupeKey: "handover:expert",
+      dedupeKey: `handover:expert${monthKey}`,
     });
     state.handoverAt = ctx.now.toISOString();
     if (!result?.skipped) {

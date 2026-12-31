@@ -24,6 +24,7 @@ import { createAiPmTexts, hasOverride } from "./brain/messages.js";
 import { safeQuote } from "./escalations.js";
 import { checkOutgoing } from "./guard.js";
 import { looksLikeRequest } from "./chat-reader.js";
+import { hasChangeLimit, withoutRoundCount } from "./change-limit.js"; // round 4 (C2): "No limit" on change rounds
 
 const clean = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
 const stripEnd = (text) => clean(text).replace(/[\s.,;:!]+$/, "");
@@ -65,17 +66,18 @@ const LOCAL = {
     hinglish: "Noted. Is part ke {max} included change rounds use ho chuke hain, isliye hamari team ye change check karke jaldi reply karegi ({hours}).",
     hi: "ठीक है। इस हिस्से के {max} शामिल बदलाव राउंड पूरे हो चुके हैं, इसलिए हमारी टीम यह बदलाव देखकर जल्द जवाब देगी ({hours})।",
   },
+  // Round 4 (C2): no round numbers ("No limit" on change rounds is the default).
   "change.confirm": {
-    hinglish: "Noted. Aapka change expert ko bhej diya hai (change round {round} of {max}): \"{change}\". Naya version ready hote hi main aapko dikhaunga.",
-    hi: "ठीक है। आपका बदलाव एक्सपर्ट को भेज दिया गया है (बदलाव राउंड {round} / {max}): \"{change}\"। नया वर्ज़न तैयार होते ही मैं आपको दिखाऊँगा।",
+    hinglish: "Noted. Aapka change expert ko bhej diya hai: \"{change}\". Naya version ready hote hi main aapko dikhaunga.",
+    hi: "ठीक है। आपका बदलाव एक्सपर्ट को भेज दिया गया है: \"{change}\"। नया वर्ज़न तैयार होते ही मैं आपको दिखाऊँगा।",
   },
   "change.rework_confirm": {
-    hinglish: "Noted. Expert aapke feedback ke hisaab se ise dobara theek karenge: \"{change}\". Isse aapka koi change round use nahi hoga.",
-    hi: "ठीक है। एक्सपर्ट आपके फ़ीडबैक के हिसाब से इसे फिर से ठीक करेंगे: \"{change}\"। इससे आपका कोई बदलाव राउंड इस्तेमाल नहीं होगा।",
+    hinglish: "Noted. Expert aapke feedback ke hisaab se ise dobara theek karenge: \"{change}\". Ye ek fix hai, naya change nahi.",
+    hi: "ठीक है। एक्सपर्ट आपके फ़ीडबैक के हिसाब से इसे फिर से ठीक करेंगे: \"{change}\"। यह एक सुधार है, नया बदलाव नहीं।",
   },
   "change.expert_round": {
-    hinglish: "Hi {name}, client ne {project} par ek change maanga hai (change round {round} of {max}). Please ise pehle karein.",
-    hi: "नमस्ते {name}, क्लाइंट ने {project} पर एक बदलाव माँगा है (बदलाव राउंड {round} / {max})। कृपया इसे पहले करें।",
+    hinglish: "Hi {name}, client ne {project} par ek change maanga hai. Please ise pehle karein.",
+    hi: "नमस्ते {name}, क्लाइंट ने {project} पर एक बदलाव माँगा है। कृपया इसे पहले करें।",
   },
   "change.expert_extra": {
     hinglish: "Hi {name}, Catalance ne {project} par client ka ek extra change approve kiya hai. Please ise pehle karein.",
@@ -106,7 +108,7 @@ const writer = (brain, language) => {
     const own = hasOverride(overrides, key);
     if (own) used.add(key);
     if (language === "en" || own || !LOCAL[key]?.[language]) return t(key, vars);
-    return fill(LOCAL[key][language], vars);
+    return fill(vars && vars.max === "" ? withoutRoundCount(LOCAL[key][language]) : LOCAL[key][language], vars);
   };
   return { line, t, used };
 };
@@ -465,7 +467,7 @@ export const takeCarriedFacts = (settings) => {
 
 // ------------------------------------------------------------------ "new round" ↔ "rework" (the PM decides)
 
-const ROUND_CEILING = 10; // the plan store's limit
+const ROUND_CEILING = 200; // the plan store's limit (plan-builder.js REVISION_ROUND_CEILING)
 const httpError = (message, statusCode) => Object.assign(new Error(message), { statusCode, status: statusCode });
 
 /**
@@ -502,7 +504,8 @@ export const applyChangeRoundSwitch = async ({ prisma, aiProjectId, taskId, coun
   } else {
     phaseRounds = rounds + 1;
     if (phaseRounds > ROUND_CEILING) throw httpError(`A part can have at most ${ROUND_CEILING} change rounds.`, 400);
-    const extra = phaseRounds > maxRounds;
+    // Round 4: with "No limit" (maxRounds 0) a change is never an extra round.
+    const extra = hasChangeLimit(maxRounds) && phaseRounds > maxRounds;
     taskData = { revisionRound: extra ? null : phaseRounds, title: retitleChange(task.title, extra ? "EXTRA" : "ROUND") };
   }
   const updatedTask = await prisma.aiPmTask.update({ where: { id: task.id }, data: taskData });

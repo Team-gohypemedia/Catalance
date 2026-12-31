@@ -4,6 +4,58 @@
 
 import { gstFor } from "../../projects/project-payment-plan.js";
 import { PAYMENT_LINK_STATUS } from "./installment-links.js";
+// Round 4 (F): the months of a monthly service (project_billing_periods).
+import {
+  PERIOD_STATUS,
+  displayStatusOf,
+  isPeriodLink,
+  linkTimeOf,
+  periodAmounts,
+  periodLinkInstallment,
+  reminderTimeOf,
+} from "../../projects/monthly-billing/billing-periods.js";
+
+const MONTH_STATUS_TEXT = Object.freeze({
+  UPCOMING: "Not due yet",
+  DUE: "Due now, no link sent yet",
+  LINK_SENT: "Link sent, waiting for the client",
+  PAID: "Paid",
+  OVERDUE: "Not paid by the start day: the new month waits",
+  CANCELLED: "Cancelled (the project stopped)",
+});
+
+/** One month of a monthly service for the Payments card. */
+export const presentBillingPeriod = ({ period, billing, links = [], available = false, now = new Date() }) => {
+  const nowMs = new Date(now).getTime();
+  const { amount, gstAmount, totalAmount } = periodAmounts(period.amount);
+  const status = displayStatusOf(period, billing, now);
+  const rows = links.filter((row) => Number(row.installment) === periodLinkInstallment(period.periodNumber));
+  const open = rows.find((row) => row.status === PAYMENT_LINK_STATUS.CREATED && (!row.expiresAt || new Date(row.expiresAt).getTime() > nowMs)) || null;
+  const isOpen = [PERIOD_STATUS.UPCOMING, PERIOD_STATUS.DUE, PERIOD_STATUS.LINK_SENT, PERIOD_STATUS.OVERDUE].includes(status);
+  return {
+    periodNumber: Number(period.periodNumber),
+    label: `Month ${Number(period.periodNumber)}`,
+    startsOn: iso(period.startsOn),
+    endsOn: iso(period.endsOn),
+    baseAmount: amount,
+    gstAmount,
+    totalAmount,
+    status,
+    statusText: MONTH_STATUS_TEXT[status] || status,
+    linkGoesOutOn: billing && !period.linkSentAt && isOpen ? iso(linkTimeOf(period, billing)) : null,
+    linkSentAt: iso(period.linkSentAt),
+    reminderGoesOutOn: billing && period.linkSentAt && !period.remindedAt && isOpen ? iso(reminderTimeOf(period, billing)) : null,
+    remindedAt: iso(period.remindedAt),
+    overdueAt: iso(period.overdueAt),
+    paidAt: iso(period.paidAt),
+    planStartedAt: iso(period.aiPlanStartedAt),
+    workCheckedAt: iso(period.workCheckedAt),
+    openLink: open ? { id: open.id, shortUrl: open.shortUrl || null, createdAt: iso(open.createdAt), expiresAt: iso(open.expiresAt) } : null,
+    links: rows.map(presentLink),
+    canSend: Boolean(available && isOpen),
+    canCancel: Boolean(available && open),
+  };
+};
 
 export const TRACKER_STATUS = Object.freeze({ UPCOMING: "UPCOMING", DUE: "DUE", LINK_SENT: "LINK_SENT", PAID: "PAID", OVERDUE: "OVERDUE" });
 
@@ -65,9 +117,22 @@ const whenDueText = (installment, phases) => {
 /**
  * @returns the tracker the frontend shows (src/modules/project-manager/components/AiPmPaymentTracker.jsx)
  */
-export const buildPaymentTracker = ({ project, plan, links = [], aiProject = null, reminderDays = 5, available = false, razorpayReady = false, now = new Date() } = {}) => {
+export const buildPaymentTracker = ({
+  project,
+  plan,
+  links: allLinks = [],
+  aiProject = null,
+  reminderDays = 5,
+  available = false,
+  razorpayReady = false,
+  now = new Date(),
+  billing = null, // round 4 (F): { mode, linkDaysBefore, reminderAfterDays } of a monthly project
+  periods = [], // round 4 (F): its ProjectBillingPeriod rows
+  billingAvailable = false,
+} = {}) => {
   const state = aiProject?.settings?.payments && typeof aiProject.settings.payments === "object" ? aiProject.settings.payments : {};
   const nowMs = new Date(now).getTime();
+  const links = allLinks.filter((row) => !isPeriodLink(row)); // round 4 (F): month links are listed under their month
   const installments = (plan?.installments || []).map((installment) => {
     const seq = Number(installment.sequence);
     const key = String(seq);
@@ -129,5 +194,18 @@ export const buildPaymentTracker = ({ project, plan, links = [], aiProject = nul
       : null,
     reminderDays: Number(reminderDays) || 5,
     installments,
+    // Round 4 (F): monthly billing. null for a one-time project (every project made before it, too).
+    billing: billing
+      ? {
+          mode: billing.mode,
+          linkDaysBefore: Number(billing.linkDaysBefore) || 3,
+          reminderAfterDays: Number(billing.reminderAfterDays) || 2,
+          available: Boolean(billingAvailable),
+          months: (periods || [])
+            .slice()
+            .sort((a, b) => Number(a.periodNumber) - Number(b.periodNumber))
+            .map((period) => presentBillingPeriod({ period, billing, links: allLinks, available: available && billingAvailable, now })),
+        }
+      : null,
   };
 };

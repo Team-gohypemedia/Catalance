@@ -193,9 +193,22 @@ Recent Conversation History: ${JSON.stringify(conversationHistory)}
     });
 
     const data = await res.json().catch(() => null);
+    // Round 4 (E2): this call is counted in Admin → AI Usage (feature whatsapp_support_bot).
+    if (data?.usage) {
+      void import("./ai-usage.service.js")
+        .then(({ buildAiUsageContext, recordAiUsageEventSafe }) =>
+          recordAiUsageEventSafe({
+            context: buildAiUsageContext({ featureKey: "whatsapp_support_bot", visitorType: "system" }),
+            model: data.model || modelToUse,
+            usage: data.usage,
+            responseStatusCode: res.status,
+          })
+        )
+        .catch(() => null);
+    }
     const aiText = data?.choices?.[0]?.message?.content?.trim();
     if (aiText) return aiText;
-    
+
     console.warn("[WhatsApp Bot] OpenRouter API warning payload:", data);
     return "Thank you for reaching out to Catalance. How can we help with your project today?";
   } catch (err) {

@@ -33,6 +33,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import AdminAiCostPanel from "./AdminAiCostPanel";
 
 const DEFAULT_FILTERS = {
   days: "30",
@@ -468,6 +469,7 @@ const AdminAiUsage = () => {
             <TabsList>
               <TabsTrigger value="overview">Overview</TabsTrigger>
               <TabsTrigger value="events">Events</TabsTrigger>
+              <TabsTrigger value="cost">Cost and budget</TabsTrigger>
             </TabsList>
 
             <TabsContent value="overview" className="space-y-6">
@@ -721,6 +723,10 @@ const AdminAiUsage = () => {
                   </div>
                 </CardContent>
               </Card>
+            </TabsContent>
+
+            <TabsContent value="cost" className="space-y-4">
+              {activeTab === "cost" ? <AdminAiCostPanel /> : null}
             </TabsContent>
           </Tabs>
         </div>

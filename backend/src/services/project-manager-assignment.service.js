@@ -1,10 +1,21 @@
 import { prisma } from "../lib/prisma.js";
+import { canonicalServiceKey } from "../lib/service-aliases.js";
+import {
+  ACTIVE_PROJECT_EXCLUDED_STATUSES as EXCLUDED_STATUSES,
+  DEFAULT_MAX_ACTIVE_PROJECTS,
+  capacityTake,
+  getMaxActiveProjects,
+  isCountAtCapacity,
+} from "../modules/projects/pm-capacity.js";
+import { findMappedManagerId } from "../modules/projects/pm-per-service.js";
 
 const PROJECT_MANAGER_ROLE = "PROJECT_MANAGER";
 const ACTIVE_STATUS = "ACTIVE";
 // A PM's running projects (the capacity count) leave these statuses out; also used by pm-handover.js.
-export const ACTIVE_PROJECT_EXCLUDED_STATUSES = ["COMPLETED", "PAUSED", "DRAFT"];
-export const MAX_ACTIVE_PROJECTS = 10;
+export const ACTIVE_PROJECT_EXCLUDED_STATUSES = [...EXCLUDED_STATUSES];
+// The old fixed limit. The live limit is the admin setting "Max active projects per manager"
+// (modules/projects/pm-capacity.js getMaxActiveProjects: default 10, blank = no limit).
+export const MAX_ACTIVE_PROJECTS = DEFAULT_MAX_ACTIVE_PROJECTS;
 
 const normalizeText = (value) => String(value || "").trim();
 
@@ -40,9 +51,22 @@ export const getManagerAllowedServiceKeys = (profileDetails = {}) => {
 export const resolveProjectAssignmentServiceKey = (project = {}) =>
   normalizeServiceKey(project?.serviceKey) || normalizeServiceKey(project?.serviceType);
 
+// Every name the project's service goes by, through the shared alias groups (lib/service-aliases.js):
+// a WhatsApp / AI PM project that carries "seo" matches a PM who ticked "SEO / GMB" (slug "seo-gmb").
+// project.serviceSlug (the Admin → Services slug, added by withProjectServiceSlug when the project's
+// serviceKey is a Service id) is matched too.
+const projectServiceKeys = (project = {}) =>
+  Array.from(
+    new Set(
+      [project?.serviceKey, project?.serviceType, project?.serviceSlug]
+        .map((value) => canonicalServiceKey(value))
+        .filter(Boolean)
+    )
+  );
+
 export const isProjectManagerEligibleForProject = (manager = {}, project = {}) => {
-  const projectServiceKey = resolveProjectAssignmentServiceKey(project);
-  if (!projectServiceKey) return true;
+  const projectKeys = projectServiceKeys(project);
+  if (projectKeys.length === 0) return true;
 
   const profileDetails = asProfileDetailsObject(
     manager?.managerProfile?.profileDetails || manager?.profileDetails
@@ -53,7 +77,21 @@ export const isProjectManagerEligibleForProject = (manager = {}, project = {}) =
     return true;
   }
 
-  return allowedServiceKeys.includes(projectServiceKey);
+  const allowed = new Set(allowedServiceKeys.map((key) => canonicalServiceKey(key)).filter(Boolean));
+  return projectKeys.some((key) => allowed.has(key));
+};
+
+/** Adds serviceSlug when the project's serviceKey or serviceType is an Admin → Services id. Never throws. */
+export const withProjectServiceSlug = async (dbClient, project = {}) => {
+  if (!project || project.serviceSlug || typeof dbClient?.service?.findFirst !== "function") return project;
+  const ids = [project.serviceKey, project.serviceType].map((value) => String(value || "").trim()).filter((value) => /^[a-z0-9]{20,40}$/i.test(value));
+  if (!ids.length) return project;
+  try {
+    const service = await dbClient.service.findFirst({ where: { id: { in: ids } }, select: { slug: true } });
+    return service?.slug ? { ...project, serviceSlug: service.slug } : project;
+  } catch {
+    return project;
+  }
 };
 
 const sanitizeManagerForReturn = (manager) => {
@@ -62,7 +100,7 @@ const sanitizeManagerForReturn = (manager) => {
   return safeManager;
 };
 
-const MANAGER_CANDIDATE_SELECT = {
+const managerCandidateSelect = (limit) => ({
   id: true,
   fullName: true,
   email: true,
@@ -82,18 +120,18 @@ const MANAGER_CANDIDATE_SELECT = {
       status: { notIn: ACTIVE_PROJECT_EXCLUDED_STATUSES },
     },
     select: { id: true },
-    take: MAX_ACTIVE_PROJECTS + 1,
+    ...(capacityTake(limit) ? { take: capacityTake(limit) } : {}),
   },
-};
+});
 
-const fetchActiveProjectManagerCandidates = async ({ dbClient = prisma, excludeManagerId = null } = {}) => {
+const fetchActiveProjectManagerCandidates = async ({ dbClient = prisma, excludeManagerId = null, limit = DEFAULT_MAX_ACTIVE_PROJECTS } = {}) => {
   const managers = await dbClient.user.findMany({
     where: {
       role: PROJECT_MANAGER_ROLE,
       status: ACTIVE_STATUS,
       ...(excludeManagerId ? { id: { not: excludeManagerId } } : {}),
     },
-    select: MANAGER_CANDIDATE_SELECT,
+    select: managerCandidateSelect(limit),
   });
 
   return (Array.isArray(managers) ? managers : []).map((manager) => ({
@@ -111,18 +149,21 @@ const compareByLoadThenSeniority = (left, right) => {
   return new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime();
 };
 
-const filterAvailableEligibleManagers = (managers = [], project = {}) =>
+// limit: the max active projects per manager (null = no limit).
+const filterAvailableEligibleManagers = (managers = [], project = {}, limit = DEFAULT_MAX_ACTIVE_PROJECTS) =>
   managers
-    .filter((manager) => manager.activeProjectCount < MAX_ACTIVE_PROJECTS)
+    .filter((manager) => !isCountAtCapacity(manager.activeProjectCount, limit))
     .filter((manager) => isProjectManagerEligibleForProject(manager, project));
 
 export const findLeastLoadedActiveProjectManager = async ({
   dbClient = prisma,
-  project = {},
+  project: rawProject = {},
   excludeManagerId = null,
 } = {}) => {
-  const managers = await fetchActiveProjectManagerCandidates({ dbClient, excludeManagerId });
-  const eligibleManagers = filterAvailableEligibleManagers(managers, project).sort(
+  const limit = await getMaxActiveProjects(dbClient);
+  const project = await withProjectServiceSlug(dbClient, rawProject);
+  const managers = await fetchActiveProjectManagerCandidates({ dbClient, excludeManagerId, limit });
+  const eligibleManagers = filterAvailableEligibleManagers(managers, project, limit).sort(
     compareByLoadThenSeniority
   );
 
@@ -187,9 +228,9 @@ export const getManagerBudgetBand = (manager = {}) => {
  * Order: project's band -> each higher band in turn -> PMs with no band set
  * (last resort) -> null (caller alerts admin).
  * Within a tier: fewest active projects first, then oldest PM account.
- * Service-key eligibility and MAX_ACTIVE_PROJECTS capacity always apply.
+ * Service-key eligibility and the max active projects (maxActiveProjects; null = no limit) always apply.
  */
-export const selectProjectManagerByBudgetBand = ({ managers = [], project = {} } = {}) => {
+export const selectProjectManagerByBudgetBand = ({ managers = [], project = {}, maxActiveProjects = DEFAULT_MAX_ACTIVE_PROJECTS } = {}) => {
   const projectBand = resolveBudgetBandForAmount(project?.budget);
   const startIndex = Math.max(0, BUDGET_BAND_KEYS.indexOf(projectBand));
   const available = filterAvailableEligibleManagers(
@@ -201,7 +242,8 @@ export const selectProjectManagerByBudgetBand = ({ managers = [], project = {} }
           ? manager.managedProjects.length
           : 0,
     })),
-    project
+    project,
+    maxActiveProjects
   );
 
   for (let index = startIndex; index < BUDGET_BAND_KEYS.length; index += 1) {
@@ -234,13 +276,47 @@ export const selectProjectManagerByBudgetBand = ({ managers = [], project = {} }
   return { manager: null, projectBand, matchedBand: null, strategy: "none" };
 };
 
+/**
+ * "Project manager per service" (modules/projects/pm-per-service.js): the PM an admin mapped to the
+ * project's service wins when they are active, not excluded and under the max active projects. Their
+ * profile's service ticks are not checked: the mapping is the admin's own choice for that service.
+ * Pure: mappedManagerId comes from findMappedManagerId. → the manager row or null.
+ */
+export const pickMappedProjectManager = ({ managers = [], mappedManagerId = null, maxActiveProjects = DEFAULT_MAX_ACTIVE_PROJECTS } = {}) => {
+  if (!mappedManagerId) return null;
+  const manager = (Array.isArray(managers) ? managers : []).find((entry) => String(entry?.id) === String(mappedManagerId));
+  if (!manager || String(manager.status || ACTIVE_STATUS).toUpperCase() !== ACTIVE_STATUS) return null;
+  const count = Number.isFinite(manager.activeProjectCount)
+    ? manager.activeProjectCount
+    : Array.isArray(manager.managedProjects)
+      ? manager.managedProjects.length
+      : 0;
+  return isCountAtCapacity(count, maxActiveProjects) ? null : manager;
+};
+
 export const findBudgetBandProjectManager = async ({
   dbClient = prisma,
-  project = {},
+  project: rawProject = {},
   excludeManagerId = null,
+  usePerService = true,
 } = {}) => {
-  const managers = await fetchActiveProjectManagerCandidates({ dbClient, excludeManagerId });
-  const selection = selectProjectManagerByBudgetBand({ managers, project });
+  const limit = await getMaxActiveProjects(dbClient);
+  const project = await withProjectServiceSlug(dbClient, rawProject);
+  const managers = await fetchActiveProjectManagerCandidates({ dbClient, excludeManagerId, limit });
+  if (usePerService) {
+    const mapped = await findMappedManagerId(dbClient, project);
+    const manager = pickMappedProjectManager({ managers, mappedManagerId: mapped?.managerId, maxActiveProjects: limit });
+    if (manager) {
+      return {
+        manager: sanitizeManagerForReturn(manager),
+        projectBand: resolveBudgetBandForAmount(project?.budget),
+        matchedBand: getManagerBudgetBand(manager),
+        strategy: "service_mapping",
+        serviceId: mapped.serviceId,
+      };
+    }
+  }
+  const selection = selectProjectManagerByBudgetBand({ managers, project, maxActiveProjects: limit });
   return {
     ...selection,
     manager: sanitizeManagerForReturn(selection.manager),

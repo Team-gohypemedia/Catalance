@@ -82,9 +82,11 @@ import { getSopFromTitle } from "../../../../src/shared/data/sopTemplates.js";
 import { resolveProjectPaymentPlan } from "../projects/project-payment-plan.js";
 import { buildPhaseOrderMap, isTaskPhaseLockedByPayment } from "../../../../src/shared/lib/project-verification-gates.js";
 import { createPaymentPoints } from "./payments/payment-points.js"; // WS-D
+import { createMonthlyBilling, findMonthlyProjectIdsWith } from "./billing/monthly-billing.js"; // round 4 (F): monthly services
 // Round 3: who leads each task (the SOP's assignedRole, else the shared default, today the expert) and one task list with Catalance.
 import { LEAD_ROLE, leadRoleOfTask, leadRolesForProject, withLeadRoles } from "./task-roles.js";
 import { aiTaskSyncPatch, taskKeySet } from "./task-sync.js";
+import { hasChangeLimit, maxForTexts } from "./change-limit.js"; // round 4: 0 = no limit on change rounds
 
 const DONE_TASK_STATUSES = [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED, TASK_STATUS.COMPLETED];
 const LANGUAGES = ["en", "hi", "hinglish"];
@@ -657,6 +659,9 @@ export const createAiPmEngine = (deps = {}) => {
       };
       logChange(ctx, { entity: "escalation", id: row.id, note: "alert text replaced: the original would be blocked by the safety check" });
     }
+    // Round 4 (C2, senior's doc 3.4): the alert carries the project's page in the PM dashboard.
+    const pmLink = typeof deps.pmPageUrl === "function" ? deps.pmPageUrl(ctx.project?.id || ctx.aiProject.projectId) : null;
+    if (pmLink && !String(composed.body || "").includes(pmLink)) composed = { ...composed, body: `${composed.body}\nOpen the project: ${pmLink}` };
     await sendMessage(ctx, {
       kind: OUTBOX_KIND.ESCALATION,
       toRole: "PM",
@@ -787,6 +792,21 @@ export const createAiPmEngine = (deps = {}) => {
     sendDailyTasks: (...args) => sendDailyTasks(...args),
     markVerified: (options) => markSopTasksVerified({ prisma, ...options }),
     phaseReadySpec: phaseReadyEscalation,
+  });
+
+  // Round 4 (F): monthly billing for social media, SEO and ads (billing/monthly-billing.js).
+  const monthlyBilling = createMonthlyBilling({
+    prisma,
+    getPayments: () => (typeof deps.payments === "function" ? deps.payments() : deps.payments || null),
+    projectPageUrl: typeof deps.projectPageUrl === "function" ? deps.projectPageUrl : undefined,
+    sopLibrary,
+    buildPlan,
+    logger,
+    sendMessage: (...args) => sendMessage(...args),
+    raiseEscalation: (...args) => raiseEscalation(...args),
+    logChange: (...args) => logChange(...args),
+    languageFor: (...args) => languageFor(...args),
+    updatePhase: (...args) => updatePhase(...args),
   });
 
   const approvePhase = async (ctx, phase, message) => {
@@ -1032,7 +1052,7 @@ export const createAiPmEngine = (deps = {}) => {
   /** "Noted. Your change was sent to the expert (change round 1 of 2)" right away, in the client's words. */
   const sendChangeConfirm = async (ctx, message, { round = null, words, rework = false }) => {
     if (ctx.silent || message?.senderRole !== SENDER_ROLE.CLIENT) return null;
-    const composed = changeConfirm({ project: ctx.project, round, max: ctx.rules.maxRevisionRounds, words, rework, brain: ctx.brain, language: languageFor(ctx, SENDER_ROLE.CLIENT) });
+    const composed = changeConfirm({ project: ctx.project, round, max: maxForTexts(ctx.rules.maxRevisionRounds), words, rework, brain: ctx.brain, language: languageFor(ctx, SENDER_ROLE.CLIENT) });
     return sendMessage(ctx, {
       kind: OUTBOX_KIND.CHANGE_CONFIRM,
       toRole: SENDER_ROLE.CLIENT,
@@ -1058,7 +1078,7 @@ export const createAiPmEngine = (deps = {}) => {
       project: ctx.project,
       freelancer: ctx.freelancer,
       round,
-      max: ctx.rules.maxRevisionRounds,
+      max: maxForTexts(ctx.rules.maxRevisionRounds),
       words,
       about: about?.title || null,
       rework: kind === "REWORK",
@@ -1082,7 +1102,7 @@ export const createAiPmEngine = (deps = {}) => {
   // `about`: the task the change is about (null = the whole phase).
   const CHANGE_DUE_HOUR = 18;
   const addChangeTask = async (ctx, phase, { summary, content, messageId, round, kind = null, about = null }) => {
-    const extra = round != null && round > ctx.rules.maxRevisionRounds;
+    const extra = round != null && hasChangeLimit(ctx.rules.maxRevisionRounds) && round > ctx.rules.maxRevisionRounds;
     const taskKind = kind === "REWORK" ? "REWORK" : extra ? "EXTRA" : "ROUND";
     // WS-B1: the client's exact words stay in the title (amounts, money words and secrets redacted).
     const title = changeTaskTitle({ summary, content, kind: taskKind });
@@ -1134,7 +1154,9 @@ export const createAiPmEngine = (deps = {}) => {
     }
     const rounds = phase.revisionRounds || 0;
     const maxRounds = ctx.rules.maxRevisionRounds;
-    if (rounds >= maxRounds) {
+    // Round 4: with "No limit" (0) every change goes to the expert; nothing is escalated for the count.
+    const limited = hasChangeLimit(maxRounds);
+    if (limited && rounds >= maxRounds) {
       const spec = fourthRevisionEscalation({ projectTitle: ctx.project.title, message, phase, summary: tag.summary, maxRounds });
       ctx.settings.pendingChangeRequests = {
         ...(ctx.settings.pendingChangeRequests || {}),
@@ -1147,12 +1169,12 @@ export const createAiPmEngine = (deps = {}) => {
     const round = rounds + 1;
     const patch = { revisionRounds: round };
     if (phase.status === PHASE_STATUS.AWAITING_APPROVAL) Object.assign(patch, { status: PHASE_STATUS.IN_PROGRESS, approvalRequestedAt: null });
-    await updatePhase(ctx, phase, patch, `client change request (round ${round} of ${maxRounds})`);
+    await updatePhase(ctx, phase, patch, limited ? `client change request (round ${round} of ${maxRounds})` : `client change request (change ${round}, no limit)`);
     await addChangeTask(ctx, phase, { summary: tag.summary, content: message.content, messageId: message.id, round, about });
     await holdOriginal(ctx, about);
     // WS-B1: the client is told right away; the daily update repeats it only when that did not go out.
     const confirm = await sendChangeConfirm(ctx, message, { round, words: message.content });
-    if (!confirm || confirm.skipped) ctx.moved.push(ctx.t("fact.change_added", { round, max: maxRounds }));
+    if (!confirm || confirm.skipped) ctx.moved.push(ctx.t("fact.change_added", { round, max: maxForTexts(maxRounds) }));
   };
 
   /**
@@ -2462,6 +2484,44 @@ export const createAiPmEngine = (deps = {}) => {
       return runWithLog(ctx, () => paymentPoints.sendLinkNow(ctx, { sequence, userId }));
     });
 
+  // ---------------- public: monthly billing (round 4, F) ----------------
+  /** The months of a monthly project: link, one reminder, overdue, start of the month's plan. Never on a paused AI. */
+  const runBilling = (aiProjectId, { trigger = "schedule" } = {}) =>
+    withLock(aiProjectId, async () => {
+      const aiProject = await prisma.aiPmProject.findUnique({ where: { id: aiProjectId } });
+      if (!aiProject) return { skipped: "not_found" };
+      if (aiProject.status === PROJECT_STATUS.PAUSED || aiProject.status === PROJECT_STATUS.STOPPED) return { skipped: String(aiProject.status).toLowerCase() };
+      const ctx = await loadContext(aiProject, { kind: RUN_KIND.EVENT, trigger: `billing:${trigger}`, lazyLog: true });
+      return runWithLog(ctx, () => monthlyBilling.run(ctx));
+    });
+
+  /** Staff pressed Send / Resend on a month of the Payments card. */
+  const sendBillingLink = (aiProjectId, { periodNumber, userId = null } = {}) =>
+    withLock(aiProjectId, async () => {
+      const aiProject = await prisma.aiPmProject.findUnique({ where: { id: aiProjectId } });
+      if (!aiProject) throw httpError("AI project not found", 404);
+      const ctx = await loadContext(aiProject, { kind: RUN_KIND.MANUAL, trigger: `send_month_link:${userId || "-"}` });
+      return runWithLog(ctx, () => monthlyBilling.sendLinkNow(ctx, { periodNumber, userId }));
+    });
+
+  /** The hourly billing job: every project with a month to act on (one at a time, errors logged). */
+  const runMonthlyBillingAll = async ({ trigger = "schedule" } = {}) => {
+    const findMonthlyProjectIds = typeof deps.findMonthlyProjectIds === "function" ? deps.findMonthlyProjectIds : findMonthlyProjectIdsWith(prisma);
+    const projectIds = await monthlyBilling.projectsToRun({ findMonthlyProjectIds });
+    const results = [];
+    for (const projectId of projectIds) {
+      try {
+        const aiProject = await prisma.aiPmProject.findUnique({ where: { projectId }, select: { id: true } });
+        if (!aiProject) continue; // the AI does not run this project: the Payments card shows the month to send by hand
+        results.push({ id: aiProject.id, result: await runBilling(aiProject.id, { trigger }) });
+      } catch (error) {
+        logger.error?.(`[AI PM] billing run failed for project ${projectId}:`, error?.message || error);
+        results.push({ projectId, error: String(error?.message || error) });
+      }
+    }
+    return results;
+  };
+
   // ---------------- public: drafts and plan edits by the human PM ----------------
   const manualLog = async (aiProjectId, { userId, action, change, result }) => {
     const now = new Date(nowFn());
@@ -2718,6 +2778,12 @@ export const createAiPmEngine = (deps = {}) => {
   return {
     startProject,
     startAtPayment: expertFlow.startAtPayment, // WS-E
+    // Round 4 (C2): resolves once the project's current run (e.g. the start at payment and its welcome) is
+    // over, so the WhatsApp Sales Bot shows the experts after the AI PM's intro. Never rejects.
+    whenIdle: (projectId) => (locks.get(`project:${projectId}`) || Promise.resolve()).then(
+      () => undefined,
+      () => undefined
+    ),
     retryStartAtPayment: expertFlow.retryStartAtPayment, // WS-E
     attachExpert: expertFlow.attachExpert, // WS-E
     listStartable,
@@ -2737,6 +2803,9 @@ export const createAiPmEngine = (deps = {}) => {
     confirmPhasePayment,
     checkPayments, // WS-D
     sendPaymentLink, // WS-D
+    runBilling, // round 4 (F)
+    sendBillingLink, // round 4 (F)
+    runMonthlyBillingAll, // round 4 (F)
     getRecord,
     sendDraft,
     discardDraft,

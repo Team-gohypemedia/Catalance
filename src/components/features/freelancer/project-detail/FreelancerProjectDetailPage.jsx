@@ -47,6 +47,8 @@ import {
 } from "@/shared/lib/user-display";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+// round 4 (C2, senior's doc 3.4): the project manager's card (name, photo, WhatsApp from their account).
+import ProjectManagerWelcomeCard from "@/components/features/client/ProjectManagerWelcomeCard";
 import {
   Dialog,
   DialogContent,
@@ -470,17 +472,10 @@ const FreelancerProjectDetailContent = () => {
     const websiteType = extractField("Website type");
     const techStack = extractField("Tech stack");
     const timeline = extractField("Timeline");
-    const rawBudget = extractField("Budget");
-    let budget = rawBudget;
-    if (rawBudget) {
-      // Parse numeric value, reduce by 50%, and reformat
-      const numericBudget = parseFloat(rawBudget.replace(/[^0-9.]/g, ""));
-      if (!isNaN(numericBudget)) {
-        const reducedBudget = Math.round(numericBudget * 0.5);
-        const currency = rawBudget.match(/[A-Z$€£¥₹]+/i)?.[0] || "INR";
-        budget = `${currency} ${reducedBudget.toLocaleString()}`;
-      }
-    }
+    // Round 4 (C1): never re-read a "Budget" line of the brief (the client's money). The expert sees
+    // their own pay, as the server sends it (freelancerPay / budget on a freelancerView payload).
+    const ownPay = Math.round(Number(project?.freelancerPay ?? (project?.freelancerView ? project?.budget : 0)) || 0);
+    const budget = ownPay > 0 ? formatINR(ownPay) : null;
     const hosting = extractField("Hosting");
     const domain = extractField("Domain");
     const integrations = extractField("Integrations");
@@ -517,7 +512,7 @@ const FreelancerProjectDetailContent = () => {
       { label: "Timeline", value: timeline },
       ...(showExtended
         ? [
-            { label: "Budget", value: budget },
+            { label: "You earn", value: budget },
             { label: "Hosting", value: hosting },
             { label: "Domain", value: domain },
             { label: "Integrations", value: integrations },
@@ -1934,6 +1929,14 @@ const FreelancerProjectDetailContent = () => {
             onTriggerAudit={handleTriggerAuditHeader}
             onOpenCatalystDialog={() => setReportOpen(true)}
           />
+
+          {activeProjectManager ? (
+            <ProjectManagerWelcomeCard
+              manager={activeProjectManager}
+              title={`${activeProjectManager.fullName} is the project manager of this project.`}
+              subtitle="Message them for anything about this project: questions, blockers or changes."
+            />
+          ) : null}
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
             <FreelancerProjectDetailMainColumn

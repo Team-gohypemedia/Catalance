@@ -278,7 +278,7 @@ test("proposal-doc: title, business, included list, price + GST, 20/40/40 table,
   assert.match(seo, /Pay in 3 parts, each \+ 18% GST: 20% to start, 40% after phase 2 \(the first half of the work\) is approved and 40% after phase 3, before the final handover\./);
   assert.match(seo, /\| 3 \(40%\) \| After phase 3, before the final handover \|/);
   assert.match(markdown, /If we can't assign an expert within 48 hours, you get a full refund\./);
-  assert.match(markdown, /- Up to 3 rounds of changes in each phase, free\./);
+  assert.match(markdown, /- Free changes in each phase until you approve it\./); // round 4: no limit by default
   assert.match(markdown, /- Your own project manager keeps the work on track and sends you daily updates\./);
   assert.match(buildProposal({ brief, options, chosenOption: "basic", amount: 12000, rounds: 5 }).markdown, /Up to 5 rounds of changes in each phase, free\./);
   assert.match(markdown, /2 to 3 weeks/);

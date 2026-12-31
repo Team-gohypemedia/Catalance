@@ -5,6 +5,8 @@ import { sendNotificationToUser } from "../lib/notification-util.js";
 import { FREELANCER_PROFILE_SAFE_SELECT } from "../modules/users/freelancer-profile.select.js";
 import { getServicePositiveKeywordsByName } from "../data/service-positive-keywords.js";
 import { freelancerPayForProject, stripBudgetText } from "../modules/projects/freelancer-view.js";
+import { clientBusinessLabel, clientNamesOf, hideClientIdentity } from "../modules/experts/client-label.js";
+import { APPROVED_EXPERT_STATUS } from "../modules/experts/approval.js";
 
 const DEFAULT_PAGE_LIMIT = 20;
 const DEFAULT_MAX_CANDIDATES = 80;
@@ -460,10 +462,12 @@ const mapLiveProjectCardPayload = (project = {}) => {
   const expertPay = clientBudget ? freelancerPayForProject({ ...project, budget: clientBudget, proposals: [] }) : 0;
   const budget = expertPay > 0 ? expertPay : null;
   const proposal = Array.isArray(project?.proposals) ? project.proposals[0] : null;
+  // Round 4 (C1): an open project is shown to experts who are not hired: no client name in its texts.
+  const hide = { names: clientNamesOf(project), label: clientBusinessLabel(project) };
 
   return {
     id: project.id,
-    title: firstTextValue(project?.title) || "Untitled Project",
+    title: hideClientIdentity(firstTextValue(project?.title) || "Untitled Project", hide),
     serviceKey: serviceKey || "",
     serviceName,
     subCategory: subCategory || null,
@@ -471,9 +475,11 @@ const mapLiveProjectCardPayload = (project = {}) => {
     budgetSummary: null,
     timeline: timeline || null,
     duration: firstTextValue(project?.duration) || null,
-    summary: stripBudgetText(resolveLiveProjectSummary(project)),
-    description: stripBudgetText(firstTextValue(project?.description) || ""),
-    clientName: firstTextValue(project?.clientName) || null,
+    summary: hideClientIdentity(stripBudgetText(resolveLiveProjectSummary(project)), hide),
+    description: hideClientIdentity(stripBudgetText(firstTextValue(project?.description) || ""), hide),
+    // Round 4 privacy: experts see the business name (fallback business type + service), never the
+    // client's own name (experts/client-label.js).
+    clientName: clientBusinessLabel(project),
     companyName: firstTextValue(project?.businessName) || null,
     createdAt: project.createdAt,
     postedAt: project.createdAt,
@@ -927,7 +933,9 @@ const buildTier1Where = (
     {
       freelancer: {
         role: "FREELANCER",
-        status: { in: ["ACTIVE", "PENDING_APPROVAL"] },
+        // Round 4 approval gate: approved experts only (ACTIVE + onboarding complete, experts/approval.js).
+        status: APPROVED_EXPERT_STATUS,
+        onboardingComplete: true,
         OR: profileAvailabilityConditions,
       },
     },
@@ -2064,7 +2072,9 @@ export const getMarketplace = asyncHandler(async (req, res) => {
       { role: "FREELANCER" },
       { roles: { has: "FREELANCER" } },
     ],
-    status: { in: ["ACTIVE", "PENDING_APPROVAL"] },
+    // Round 4 approval gate: approved experts only (ACTIVE + onboarding complete, experts/approval.js).
+    status: APPROVED_EXPERT_STATUS,
+    onboardingComplete: true,
   };
 
   const rawUsers = await prisma.user.findMany({
@@ -2260,6 +2270,7 @@ export const getMarketplaceLiveProjects = asyncHandler(async (req, res) => {
   const rows = await prisma.project.findMany({
     where: {
       status: "OPEN",
+      deletedAt: null, // round 4 (D)
       proposals: {
         none: { status: "ACCEPTED" },
       },

@@ -96,7 +96,11 @@ test("bot-texts: a built-in text (any language) is not an override; an admin tex
   const builtIn = createTexts({}, "hi");
   assert.equal(adminTemplate(builtIn, "sales.paid"), null);
   assert.equal(salesText(builtIn, "sales.paid", "hi", { name: "Priya" }), salesBuiltIn("sales.paid", "hi").replace("{name}", "Priya"));
-  const admin = createTexts({ "sales.paid": "Got it {name}, thank you! {plan}" }, "hi");
+  // Round 4 (one language per chat): the admin's English text is for English chats; a Hindi chat gets the
+  // team's own Hindi text ("hi:<key>"), else the built-in Hindi one (never the English edit).
+  assert.equal(adminTemplate(createTexts({ "sales.paid": "Got it {name}, thank you! {plan}" }, "hi"), "sales.paid"), null);
+  assert.equal(adminTemplate(createTexts({ "sales.paid": "Got it {name}, thank you! {plan}" }, "en"), "sales.paid"), "Got it {name}, thank you! {plan}");
+  const admin = createTexts({ "sales.paid": "Thanks {name}!", "hi:sales.paid": "Got it {name}, thank you! {plan}" }, "hi");
   assert.equal(adminTemplate(admin, "sales.paid"), "Got it {name}, thank you! {plan}");
   assert.equal(salesText(admin, "sales.paid", "hi", { name: "Priya" }), `Got it Priya, thank you! ${getAnswer("payment_plan", "hi")}`);
   assert.equal(salesText(null, "sales.ok", "en"), "No problem.");
@@ -141,7 +145,8 @@ test("in a turn (turn.t): the admin's sales.* texts and proposal.plan reach the 
   };
   const s = setupSales({
     brain,
-    settingsOverrides: { links: { reviewsUrl: "https://g.page/r/abc", samples: { website: [{ title: "Cafe site", url: "https://cafe.example" }], app: [{ title: "Other", url: "https://app.example" }] } } },
+    // round 4 (B1): "Send reviews and samples only when asked" off → they go just before the pay link.
+    settingsOverrides: { links: { onlyWhenAsked: false, reviewsUrl: "https://g.page/r/abc", samples: { website: [{ title: "Cafe site", url: "https://cafe.example" }], app: [{ title: "Other", url: "https://app.example" }] } } },
   });
   const out = await toProposal(s);
   assert.match(bodyOf(out[0]), /^Here's what you told me:/);
