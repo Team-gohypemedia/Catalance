@@ -55,13 +55,18 @@ import { EditProjectDialog } from "@/modules/project-manager/components/project/
 import { ChangePriceDialog } from "@/modules/project-manager/components/project/ChangePriceDialog";
 import { PauseResumeDialog } from "@/modules/project-manager/components/project/PauseResumeDialog";
 import { ClientProfileDialog, ProjectBriefDialog } from "@/modules/project-manager/components/project/ProjectBriefDialogs";
+import { ProjectHealthCard } from "@/modules/project-manager/components/project/ProjectHealthCard";
+import { ManagerHistoryList } from "@/modules/project-manager/components/project/ManagerHistoryList";
+import { AssignPmDialog } from "@/modules/project-manager/components/assign/AssignPmDialog";
+import { GiveBackToAiButton } from "@/modules/project-manager/components/assign/GiveBackToAiButton";
+import { aiPmApi } from "@/modules/project-manager/services/ai-pm-api";
+import { defaultSopTaskRole } from "@/shared/lib/sop-task-roles";
+import {
+  AI_MANAGER_LABEL,
+  managedByText,
+  pmProjectHealthApi,
+} from "@/modules/project-manager/services/pm-project-health-api";
 
-const getTaskLeadRole = (phaseId) => {
-  const normalizedPhase = String(phaseId || "");
-  if (normalizedPhase === "1") return "CLIENT";
-  if (normalizedPhase === "4") return "PROJECT_MANAGER";
-  return "FREELANCER";
-};
 
 const FINISHED_REASON = "This project is finished.";
 
@@ -99,6 +104,7 @@ const ProjectDetailsPage = () => {
   const [editOpen, setEditOpen] = useState(false);
   const [priceOpen, setPriceOpen] = useState(false);
   const [pauseDialog, setPauseDialog] = useState({ open: false, mode: "pause" });
+  const [assignOpen, setAssignOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const [closureBlockers, setClosureBlockers] = useState([]);
   const [activePhaseValue, setActivePhaseValue] = useState("");
@@ -136,11 +142,37 @@ const ProjectDetailsPage = () => {
     [authFetch]
   );
 
+  // The shared project health (GET /pm/projects/:id/health): who the work waits on, tasks done of
+  // all tasks, open issues, drafts, silent and who manages the project, the same as every other PM
+  // page. null when the server has none yet (404) or it could not be read: the page then keeps its
+  // own counts (parts done, per-part "Blocked by").
+  const healthResource = useAsyncResource(
+    () => pmProjectHealthApi.getHealth(authFetch, projectId).catch(() => null),
+    [authFetch, projectId]
+  );
+  // Who managed the project, from when and why (null on an older server: the list is hidden).
+  const managerHistory = useAsyncResource(
+    () => pmProjectHealthApi.getManagerHistory(authFetch, projectId).catch(() => null),
+    [authFetch, projectId]
+  );
+  // The AI project manager entry of this project, if the AI runs here (status, taken over).
+  const aiProjects = useAsyncResource(
+    () => aiPmApi.listProjects(authFetch).catch(() => null),
+    [authFetch]
+  );
+
   const refreshDetails = () => details.refresh().catch(() => null);
   const refreshMessages = () => messages.refresh().catch(() => null);
+  const refreshHealth = () => healthResource.silentRefresh().catch(() => null);
   const reloadProject = () => {
     refreshDetails();
     record.refresh().catch(() => null);
+    refreshHealth();
+  };
+  const reloadManager = () => {
+    reloadProject();
+    managerHistory.silentRefresh().catch(() => null);
+    aiProjects.silentRefresh().catch(() => null);
   };
 
   useEffect(() => {
@@ -602,7 +634,8 @@ const ProjectDetailsPage = () => {
       const key = `${task.phase}-${task.id}`;
       const isVerified = verifiedTaskSet.has(key);
       const isCompleted = completedTaskSet.has(key);
-      const leadRole = task.assignedRole || getTaskLeadRole(task.phase);
+      // The same rule as the AI project manager and the project health (src/shared/lib/sop-task-roles.js).
+      const leadRole = task.assignedRole || defaultSopTaskRole(task.phase);
       const phaseName =
         sopTemplate?.phases?.find((phase) => String(phase.id) === String(task.phase))?.name ||
         `Part ${task.phase}`;
@@ -674,19 +707,27 @@ const ProjectDetailsPage = () => {
       const pendingTasks = phaseTasks.filter((task) => task.status === "PENDING");
       const pendingLeads = Array.from(new Set(pendingTasks.map((task) => task.leadName).filter(Boolean)));
 
+      // Everyone this part waits on, by the shared rule: a done task that is not checked waits on the
+      // client; a task still to do waits on its lead. Both are named when both hold, so the part never
+      // blames only one side.
       let stuckOn = "Nothing";
       let stuckNote = "All tasks in this part are clear.";
-
+      const blockers = [];
+      const notes = [];
       if (completedPendingVerification.length > 0) {
-        stuckOn = clientProfile.clientName || "Client";
-        stuckNote = `${completedPendingVerification.length} ${completedPendingVerification.length === 1 ? "task" : "tasks"} done by the expert, waiting for a check by the client.`;
-      } else if (pendingTasks.length > 0) {
-        const leadPreview = pendingLeads.slice(0, 2).join(", ");
-        stuckOn = leadPreview || "The people on this part";
-        if (pendingLeads.length > 2) {
-          stuckOn = `${leadPreview} +${pendingLeads.length - 2}`;
-        }
-        stuckNote = `${pendingTasks.length} ${pendingTasks.length === 1 ? "task" : "tasks"} still to do in this part.`;
+        blockers.push(clientProfile.clientName || "Client");
+        notes.push(`${completedPendingVerification.length} ${completedPendingVerification.length === 1 ? "task is" : "tasks are"} done and waiting for a check by the client.`);
+      }
+      if (pendingTasks.length > 0) {
+        pendingLeads.forEach((name) => {
+          if (!blockers.includes(name)) blockers.push(name);
+        });
+        notes.push(`${pendingTasks.length} ${pendingTasks.length === 1 ? "task" : "tasks"} still to do in this part.`);
+      }
+      if (blockers.length > 0 || notes.length > 0) {
+        const preview = blockers.slice(0, 2).join(", ");
+        stuckOn = blockers.length > 2 ? `${preview} +${blockers.length - 2}` : preview || "The people on this part";
+        stuckNote = notes.join(" ");
       }
 
       return {
@@ -775,12 +816,15 @@ const ProjectDetailsPage = () => {
     );
   }
 
+  const healthData = healthResource.data || null;
+  const health = healthData?.health || null;
   const facts = readProjectFacts({
     details: details.data,
     record: projectRecord,
     meetings: projectMeetings,
     hasExpert: Boolean(freelancerProfile),
     projectId,
+    health,
   });
   const nextStep = pickNextStep(facts);
   const badge = projectBadge(facts);
@@ -801,6 +845,25 @@ const ProjectDetailsPage = () => {
   const chatPeople = expertName
     ? `You, ${clientName} (client) and ${expertName} (expert)`
     : `You and ${clientName} (client). No expert yet.`;
+  // The AI project manager on this project (from the AI list), and who manages the project now.
+  const aiEntry = Array.isArray(aiProjects.data)
+    ? aiProjects.data.find((entry) => String(entry?.projectId) === String(projectId)) || null
+    : null;
+  const aiRunning = Boolean(aiEntry) && String(aiEntry.status || "").toUpperCase() !== "STOPPED";
+  // "Give back to AI" only when the AI runs here and a person has taken over its chat
+  // (AiPmProject.takeoverById: "Take over" on the AI page or "Assign human PM" both set it).
+  const aiTakenOver = aiRunning && Boolean(aiEntry.takenOver);
+  // Without the shared health: the AI manages while it is running and nobody took over (the health's rule).
+  const aiManages = Boolean(aiEntry) && String(aiEntry.status || "").toUpperCase() === "ACTIVE" && !aiEntry.takenOver;
+  const fallbackManager = aiManages ? AI_MANAGER_LABEL : managerName || "No project manager yet";
+  const managedBy = health?.managedBy
+    ? managedByText(health.managedBy, managerName || "A project manager")
+    : fallbackManager;
+  const healthNames = {
+    client: healthData?.client?.name || clientProfile.clientName || "",
+    expert: healthData?.expert?.name || expertName,
+    manager: healthData?.manager?.name || health?.managedBy?.pmName || managerName,
+  };
 
   const openChangeExpert = () => {
     setSearchParams(
@@ -838,7 +901,15 @@ const ProjectDetailsPage = () => {
         setPauseDialog({ open: true, mode: "resume" });
         break;
       case "sop-editor":
+      case "work-plan":
         setActiveTab("work-plan");
+        break;
+      case "messages":
+        // "Message the expert" / "Message the client": open the chat with that audience chosen.
+        if (action.scope === "CLIENT" || (action.scope === "FREELANCER" && freelancerProfile)) {
+          setMessageScope(action.scope);
+        }
+        setActiveTab("messages");
         break;
       case "phase":
         openPhase(action.phase);
@@ -895,6 +966,14 @@ const ProjectDetailsPage = () => {
                 </>
               ) : null}
             </p>
+            {health || !aiProjects.loading ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-muted-foreground">
+                <span>
+                  Managed by <span className="font-medium text-foreground">{managedBy}</span>
+                </span>
+                {aiTakenOver && !isFinished ? <GiveBackToAiButton projectId={String(projectId)} onDone={reloadManager} /> : null}
+              </div>
+            ) : null}
           </div>
 
           <ProjectActionsMenu
@@ -907,6 +986,7 @@ const ProjectDetailsPage = () => {
             onInviteExpert={inviteExpert}
             onEscalate={() => setEscalateOpen(true)}
             onCopyId={handleCopyId}
+            onAssignPm={() => setAssignOpen(true)}
             isPaused={isPaused}
             isFinished={isFinished}
             hasExpert={Boolean(freelancerProfile)}
@@ -961,8 +1041,14 @@ const ProjectDetailsPage = () => {
         <TabsContent value="overview" className="mt-0 min-w-0 space-y-5">
           <TabIntro value="overview" />
           <NextStepCard step={nextStep} onAction={handleStepAction} />
+          <ProjectHealthCard health={health} names={healthNames} />
           <div className={AI_PM_CARD_CLASS}>
-            <AiPmStartCard projectId={projectId} hasFreelancer={Boolean(freelancerProfile)} buttonVariant="outline" />
+            <AiPmStartCard
+              projectId={projectId}
+              hasFreelancer={Boolean(freelancerProfile)}
+              buttonVariant="outline"
+              counts={health ? { decisions: health.openIssues.decisions, drafts: health.drafts } : null}
+            />
           </div>
           <ProjectOverviewPanel
             clientName={clientName}
@@ -979,6 +1065,9 @@ const ProjectDetailsPage = () => {
             onFullBrief={handleViewProject}
             partsDone={facts.partsDone}
             partsTotal={facts.partsTotal}
+            tasks={health ? health.tasks : null}
+            progressPercent={health ? health.progressPercent : null}
+            progressLoading={healthResource.loading && !healthResource.data}
             onOpenWorkPlan={() => setActiveTab("work-plan")}
             nextMeeting={projectMeetings[0] || null}
             meetingsLoading={meetings.loading && !meetings.data}
@@ -1158,6 +1247,9 @@ const ProjectDetailsPage = () => {
               <p className="py-10 text-center text-sm text-muted-foreground">No updates for this project yet.</p>
             )}
           </section>
+          {managerHistory.loading || Array.isArray(managerHistory.data) ? (
+            <ManagerHistoryList entries={managerHistory.data} loading={managerHistory.loading} currentText={managedBy} />
+          ) : null}
         </TabsContent>
       </Tabs>
 
@@ -1173,6 +1265,15 @@ const ProjectDetailsPage = () => {
       />
 
       <EscalateDialog open={escalateOpen} onOpenChange={setEscalateOpen} projectId={projectId} />
+
+      <AssignPmDialog
+        open={assignOpen}
+        onOpenChange={setAssignOpen}
+        projectId={String(projectId)}
+        projectTitle={projectTitle}
+        currentManagerId={managerId || health?.managedBy?.pmId || ""}
+        onAssigned={reloadManager}
+      />
 
       <EditProjectDialog
         open={editOpen}

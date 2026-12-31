@@ -34,7 +34,6 @@ import {
   formatDateTime,
   toDateInput,
   TASK_STATUS_LABELS,
-  WAITING_ON_LABELS,
   PHASE_STATUS_LABELS,
   PROJECT_STATUS_LABELS,
   VERIFICATION_LABELS,
@@ -42,6 +41,14 @@ import {
   OUTBOX_KIND_LABELS,
   TO_ROLE_LABELS,
 } from "@/modules/project-manager/services/ai-pm-api";
+import {
+  aiTaskWaitingLabel,
+  openIssuesBreakdown,
+  pmProjectHealthApi,
+  splitOutbox,
+  tasksDoneText,
+} from "@/modules/project-manager/services/pm-project-health-api";
+import { ProjectHealthCard } from "@/modules/project-manager/components/project/ProjectHealthCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -68,7 +75,6 @@ import {
 const LABEL = "text-[10px] font-black uppercase tracking-widest text-slate-500";
 const SELECT = "h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700";
 const EDITABLE_TASK_STATUSES = ["TODO", "IN_PROGRESS", "CLAIMED_DONE", "VERIFIED", "APPROVED", "COMPLETED", "BLOCKED", "CANCELLED"];
-const ACTIONABLE_OUTBOX = ["DRAFT", "BLOCKED", "FAILED"];
 
 const TASK_STATUS_STYLES = {
   TODO: "bg-slate-100 text-slate-700 border-slate-300",
@@ -144,7 +150,7 @@ const TaskRow = ({ task, onSave }) => {
     if (ok) setEditing(false);
   };
 
-  const waitingLabel = WAITING_ON_LABELS[task.waitingOn];
+  const waitingLabel = aiTaskWaitingLabel(task);
   const isDone = task.status === "COMPLETED";
 
   if (editing) {
@@ -172,7 +178,7 @@ const TaskRow = ({ task, onSave }) => {
           <div className="space-y-1">
             <p className={LABEL}>Waiting on</p>
             <select value={form.waitingOn} onChange={(e) => setForm((f) => ({ ...f, waitingOn: e.target.value }))} className={SELECT}>
-              <option value="FREELANCER">Freelancer</option>
+              <option value="FREELANCER">Expert</option>
               <option value="CLIENT">Client</option>
               <option value="CATALANCE">Catalance</option>
               <option value="NONE">Nobody</option>
@@ -611,6 +617,15 @@ const AiPmProjectPage = () => {
 
   const recordResource = useAsyncResource(() => aiPmApi.getRecord(authFetch, projectId), [authFetch, projectId]);
   const record = useMemo(() => normalizeAiPmRecord(recordResource.data), [recordResource.data]);
+  // The shared project health: the same waiting-on, task count and open issues as the project page.
+  // null when the server has none yet (404) or it could not be read: the page then uses its own counts.
+  const healthResource = useAsyncResource(
+    () => pmProjectHealthApi.getHealth(authFetch, projectId).catch(() => null),
+    [authFetch, projectId]
+  );
+  const healthData = healthResource.data || null;
+  const health = healthData?.health || null;
+  const healthLoading = healthResource.loading && !healthResource.data;
 
   useEffect(() => {
     if (!record || location.hash !== "#drafts") return;
@@ -618,7 +633,10 @@ const AiPmProjectPage = () => {
     if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [record, location.hash]);
 
-  const reload = () => recordResource.silentRefresh().catch(() => null);
+  const reload = () => {
+    healthResource.silentRefresh().catch(() => null);
+    return recordResource.silentRefresh().catch(() => null);
+  };
 
   const act = async (key, fn, successText) => {
     if (busy) return false;
@@ -654,7 +672,7 @@ const AiPmProjectPage = () => {
         <div className="rounded-2xl border border-dashed border-border p-6 text-sm text-muted-foreground space-y-3">
           <p>
             {notRunning
-              ? "Start the AI project manager from the project page once a freelancer is hired."
+              ? "Start the AI project manager from the project page once an expert is hired."
               : recordResource.error?.message || "Please try again."}
           </p>
           <div className="flex gap-3">
@@ -684,9 +702,21 @@ const AiPmProjectPage = () => {
   const completedCount = allTasks.filter((task) => task.status === "COMPLETED").length;
   const openEscalations = escalations.filter((e) => e.status === "OPEN");
   const closedEscalations = escalations.filter((e) => e.status !== "OPEN");
-  const drafts = outbox.filter((m) => ACTIONABLE_OUTBOX.includes(m.status));
-  const otherMessages = outbox.filter((m) => !ACTIONABLE_OUTBOX.includes(m.status));
+  // Drafts are DRAFT only. Blocked and failed messages are their own list, never drafts.
+  const { drafts, failedOrBlocked, others: otherMessages } = splitOutbox(outbox);
   const shownMessages = showAllMessages ? otherMessages : otherMessages.slice(0, 10);
+  // Tasks and open issues: the shared health when the server has it (the same numbers as the project
+  // page), else this record's own counts.
+  const taskCounts = health ? health.tasks : { total: allTasks.length, done: completedCount, late: 0 };
+  let progressPercent = 0;
+  if (health) progressPercent = health.progressPercent;
+  else if (taskCounts.total) progressPercent = Math.round((taskCounts.done / taskCounts.total) * 100);
+  const openIssues = health ? health.openIssues : { disputes: 0, decisions: openEscalations.length, total: openEscalations.length };
+  const healthNames = {
+    client: healthData?.client?.name || clientName,
+    expert: healthData?.expert?.name || freelancerName,
+    manager: healthData?.manager?.name || people.pm?.fullName || "",
+  };
   const sortedLogs = runLogs
     .slice()
     .sort((a, b) => new Date(b.startedAt || 0).getTime() - new Date(a.startedAt || 0).getTime());
@@ -740,7 +770,7 @@ const AiPmProjectPage = () => {
           {isTakenOver ? (
             <Button className="h-9 rounded-full px-4 text-xs font-semibold" disabled={Boolean(busy)} onClick={() => act("handback", () => aiPmApi.control(authFetch, projectId, "handback"), "Handed back to the AI.")}>
               <Undo2 className="mr-1.5 h-3.5 w-3.5" />
-              Hand back to AI
+              Give back to AI
             </Button>
           ) : (
             <Button variant="outline" className="h-9 rounded-full px-4 text-xs font-semibold" disabled={Boolean(busy)} onClick={() => act("takeover", () => aiPmApi.control(authFetch, projectId, "takeover"), "You took over. The AI will send nothing.")}>
@@ -765,7 +795,7 @@ const AiPmProjectPage = () => {
         </Badge>
         <AiPmExpertWaitingBadge waiting={"freelancerId" in ai && !ai.freelancerId} />
         {clientName ? <span className="text-xs text-muted-foreground">Client: {clientName}</span> : null}
-        {freelancerName ? <span className="text-xs text-muted-foreground">Freelancer: {freelancerName}</span> : null}
+        {freelancerName ? <span className="text-xs text-muted-foreground">Expert: {freelancerName}</span> : null}
         {ai.endDate ? <span className="text-xs text-muted-foreground">Planned end: {formatDate(ai.endDate)}</span> : null}
         {ai.lastRunAt ? <span className="text-xs text-muted-foreground">Last check: {formatDateTime(ai.lastRunAt)}</span> : null}
         <Link to={`/project-manager/projects/${projectId}`} className="text-xs font-semibold text-primary hover:underline">
@@ -786,22 +816,46 @@ const AiPmProjectPage = () => {
       {/* WS-A: test project, past due, and messages that did not fully go out (with Retry) */}
       <AiPmProjectAlertBanner authFetch={authFetch} projectId={projectId} refreshKey={recordResource.data} onChanged={reload} />
 
+      {/* Who the work really waits on: the same sentence as the project page. */}
+      <ProjectHealthCard health={health} names={healthNames} showOpenIssues={false} className="rounded-3xl border-border/60" />
+
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-border/60 bg-card p-4">
-          <p className={LABEL}>Completed</p>
-          <p className="mt-1 text-2xl font-semibold text-foreground">{completedCount}</p>
+          <p className={LABEL}>Tasks done</p>
+          {healthLoading ? (
+            <p className="mt-1 text-sm text-muted-foreground">Loading...</p>
+          ) : (
+            <>
+              <p className="mt-1 text-2xl font-semibold text-foreground">
+                {taskCounts.done} <span className="text-base font-medium text-muted-foreground">of {taskCounts.total}</span>
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {taskCounts.total ? `${progressPercent}% done` : tasksDoneText(taskCounts)}
+                {taskCounts.late ? ` · ${taskCounts.late} late` : ""}
+              </p>
+            </>
+          )}
         </div>
         <div className="rounded-2xl border border-border/60 bg-card p-4">
-          <p className={LABEL}>Pending</p>
-          <p className="mt-1 text-2xl font-semibold text-foreground">{allTasks.length - completedCount}</p>
-        </div>
-        <div className="rounded-2xl border border-border/60 bg-card p-4">
-          <p className={LABEL}>Need your decision</p>
-          <p className="mt-1 text-2xl font-semibold text-foreground">{openEscalations.length}</p>
+          <p className={LABEL}>Open issues</p>
+          {healthLoading ? (
+            <p className="mt-1 text-sm text-muted-foreground">Loading...</p>
+          ) : (
+            <>
+              <p className="mt-1 text-2xl font-semibold text-foreground">{openIssues.total}</p>
+              <p className="text-xs text-muted-foreground">
+                {health ? openIssuesBreakdown(openIssues) : `${openIssues.decisions} need your decision`}
+              </p>
+            </>
+          )}
         </div>
         <div className="rounded-2xl border border-border/60 bg-card p-4">
           <p className={LABEL}>Drafts to check</p>
           <p className="mt-1 text-2xl font-semibold text-foreground">{drafts.length}</p>
+        </div>
+        <div className="rounded-2xl border border-border/60 bg-card p-4">
+          <p className={LABEL}>Failed or blocked messages</p>
+          <p className={`mt-1 text-2xl font-semibold ${failedOrBlocked.length ? "text-rose-700" : "text-foreground"}`}>{failedOrBlocked.length}</p>
         </div>
       </div>
 
@@ -821,12 +875,12 @@ const AiPmProjectPage = () => {
           </label>
           <label className="flex items-start justify-between gap-4 rounded-2xl border border-border/60 bg-muted/20 p-4">
             <span>
-              <span className="block text-sm font-semibold text-foreground">Freelancer messages: {freelancerAuto ? "automatic" : "draft"}</span>
+              <span className="block text-sm font-semibold text-foreground">Expert messages: {freelancerAuto ? "automatic" : "draft"}</span>
               <span className="block text-xs text-muted-foreground">
                 {freelancerAuto ? "The AI sends daily tasks and reminders itself." : "The AI writes a draft. You check it and press send."}
               </span>
             </span>
-            <Switch checked={freelancerAuto} disabled={busy === "modes"} onCheckedChange={(checked) => setMode("freelancerMessageMode", checked)} aria-label="Send freelancer messages automatically" />
+            <Switch checked={freelancerAuto} disabled={busy === "modes"} onCheckedChange={(checked) => setMode("freelancerMessageMode", checked)} aria-label="Send expert messages automatically" />
           </label>
         </CardContent>
       </Card>
@@ -862,6 +916,22 @@ const AiPmProjectPage = () => {
           </CardContent>
         </Card>
       </div>
+
+      {failedOrBlocked.length ? (
+        <Card className="rounded-3xl border border-rose-200 shadow-xs">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Failed or blocked messages ({failedOrBlocked.length})</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              These did not go out: the safety check stopped them or sending failed. Fix the text and send it, or discard it.
+            </p>
+            {failedOrBlocked.map((message) => (
+              <DraftItem key={`${message.id}:${message.updatedAt || ""}`} message={message} onSend={sendDraft} onDiscard={discardDraft} />
+            ))}
+          </CardContent>
+        </Card>
+      ) : null}
 
       <div className="space-y-4">
         <h2 className="text-lg font-semibold text-foreground">Plan</h2>

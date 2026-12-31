@@ -10,7 +10,7 @@ import { createComposer } from "../composer.js";
 import { createChatReader } from "../chat-reader.js";
 import { createMessenger } from "../messenger.js";
 import { buildPlan, createPlanStore } from "../plan-builder.js";
-import { createSopLibrary } from "../sop-library.js";
+import { createSopLibrary, getDefaultSops } from "../sop-library.js";
 import { atIst, workingDaysBetween } from "../clock.js";
 import { checkOutgoing } from "../guard.js";
 import { emptyContent } from "../brain/content.js";
@@ -25,11 +25,20 @@ import { createAiPmTexts } from "../brain/messages.js";
 const quiet = { log() {}, info() {}, warn() {}, error() {}, debug() {} };
 const MONDAY = "2027-01-04"; // a Monday, India time
 const HOUR = 60 * 60 * 1000;
+// Round 3: tasks go to their lead role (SOP assignedRole, else phase 1 = client, phase 4 = PM). A test about the
+// expert's own loop uses the website steps with every step marked as the expert's.
+const EXPERT_LED_WEBSITE = (() => {
+  const website = getDefaultSops().find((sop) => sop.serviceKey === "website");
+  return {
+    phases: website.phases.map((phase) => ({ id: String(phase.id), name: phase.name })),
+    tasks: website.phases.flatMap((phase) => phase.steps.map((step) => ({ id: String(step.id), title: step.title, phase: String(phase.id), assignedRole: "FREELANCER" }))),
+  };
+})();
 const PID = "sandbox_project";
 const CLIENT = SANDBOX_PEOPLE.client.id;
 const EXPERT = SANDBOX_PEOPLE.expert.id;
 
-const makeLab = async ({ settings = {}, hired = false, isTestProject = async () => false, planStoreFails = 0, keepCanonicalChat = false } = {}) => {
+const makeLab = async ({ settings = {}, hired = false, isTestProject = async () => false, planStoreFails = 0, keepCanonicalChat = false, customSop = null } = {}) => {
   let current = atIst(MONDAY, 10);
   const clock = { now: () => new Date(current), set: (value) => (current = new Date(value)), add: (ms) => (current = new Date(current.getTime() + ms)) };
   const world = createSandboxPrisma({ now: clock.now });
@@ -40,6 +49,7 @@ const makeLab = async ({ settings = {}, hired = false, isTestProject = async () 
     description: "A website for Bloom Bakery in Pune. The budget is Rs 20000 in total. It needs a menu with photos.",
     deliverables: ["Home page", "Menu page", "Contact form"],
     hiredAt: atIst(MONDAY, 9),
+    ...(customSop ? { customSop } : {}),
   });
   if (!hired) {
     await world.proposal.update({ where: { id: people.proposal.id }, data: { status: "PENDING" } });
@@ -242,7 +252,7 @@ test("48 hours with no expert: Rules hours are used", async () => {
 // ---------------------------------------------------------------------------------------------
 
 test("attachExpert (hire): same chat re-keyed with its history, brief and files in the welcome, due dates from the hire", async () => {
-  const lab = await makeLab();
+  const lab = await makeLab({ customSop: EXPERT_LED_WEBSITE });
   await lab.engine.startAtPayment(PID, { source: "whatsapp", paidAt: lab.clock.now() });
   // The client shares the logo before any expert is hired.
   await lab.world.chatMessage.create({

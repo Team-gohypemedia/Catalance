@@ -63,10 +63,8 @@ import {
   findBudgetBandProjectManager,
   isProjectManagerEligibleForProject,
 } from "../services/project-manager-assignment.service.js";
-import {
-  handleProjectPaymentSucceeded,
-  sendProjectManagerAssignmentNotifications,
-} from "../services/project-payment-success.service.js";
+import { handleProjectPaymentSucceeded } from "../services/project-payment-success.service.js";
+import { MANAGER_CHANGE_SOURCE, applyManagerChange } from "../modules/projects/pm-handover.js";
 import { recordProjectInstallmentPayment } from "../services/project-installment-payment.service.js";
 // Registers the Meta CAPI "Purchase" payment-success hook.
 import "../services/meta-purchase-tracking.service.js";
@@ -1840,25 +1838,24 @@ export const updateProject = asyncHandler(async (req, res) => {
 
     if (
       isAdmin &&
-      sanitizedUpdates.managerId &&
-      sanitizedUpdates.managerId !== autoAssignedManagerId &&
-      sanitizedUpdates.managerId !== existing.managerId
+      hasOwnField(sanitizedUpdates, "managerId") &&
+      !(autoAssignedManagerId && sanitizedUpdates.managerId === autoAssignedManagerId) &&
+      String(sanitizedUpdates.managerId || "") !== String(existing.managerId || "")
     ) {
-      prisma.user
-        .findUnique({
-          where: { id: sanitizedUpdates.managerId },
-          select: { ...PROJECT_MANAGER_SELECT, managerProfile: { select: { profileDetails: true } } },
-        })
-        .then((manager) =>
-          sendProjectManagerAssignmentNotifications({
-            project: { ...existing, ...project },
-            manager,
-            reason: "admin_change",
-          })
-        )
-        .catch((notifyError) =>
-          console.error("Failed to notify about Project Manager change:", notifyError)
-        );
+      // The same path as "Assign human PM" (modules/projects/pm-handover.js): a manager-history entry, the
+      // AI's alerts follow the new PM, and the client, the expert and the new PM are told (in the background).
+      // Removing the manager is only recorded. Nothing here changes this response.
+      await applyManagerChange({
+        projectId: id,
+        fromManagerId: existing.managerId || null,
+        toManagerId: sanitizedUpdates.managerId || null,
+        actorId: userId,
+        reason: "Changed by an admin on the project page.",
+        source: MANAGER_CHANGE_SOURCE.ADMIN,
+        waitForNotices: false,
+      }).catch((changeError) =>
+        console.error("Failed to record the Project Manager change:", changeError?.message || changeError)
+      );
     }
 
     if (String(sanitizedUpdates.status || "").toUpperCase() === "COMPLETED") {

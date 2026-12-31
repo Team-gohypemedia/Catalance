@@ -1,6 +1,9 @@
-// What the PM Home page (DashboardPage) asks the PM to do, built only from what
-// GET /pm/dashboard/summary already sends: { stats, projects, upcomingMeetings }.
+// Words and rules for the PM Home page (DashboardPage).
+// - The home list (GET /pm/home): status chips, the four counts, the line texts and the empty states.
+// - The meetings strip and the old summary (GET /pm/dashboard/summary): meetings and "Needs you now".
 // Pure, so node:test covers it (src/shared/lib/__tests__/pm-home.test.mjs).
+
+import { formatDateIST } from "./pm-plain.js";
 
 const MINUTE_MS = 60 * 1000;
 const SOON_MS = 30 * MINUTE_MS;
@@ -131,4 +134,184 @@ export const buildNeedsYouNow = ({ stats, projects, upcomingMeetings } = {}, { n
   }
 
   return rows;
+};
+
+// ---------------------------------------------------------------------------------------------
+// The home list: GET /pm/home → { counts, rows, filters, viewer }. Each row is
+// { projectId, title, rawStatus, client, expert, manager: { id, name, mode }, health, unreadMessages }.
+
+export const HEALTH_STATUSES = ["STUCK", "LATE", "ON_TRACK", "PAUSED", "FINISHED"];
+
+const CHIPS = {
+  STUCK: { label: "Stuck", tone: "red" },
+  LATE: { label: "Late", tone: "amber" },
+  ON_TRACK: { label: "On track", tone: "green" },
+  PAUSED: { label: "Paused", tone: "grey" },
+  FINISHED: { label: "Finished", tone: "grey" },
+};
+
+/** The chip for health.status: red Stuck, amber Late, green On track, grey Paused or Finished. */
+export const healthChip = (status) => CHIPS[upper(status)] || { label: "Not known", tone: "grey" };
+
+/** The four counts at the top, in order. `key` is the field in counts, `status` the filter it sets. */
+export const HOME_COUNT_CARDS = [
+  { status: "STUCK", key: "stuck", label: "Stuck", tone: "red" },
+  { status: "LATE", key: "late", label: "Late", tone: "amber" },
+  { status: "ON_TRACK", key: "onTrack", label: "On track", tone: "green" },
+  { status: "WAITING_FOR_ME", key: "waitingForMe", label: "Waiting for my decision", tone: "blue" },
+];
+
+const toCount = (value) => {
+  const number = Math.floor(Number(value));
+  return Number.isFinite(number) && number > 0 ? number : 0;
+};
+
+/** The number on a count card (0 when the API left it out). */
+export const countFor = (counts, status) => {
+  const card = HOME_COUNT_CARDS.find((entry) => entry.status === upper(status));
+  return card ? toCount(counts?.[card.key]) : 0;
+};
+
+/** Clicking a count sets its filter; clicking the active one clears it (""). */
+export const toggleStatusFilter = (current, clicked) => {
+  const next = upper(clicked);
+  return upper(current) === next ? "" : next;
+};
+
+/**
+ * The rows a status filter shows, in the API's order (stuck first, then the longest wait).
+ * Health statuses filter here, so a click needs no reload. WAITING_FOR_ME is filtered by the
+ * server (?status=WAITING_FOR_ME), so its rows come back as they are.
+ */
+export const filterRowsByStatus = (rows, status) => {
+  const list = Array.isArray(rows) ? rows.filter(Boolean) : [];
+  const wanted = upper(status);
+  if (!HEALTH_STATUSES.includes(wanted)) return list;
+  return list.filter((row) => upper(row?.health?.status) === wanted);
+};
+
+/** "12 of 24" tasks done; "No tasks yet" when the project has none. */
+export const tasksDoneText = (tasks) => {
+  const total = toCount(tasks?.total);
+  if (total === 0) return "No tasks yet";
+  return `${Math.min(toCount(tasks?.done), total)} of ${total}`;
+};
+
+const WAITING_ON = { CLIENT: "Client", EXPERT: "Expert", PM: "Project manager" };
+
+const isWaiting = (health) => Boolean(WAITING_ON[upper(health?.waitingOn)]);
+
+/** Who the project waits on: "Client", "Expert", "Project manager" ("You" when the viewer is its PM), else "Nobody". */
+export const waitingOnText = (health, { viewerIsPm = false } = {}) => {
+  const key = upper(health?.waitingOn);
+  if (key === "PM" && viewerIsPm) return "You";
+  return WAITING_ON[key] || "Nobody";
+};
+
+/** "3 days", "1 day", "Less than a day"; "Not waiting" when the project waits on nobody. */
+export const daysWaitingText = (health) => {
+  if (!isWaiting(health)) return "Not waiting";
+  const days = toCount(health?.daysWaiting);
+  return days < 1 ? "Less than a day" : plural(days, "day", "days");
+};
+
+/** The end date in India time ("30 Dec 2026"), or "No end date". */
+export const endDateText = (value) => formatDateIST(value) || "No end date";
+
+const sameId = (left, right) =>
+  left !== null && left !== undefined && left !== "" && String(left) === String(right ?? "");
+
+/** True when the viewer is the human PM on the row (row.manager, else health.managedBy). */
+export const isViewerPm = (row, viewerId) =>
+  sameId(row?.manager?.id ?? row?.health?.managedBy?.pmId, viewerId);
+
+/** Who manages the project: "AI", a name, "Asha Rao (you)" when it is the viewer, or "No PM yet". */
+export const managedByText = (row, viewerId) => {
+  const manager = row?.manager || {};
+  const managedBy = row?.health?.managedBy || {};
+  if (upper(manager.mode || managedBy.mode) === "AI") return "AI";
+  const name = String(manager.name || managedBy.pmName || "").trim();
+  const you = isViewerPm(row, viewerId);
+  if (!name) return you ? "You" : "No PM yet";
+  return you ? `${name} (you)` : name;
+};
+
+/** "3 unread messages", or "" when there are none. */
+export const unreadText = (count) => {
+  const unread = toCount(count);
+  return unread ? plural(unread, "unread message", "unread messages") : "";
+};
+
+/** Everything one line of the home list shows, as plain text. */
+export const homeRowView = (row, viewerId) => {
+  const health = row?.health || {};
+  const viewerIsPm = isViewerPm(row, viewerId);
+  return {
+    id: String(row?.projectId ?? ""),
+    title: String(row?.title || "").trim() || "Untitled project",
+    status: upper(health.status),
+    chip: healthChip(health.status),
+    reason: String(health.reason || "").trim(),
+    client: String(row?.client?.name || "").trim() || "Not known",
+    expert: String(row?.expert?.name || "").trim() || "No expert yet",
+    hasExpert: Boolean(String(row?.expert?.name || "").trim()),
+    waitingOn: waitingOnText(health, { viewerIsPm }),
+    daysWaiting: daysWaitingText(health),
+    waiting: isWaiting(health),
+    tasksDone: tasksDoneText(health.tasks),
+    lateTasks: toCount(health?.tasks?.late),
+    endDate: endDateText(health.endDate),
+    managedBy: managedByText(row, viewerId),
+    managerId: row?.manager?.id ?? health?.managedBy?.pmId ?? null,
+    unread: unreadText(row?.unreadMessages),
+  };
+};
+
+const projectsAre = (count) => `${plural(count, "project is", "projects are")}`;
+
+/** "Nothing is stuck. 12 projects are on track." when nothing is stuck, else "". */
+export const allClearText = (counts) => {
+  const total = toCount(counts?.total);
+  if (!total || toCount(counts?.stuck) > 0) return "";
+  const onTrack = toCount(counts?.onTrack);
+  return onTrack ? `Nothing is stuck. ${projectsAre(onTrack)} on track.` : "Nothing is stuck.";
+};
+
+/**
+ * What to say when the list is empty: { title, text, action }.
+ * action: "create" (no projects at all), "clear" (filters hide everything) or "show-all" (a count filter).
+ */
+export const homeEmptyState = ({ counts, status, hasOtherFilters = false } = {}) => {
+  const total = toCount(counts?.total);
+  const onTrack = toCount(counts?.onTrack);
+  const onTrackLine = onTrack ? `${projectsAre(onTrack)} on track.` : "";
+  const wanted = upper(status);
+
+  if (hasOtherFilters) {
+    return {
+      title: "No projects match these filters",
+      text: "Try another client, expert or search, or clear the filters.",
+      action: "clear",
+    };
+  }
+  if (!wanted && total === 0) {
+    return {
+      title: "No projects yet",
+      text: "When a project is given to you, or you create one, it shows up here.",
+      action: "create",
+    };
+  }
+  if (wanted === "STUCK") {
+    return { title: "Nothing is stuck.", text: onTrackLine || "No one has kept a project waiting for 2 days.", action: "show-all" };
+  }
+  if (wanted === "LATE") {
+    return { title: "Nothing is late.", text: onTrackLine || "No open task is past its due date.", action: "show-all" };
+  }
+  if (wanted === "ON_TRACK") {
+    return { title: "No project is on track right now.", text: "Look at the stuck and late projects first.", action: "show-all" };
+  }
+  if (wanted === "WAITING_FOR_ME") {
+    return { title: "Nothing waits for your decision.", text: onTrackLine, action: "show-all" };
+  }
+  return { title: "No projects to show", text: "", action: wanted ? "show-all" : "" };
 };

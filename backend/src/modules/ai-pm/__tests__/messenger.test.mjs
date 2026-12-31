@@ -402,12 +402,18 @@ test("Sunday counts as outside working hours", async () => {
   assert.equal((await messenger.enqueue(aiProject, { kind: "NOTE", toRole: "CLIENT", body: "Hi Meera." })).status, "QUEUED");
 });
 
-test("PM escalations go immediately, even at night and in draft mode, plus an in-app notification", async () => {
-  const { prisma, messenger, calls, aiProject, pm } = setup({ at: NIGHT_TIME, aiProject: { clientMessageMode: "DRAFT", freelancerMessageMode: "DRAFT" } });
+// Round 3: PM alerts are grouped per project, so one waits the 2-minute gather (never working hours or
+// draft mode) and then goes out (this test used to expect SENT straight from enqueue).
+test("PM escalations go out even at night and in draft mode (after the short gather), plus an in-app notification", async () => {
+  const { prisma, messenger, calls, aiProject, pm, setClock } = setup({ at: NIGHT_TIME, aiProject: { clientMessageMode: "DRAFT", freelancerMessageMode: "DRAFT" } });
   const body = "Bloom Bakery website: Aman has gone quiet. Decision needed: call Aman or change the freelancer?";
   const result = await messenger.enqueue(aiProject, { kind: "ESCALATION", toRole: "PM", subject: "Bloom Bakery website: expert quiet", body, dedupeKey: "esc:silent:1" });
-  assert.equal(result.status, "SENT");
+  assert.equal(result.status, "QUEUED");
+  assert.equal(prisma.tables.aiPmOutbox[0].scheduledFor.getTime(), NIGHT_TIME.getTime() + 2 * 60 * 1000);
+  setClock(new Date(NIGHT_TIME.getTime() + 2 * 60 * 1000));
+  assert.equal((await messenger.flushPmAlerts()).sent, 1);
   const row = prisma.tables.aiPmOutbox[0];
+  assert.equal(row.status, "SENT");
   assert.deepEqual(row.channels, ["WHATSAPP", "EMAIL"]);
   assert.equal(row.toUserId, pm.id);
   assert.equal(row.body, body); // PM text is not rewritten

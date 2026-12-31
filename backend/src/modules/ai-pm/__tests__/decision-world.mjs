@@ -16,13 +16,23 @@ export const MON = "2027-01-04"; // a Monday
 export const at = (key, hour = 10, minute = 0) => atIst(key, hour, minute);
 const FAR = at("2027-03-31", 18);
 
-const customSopFrom = (sop) => {
+// Round 3: tasks go to their lead role (the SOP's assignedRole, else the shared default: the expert). These
+// tests are about decisions on the expert's work, so by default every step is marked as the expert's;
+// `roles: false` keeps the steps without a role; `roles: "byPart"` gives part 1 to the client and part 4 to
+// the project manager, as a project manager can in the SOP editor (parts 2 and 3 keep no role).
+const roleOfPart = (roles, index) => (roles === "byPart" ? (index === 0 ? "CLIENT" : index === 3 ? "PROJECT_MANAGER" : null) : roles ? "FREELANCER" : null);
+const customSopFrom = (sop, { roles = true } = {}) => {
   const phases = [...sop.phases].sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
   const phaseId = (phase, index) => String(phase.id ?? index + 1);
   return {
     phases: phases.map((phase, index) => ({ id: phaseId(phase, index), name: String(phase.name || `Part ${index + 1}`) })),
     tasks: phases.flatMap((phase, index) =>
-      (phase.steps || []).map((step, stepIndex) => ({ id: String(step.id ?? `${index + 1}_${stepIndex + 1}`), title: String(step.title || "Task"), phase: phaseId(phase, index) }))
+      (phase.steps || []).map((step, stepIndex) => ({
+        id: String(step.id ?? `${index + 1}_${stepIndex + 1}`),
+        title: String(step.title || "Task"),
+        phase: phaseId(phase, index),
+        ...(roleOfPart(roles, index) ? { assignedRole: roleOfPart(roles, index) } : {}),
+      }))
     ),
   };
 };
@@ -31,7 +41,7 @@ const customSopFrom = (sop) => {
  * → { world, engine, people, captured, setTime, now, brain (settable), start(), aiProjectId, phases(),
  *     tasks(), activeTasks(), escalations(type?), outbox(filter?), chatMessages(), runLogs() }
  */
-export const makeDecisionWorld = async ({ start = at(MON, 9, 55), brain = null } = {}) => {
+export const makeDecisionWorld = async ({ start = at(MON, 9, 55), brain = null, roles = true, composerLlm = null } = {}) => {
   let current = new Date(start);
   const now = () => new Date(current);
   const world = createSandboxPrisma({ now });
@@ -43,7 +53,7 @@ export const makeDecisionWorld = async ({ start = at(MON, 9, 55), brain = null }
     serviceName: service.name,
     description: "A sample website for Bloom Bakery: home, menu, gallery, contact.",
     deliverables: ["Home page", "Menu page", "Gallery", "Contact form"],
-    customSop: customSopFrom(service),
+    customSop: customSopFrom(service, { roles }),
     hiredAt: at(MON, 9, 0),
   });
   await world.user.create({ data: { id: "other_pm", fullName: "Other PM", email: "other@example.com", role: "PROJECT_MANAGER", roles: ["PROJECT_MANAGER"] } });
@@ -79,7 +89,7 @@ export const makeDecisionWorld = async ({ start = at(MON, 9, 55), brain = null }
     planStore: createPlanStore({ prisma: world, now }),
     chatReader: createChatReader({ prisma: world, llm: null, logger: quiet }),
     verifier: { verify: async () => ({ result: "VERIFIED", note: "test", checkedAt: now() }) },
-    composer: createComposer({ llm: null, logger: quiet }),
+    composer: createComposer({ llm: composerLlm, logger: quiet }), // `composerLlm`: a fake AI for the wording only
     messenger: createMessenger({ prisma: world, now, logger: quiet, ...capture }),
     notifyUser: capture.notifyUser,
     emitChat: capture.emitChat,

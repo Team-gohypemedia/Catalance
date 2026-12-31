@@ -10,8 +10,13 @@
 // the expert at once and the expert is told. When the expert says they are waiting for the client, the
 // client is asked directly with a date; a person is asked only when it does not come by then.
 //
+// Round 3: a step the client leads (SOP assignedRole CLIENT, or a part given to the client in
+// src/shared/lib/sop-task-roles.js; see task-roles.js, helpers.leadOf) is asked the same way ("your input on <step>"). When the client says it
+// is sent, that step waits for the project manager to check it in Catalance (CLAIMED_DONE, waitingOn
+// CATALANCE), not for the expert. Steps the project manager leads are never asked from the client.
+//
 // State lives in the project settings (saved with them at the end of every run):
-//   settings.clientInputs = { [id]: { id, source: "sop"|"blocker", taskId, sopTaskKey, label, ask,
+//   settings.clientInputs = { [id]: { id, source: "sop"|"lead"|"blocker", taskId, sopTaskKey, label, ask,
 //     status: OPEN|RECEIVED|CLOSED, createdAt, dueAt, firstDueAt, planDueAt, via, askedAt, lastAskedAt,
 //     chases, attempts, escalatedAt, receivedAt, closedWhy } }   (id "t:<taskId>", or "b:<messageId>")
 //   settings.inputShifts = { [phaseId]: working days the part's dates were moved }
@@ -156,7 +161,28 @@ export const createClientInputs = (helpers = {}) => {
     taskById,
     phaseById,
     tasksOfPhase,
+    // (ctx, task) → "CLIENT" | "EXPERT" | "PM" | null: who leads the task (task-roles.js, from the SOP).
+    leadOf = () => null,
   } = helpers;
+
+  // Round 3: a task the client leads is asked from the client like a step that needs the client's files;
+  // a task the project manager leads is never asked from the client or given to the expert.
+  const leadRoleOf = (ctx, task) => {
+    try {
+      return task ? leadOf(ctx, task) || null : null;
+    } catch {
+      return null;
+    }
+  };
+  const clientLeads = (ctx, task) => leadRoleOf(ctx, task) === "CLIENT";
+  const pmLeads = (ctx, task) => leadRoleOf(ctx, task) === "PM";
+  /** Asked from the client: a step that needs the client's files (not a project manager's step), or a client-led step. */
+  const askable = (ctx, task) => Boolean((metaOf(ctx, task)?.needsClientInput && !pmLeads(ctx, task)) || clientLeads(ctx, task));
+  /** Who a task waits on when it is not waiting for the client any more: its lead (the expert when unknown). */
+  const backTo = (ctx, task) => {
+    const role = leadRoleOf(ctx, task);
+    return role === "CLIENT" ? WAITING_ON.CLIENT : role === "PM" ? WAITING_ON.CATALANCE : WAITING_ON.FREELANCER;
+  };
 
   // ---------------- what each SOP step needs from the client (the live SOP library) ----------------
   const metaCache = new Map();
@@ -243,6 +269,13 @@ export const createClientInputs = (helpers = {}) => {
   };
 
   const entryForTask = (ctx, task, meta, dueAt, source = "sop") => {
+    // A client-led step that is not about files ("Review the proposal and define the sitemap") asks for the
+    // client's input on it: "please share your input on "Review the proposal and define the sitemap"".
+    if (!meta?.needsClientInput && clientLeads(ctx, task)) {
+      const label = clean(meta?.clientLabel) || nameOf(ctx, task);
+      const ask = safeForClient(`your input on "${label}"`) || "your input on the next step";
+      return newEntry(ctx, { id: `t:${task.id}`, source: "lead", task, label, ask, dueAt });
+    }
     const label = clean(meta?.clientLabel) || clean(task.title);
     const ask = safeForClient(meta?.clientAsk) || safeForClient(label.charAt(0).toLowerCase() + label.slice(1)) || "the files we need";
     return newEntry(ctx, { id: `t:${task.id}`, source, task, label, ask, dueAt });
@@ -255,12 +288,26 @@ export const createClientInputs = (helpers = {}) => {
     await updateTask(ctx, task, { status: TASK_STATUS.BLOCKED, waitingOn: WAITING_ON.CLIENT, dueDate }, why);
   };
 
-  /** Gives a task back to the expert (received, or nobody could be asked). */
+  /** Gives a task back to its lead: the expert (received, or nobody could be asked), or the client's own to-do. */
   const releaseTask = async (ctx, entry, { dueDate, why }) => {
     const task = taskById(ctx, entry.taskId);
     if (!task || !isWaitingTask(task)) return;
     const status = task.lastAssignedAt ? TASK_STATUS.IN_PROGRESS : TASK_STATUS.TODO;
-    await updateTask(ctx, task, { status, waitingOn: WAITING_ON.FREELANCER, ...(dueDate ? { dueDate } : {}) }, why);
+    await updateTask(ctx, task, { status, waitingOn: backTo(ctx, task), ...(dueDate ? { dueDate } : {}) }, why);
+  };
+
+  /**
+   * The client sent what was asked. A step the expert leads goes back to the expert; a step the client
+   * leads is the client's part done: the project manager checks it and ticks it in Catalance (reported
+   * done, waiting on the project manager), and the AI picks that up from Catalance.
+   */
+  const receivedTask = async (ctx, entry, { dueDate, why }) => {
+    const task = taskById(ctx, entry.taskId);
+    if (task && isWaitingTask(task) && clientLeads(ctx, task)) {
+      await updateTask(ctx, task, { status: TASK_STATUS.CLAIMED_DONE, waitingOn: WAITING_ON.CATALANCE }, `${why}: the project manager checks it in Catalance`);
+      return;
+    }
+    await releaseTask(ctx, entry, { dueDate, why });
   };
 
   const close = async (ctx, entry, why) => {
@@ -339,10 +386,9 @@ export const createClientInputs = (helpers = {}) => {
     if (ctx.kickoffInputs) return ctx.kickoffInputs;
     ctx.kickoffInputs = { entries: [], dueAt: null };
     if (!phase) return ctx.kickoffInputs;
-    const tasks = tasksOfPhase(ctx, phase).filter((task) => {
-      const meta = metaOf(ctx, task);
-      return meta?.needsClientInput && [TASK_STATUS.TODO, TASK_STATUS.IN_PROGRESS].includes(task.status) && !entriesOf(ctx)[`t:${task.id}`];
-    });
+    const tasks = tasksOfPhase(ctx, phase).filter(
+      (task) => askable(ctx, task) && [TASK_STATUS.TODO, TASK_STATUS.IN_PROGRESS].includes(task.status) && !entriesOf(ctx)[`t:${task.id}`]
+    );
     if (!tasks.length) return ctx.kickoffInputs;
     // One date for everything asked in one message: the soonest one.
     const dueAt = inputDueDate(ctx.now, Math.min(...tasks.map((task) => metaOf(ctx, task)?.inputDueDays || 2)));
@@ -445,7 +491,7 @@ export const createClientInputs = (helpers = {}) => {
     for (const phase of active) {
       for (const task of tasksOfPhase(ctx, phase)) {
         const meta = metaOf(ctx, task);
-        if (!meta?.needsClientInput || entriesOf(ctx)[`t:${task.id}`]) continue;
+        if (!askable(ctx, task) || entriesOf(ctx)[`t:${task.id}`]) continue;
         const open = [TASK_STATUS.TODO, TASK_STATUS.IN_PROGRESS].includes(task.status) || isWaitingTask(task);
         if (!open) continue;
         created.push({ task, meta });
@@ -456,7 +502,7 @@ export const createClientInputs = (helpers = {}) => {
 
   const requestMissing = async (ctx, again, fresh) => {
     if (!again.length && !fresh.length) return;
-    const days = fresh.length ? Math.min(...fresh.map(({ meta }) => meta.inputDueDays || 2)) : 2;
+    const days = fresh.length ? Math.min(...fresh.map(({ meta }) => meta?.inputDueDays || 2)) : 2;
     const dueAt = inputDueDate(ctx.now, days);
     const created = [];
     for (const { task, meta } of fresh) {
@@ -555,6 +601,9 @@ export const createClientInputs = (helpers = {}) => {
         const isWaiting = waitingIds.has(task.id);
         if (!isWaiting && (Number(task.order) || 0) <= order) continue;
         if (!isWaiting && isWaitingTask(task)) continue;
+        // Round 3: only the expert's dates move. A step the client or the project manager leads keeps its date,
+        // also while it waits, so a late client step stays late (the client is told the work is behind).
+        if (clientLeads(ctx, task) || pmLeads(ctx, task)) continue;
         const dueDate = addWorkingDays(task.dueDate, add);
         await updateTask(ctx, task, { dueDate }, `the client has not sent ${entries.map((entry) => entry.label).join(", ")}: date moved by ${add} working day(s)`);
         latest = later(latest, dueDate);
@@ -563,7 +612,7 @@ export const createClientInputs = (helpers = {}) => {
       if (phase && latest && phase.dueDate && latest > new Date(phase.dueDate)) {
         await updatePhase(ctx, phase, { dueDate: latest }, "a task moved past the part's date while waiting for the client");
       }
-      ctx.settings.inputShifts[phaseId] = delay;
+      if (latest) ctx.settings.inputShifts[phaseId] = delay; // "the expert's dates were moved" only when some were
       if (moved.length) await tellExpert(ctx, { kind: "moved", entries, tasks: moved, dedupeKey: `input-moved:${phaseId}:${istDateKey(ctx.now)}` });
     }
   };
@@ -611,7 +660,7 @@ export const createClientInputs = (helpers = {}) => {
         const task = taskById(ctx, entry.taskId);
         const shift = task ? ctx.settings.inputShifts?.[task.phaseId] || 0 : 0;
         const planned = entry.planDueAt ? addWorkingDays(new Date(entry.planDueAt), shift) : null;
-        await releaseTask(ctx, entry, { dueDate: later(planned, dueFloor), why: `the client sent ${entry.label}` });
+        await receivedTask(ctx, entry, { dueDate: later(planned, dueFloor), why: `the client sent ${entry.label}` });
         record(ctx, entry, message.attachment ? "the client sent a file" : "the client says it was sent");
       }
       const note = await tellExpert(ctx, { kind: "received", entries: received, dedupeKey: `input-received:${message.id || istDateKey(ctx.now)}` });

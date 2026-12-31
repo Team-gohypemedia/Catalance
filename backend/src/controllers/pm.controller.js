@@ -6,6 +6,7 @@ import { markFreelancerVerifiedAfterProjectCompletion } from "../lib/freelancer-
 import { syncFreelancerOpenToWorkStatus } from "../lib/freelancer-open-to-work.js";
 import { archiveCompletedProject } from "../services/completed-projects.service.js";
 import { resolveProjectPaymentPlan } from "../modules/projects/project-payment-plan.js";
+import { loadProjectHealth, resolveViewerScope, scopeWhere } from "../modules/projects/project-health.js";
 
 const PM_ROLE = "PROJECT_MANAGER";
 const ADMIN_ROLE = "ADMIN";
@@ -177,13 +178,20 @@ export const getDashboard = asyncHandler(async (req, res) => {
     });
 });
 
-export const getAssignedProjects = asyncHandler(async (req, res) => {
+/**
+ * GET /pm/projects. An admin (the lead PM) sees every project (?managerId= narrows it to one PM); a
+ * project manager sees the projects whose managerId is them. Each project also carries `health` (the
+ * shared project health: status STUCK / LATE / ON_TRACK / PAUSED / FINISHED, who it waits on, progress)
+ * and `openIssues` ({ disputes, decisions, total }), so "Needs attention" = openIssues.total > 0 or STUCK.
+ */
+export const createGetAssignedProjects = ({ db = prisma, now = () => new Date() } = {}) => asyncHandler(async (req, res) => {
     const userId = getUserId(req);
     if (!userId) {
         throw new AppError("Authentication required", 401);
     }
-    const projects = await prisma.project.findMany({
-        where: { managerId: userId },
+    const scope = await resolveViewerScope(db, userId, req.query?.managerId);
+    const projects = await db.project.findMany({
+        where: scopeWhere(scope),
         include: {
             owner: { select: { fullName: true } },
             proposals: {
@@ -197,13 +205,24 @@ export const getAssignedProjects = asyncHandler(async (req, res) => {
         },
         orderBy: { createdAt: "desc" }
     });
+    const healthRows = projects.length
+        ? await loadProjectHealth(db, { projectIds: projects.map((project) => project.id) }, { now: now() })
+        : [];
+    const healthById = new Map(healthRows.map((entry) => [String(entry.project.id), entry.health]));
     res.json({
-        data: projects.map((project) => ({
-            ...project,
-            displayStatus: mapAssignedProjectStatus(project),
-        })),
+        data: projects.map((project) => {
+            const health = healthById.get(String(project.id)) || null;
+            return {
+                ...project,
+                displayStatus: mapAssignedProjectStatus(project),
+                health,
+                openIssues: health?.openIssues || { disputes: 0, decisions: 0, total: 0 },
+            };
+        }),
     });
 });
+
+export const getAssignedProjects = createGetAssignedProjects();
 
 export const updateProfileRequest = asyncHandler(async (req, res) => {
     const userId = getUserId(req);

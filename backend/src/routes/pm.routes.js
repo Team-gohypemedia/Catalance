@@ -45,6 +45,16 @@ import {
   previewPmProjectEdit,
   exportPmReport,
 } from "../controllers/pm.module.controller.js";
+import { getPmChatSummary } from "../controllers/pm-chat-summary.controller.js";
+import { getPmClientPage, getPmExpertLoads, getPmExpertWork } from "../controllers/pm-people.controller.js";
+import {
+  listPmManagers,
+  assignProjectPm,
+  giveProjectBackToAi,
+  getProjectManagerHistory,
+} from "../controllers/pm-assign.controller.js";
+import { getAlertSetup, updateWhatsapp } from "../controllers/pm-alert-setup.controller.js";
+import { getPmHome, getPmProjectHealth } from "../controllers/pm-home.controller.js";
 
 const pmRouter = Router();
 
@@ -53,10 +63,15 @@ pmRouter.use(requireAuth, requirePm);
 pmRouter.get("/dashboard", getDashboard);
 pmRouter.get("/dashboard/summary", getPmDashboardSummary);
 pmRouter.get("/dashboard/upcoming-meetings", getPmUpcomingMeetings);
+// The home screen (every project's health, counts and filters) and one project's health.
+pmRouter.get("/home", getPmHome);
+pmRouter.get("/projects/:id/health", getPmProjectHealth);
 pmRouter.get("/projects", getAssignedProjects);
 pmRouter.get("/projects/:id/details", getPmProjectDetails);
 pmRouter.get("/projects/:id/messages", getPmProjectMessages);
 pmRouter.post("/projects/:id/messages", sendPmProjectMessage);
+// The two-line summary at the top of the chat (the project's PM or an admin only).
+pmRouter.get("/projects/:id/chat-summary", getPmChatSummary);
 pmRouter.get("/projects/:id/milestones", getPmProjectMilestones);
 pmRouter.get("/conversations", listPmConversations);
 pmRouter.get("/users", listPmUsers);
@@ -68,6 +83,11 @@ pmRouter.post("/projects/:id/tasks/approve", approvePmProjectTask);
 // Edit title, description, timeline and price; the preview shows a new price's effect, saving nothing.
 pmRouter.get("/projects/:id/edit-preview", previewPmProjectEdit);
 pmRouter.patch("/projects/:id/edit", editPmProject);
+// Assign a human PM (the AI hands the chat over), give it back to the AI, and who managed the project.
+pmRouter.get("/managers", listPmManagers);
+pmRouter.post("/projects/:id/assign-pm", assignProjectPm);
+pmRouter.post("/projects/:id/give-back-to-ai", giveProjectBackToAi);
+pmRouter.get("/projects/:id/manager-history", getProjectManagerHistory);
 
 pmRouter.get("/meetings", listPmMeetings);
 pmRouter.post("/meetings/conflicts", detectPmMeetingConflicts);
@@ -78,6 +98,15 @@ pmRouter.get("/freelancers", searchPmFreelancers);
 pmRouter.get("/freelancers/:id", getPmFreelancerDetails);
 pmRouter.post("/freelancers/:freelancerId/invite", invitePmFreelancer);
 pmRouter.post("/projects/:id/replace-freelancer", replacePmProjectFreelancer);
+
+// One expert's work (projects, late tasks, reply time, load), experts' loads for Find experts, one client's page.
+pmRouter.get("/experts/load", getPmExpertLoads);
+pmRouter.get("/experts/:id/work", getPmExpertWork);
+pmRouter.get("/clients/:id", getPmClientPage);
+
+// The viewer's own alert setup: is there a WhatsApp number for alerts (masked), and may they save one.
+pmRouter.get("/me/alert-setup", getAlertSetup);
+pmRouter.put("/me/whatsapp", updateWhatsapp);
 
 pmRouter.get("/profile", getPmProfileSummary);
 pmRouter.post("/profile-request", updateProfileRequest);

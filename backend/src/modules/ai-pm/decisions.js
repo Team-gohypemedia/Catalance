@@ -33,6 +33,7 @@ import {
   expertTakeoverEscalation,
   firmReminderNote,
   freelancerSilentEscalation,
+  lateSignalKey,
   lateWorkEscalation,
   lateWorkSignals,
   shortDateTime,
@@ -296,6 +297,7 @@ export const createDecisions = (deps) => {
     languageFor,
     workHoursOf,
     sendPaymentLink = null, // (ctx, { userId }) → the payments module resends the open link (pay.request_due)
+    isExpertTask = null, // (ctx, task) → true when the expert leads the task (task-roles.js, from the SOP)
   } = deps;
   const stamp = () => new Date(nowFn()).toISOString();
   const taskById = (ctx, id) => (id ? ctx.tasks.find((task) => task.id === id) || null : null);
@@ -416,14 +418,23 @@ export const createDecisions = (deps) => {
 
   // ------------------------------------------------------------------ silent expert ladder
 
-  /** The expert still has work from the last task list, and the AI is still sending lists. */
+  /**
+   * The expert still has work from the last task list, and the AI is still sending lists. Only tasks the
+   * expert leads and that wait on the expert count: a task the client or the project manager leads, or one
+   * already done in Catalance (synced before the run), is not the expert's silence.
+   */
   const stillOwesWork = (ctx) => {
     const daily = ctx.settings.lastDailyTasks;
     if (!daily?.sentAt) return false;
     if (workingDaysBetween(daily.sentAt, ctx.now) > 1) return false;
     return (daily.tasks || []).some((item) => {
       const task = taskById(ctx, item.id);
-      return Boolean(task) && WORKABLE.includes(task.status) && task.waitingOn !== WAITING_ON.CLIENT;
+      return (
+        Boolean(task) &&
+        WORKABLE.includes(task.status) &&
+        (task.waitingOn || WAITING_ON.FREELANCER) === WAITING_ON.FREELANCER &&
+        (typeof isExpertTask !== "function" || isExpertTask(ctx, task))
+      );
     });
   };
 
@@ -529,12 +540,28 @@ export const createDecisions = (deps) => {
     }
   };
 
+  /**
+   * Late work the project manager was already told about: the signals of the project's decision
+   * (settings.lateWorkCovered) and the tasks of old one-per-task decisions still open. Such a task stays
+   * late until it is done or its date moves (not when its part is approved or Rules taskLateDays change).
+   */
+  const toldLateKeys = (ctx, open) => {
+    const keys = new Set(Array.isArray(ctx.settings.lateWorkCovered) ? ctx.settings.lateWorkCovered : []);
+    for (const row of open) {
+      if (!isLegacyLate(row)) continue;
+      const match = LEGACY_LATE_RE.exec(String(row.dedupeKey || ""));
+      const task = match ? taskById(ctx, row.relatedTaskId || match[1]) : null;
+      if (task?.dueDate) keys.add(lateSignalKey("task", task.id, task.dueDate));
+    }
+    return keys;
+  };
+
   /** Called from every daily run, afternoon run and sweep (engine runStateEscalations). */
   const checkTiming = async (ctx) => {
     const rows = await prisma.aiPmEscalation.findMany({ where: { aiProjectId: ctx.aiProject.id, status: OPEN } });
     const open = Array.isArray(rows) ? rows : [];
     const closed = new Set();
-    const signals = lateWorkSignals({ aiProject: ctx.aiProject, phases: ctx.phases, tasks: ctx.tasks, now: ctx.now, rules: ctx.rules });
+    const signals = lateWorkSignals({ aiProject: ctx.aiProject, phases: ctx.phases, tasks: ctx.tasks, now: ctx.now, rules: ctx.rules, keep: toldLateKeys(ctx, open) });
     const folded = await tidyOldLateDecisions(ctx, open, signals, closed);
     await lateWorkDecision(ctx, open, signals, closed, { quiet: folded > 0 });
     await expertSilenceLadder(ctx, open, closed);

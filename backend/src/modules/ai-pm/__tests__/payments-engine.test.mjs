@@ -32,9 +32,11 @@ const makeWorld = async ({ rules = {}, moneyOkKinds = MONEY_OK_KINDS, reviewsUrl
   const now = () => new Date(current);
   const world = createSandboxPrisma({ now });
   const website = getDefaultSops().find((sop) => sop.serviceKey === "website");
+  // Round 3: tasks go to their lead role (SOP assignedRole, else phase 1 = client, phase 4 = PM). These tests
+  // are about approvals and payments with the expert doing every part, so every step is marked as the expert's.
   const customSop = {
     phases: website.phases.map((phase) => ({ id: String(phase.id), name: phase.name })),
-    tasks: website.phases.flatMap((phase) => phase.steps.map((step) => ({ id: String(step.id), title: step.title, phase: String(phase.id) }))),
+    tasks: website.phases.flatMap((phase) => phase.steps.map((step) => ({ id: String(step.id), title: step.title, phase: String(phase.id), assignedRole: "FREELANCER" }))),
   };
   const people = await seedSandboxProject(world, { title: "Bloom Bakery website", serviceKey: "website", serviceName: "Website", description: "A website", deliverables: ["Home"], customSop, hiredAt: atIst(WEEK.mon, 9, 0) });
   await preparePaymentPlan(world, { projectId: people.project.id, proposalId: people.proposal.id, serviceKey: "website", serviceName: "Website" });

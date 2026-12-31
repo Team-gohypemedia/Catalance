@@ -74,6 +74,9 @@ const ManagerProfile = lazy(
 const ManagerMarketplace = lazy(
   () => import("@/modules/project-manager/pages/MarketplacePage"),
 );
+const ManagerClientPage = lazy(
+  () => import("@/modules/project-manager/pages/ClientPage"),
+);
 const ManagerReports = lazy(
   () => import("@/modules/project-manager/pages/ReportsPage"),
 );
@@ -708,6 +711,17 @@ const App = () => {
                   allowedRoles={["PROJECT_MANAGER", "ADMIN"]}
                 >
                   <ManagerMarketplace />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/project-manager/clients/:id"
+              element={
+                <ProtectedRoute
+                  loginPath="/project-manager/login"
+                  allowedRoles={["PROJECT_MANAGER", "ADMIN"]}
+                >
+                  <ManagerClientPage />
                 </ProtectedRoute>
               }
             />

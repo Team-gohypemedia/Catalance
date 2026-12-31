@@ -532,11 +532,14 @@ export const createAiPmRouter = ({
       const actor = await loadActor(req);
       const client = await db();
       const where = visibleWhere(actor);
-      const [activeProjects, totalProjects, openEscalations, draftsWaiting] = await Promise.all([
+      // One meaning on every PM page (project-health.js): open decisions = OPEN escalations; drafts = DRAFT
+      // rows only; BLOCKED and FAILED rows are their own count ("failed or blocked"), never drafts.
+      const [activeProjects, totalProjects, openEscalations, draftsWaiting, failedOrBlocked] = await Promise.all([
         client.aiPmProject.count({ where: { ...where, status: "ACTIVE" } }),
         client.aiPmProject.count({ where }),
         client.aiPmEscalation.count({ where: { status: ESCALATION_STATUS.OPEN, aiProject: where } }),
         client.aiPmOutbox.count({ where: { status: OUTBOX_STATUS.DRAFT, aiProject: where } }),
+        client.aiPmOutbox.count({ where: { status: { in: [OUTBOX_STATUS.BLOCKED, OUTBOX_STATUS.FAILED] }, aiProject: where } }),
       ]);
       let model = String(env.AI_PM_MODEL || "").trim();
       if (!model && resolveModel) {
@@ -552,6 +555,7 @@ export const createAiPmRouter = ({
         llm: Boolean(String(env.OPENROUTER_API_KEY || env.OPENAI_API_KEY || "").trim()),
         model: model || null,
         counts: { activeProjects, totalProjects, openEscalations, draftsWaiting },
+        failedOrBlocked,
       });
     })
   );
@@ -631,8 +635,8 @@ export const createAiPmRouter = ({
               _count: { _all: true },
             }),
             client.aiPmOutbox.groupBy({
-              by: ["aiProjectId"],
-              where: { aiProjectId: { in: ids }, status: OUTBOX_STATUS.DRAFT },
+              by: ["aiProjectId", "status"],
+              where: { aiProjectId: { in: ids }, status: { in: [OUTBOX_STATUS.DRAFT, OUTBOX_STATUS.BLOCKED, OUTBOX_STATUS.FAILED] } },
               _count: { _all: true },
             }),
             freelancerIds.length
@@ -653,9 +657,13 @@ export const createAiPmRouter = ({
         const counts = byProject.get(group.aiProjectId);
         if (counts) counts.openEscalations += countOf(group);
       }
+      // Drafts = DRAFT only; BLOCKED / FAILED are counted apart (failedOrBlocked on each row).
+      const failedOrBlocked = new Map();
       for (const group of draftGroups) {
         const counts = byProject.get(group.aiProjectId);
-        if (counts) counts.draftsWaiting += countOf(group);
+        if (!counts) continue;
+        if (group.status === OUTBOX_STATUS.DRAFT) counts.draftsWaiting += countOf(group);
+        else failedOrBlocked.set(group.aiProjectId, (failedOrBlocked.get(group.aiProjectId) || 0) + countOf(group));
       }
       const freelancerNames = new Map(freelancers.map((user) => [user.id, user.fullName]));
 
@@ -679,6 +687,7 @@ export const createAiPmRouter = ({
           lastRunAt: entry.lastRunAt,
           lastDailyRunDate: entry.lastDailyRunDate,
           counts: byProject.get(entry.id),
+          failedOrBlocked: failedOrBlocked.get(entry.id) || 0,
         }))
       );
     })

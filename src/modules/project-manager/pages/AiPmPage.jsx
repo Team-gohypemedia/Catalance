@@ -13,6 +13,7 @@ import { AiPmWaitingCard } from "@/modules/project-manager/components/AiPmWaitin
 import { AiPmAlertsPanel } from "@/modules/project-manager/components/AiPmAlertsPanel";
 import { AiPmProjectList } from "@/modules/project-manager/components/AiPmProjectList";
 import { AiPmTestProjectsCard } from "@/modules/project-manager/components/AiPmTestProjectsCard";
+import { PmWhatsAppPrompt } from "@/modules/project-manager/components/alerts/PmWhatsAppPrompt"; // round 3
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
 import { aiPmApi } from "@/modules/project-manager/services/ai-pm-api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -76,6 +77,9 @@ const AiPmPage = () => {
           sent automatically. You can still look at records and press &quot;Run now&quot;.
         </div>
       ) : null}
+
+      {/* Round 3: no WhatsApp number for alerts yet (nothing shows once it is set) */}
+      <PmWhatsAppPrompt />
 
       {/* WS-A: messages that did not fully go out, Retry, and the failed delivery log */}
       <AiPmAlertsPanel authFetch={authFetch} projects={projectRows} onChanged={refreshPage} />

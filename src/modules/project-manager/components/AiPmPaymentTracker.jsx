@@ -14,6 +14,7 @@ import XCircle from "lucide-react/dist/esm/icons/x-circle";
 import { toast } from "sonner";
 import { useAuth } from "@/shared/context/AuthContext";
 import { aiPmApi, formatDate, formatDateTime, PAYMENT_STATUS_LABELS } from "@/modules/project-manager/services/ai-pm-api";
+import { moneyWithGst, paidText } from "@/modules/project-manager/services/pm-project-health-api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -344,10 +345,18 @@ export function AiPmPaymentTracker({ projectId, onChanged }) {
               <div className="space-y-1">
                 {tracker.planSummary ? <p className="text-sm text-muted-foreground">{tracker.planSummary}</p> : null}
                 {totals ? (
-                  <p className="text-sm text-foreground">
-                    Paid <span className="font-semibold">{money(totals.paidTotal)}</span> of {money(totals.total)} with GST.
-                    {tracker.isFullyPaid ? " Fully paid." : ` Left to pay: ${money(totals.remainingTotal)}.`}
-                  </p>
+                  <>
+                    {/* The same words as the project page's price card: "Paid ₹3,600 + GST (₹4,248 in total)". */}
+                    <p className="text-sm font-semibold text-foreground">
+                      {paidText({ base: totals.paidBase, total: totals.paidTotal })}
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      Price {moneyWithGst(totals.base, totals.total)}.
+                      {tracker.isFullyPaid
+                        ? " Fully paid."
+                        : ` Left to pay: ${moneyWithGst(totals.remainingBase, totals.remainingTotal)}.`}
+                    </p>
+                  </>
                 ) : null}
               </div>
             )}

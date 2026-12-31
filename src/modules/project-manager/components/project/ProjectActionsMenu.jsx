@@ -9,6 +9,7 @@ import IndianRupee from "lucide-react/dist/esm/icons/indian-rupee";
 import Pause from "lucide-react/dist/esm/icons/pause";
 import Pencil from "lucide-react/dist/esm/icons/pencil";
 import Play from "lucide-react/dist/esm/icons/play";
+import UserCheck from "lucide-react/dist/esm/icons/user-check";
 import UserCog from "lucide-react/dist/esm/icons/user-cog";
 import UserPlus from "lucide-react/dist/esm/icons/user-plus";
 import { Button } from "@/components/ui/button";
@@ -57,6 +58,7 @@ export function ProjectActionsMenu({
   onInviteExpert,
   onEscalate,
   onCopyId,
+  onAssignPm,
   isPaused = false,
   isFinished = false,
   hasExpert = false,
@@ -89,6 +91,9 @@ export function ProjectActionsMenu({
           ) : (
             <MenuEntry icon={UserPlus} label="Invite an expert" reason={finishedReason} onSelect={onInviteExpert} />
           )}
+          {onAssignPm ? (
+            <MenuEntry icon={UserCheck} label="Assign human PM" reason={finishedReason} onSelect={onAssignPm} />
+          ) : null}
           <DropdownMenuSeparator />
           <MenuEntry icon={AlertTriangle} label="Escalate to admin" onSelect={onEscalate} destructive />
           <DropdownMenuSeparator />
@@ -109,6 +114,7 @@ ProjectActionsMenu.propTypes = {
   onInviteExpert: PropTypes.func.isRequired,
   onEscalate: PropTypes.func.isRequired,
   onCopyId: PropTypes.func.isRequired,
+  onAssignPm: PropTypes.func,
   isPaused: PropTypes.bool,
   isFinished: PropTypes.bool,
   hasExpert: PropTypes.bool,

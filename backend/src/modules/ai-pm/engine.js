@@ -43,6 +43,7 @@ import {
   moneyEscalation,
   overdueAnswerEscalation,
   parseInstruction,
+  pastDueTasks,
   phaseReadyEscalation,
   qualityEscalation,
   safeQuote,
@@ -81,6 +82,9 @@ import { getSopFromTitle } from "../../../../src/shared/data/sopTemplates.js";
 import { resolveProjectPaymentPlan } from "../projects/project-payment-plan.js";
 import { buildPhaseOrderMap, isTaskPhaseLockedByPayment } from "../../../../src/shared/lib/project-verification-gates.js";
 import { createPaymentPoints } from "./payments/payment-points.js"; // WS-D
+// Round 3: who leads each task (the SOP's assignedRole, else the shared default, today the expert) and one task list with Catalance.
+import { LEAD_ROLE, leadRoleOfTask, leadRolesForProject, withLeadRoles } from "./task-roles.js";
+import { aiTaskSyncPatch, taskKeySet } from "./task-sync.js";
 
 const DONE_TASK_STATUSES = [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED, TASK_STATUS.COMPLETED];
 const LANGUAGES = ["en", "hi", "hinglish"];
@@ -386,7 +390,19 @@ export const createAiPmEngine = (deps = {}) => {
       runLogId: null,
       // WS-B2: what each SOP step needs from the client (client-inputs.js), by sopTaskKey.
       stepMeta: await clientInputs.loadMeta(aiProject, project, kind),
+      // Round 3: who leads each SOP task (task-roles.js), by sopTaskKey: CLIENT, EXPERT or PM.
+      taskRoles: rolesOfProject(project),
     };
+  };
+
+  /** Map(sopTaskKey → lead role) from the project's SOP; empty (never throws) when it cannot be read. */
+  const rolesOfProject = (project) => {
+    try {
+      return project ? leadRolesForProject(project) : new Map();
+    } catch (error) {
+      logger.warn?.("[AI PM] could not read who leads each task:", error?.message || error);
+      return new Map();
+    }
   };
 
   const logChange = (ctx, change) => ctx.run.changes.push({ at: stamp(), ...change });
@@ -493,7 +509,8 @@ export const createAiPmEngine = (deps = {}) => {
       ctx.run.messages.push({ ...entry, skipped: "paused" });
       return { skipped: "paused" };
     }
-    if (ctx.aiProject.takeoverById) {
+    // Round 3: a take-over stops the AI's messages to the client and the expert, never an alert to the PM.
+    if (ctx.aiProject.takeoverById && toRole !== "PM") {
       ctx.run.messages.push({ ...entry, skipped: "takeover" });
       return { skipped: "takeover" };
     }
@@ -664,8 +681,17 @@ export const createAiPmEngine = (deps = {}) => {
 
   const personFor = (ctx, role) => (role === SENDER_ROLE.CLIENT ? ctx.client : role === SENDER_ROLE.FREELANCER ? ctx.freelancer : ctx.pm);
 
+  // Round 3: each task goes to its lead (task-roles.js). An SOP task's role comes from the SOP; a client
+  // change is the expert's; a task a project manager added has no role and goes by its waitingOn.
+  const roleOf = (ctx, task) => leadRoleOfTask(task, ctx?.taskRoles instanceof Map ? ctx.taskRoles : null);
+  /** The expert's task: sent in the daily list and reminders, and counted for the silent expert. */
+  const forExpert = (ctx, task) => {
+    const role = roleOf(ctx, task);
+    return role ? role === LEAD_ROLE.EXPERT : (task?.waitingOn || WAITING_ON.FREELANCER) === WAITING_ON.FREELANCER;
+  };
+
   // WS-B2: files and access from the client (client-inputs.js), with the engine's own writes and messages.
-  const clientInputs = createClientInputs({ prisma, sopLibrary, logger, updateTask, updatePhase, sendMessage, compose, raiseEscalation, logChange, taskById, phaseById, tasksOfPhase });
+  const clientInputs = createClientInputs({ prisma, sopLibrary, logger, updateTask, updatePhase, sendMessage, compose, raiseEscalation, logChange, taskById, phaseById, tasksOfPhase, leadOf: roleOf });
 
   const approvalItemForPhase = (ctx, phase) => {
     const phaseTasks = tasksOfPhase(ctx, phase);
@@ -696,6 +722,39 @@ export const createAiPmEngine = (deps = {}) => {
       }
     }
     return items;
+  };
+
+  // ---------------- Round 3: one task list with Catalance (task-sync.js) ----------------
+  /**
+   * Before a daily run, afternoon run or sweep: Catalance's own record (Project.completedTasks /
+   * verifiedTasks) and the SOP's lead roles are pulled into the AI PM's tasks. Verified in Catalance →
+   * COMPLETED; marked done there → VERIFIED, waiting on the client to check it; a task not started waits
+   * on its lead role. Only rows that change are written (each in the run log). Never throws.
+   */
+  const syncTasks = async (ctx) => {
+    try {
+      const record = await prisma.project.findUnique({
+        where: { id: ctx.aiProject.projectId },
+        select: { completedTasks: true, verifiedTasks: true, customSop: true, title: true },
+      });
+      if (!record) return;
+      ctx.taskRoles = rolesOfProject(record);
+      const completed = taskKeySet(record.completedTasks);
+      const verified = taskKeySet(record.verifiedTasks);
+      let changed = 0;
+      for (const task of ctx.tasks) {
+        const key = typeof task.sopTaskKey === "string" ? task.sopTaskKey.trim() : "";
+        if (!key || task.isChangeRequest) continue;
+        const patch = aiTaskSyncPatch(task, { role: roleOf(ctx, task), completed: completed.has(key), verified: verified.has(key), now: ctx.now });
+        if (!patch) continue;
+        await updateTask(ctx, task, patch.data, patch.why);
+        changed += 1;
+      }
+      if (changed) ctx.run.read.taskSync = { changed };
+    } catch (error) {
+      logger.warn?.("[AI PM] could not match the tasks with Catalance:", error?.message || error);
+      logChange(ctx, { entity: "task_sync", error: String(error?.message || error).slice(0, 300) });
+    }
   };
 
   // ---------------- record updates ----------------
@@ -799,7 +858,7 @@ export const createAiPmEngine = (deps = {}) => {
       return sent.filter((item) => taskById(ctx, item.id)).map((item) => ({ id: item.id, index: item.index, title: taskById(ctx, item.id).title }));
     }
     return ctx.tasks
-      .filter((task) => OPEN_TASK_STATUSES.includes(task.status))
+      .filter((task) => OPEN_TASK_STATUSES.includes(task.status) && forExpert(ctx, task))
       .slice(0, ctx.rules.maxDailyTasks)
       .map((task, i) => ({ id: task.id, index: i + 1, title: task.title }));
   };
@@ -1142,9 +1201,16 @@ export const createAiPmEngine = (deps = {}) => {
     if (phases.length) facts.push(`The project has ${phases.length} phases in this order: ${phases.join(", ")}.`);
     const now = currentPhase(ctx);
     if (now) facts.push(`The current phase is "${now.name}".`);
+    // Round 3: the same lateness the daily update uses, so "how is it going?" never hears "on track" while
+    // a task is late (no dates: only that it is past its due date).
+    const late = lateForClient(ctx);
+    const lateIds = new Set(late.map((task) => task.id));
+    if (late.length) {
+      facts.push(`The work is behind the plan: ${late.length === 1 ? "1 task is" : `${late.length} tasks are`} past the due date and not done yet.`);
+    }
     for (const task of ctx.tasks.filter((item) => item.status !== TASK_STATUS.CANCELLED).slice(0, 25)) {
       const waiting = task.status !== TASK_STATUS.COMPLETED && WAITING_WORDS[task.waitingOn] ? `, waiting on ${WAITING_WORDS[task.waitingOn]}` : "";
-      facts.push(`Task "${task.title}": ${TASK_WORDS[task.status] || "in progress"}${waiting}.`);
+      facts.push(`Task "${task.title}": ${TASK_WORDS[task.status] || "in progress"}${waiting}${lateIds.has(task.id) ? ", late (past its due date)" : ""}.`);
     }
     // WS-B1: how Catalance works (true for every project), so "can I see it first?" gets an answer.
     facts.push("Before any part is final, the client is shown it here first to check it, and then approves it or asks for changes.");
@@ -1178,6 +1244,8 @@ export const createAiPmEngine = (deps = {}) => {
           role: message.senderRole,
           // composer.answer only answers from these plain facts (no money, no dates, no internal words).
           sources: answerSources(ctx),
+          // Round 3: work is late (same rule as the daily update): the answer never says "on track".
+          behind: workIsBehind(ctx),
         },
       },
       message.senderRole
@@ -1459,11 +1527,16 @@ export const createAiPmEngine = (deps = {}) => {
   };
 
   // ---------------- planning ----------------
-  /** Step 5: change requests, carried over, past due, next SOP step. At most Rules maxDailyTasks (5). */
+  /**
+   * Step 5: change requests, carried over, past due, next SOP step. At most Rules maxDailyTasks (5).
+   * Round 3: only the tasks the expert leads (a client's task is asked from the client by client-inputs.js,
+   * a project manager's task is sent to nobody).
+   */
   const planToday = (ctx) => {
     const max = ctx.rules.maxDailyTasks;
     const dayStart = atIst(ctx.now, 0);
-    const workable = (task) => [TASK_STATUS.TODO, TASK_STATUS.IN_PROGRESS, TASK_STATUS.CLAIMED_DONE].includes(task.status) && !paymentPoints.isHeldTask(ctx, task);
+    const workable = (task) =>
+      [TASK_STATUS.TODO, TASK_STATUS.IN_PROGRESS, TASK_STATUS.CLAIMED_DONE].includes(task.status) && forExpert(ctx, task) && !paymentPoints.isHeldTask(ctx, task);
     const activePhaseIds = new Set(
       ctx.phases.filter((phase) => [PHASE_STATUS.IN_PROGRESS, PHASE_STATUS.AWAITING_APPROVAL].includes(phase.status)).map((phase) => phase.id)
     );
@@ -1550,10 +1623,22 @@ export const createAiPmEngine = (deps = {}) => {
     return result;
   };
 
-  /** The expert has not answered the tasks since an earlier day, or a task or part is late. */
+  /**
+   * Work behind the plan, for what the client is told: the expert has not answered the tasks since an
+   * earlier day, any open task is past its due date (even by a day, in a part not approved yet; not the
+   * project manager's taskLateDays alert threshold), or a part will miss its date at the current pace.
+   */
+  const lateForClient = (ctx) => {
+    try {
+      return pastDueTasks({ phases: ctx.phases, tasks: ctx.tasks, now: ctx.now });
+    } catch {
+      return [];
+    }
+  };
   const workIsBehind = (ctx) => {
     const since = ctx.settings?.expertSilentSince;
     if (since && istDateKey(since) < istDateKey(ctx.now)) return true;
+    if (lateForClient(ctx).length) return true;
     try {
       const late = lateWorkSignals({ aiProject: ctx.aiProject, phases: ctx.phases, tasks: ctx.tasks, now: ctx.now, rules: ctx.rules });
       return late.tasks.length > 0 || late.phases.length > 0;
@@ -1680,7 +1765,8 @@ export const createAiPmEngine = (deps = {}) => {
       const now = new Date(nowFn());
       const scope = { ...project, proposalJson: stripMoney(project.proposalJson) };
       const sop = await sopLibrary.resolveForProject(scope);
-      const plan = applyProgressToPlan(buildPlan({ project: scope, sop, startDate: now, now, progress }), progress);
+      // Round 3: each task waits on its lead role from the start (the project's SOP, like the project page).
+      const plan = withLeadRoles(applyProgressToPlan(buildPlan({ project: scope, sop, startDate: now, now, progress }), progress), rolesOfProject(project));
       const planTasks = (plan?.phases || []).flatMap((phase) => phase.tasks || []);
       const doneBefore = planTasks.filter((task) => task.status === TASK_STATUS.COMPLETED).length;
       const submittedBefore = planTasks.filter((task) => task.status === TASK_STATUS.CLAIMED_DONE).length;
@@ -1748,7 +1834,8 @@ export const createAiPmEngine = (deps = {}) => {
         }
         // "Next up" in the welcome: work not done yet. A step the expert already marked done (not
         // verified) is left out there; the daily check asks for its link. Only if nothing else is open.
-        const openTasks = first ? tasksOfPhase(ctx, first).filter((task) => !COMPLETED_TASK_STATUSES.includes(task.status)) : [];
+        // Round 3: only the expert's own tasks (the client is asked for theirs in the client's welcome).
+        const openTasks = first ? tasksOfPhase(ctx, first).filter((task) => !COMPLETED_TASK_STATUSES.includes(task.status) && forExpert(ctx, task)) : [];
         const notClaimed = openTasks.filter((task) => task.status !== TASK_STATUS.CLAIMED_DONE);
         const firstTasks = (notClaimed.length ? notClaimed : openTasks)
           .slice(0, ctx.rules.maxDailyTasks)
@@ -1904,6 +1991,7 @@ export const createAiPmEngine = (deps = {}) => {
           ctx.run.read.takeover = ctx.silent;
           ctx.run.read.yesterdayTasks = ctx.settings.lastDailyTasks?.tasks || [];
           ctx.run.read.pmInstructions = (ctx.settings.pmInstructions || []).map((item) => item.instruction);
+          await syncTasks(ctx); // Round 3: Catalance's done / verified tasks and the SOP's lead roles first
           await processInbox(ctx); // 1–4
           await checkPhaseReadiness(ctx);
           const waiting = isWaitingForExpert(ctx.aiProject); // WS-E: no expert yet: no tasks, no daily update
@@ -1933,6 +2021,7 @@ export const createAiPmEngine = (deps = {}) => {
       const ctx = await loadContext(aiProject, { kind: RUN_KIND.FOLLOWUP, trigger });
       return runWithLog(ctx, async () => {
         const dateKey = istDateKey(ctx.now);
+        await syncTasks(ctx); // Round 3: Catalance's done / verified tasks and the SOP's lead roles first
         await processInbox(ctx);
         await checkPhaseReadiness(ctx);
         await paymentPoints.reconcile(ctx, { mode: "light" }); // WS-D
@@ -1944,7 +2033,7 @@ export const createAiPmEngine = (deps = {}) => {
           const replied = ctx.settings.lastStatusReplyAt && new Date(ctx.settings.lastStatusReplyAt) >= new Date(daily.sentAt);
           const openTasks = (daily.tasks || [])
             .map((item) => taskById(ctx, item.id))
-            .filter((task) => task && OPEN_TASK_STATUSES.includes(task.status))
+            .filter((task) => task && OPEN_TASK_STATUSES.includes(task.status) && forExpert(ctx, task)) // Round 3: the expert's own tasks
             .map((task) => ({ id: task.id, title: task.title, dueDate: task.dueDate || null })); // WS-B2: due date
           if (!replied && openTasks.length) {
             const composed = await compose(ctx, "reminder", { project: ctx.project, freelancer: ctx.freelancer, openTasks, now: ctx.now }, SENDER_ROLE.FREELANCER);
@@ -2073,6 +2162,8 @@ export const createAiPmEngine = (deps = {}) => {
       if (!aiProject || aiProject.status !== PROJECT_STATUS.ACTIVE) return { skipped: true };
       const ctx = await loadContext(aiProject, { kind: RUN_KIND.SWEEP, trigger: "sweep", lazyLog: true });
       return runWithLog(ctx, async () => {
+        // Round 3: the evening checks (silent expert, late work) run here: they see Catalance's record too.
+        await syncTasks(ctx);
         await processInbox(ctx);
         await checkOverdueAnswers(ctx);
         await checkPhaseReadiness(ctx);
@@ -2621,6 +2712,7 @@ export const createAiPmEngine = (deps = {}) => {
     languageFor,
     workHoursOf,
     sendPaymentLink: (ctx, options) => paymentPoints.sendLinkNow(ctx, options), // WS-D: "Remind the client" on a payment decision
+    isExpertTask: forExpert, // Round 3: the silent expert counts only the expert's own tasks
   });
 
   return {

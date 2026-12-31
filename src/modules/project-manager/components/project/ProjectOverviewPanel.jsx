@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { formatDateIST, formatDayTimeIST, partsDoneLabel } from "@/modules/project-manager/lib/pm-plain";
 import { describeAudience } from "@/modules/project-manager/lib/pm-files-display";
 import { previewBrief } from "@/modules/project-manager/lib/pm-project-brief";
+import { tasksDoneText } from "@/modules/project-manager/services/pm-project-health-api";
 import { isUsableMeetingLink } from "@/shared/lib/pm-workspace";
 import { RecentMessages } from "@/modules/project-manager/components/project/ProjectChat";
 
@@ -83,6 +84,9 @@ export function ProjectOverviewPanel({
   onFullBrief,
   partsDone = 0,
   partsTotal = 0,
+  tasks = null,
+  progressPercent = null,
+  progressLoading = false,
   onOpenWorkPlan,
   nextMeeting = null,
   meetingsLoading = false,
@@ -94,8 +98,24 @@ export function ProjectOverviewPanel({
 }) {
   const [briefOpen, setBriefOpen] = useState(false);
   const brief = previewBrief(requirementsText);
-  const percent = partsTotal > 0 ? Math.round((partsDone / partsTotal) * 100) : 0;
-  const progressText = partsTotal > 0 ? partsDoneLabel(percent, partsTotal) : "No parts planned yet";
+  // With the shared health, progress is tasks done out of the one merged task list (the same count
+  // on every page); without it (older server), parts approved as before.
+  const byTasks = Boolean(tasks);
+  const taskTotal = byTasks ? Number(tasks.total) || 0 : 0;
+  const taskDone = byTasks ? Math.min(Number(tasks.done) || 0, taskTotal) : 0;
+  const lateCount = byTasks ? Number(tasks.late) || 0 : 0;
+  const partsPercent = partsTotal > 0 ? Math.round((partsDone / partsTotal) * 100) : 0;
+  const sentPercent = progressPercent === null || progressPercent === undefined ? NaN : Number(progressPercent);
+  let taskPercent = 0;
+  if (Number.isFinite(sentPercent)) taskPercent = Math.min(100, Math.max(0, Math.round(sentPercent)));
+  else if (taskTotal > 0) taskPercent = Math.round((taskDone / taskTotal) * 100);
+  const percent = byTasks ? taskPercent : partsPercent;
+  const showBar = byTasks ? taskTotal > 0 : partsTotal > 0;
+  const progressText = byTasks
+    ? tasksDoneText({ total: taskTotal, done: taskDone })
+    : partsTotal > 0
+    ? partsDoneLabel(partsPercent, partsTotal)
+    : "No parts planned yet";
   const meetingLink = nextMeeting && isUsableMeetingLink(nextMeeting.meetingLink) ? String(nextMeeting.meetingLink).trim() : "";
   const shownHistory = expertHistory.filter((entry) => entry && entry.freelancerName).slice(0, 3);
   const skills = (Array.isArray(expert?.skills) ? expert.skills : [])
@@ -225,20 +245,40 @@ export function ProjectOverviewPanel({
             </Button>
           }
         >
-          <p className="text-lg font-semibold text-foreground">{progressText}</p>
-          {partsTotal > 0 ? (
-            <div
-              className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted"
-              role="progressbar"
-              aria-label="Parts done"
-              aria-valuemin={0}
-              aria-valuemax={partsTotal}
-              aria-valuenow={partsDone}
-              aria-valuetext={progressText}
-            >
-              <div className="h-full rounded-full bg-emerald-500" style={{ width: `${percent}%` }} />
-            </div>
-          ) : null}
+          {progressLoading && !byTasks ? (
+            <p className="text-sm text-muted-foreground">Loading progress...</p>
+          ) : (
+            <>
+              <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-lg font-semibold text-foreground">
+                <span>{progressText}</span>
+                {byTasks && taskTotal > 0 ? <span className="text-sm font-medium tabular-nums text-muted-foreground">{percent}%</span> : null}
+              </p>
+              {showBar ? (
+                <div
+                  className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-label={byTasks ? "Tasks done" : "Parts done"}
+                  aria-valuemin={0}
+                  aria-valuemax={byTasks ? taskTotal : partsTotal}
+                  aria-valuenow={byTasks ? taskDone : partsDone}
+                  aria-valuetext={byTasks ? `${progressText} (${percent}%)` : progressText}
+                >
+                  <div className="h-full rounded-full bg-emerald-500" style={{ width: `${percent}%` }} />
+                </div>
+              ) : null}
+              {byTasks && (lateCount > 0 || partsTotal > 0) ? (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {lateCount > 0 ? (
+                    <span className="font-medium text-amber-700 dark:text-amber-400">
+                      {lateCount} {lateCount === 1 ? "task is" : "tasks are"} late
+                    </span>
+                  ) : null}
+                  {lateCount > 0 && partsTotal > 0 ? " · " : ""}
+                  {partsTotal > 0 ? `${partsDone} of ${partsTotal} parts approved` : ""}
+                </p>
+              ) : null}
+            </>
+          )}
         </Card>
 
         <Card
@@ -306,6 +346,9 @@ ProjectOverviewPanel.propTypes = {
   onFullBrief: PropTypes.func.isRequired,
   partsDone: PropTypes.number,
   partsTotal: PropTypes.number,
+  tasks: PropTypes.shape({ total: PropTypes.number, done: PropTypes.number, late: PropTypes.number }),
+  progressPercent: PropTypes.number,
+  progressLoading: PropTypes.bool,
   onOpenWorkPlan: PropTypes.func.isRequired,
   nextMeeting: PropTypes.object,
   meetingsLoading: PropTypes.bool,

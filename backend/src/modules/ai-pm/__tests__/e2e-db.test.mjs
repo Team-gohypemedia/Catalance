@@ -161,7 +161,8 @@ const scenario = async (t, { mode }) => {
   const chatReader = createChatReader({ prisma, llm, logger: quiet });
   const verifier = createVerifier({ fetchImpl, lookup, llm, logger: quiet, now });
   const composer = createComposer({ llm, logger: quiet });
-  const messenger = createMessenger({ prisma, now, logger: quiet, sendWhatsapp, sendWhatsappTemplate, sendEmail, notifyUser, emitChat });
+  // Round 3: PM alerts are grouped by default; this walk-through checks each alert as it is raised.
+  const messenger = createMessenger({ prisma, now, logger: quiet, sendWhatsapp, sendWhatsappTemplate, sendEmail, notifyUser, emitChat, pmAlertGrouping: false });
   // WS-D: step 16 checks the PM confirm flow, which is the Rules switch "Project manager confirms each approval" turned on.
   const engine = createAiPmEngine({ prisma, llm, now, logger: quiet, sopLibrary, buildPlan, planStore, chatReader, verifier, composer, messenger, debounceMs: 0, getBrain: async () => ({ settings: { pmConfirmsApproval: true } }) });
   const bridge = createWhatsappBridge({ prisma, now, logger: quiet, emitChat });
@@ -718,7 +719,7 @@ const scenario = async (t, { mode }) => {
 
   await t.test("R two server processes race on the same project: DB constraints keep one tag, one message, one escalation", async () => {
     // A second engine = a second Node process (its own in-memory locks), same database.
-    const messenger2 = createMessenger({ prisma, now, logger: quiet, sendWhatsapp, sendWhatsappTemplate, sendEmail, notifyUser, emitChat });
+    const messenger2 = createMessenger({ prisma, now, logger: quiet, sendWhatsapp, sendWhatsappTemplate, sendEmail, notifyUser, emitChat, pmAlertGrouping: false });
     const engine2 = createAiPmEngine({ prisma, llm, now, logger: quiet, sopLibrary, buildPlan, planStore, chatReader, verifier, composer, messenger: messenger2, debounceMs: 0 });
     setIst("2026-11-19", 10); // Thursday
     const [a, b] = await Promise.allSettled([engine.runDaily(ids.p1), engine2.runDaily(ids.p1)]);

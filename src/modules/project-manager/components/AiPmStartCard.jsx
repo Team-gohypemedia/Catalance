@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/shared/context/AuthContext";
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
 import { aiPmApi, PROJECT_STATUS_LABELS } from "@/modules/project-manager/services/ai-pm-api";
+import { aiPmCountsLine } from "@/modules/project-manager/services/pm-project-health-api";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -15,7 +16,9 @@ import { Switch } from "@/components/ui/switch";
  * or open it when it already runs. Shows nothing when the AI PM API is not available.
  */
 // buttonVariant: the Start button's look (the project page shows it as an outline button).
-export const AiPmStartCard = ({ projectId, hasFreelancer, buttonVariant = "default" }) => {
+// counts: { decisions, drafts, failedOrBlocked? } from the shared project health, so the card shows the
+// same numbers as the rest of the page; without it, the AI list's own counts. Drafts are DRAFT only.
+export const AiPmStartCard = ({ projectId, hasFreelancer, buttonVariant = "default", counts = null }) => {
   const { authFetch } = useAuth();
   const navigate = useNavigate();
   const [clientAuto, setClientAuto] = useState(false);
@@ -43,7 +46,14 @@ export const AiPmStartCard = ({ projectId, hasFreelancer, buttonVariant = "defau
                 AI project manager: {PROJECT_STATUS_LABELS[existing.status] || existing.status}
               </p>
               <p className="text-xs text-muted-foreground">
-                {existing.counts?.openEscalations || 0} need your decision · {existing.counts?.draftsWaiting || 0} drafts to check
+                {aiPmCountsLine(
+                  counts || {
+                    decisions: existing.counts?.openEscalations,
+                    drafts: existing.counts?.draftsWaiting,
+                    // The AI list sends failedOrBlocked next to counts (router.js GET /projects).
+                    failedOrBlocked: existing.counts?.failedOrBlocked ?? existing.failedOrBlocked,
+                  }
+                )}
               </p>
             </div>
           </div>

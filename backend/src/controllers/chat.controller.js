@@ -16,6 +16,7 @@ import {
   privateChatScopeOf,
   resolveChatViewerSide,
 } from "../lib/chat-message-scope.js";
+import { withChatSenderLabels } from "../modules/projects/chat-sender-labels.js";
 import { asyncHandler } from "../utils/async-handler.js";
 import { AppError } from "../utils/app-error.js";
 
@@ -257,16 +258,22 @@ export const getConversationMessages = asyncHandler(async (req, res) => {
     take: 5000,
   });
 
+  const presented = await chatPrivacy.presentMessages(
+    filterChatMessagesForSide(
+      messages.map((message) => serializeChatMessage(message)),
+      viewerSide,
+    ),
+    { viewerIsStaff: viewerIsStaff(req) },
+  );
+
   res.json({
     data: {
       conversation,
-      messages: await chatPrivacy.presentMessages(
-        filterChatMessagesForSide(
-          messages.map((message) => serializeChatMessage(message)),
-          viewerSide,
-        ),
-        { viewerIsStaff: viewerIsStaff(req) },
-      ),
+      // A project chat says who wrote each message, by account id (senderKind AI | PM | CLIENT | EXPERT |
+      // STAFF | OTHER, senderLabel "AI project manager", "Project manager (name)", "Client", "Expert").
+      messages: chatProject
+        ? await withChatSenderLabels(prisma, { project: chatProject, messages: presented })
+        : presented,
     },
   });
 });

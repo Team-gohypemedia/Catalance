@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useSearchParams, useNavigate } from "react-router-dom";
+import { useSearchParams, useNavigate, Link } from "react-router-dom";
 import { toast } from "sonner";
 import Search from "lucide-react/dist/esm/icons/search";
 import SlidersHorizontal from "lucide-react/dist/esm/icons/sliders-horizontal";
@@ -10,9 +10,16 @@ import BadgeCheck from "lucide-react/dist/esm/icons/badge-check";
 import Award from "lucide-react/dist/esm/icons/award";
 import Loader2 from "lucide-react/dist/esm/icons/loader-2";
 import UserPlus from "lucide-react/dist/esm/icons/user-plus";
+import AlertTriangle from "lucide-react/dist/esm/icons/alert-triangle";
 import { useAuth } from "@/shared/context/AuthContext";
 import { PmShell } from "@/modules/project-manager/components/PmShell";
 import { pmApi } from "@/modules/project-manager/services/pm-api";
+import {
+  TONE_PILL_CLASS,
+  expertLoadInfo,
+  expertPagePath,
+  pmPeopleApi,
+} from "@/modules/project-manager/services/pm-people-api";
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
 import { STATUS_DOT_CLASS } from "@/modules/project-manager/lib/pm-files-display";
 import { Card } from "@/components/ui/card";
@@ -140,6 +147,24 @@ const MarketplacePage = () => {
     [filteredFreelancerList, visibleCount]
   );
   const pipeline = data?.pipeline || { activeInvites: 0, unreadChats: 0, activeInterviews: 0 };
+
+  // Each shown expert's active projects against their limit. Only a warning: the cards and the
+  // invite work without it, so a failed request shows no badge.
+  const [expertLoads, setExpertLoads] = useState({});
+  const visibleIdsKey = visibleFreelancers.map((item) => item?.id).filter(Boolean).join(",");
+  useEffect(() => {
+    if (!visibleIdsKey) return undefined;
+    let cancelled = false;
+    pmPeopleApi
+      .getExpertLoads(authFetch, visibleIdsKey.split(","))
+      .then((loads) => {
+        if (!cancelled) setExpertLoads((current) => ({ ...current, ...loads }));
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [authFetch, visibleIdsKey]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -445,6 +470,7 @@ const MarketplacePage = () => {
                   const years = Number(f.projectExperience || 0);
                   const rate = Number(f.hourlyRate || 0);
                   const rating = Number(f.rating || 0);
+                  const load = expertLoadInfo(expertLoads[f.id]);
                   return (
                     <Card key={f.id} className="min-w-0 rounded-2xl border-border/70 bg-card shadow-xs">
                       <div className="p-4 sm:p-5">
@@ -483,6 +509,20 @@ const MarketplacePage = () => {
                                   <Award className="size-3.5" aria-hidden="true" />
                                   Top rated
                                 </span>
+                              ) : null}
+                              {load && load.active > 0 ? (
+                                <Link
+                                  to={expertPagePath(f.id)}
+                                  title={load.help || "See their projects"}
+                                  aria-label={`${load.text}. ${load.help ? `${load.help} ` : ""}See their projects.`}
+                                  className={cn(
+                                    "inline-flex min-h-8 items-center gap-1 rounded-full border px-2 text-xs font-semibold underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                    TONE_PILL_CLASS[load.tone] || TONE_PILL_CLASS.grey
+                                  )}
+                                >
+                                  {load.warning ? <AlertTriangle className="size-3.5" aria-hidden="true" /> : null}
+                                  {load.text}
+                                </Link>
                               ) : null}
                             </div>
                             <p className="mt-0.5 break-words text-sm text-muted-foreground">{expertTitle(f.title)}</p>

@@ -4,6 +4,7 @@ import PropTypes from "prop-types";
 import IndianRupee from "lucide-react/dist/esm/icons/indian-rupee";
 import Info from "lucide-react/dist/esm/icons/info";
 import { formatRupees } from "@/modules/project-manager/lib/pm-plain";
+import { paidText } from "@/modules/project-manager/services/pm-project-health-api";
 import { AiPmPaymentTracker } from "@/modules/project-manager/components/AiPmPaymentTracker";
 import { ProjectRefundsCard } from "@/components/features/refunds/ProjectRefundsCard";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,8 @@ export function ProjectPaymentsPanel({
 }) {
   const withGst = Number(plan?.totalAmountWithGst);
   const bypassed = Boolean(plan?.isSubadminBypassed);
+  // The same words as the payment tracker below: "Paid ₹3,600 + GST (₹4,248 in total)".
+  const paidWithGst = Number(plan?.paidTotalWithGst) || null;
 
   return (
     <div className="space-y-5">
@@ -39,7 +42,7 @@ export function ProjectPaymentsPanel({
               <p className="text-xs text-muted-foreground">{formatRupees(withGst)} with GST</p>
             ) : null}
             {!bypassed && paid > 0 ? (
-              <p className="text-xs text-muted-foreground">The client has paid {formatRupees(paid)} so far (before GST).</p>
+              <p className="text-xs text-muted-foreground">{paidText({ base: paid, total: paidWithGst })}</p>
             ) : null}
           </div>
         </div>

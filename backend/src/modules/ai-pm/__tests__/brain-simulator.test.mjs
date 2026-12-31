@@ -310,7 +310,8 @@ test("a money question goes to a person as MONEY, and the client gets only the h
     assert.ok(!allMessages(result).some((message) => message.kind === "ANSWER"));
     const alert = step.messages.find((message) => message.kind === "ESCALATION");
     assert.equal(alert.to, "PM");
-    assert.equal(alert.status, "SENT");
+    // Round 3: alerts to the PM are grouped per project, so the alert waits 2 minutes in the queue.
+    assert.equal(alert.status, "QUEUED");
   }
 });
 

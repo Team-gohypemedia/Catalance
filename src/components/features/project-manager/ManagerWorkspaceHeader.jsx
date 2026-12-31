@@ -118,6 +118,7 @@ const getActiveWorkspaceKey = ({ pathname: path, search }) => {
     return "projects";
   }
   if (path.startsWith("/project-manager/create-project")) return "projects";
+  if (path.startsWith("/project-manager/clients/")) return "projects";
   if (path.startsWith("/project-manager/appointments")) return "appointments";
   if (path.startsWith("/project-manager/availability")) return "availability";
   if (path.startsWith("/project-manager/messages")) return "messages";

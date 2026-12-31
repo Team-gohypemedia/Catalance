@@ -37,6 +37,7 @@ import ExternalLink from "lucide-react/dist/esm/icons/external-link";
 import CalendarIcon from "lucide-react/dist/esm/icons/calendar";
 import { cn } from "@/shared/lib/utils";
 import { isUsableMeetingLink } from "@/shared/lib/pm-workspace";
+import { chatSenderKind, chatSenderLabel } from "@/shared/lib/chat-labels";
 import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 import {
   CHAT_EMOJIS,
@@ -148,6 +149,14 @@ const ChatArea = React.memo(function ChatArea({
     conversation,
     currentUser,
   );
+  // Names a human PM whose live message carries no real name ("Project manager (name)").
+  const projectManagerName =
+    conversation?.projectManagerName ||
+    conversation?.projectManager?.fullName ||
+    conversation?.projectManager?.name ||
+    conversation?.managerName ||
+    conversation?.pmName ||
+    "";
 
   const visibleMessages = useMemo(() => {
     const scopeAllowed = messages.filter(
@@ -663,7 +672,24 @@ const ChatArea = React.memo(function ChatArea({
             const previousRoleLabel = previousMessage
               ? getMessageRoleLabel(previousMessage, previousOwnMessage, conversation)
               : "";
+            // Someone else's message always says who wrote it: "AI project manager", "Project manager (name)",
+            // "Expert" (by account id from the server; a live message uses its role until the next load).
+            const senderKind = ownsMessage ? "" : chatSenderKind(message);
+            const otherLabel = ownsMessage
+              ? ""
+              : senderKind === "OTHER"
+                ? roleLabel.replace(/^Freelancer$/i, "Expert")
+                : chatSenderLabel(message, { pmName: projectManagerName });
+            const avatarKind =
+              senderKind === "OTHER"
+                ? roleLabel.toUpperCase() === "PROJECT MANAGER"
+                  ? "PM"
+                  : roleLabel.toUpperCase() === "ADMIN"
+                    ? "STAFF"
+                    : "OTHER"
+                : senderKind;
             const showRoleLabel =
+              !ownsMessage ||
               showDateDivider ||
               !previousMessage ||
               ownsMessage !== previousOwnMessage ||
@@ -681,11 +707,11 @@ const ChatArea = React.memo(function ChatArea({
                 <div className={cn("flex items-end gap-3", ownsMessage ? "justify-end" : "justify-start")}>
                   {!ownsMessage ? (
                     <Avatar className="hidden size-8 shrink-0 self-end border border-border dark:border-white/10 sm:flex">
-                      {roleLabel.toUpperCase() === "PROJECT MANAGER" ? (
+                      {avatarKind === "AI" || avatarKind === "PM" ? (
                         <AvatarFallback className="bg-blue-100 text-[11px] font-semibold text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
-                          P
+                          {avatarKind === "AI" ? "AI" : "P"}
                         </AvatarFallback>
-                      ) : roleLabel.toUpperCase() === "ADMIN" ? (
+                      ) : avatarKind === "STAFF" ? (
                         <AvatarFallback className="bg-rose-100 text-[11px] font-semibold text-rose-700 dark:bg-rose-900/30 dark:text-rose-400">
                           A
                         </AvatarFallback>
@@ -701,9 +727,21 @@ const ChatArea = React.memo(function ChatArea({
                   ) : null}
                   <div className={cn("flex max-w-[88%] flex-col md:max-w-[74%]", ownsMessage ? "items-end" : "items-start")}>
                     {showRoleLabel ? (() => {
+                      if (!ownsMessage) {
+                        // The client's or the expert's name after their label ("Expert • Ravi"); the AI and PM labels already say who.
+                        const partyName = ["CLIENT", "EXPERT", "OTHER"].includes(senderKind) ? String(message?.senderName || "").trim() : "";
+                        const showPartyName =
+                          partyName &&
+                          !["project manager", "catalance ai pm", otherLabel.toLowerCase()].includes(partyName.toLowerCase());
+                        return (
+                          <p className="mb-1.5 px-1 text-left text-[10px] font-semibold uppercase tracking-[0.16em] text-[#94a3b8]">
+                            {otherLabel}{showPartyName ? ` • ${partyName}` : ""}
+                          </p>
+                        );
+                      }
                       let displaySenderName = message?.senderName || "";
                       if (roleLabel?.toUpperCase() === "PROJECT MANAGER" && displaySenderName.toUpperCase() === "PROJECT MANAGER") {
-                        displaySenderName = conversation?.projectManagerName || conversation?.projectManager?.fullName || conversation?.projectManager?.name || conversation?.managerName || conversation?.pmName || displaySenderName;
+                        displaySenderName = projectManagerName || displaySenderName;
                       }
                       if (displaySenderName.toUpperCase() === roleLabel?.toUpperCase()) {
                         displaySenderName = "";

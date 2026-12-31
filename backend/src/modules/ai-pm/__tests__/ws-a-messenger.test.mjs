@@ -30,6 +30,9 @@ const setup = ({ rules = {}, failPhones = [], failEmails = [], isTestProject = n
     notifyUser: async (userId, payload) => calls.notify.push({ userId, payload }),
     getRules: async () => state.rules,
     isTestProject,
+    // Round 3: PM alerts are grouped by default (round3-pm-alerts.test.mjs); these tests check the
+    // addressing of each row, so every PM row is sent at once here.
+    pmAlertGrouping: false,
   });
   return { prisma, messenger, calls, state, ...world };
 };

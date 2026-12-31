@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2";
 import ShieldCheck from "lucide-react/dist/esm/icons/shield-check";
 import Star from "lucide-react/dist/esm/icons/star";
@@ -17,6 +17,7 @@ import ExternalLink from "lucide-react/dist/esm/icons/external-link";
 import Check from "lucide-react/dist/esm/icons/check";
 import AlertCircle from "lucide-react/dist/esm/icons/alert-circle";
 import FolderKanban from "lucide-react/dist/esm/icons/folder-kanban";
+import AlertTriangle from "lucide-react/dist/esm/icons/alert-triangle";
 import { toast } from "sonner";
 import { PmShell } from "@/modules/project-manager/components/PmShell";
 import { Card } from "@/components/ui/card";
@@ -29,6 +30,17 @@ import { pmApi } from "@/modules/project-manager/services/pm-api";
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
 import { STATUS_DOT_CLASS } from "@/modules/project-manager/lib/pm-files-display";
 import { safeHttpUrl } from "@/modules/project-manager/services/pm-files-api";
+import {
+  TONE_PILL_CLASS,
+  clientPagePath,
+  expertLoadInfo,
+  lateTaskText,
+  pmPeopleApi,
+  projectHealthInfo,
+  projectPagePath,
+  replyTimeText,
+  waitingOnText,
+} from "@/modules/project-manager/services/pm-people-api";
 import { cn } from "@/shared/lib/utils";
 
 const resolveText = (...values) =>
@@ -316,6 +328,159 @@ const WorkSample = ({ item, onOpen, large = false }) => {
         </Button>
       </div>
     </div>
+  );
+};
+
+const WORK_LINK_CLASS =
+  "break-words font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+// An expert's work on the projects you can see (all of them for an admin): status, who each project is
+// waiting on, late tasks, how fast they reply and how many active projects they have.
+const ExpertWorkSection = ({ expertId }) => {
+  const { authFetch } = useAuth();
+  const { data, loading, error, refresh } = useAsyncResource(
+    () => pmPeopleApi.getExpertWork(authFetch, expertId),
+    [authFetch, expertId]
+  );
+  const projects = resolveList(data?.projects);
+  const lateTasks = resolveList(data?.lateTasks);
+  const load = expertLoadInfo(data?.load);
+
+  return (
+    <SectionCard
+      icon={Briefcase}
+      title="Work on Catalance"
+      description="Their projects you can see, late tasks, how fast they reply and how busy they are."
+    >
+      {loading && !data ? (
+        <div className="grid gap-3 sm:grid-cols-3" aria-hidden="true">
+          {Array.from({ length: 3 }).map((_, index) => (
+            <div key={index} className="h-20 animate-pulse rounded-xl bg-muted/50" />
+          ))}
+        </div>
+      ) : !data ? (
+        <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-5 text-center dark:border-rose-500/30 dark:bg-rose-500/10">
+          <p className="text-sm font-semibold text-rose-700 dark:text-rose-300">Could not load their work.</p>
+          {error?.message ? <p className="mt-1 text-xs text-muted-foreground">{error.message}</p> : null}
+          <Button
+            type="button"
+            variant="outline"
+            className="mt-3 h-10 rounded-lg text-sm font-semibold"
+            onClick={() => refresh().catch(() => null)}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <dl className="grid gap-3 sm:grid-cols-3">
+            <div
+              className={cn(
+                "rounded-xl border p-3",
+                load?.warning ? TONE_PILL_CLASS[load.tone] : "border-border bg-muted/30 text-foreground"
+              )}
+            >
+              <dt className="text-xs font-medium opacity-80">Load</dt>
+              <dd className="mt-0.5 flex items-start gap-1.5 text-sm font-bold">
+                {load?.warning ? <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /> : null}
+                {load ? load.text : "Not known"}
+              </dd>
+              {load?.help ? <dd className="mt-1 text-xs opacity-90">{load.help}</dd> : null}
+            </div>
+            <div className="rounded-xl border border-border bg-muted/30 p-3">
+              <dt className="text-xs font-medium text-muted-foreground">Replies</dt>
+              <dd className="mt-0.5 text-sm font-bold text-foreground">{replyTimeText(data.avgReplyHours)}</dd>
+            </div>
+            <div
+              className={cn(
+                "rounded-xl border p-3",
+                lateTasks.length ? TONE_PILL_CLASS.amber : "border-border bg-muted/30 text-foreground"
+              )}
+            >
+              <dt className="text-xs font-medium opacity-80">Late tasks</dt>
+              <dd className="mt-0.5 text-sm font-bold">
+                {lateTasks.length ? `${lateTasks.length} late` : "None late"}
+              </dd>
+            </div>
+          </dl>
+
+          <div>
+            <h3 className="mb-2 text-sm font-bold text-foreground">Projects</h3>
+            {projects.length ? (
+              <ul className="space-y-3">
+                {projects.map((row) => {
+                  const status = projectHealthInfo(row);
+                  const waiting = waitingOnText(row.health);
+                  const progress = row.health?.progressPercent;
+                  return (
+                    <li key={row.id} className="min-w-0 rounded-xl border border-border bg-background p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <Link to={projectPagePath(row.id)} className={WORK_LINK_CLASS}>
+                          {row.title || "Project"}
+                        </Link>
+                        <span
+                          className={cn(
+                            "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold",
+                            TONE_PILL_CLASS[status.tone] || TONE_PILL_CLASS.grey
+                          )}
+                        >
+                          <span
+                            className={cn("size-2 rounded-full", STATUS_DOT_CLASS[status.tone] || STATUS_DOT_CLASS.grey)}
+                            aria-hidden="true"
+                          />
+                          {status.label}
+                        </span>
+                      </div>
+                      {row.health?.reason ? (
+                        <p className="mt-1 break-words text-sm text-muted-foreground">{row.health.reason}</p>
+                      ) : null}
+                      <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
+                        {waiting ? <span className="font-medium text-foreground">{waiting}</span> : null}
+                        {Number.isFinite(progress) ? <span>{Math.round(progress)}% done</span> : null}
+                        {row.client ? (
+                          <span>
+                            Client:{" "}
+                            <Link to={clientPagePath(row.client.id)} className={WORK_LINK_CLASS}>
+                              {row.client.name}
+                            </Link>
+                          </span>
+                        ) : null}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <EmptyNote text="You do not run any projects with this expert yet. Their projects show here once you do." />
+            )}
+          </div>
+
+          <div>
+            <h3 className="mb-2 text-sm font-bold text-foreground">Late tasks</h3>
+            {lateTasks.length ? (
+              <ul className="space-y-2">
+                {lateTasks.map((task, index) => (
+                  <li
+                    key={`${task.projectId}-${task.title}-${index}`}
+                    className="min-w-0 rounded-xl border border-border bg-background px-4 py-3"
+                  >
+                    <p className="break-words text-sm font-semibold text-foreground">{task.title}</p>
+                    <p className="mt-0.5 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                      <Link to={projectPagePath(task.projectId)} className={WORK_LINK_CLASS}>
+                        {task.projectTitle}
+                      </Link>
+                      <span className="font-medium text-amber-800 dark:text-amber-300">{lateTaskText(task.dueDate)}</span>
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyNote text="No late tasks on these projects right now." />
+            )}
+          </div>
+        </div>
+      )}
+    </SectionCard>
   );
 };
 
@@ -643,6 +808,8 @@ const ProfessionalProfilePage = () => {
           </div>
         </div>
       </Card>
+
+      {isFreelancerProfile && profile.id ? <ExpertWorkSection expertId={profile.id} /> : null}
 
       <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 space-y-6">

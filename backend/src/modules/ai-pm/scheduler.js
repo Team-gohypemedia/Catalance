@@ -27,6 +27,8 @@ export const AI_PM_SCHEDULES = Object.freeze({
   followUp: "0 * * * 1-6", // every hour Mon–Sat; runs in the hour of Rules followupHour (15:00 by default)
   sweep: "*/15 * * * *",
   autoStart: "7-59/15 * * * *", // :07 :22 :37 :52, between sweeps
+  // Round 3: grouped alerts to the PM go out when their short wait is over (messenger.flushPmAlerts).
+  pmAlerts: "* * * * *",
 });
 
 // A timer that fires a moment before the full hour still counts as that hour's tick.
@@ -37,7 +39,8 @@ const hourText = (hour) => `${String(hour).padStart(2, "0")}:00`;
 let started = null;
 
 /**
- * Starts the four jobs. `engine` defaults to the real singleton from ./index.js.
+ * Starts the four jobs, plus the PM alerts job when the engine has a messenger (round 3). `engine`
+ * defaults to the real singleton from ./index.js.
  * `cronImpl`, `now` and `getRules` are injectable for tests. `getRules` gives the live Rules (AI PM
  * Control); by default the engine's getRules (index.js wires it to the published training), else the
  * built-in defaults. Returns { stop() }. Calling it twice returns the same jobs.
@@ -129,11 +132,16 @@ export const startAiPmScheduler = async (
       { ...options, name: "ai-pm-auto-start" }
     ),
   ];
+  // Round 3: every minute, the PM alerts whose 2-minute gather (or 10-minute window) is over go out,
+  // one message per project; also after a restart, so no alert waits longer than that.
+  if (typeof ai.messenger?.flushPmAlerts === "function") {
+    jobs.push(cronImpl.schedule(AI_PM_SCHEDULES.pmAlerts, guarded("PM alerts", () => ai.messenger.flushPmAlerts()), { ...options, name: "ai-pm-pm-alerts" }));
+  }
   const rules = await readRules();
   logger.log?.(
     `[AI PM] scheduler started (daily run ${hourText(rules.dailyRunHour ?? DAILY_RUN_HOUR)} and follow-up ${hourText(rules.followupHour ?? FOLLOWUP_HOUR)} IST, ` +
       `Monday to Saturday, as set in AI PM Control → Rules (checked every hour); sweep every 15 min; ` +
-      `auto-start ${isAiPmAutoStartEnabled(env) ? "on" : "off"}).`
+      `auto-start ${isAiPmAutoStartEnabled(env) ? "on" : "off"}${jobs.length > 4 ? "; grouped PM alerts checked every minute" : ""}).`
   );
   started = {
     jobs,

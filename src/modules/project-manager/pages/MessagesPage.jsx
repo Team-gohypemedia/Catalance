@@ -25,7 +25,22 @@ import { useNotifications } from "@/shared/context/NotificationContext";
 import { PmShell } from "@/modules/project-manager/components/PmShell";
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
 import { pmApi } from "@/modules/project-manager/services/pm-api";
-import { isNotFoundError, pmExtraApi } from "@/modules/project-manager/services/pm-extra-api";
+import { isNotFoundError } from "@/modules/project-manager/services/pm-extra-api";
+import { pmChatApi } from "@/modules/project-manager/services/pm-chat-api";
+import { ChatSummary } from "@/modules/project-manager/components/chat/ChatSummary";
+import {
+  CHAT_ATTENTION_FILTERS,
+  CHAT_LIST_FILTERS,
+  chatMessageScope,
+  chatSenderLabel,
+  cleanChatText,
+  conversationPreview,
+  formatWaitingTime,
+  isTeamMessage,
+  readChatCounts,
+  withChatRowFields,
+  withLoadedLastMessage,
+} from "@/shared/lib/chat-labels";
 import {
   CHAT_FILE_ACCEPT,
   checkChatFile,
@@ -60,12 +75,7 @@ import {
 const POLL_INTERVAL_MS = 10000;
 const SEARCH_DEBOUNCE_MS = 300;
 const CONVERSATION_LIMIT = 200;
-const PM_ROLE = "PROJECT_MANAGER";
-
-const LIST_FILTERS = [
-  { key: "active", label: "Active", title: "Projects that are running now" },
-  { key: "all", label: "All", title: "Also completed and paused projects" },
-];
+const ATTENTION_KEYS = CHAT_ATTENTION_FILTERS.map((option) => option.key);
 
 // Who sees a message. FREELANCER is the API's word for the expert.
 const AUDIENCE_OPTIONS = [
@@ -81,13 +91,6 @@ const PROJECT_STATUS_INFO = {
   IN_PROGRESS: { label: "In progress", tone: "blue" },
   COMPLETED: { label: "Completed", tone: "green" },
   PAUSED: { label: "Paused", tone: "grey" },
-};
-
-const SENDER_ROLE_LABELS = {
-  CLIENT: "Client",
-  FREELANCER: "Expert",
-  PROJECT_MANAGER: "Project manager",
-  ADMIN: "Catalance team",
 };
 
 const projectStatusInfo = (status) => {
@@ -115,35 +118,9 @@ const getInitials = (name = "") => {
   return (words[0][0] + words[words.length - 1][0]).toUpperCase();
 };
 
-const getMessageScope = (raw) => {
-  const match = String(raw || "").match(/^\[SCOPE:(\w+)\]/i);
-  return match ? match[1].toUpperCase() : null;
-};
-
-const cleanMessageText = (raw) =>
-  String(raw || "")
-    .replace(/^\[SCOPE:\w+\]\s*/i, "")
-    .replace(/^\[System\]/i, "[Project Manager]")
-    .trim();
-
-/** One line for the chat list, from GET /pm/conversations' lastMessage. */
-const getConversationPreview = (row) => {
-  const last = row?.lastMessage;
-  if (!last) return "No messages yet";
-  const text = cleanMessageText(last?.content);
-  let body = text || (last.attachmentName ? `File: ${last.attachmentName}` : "Sent a file");
-
-  if (text && /meeting/i.test(text) && (text.includes("scheduled") || text.includes("Invitation") || text.includes("Join"))) {
-    const titleMatch = text.match(/"([^"]+)"/);
-    body = `Meeting scheduled: ${titleMatch ? titleMatch[1] : "Project call"}`;
-  }
-
-  if (String(last?.senderRole || "").toUpperCase() !== PM_ROLE) return body;
-  const scope = getMessageScope(last?.content);
-  if (scope === "CLIENT") return `You, to the client only: ${body}`;
-  if (scope === "FREELANCER") return `You, to the expert only: ${body}`;
-  return `You: ${body}`;
-};
+// Message text and the chat list's preview line ("You: …", "AI: …") come from shared/lib/chat-labels.js.
+const getMessageScope = chatMessageScope;
+const cleanMessageText = cleanChatText;
 
 // Today: "9:52 PM". Another day this year: "30 Dec". Older: "30 Dec 2025". Always India time.
 const formatListTime = (timestamp) => {
@@ -298,25 +275,32 @@ const MessagesPage = () => {
 
   const conversations = useAsyncResource(async () => {
     try {
-      const rows = await pmExtraApi.listConversations(authFetch, {
+      const { rows, counts } = await pmChatApi.listConversations(authFetch, {
         filter: serverFilter,
         q: debouncedSearch,
         limit: CONVERSATION_LIMIT,
       });
-      return { rows: rows.map(normalizeConversation).filter((row) => row.projectId), fallback: false };
+      return {
+        rows: rows.map((row) => withChatRowFields(normalizeConversation(row), row)).filter((row) => row.projectId),
+        counts: readChatCounts(counts),
+        fallback: false,
+      };
     } catch (error) {
       if (!isNotFoundError(error)) throw error;
-      // GET /pm/conversations is not live yet: list every project, without previews or unread counts.
+      // GET /pm/conversations is not live yet: list every project, without previews, unread counts or filters.
       const projects = await pmApi.getProjects(authFetch);
       const rows = (Array.isArray(projects) ? projects : [])
         .map(conversationFromProject)
         .filter((row) => row.projectId);
       return {
         rows: serverFilter === "all" ? rows : rows.filter((row) => isActiveProjectStatus(row.status)),
+        counts: readChatCounts(null),
         fallback: true,
       };
     }
   }, [authFetch, serverFilter, debouncedSearch]);
+  const listCounts = conversations.data?.counts || readChatCounts(null);
+  const showAttentionFilters = !freelancerIdParam && !conversations.data?.fallback;
   const silentRefreshConversations = conversations.silentRefresh;
   const refreshConversations = conversations.refresh;
 
@@ -347,17 +331,13 @@ const MessagesPage = () => {
     if (!selectedProjectId) return rows;
     return rows.map((row) => {
       if (row.projectId !== selectedProjectId) return row;
+      // The open chat's last loaded message: its preview, its author and whether someone still waits.
+      const withLast = withLoadedLastMessage(row, lastLoadedMessage, {
+        attachmentName: readMessageAttachment(lastLoadedMessage)?.name || "",
+      });
       return {
-        ...row,
+        ...withLast,
         unreadCount: selectedChatLoaded ? 0 : row.unreadCount,
-        lastMessage: lastLoadedMessage
-          ? {
-              content: String(lastLoadedMessage.content || ""),
-              senderRole: String(lastLoadedMessage.senderRole || ""),
-              createdAt: lastLoadedMessage.createdAt || null,
-              attachmentName: readMessageAttachment(lastLoadedMessage)?.name || "",
-            }
-          : row.lastMessage,
       };
     });
   }, [conversations.data, lastLoadedMessage, selectedChatLoaded, selectedProjectId]);
@@ -510,6 +490,8 @@ const MessagesPage = () => {
 
     // While searching (or the list still holds the last search), keep the open chat even if hidden.
     if (isSearching || debouncedSearch) return;
+    // An attention filter (No reply, Unread, …) drops a chat once it is answered or read: keep it open.
+    if (selectedProjectId && ATTENTION_KEYS.includes(serverFilter)) return;
     if (selectedProjectId && expertRows.some((row) => row.projectId === selectedProjectId)) return;
     const nextProjectId = expertRows[0]?.projectId || "";
     if (nextProjectId !== selectedProjectId) selectProject(nextProjectId);
@@ -764,31 +746,67 @@ const MessagesPage = () => {
                 </Button>
               </div>
             ) : (
-              <div
-                className="flex items-center gap-1 rounded-full border border-border bg-muted/40 p-1"
-                role="group"
-                aria-label="Which project chats to show"
-              >
-                {LIST_FILTERS.map((option) => {
-                  const active = listFilter === option.key;
-                  return (
-                    <button
-                      key={option.key}
-                      type="button"
-                      aria-pressed={active}
-                      title={option.title}
-                      onClick={() => setListFilter(option.key)}
-                      className={cn(
-                        "h-10 flex-1 cursor-pointer rounded-full text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        active
-                          ? "border border-border bg-card text-foreground shadow-xs"
-                          : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {option.label}
-                    </button>
-                  );
-                })}
+              <div className="space-y-2">
+                <div
+                  className="flex items-center gap-1 rounded-full border border-border bg-muted/40 p-1"
+                  role="group"
+                  aria-label="Which project chats to show"
+                >
+                  {CHAT_LIST_FILTERS.map((option) => {
+                    const active = listFilter === option.key;
+                    return (
+                      <button
+                        key={option.key}
+                        type="button"
+                        aria-pressed={active}
+                        title={option.title}
+                        onClick={() => setListFilter(option.key)}
+                        className={cn(
+                          "h-10 flex-1 cursor-pointer rounded-full text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          active
+                            ? "border border-border bg-card text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {showAttentionFilters ? (
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Chats that need you">
+                    {CHAT_ATTENTION_FILTERS.map((option) => {
+                      const active = listFilter === option.key;
+                      const count = listCounts[option.key] || 0;
+                      return (
+                        <button
+                          key={option.key}
+                          type="button"
+                          aria-pressed={active}
+                          title={option.title}
+                          // A second click goes back to the running projects.
+                          onClick={() => setListFilter(active ? "active" : option.key)}
+                          className={cn(
+                            "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            active
+                              ? "border-primary/40 bg-primary/10 text-primary"
+                              : "border-border bg-card text-muted-foreground hover:text-foreground"
+                          )}
+                        >
+                          {option.label}
+                          <span
+                            className={cn(
+                              "min-w-5 rounded-full px-1.5 text-center text-[10px] leading-4",
+                              count > 0 ? "bg-foreground/10 text-foreground" : "bg-muted text-muted-foreground"
+                            )}
+                          >
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
             )}
           </div>
@@ -848,7 +866,20 @@ const MessagesPage = () => {
             ) : allRows.length === 0 ? (
               <div className="flex min-h-[280px] flex-col items-center justify-center p-6 text-center text-muted-foreground">
                 <MessageCircle className="mb-2 size-8 opacity-40" />
-                {listFilter === "active" ? (
+                {ATTENTION_KEYS.includes(listFilter) ? (
+                  <>
+                    <p className="text-sm font-semibold text-foreground">No chat needs this right now.</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="mt-4 h-10 rounded-full border-border bg-card text-foreground"
+                      onClick={() => setListFilter("active")}
+                    >
+                      Show running projects
+                    </Button>
+                  </>
+                ) : listFilter === "active" ? (
                   <>
                     <p className="text-sm font-semibold text-foreground">No running projects. Finished and paused ones are under All.</p>
                     <Button
@@ -879,9 +910,10 @@ const MessagesPage = () => {
             ) : (
               visibleRows.map((row) => {
                 const isActive = selectedProjectId === row.projectId;
-                const previewText = getConversationPreview(row);
+                const previewText = conversationPreview(row);
                 const timeStr = formatListTime(row.lastMessage?.createdAt || row.updatedAt);
                 const inactiveInfo = isActiveProjectStatus(row.status) ? null : projectStatusInfo(row.status);
+                const waitingText = row.needsReply ? formatWaitingTime(row.waitingSince) : "";
 
                 return (
                   <button
@@ -934,6 +966,29 @@ const MessagesPage = () => {
                           ) : null}
                         </div>
                       </div>
+                      {waitingText || row.clientUnhappy || row.aiNeedsHelp ? (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                          {waitingText ? (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300"
+                              title="The client or the expert wrote last and is waiting for an answer"
+                            >
+                              <Clock className="size-3" aria-hidden="true" />
+                              {waitingText}
+                            </span>
+                          ) : null}
+                          {row.clientUnhappy ? (
+                            <span className="inline-flex items-center rounded-full border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-[10px] font-semibold text-destructive">
+                              Client unhappy
+                            </span>
+                          ) : null}
+                          {row.aiNeedsHelp ? (
+                            <span className="inline-flex items-center rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-semibold text-foreground">
+                              AI needs help
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
                   </button>
                 );
@@ -1008,6 +1063,9 @@ const MessagesPage = () => {
                 </div>
               </div>
 
+              {/* Two lines: the facts, and where the problem is (PM only) */}
+              <ChatSummary projectId={selectedProjectId} refreshKey={String(lastLoadedMessage?.id || "")} />
+
               {/* Messages */}
               <div className="subtle-scrollbar min-h-0 flex-1 space-y-4 overflow-y-auto bg-muted/10 p-4 sm:p-6">
                 {isMessagesInitialLoading ? (
@@ -1030,12 +1088,11 @@ const MessagesPage = () => {
                   </div>
                 ) : conversationRows.length > 0 ? (
                   conversationRows.map((message) => {
-                    const senderRole = String(message.senderRole || "").toUpperCase();
-                    const isPm = senderRole === PM_ROLE;
+                    // The Catalance side (the AI, a project manager, the team) is on the right.
+                    const isPm = isTeamMessage(message);
                     const createdAtStr = message.createdAt ? formatIstDateTime(message.createdAt) : "";
-                    const roleLabel = SENDER_ROLE_LABELS[senderRole] || "";
-                    const senderName = String(message.senderLabel || "").trim();
-                    const showName = senderName && senderName.toUpperCase() !== senderRole && !isPm;
+                    // "You" on your own messages; else "AI project manager", "Project manager (name)", "Client", "Expert".
+                    const senderText = message.isMine ? "You" : chatSenderLabel(message);
 
                     const raw = String(message.content || "");
                     const scope = getMessageScope(raw);
@@ -1112,10 +1169,7 @@ const MessagesPage = () => {
                             isPm ? "justify-end text-primary" : "text-muted-foreground"
                           )}
                         >
-                          <span className="font-bold">
-                            {isPm ? "Project manager" : showName ? senderName : roleLabel || senderName || "Someone"}
-                          </span>
-                          {showName && roleLabel ? <span>· {roleLabel}</span> : null}
+                          <span className="font-bold">{senderText}</span>
                           {createdAtStr ? <span className="font-medium">· {createdAtStr}</span> : null}
                           {isPm && scopeBadgeLabel ? (
                             <span

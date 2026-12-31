@@ -4,6 +4,7 @@ import isToday from "date-fns/isToday";
 import isYesterday from "date-fns/isYesterday";
 import { extractLabeledLineValue } from "@/shared/lib/labeled-fields";
 import { isSameSentText } from "@/shared/lib/contact-mask";
+import { formatChatDateTime } from "@/shared/lib/chat-labels";
 import {
   resolveUserDisplayName,
   resolveUserPhoneNumber,
@@ -51,14 +52,8 @@ export const sortConversations = (list = []) =>
     (left, right) => (right.lastActivity || 0) - (left.lastActivity || 0),
   );
 
-export const formatTime = (value) => {
-  if (!value) return "";
-
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-};
+// The date with the time on each message: "Today, 9:52 PM", "30 Dec, 9:52 PM" (India time).
+export const formatTime = (value) => formatChatDateTime(value);
 
 export const formatDayDivider = (value) => {
   if (!value) return "";

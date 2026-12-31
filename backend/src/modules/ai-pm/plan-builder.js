@@ -401,6 +401,9 @@ const notFound = (message) => {
 
 const TASK_STATUSES = new Set(Object.values(TASK_STATUS));
 const WAITING_VALUES = new Set(Object.values(WAITING_ON));
+// A plan task's lead role (task-roles.js LEAD_ROLE) -> AiPmTask.waitingOn; no role -> the expert, as before.
+const LEAD_WAITING = { CLIENT: WAITING_ON.CLIENT, EXPERT: WAITING_ON.FREELANCER, PM: WAITING_ON.CATALANCE };
+const waitingOnOfLead = (role) => LEAD_WAITING[role] || WAITING_ON.FREELANCER;
 
 /** Accepts a Date, ISO string, or "YYYY-MM-DD" (IST day, due at DUE_HOUR). Rejects Sundays. */
 export const parseDueDate = (value) => {
@@ -514,11 +517,12 @@ export const createPlanStore = ({ prisma, now = () => new Date() } = {}) => {
               order: Number(task.order) || 0,
               dueDate: task.dueDate ? new Date(task.dueDate) : null,
               // Work recorded before the AI joined: verified -> COMPLETED, marked done by the expert -> CLAIMED_DONE.
+              // A task not started waits on its lead role (task-roles.js withLeadRoles: CLIENT, EXPERT or PM).
               ...(task.status === TASK_STATUS.COMPLETED
                 ? { status: TASK_STATUS.COMPLETED, waitingOn: WAITING_ON.NONE, completedAt: now() }
                 : task.status === TASK_STATUS.CLAIMED_DONE
                   ? { status: TASK_STATUS.CLAIMED_DONE, waitingOn: WAITING_ON.FREELANCER }
-                  : { status: TASK_STATUS.TODO, waitingOn: WAITING_ON.FREELANCER }),
+                  : { status: TASK_STATUS.TODO, waitingOn: waitingOnOfLead(task.leadRole) }),
             },
           });
           idByRef.set(task.sopTaskKey || `order:${task.order}`, row.id);

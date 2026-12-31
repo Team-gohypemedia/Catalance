@@ -209,18 +209,19 @@ const MAX_LATE_LINES = 15;
 /** Signal keys: a task (or phase) with the due date it was late against, so a moved date is new lateness. */
 export const lateSignalKey = (kind, id, dueDate) => `${kind}:${id}@${isoKey(dueDate)}`;
 
+/** Open (not finished) task whose due date has passed, by any amount of time. */
+export const isTaskPastDue = (task, now) => Boolean(task?.dueDate) && OPEN_TASK_STATUSES.includes(task.status) && toTime(task.dueDate) < toTime(now);
+
 /**
- * What is late in one project now. Tasks: open tasks of IN_PROGRESS / AWAITING_APPROVAL phases whose
- * due date passed at least Rules taskLateDays working days ago. Phases: an IN_PROGRESS phase that will
- * miss its date at the current pace (or whose date passed with open tasks).
- * → { tasks: [{ id, title, dueDate, status, waitingOn, phaseId, phaseName, workingDaysLate }],
- *     phases: [{ id, name, dueDate, open, done, workingDaysLeft, elapsedWorkingDays, reason }], keys: [string] }
+ * Work behind the plan, for what the client is told (never "on track" while any of it is open): every open
+ * task past its due date, even by a day, in a phase the client has not approved yet (a client change counts
+ * in any phase). Not the threshold of the project manager's late work alert (Rules taskLateDays).
+ * → [{ id, title, dueDate, status, waitingOn, phaseId, workingDaysLate }] (oldest due date first)
  */
-export const lateWorkSignals = ({ aiProject = null, phases = [], tasks = [], now, rules = {} }) => {
-  const limits = escalationThresholds(rules);
-  const active = new Map(phases.filter((phase) => LATE_WORK_PHASE_STATUSES.includes(phase.status)).map((phase) => [phase.id, phase]));
-  const lateTasks = tasks
-    .filter((task) => active.has(task.phaseId) && isTaskLate(task, now, limits.taskLateDays))
+export const pastDueTasks = ({ phases = [], tasks = [], now }) => {
+  const approved = new Set(phases.filter((phase) => phase.status === PHASE_STATUS.APPROVED).map((phase) => phase.id));
+  return tasks
+    .filter((task) => isTaskPastDue(task, now) && (task.isChangeRequest || !approved.has(task.phaseId)))
     .map((task) => ({
       id: task.id,
       title: task.title,
@@ -228,7 +229,37 @@ export const lateWorkSignals = ({ aiProject = null, phases = [], tasks = [], now
       status: task.status,
       waitingOn: task.waitingOn || null,
       phaseId: task.phaseId,
-      phaseName: active.get(task.phaseId)?.name || null,
+      workingDaysLate: workingDaysBetween(task.dueDate, now),
+    }))
+    .sort((a, b) => toTime(a.dueDate) - toTime(b.dueDate));
+};
+
+/**
+ * What is late in one project now. Tasks: open tasks of IN_PROGRESS / AWAITING_APPROVAL phases whose
+ * due date passed at least Rules taskLateDays working days ago. Phases: an IN_PROGRESS phase that will
+ * miss its date at the current pace (or whose date passed with open tasks).
+ * `keep`: signal keys the project manager was already told about (settings.lateWorkCovered). Such a task
+ * stays late while it is open and its due date has not moved, even when its phase was approved meanwhile
+ * or Rules taskLateDays went up: a late work decision closes only when the task is done or its date moves.
+ * → { tasks: [{ id, title, dueDate, status, waitingOn, phaseId, phaseName, workingDaysLate }],
+ *     phases: [{ id, name, dueDate, open, done, workingDaysLeft, elapsedWorkingDays, reason }], keys: [string] }
+ */
+export const lateWorkSignals = ({ aiProject = null, phases = [], tasks = [], now, rules = {}, keep = [] }) => {
+  const limits = escalationThresholds(rules);
+  const active = new Map(phases.filter((phase) => LATE_WORK_PHASE_STATUSES.includes(phase.status)).map((phase) => [phase.id, phase]));
+  const names = new Map(phases.map((phase) => [phase.id, phase.name]));
+  const kept = new Set(Array.isArray(keep) || keep instanceof Set ? [...keep] : []);
+  const stillLate = (task) => kept.size > 0 && isTaskPastDue(task, now) && kept.has(lateSignalKey("task", task.id, task.dueDate));
+  const lateTasks = tasks
+    .filter((task) => (active.has(task.phaseId) && isTaskLate(task, now, limits.taskLateDays)) || stillLate(task))
+    .map((task) => ({
+      id: task.id,
+      title: task.title,
+      dueDate: task.dueDate,
+      status: task.status,
+      waitingOn: task.waitingOn || null,
+      phaseId: task.phaseId,
+      phaseName: names.get(task.phaseId) || null,
       workingDaysLate: workingDaysBetween(task.dueDate, now),
     }))
     .sort((a, b) => toTime(a.dueDate) - toTime(b.dueDate));
@@ -264,7 +295,14 @@ export const lateWorkEscalation = ({ projectTitle, signals, dedupeKey }) => {
   if (tasks.length) {
     lines.push(`${tasks.length === 1 ? "This task is" : `These ${tasks.length} tasks are`} late (counted in working days):`);
     for (const task of tasks.slice(0, MAX_LATE_LINES)) {
-      const state = task.waitingOn === WAITING_ON.CLIENT ? "waiting for the client" : LATE_STATUS_WORDS[task.status] || "open";
+      const state =
+        task.waitingOn === WAITING_ON.CLIENT
+          ? "waiting for the client"
+          : task.waitingOn === WAITING_ON.CATALANCE && task.status === TASK_STATUS.CLAIMED_DONE
+            ? "reported done, waiting for you to check it in Catalance"
+            : task.waitingOn === WAITING_ON.CATALANCE && task.status !== TASK_STATUS.BLOCKED
+              ? "the project manager's task"
+              : LATE_STATUS_WORDS[task.status] || "open";
       lines.push(`- "${task.title}" was due on ${shortDate(task.dueDate)}, ${plural(task.workingDaysLate, "working day")} ago (${state}).`);
     }
     if (tasks.length > MAX_LATE_LINES) lines.push(`- and ${tasks.length - MAX_LATE_LINES} more.`);

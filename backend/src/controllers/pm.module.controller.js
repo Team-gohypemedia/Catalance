@@ -28,7 +28,16 @@ import {
 } from "../modules/projects/project-pricing.js";
 import { resolveProjectPayoutPlan } from "../modules/projects/project-payout-plan.js";
 import { stripUserSecrets } from "../modules/projects/freelancer-view.js";
+import { loadChatStats, loadProjectHealth, resolveViewerScope, scopeWhere } from "../modules/projects/project-health.js";
 import { atIst, istDateKey, istParts } from "../modules/ai-pm/clock.js";
+import {
+  SENDER_KIND,
+  chatPeople,
+  describeChatSender,
+  labelProjectMessages,
+  loadChatUsers,
+  projectExpertIds,
+} from "../modules/projects/chat-sender-labels.js"; // chat: who wrote each message
 import {
   buildPhaseOrderMap,
   isTaskPhaseLockedByPayment,
@@ -1104,9 +1113,6 @@ const buildMilestonesForProject = (project) => {
   });
 };
 
-const countCompletedMilestones = (milestones = []) =>
-  milestones.filter((entry) => ["Completed", "Approved", "Paid"].includes(entry.status)).length;
-
 // The project's own Project Manager may open and act on it; an active ADMIN may open and act on any
 // project. Every other check of the calling handler still applies.
 const ensureAssignedPm = async ({ projectId, pmId }) => {
@@ -1177,15 +1183,20 @@ const serializeMeeting = (meeting) => {
   };
 };
 
+// GET /pm/dashboard/summary. The lead PM (an admin) sees every project (?managerId= narrows it to one
+// PM); a project manager sees their own. Progress and open issues (unresolved disputes + open AI
+// decisions) come from the shared project health (modules/projects/project-health.js), so the Overview,
+// the projects list and the AI page show the same numbers.
 export const getPmDashboardSummary = asyncHandler(async (req, res) => {
   const userId = getRequestUserId(req);
   if (!userId) throw new AppError("Authentication required", 401);
+  const db = deps.prisma;
+  const now = deps.now();
+  const scope = await resolveViewerScope(db, userId, req.query?.managerId);
+  const activeWhere = { ...scopeWhere(scope), status: { notIn: NON_ACTIVE_PROJECT_STATUSES } };
 
-  const projects = await prisma.project.findMany({
-    where: {
-      managerId: userId,
-      status: { notIn: NON_ACTIVE_PROJECT_STATUSES },
-    },
+  const projects = await db.project.findMany({
+    where: activeWhere,
     include: {
       owner: { select: { id: true, fullName: true, email: true } },
       proposals: {
@@ -1216,10 +1227,10 @@ export const getPmDashboardSummary = asyncHandler(async (req, res) => {
     take: MAX_ACTIVE_PROJECTS,
   });
 
-  const meetings = await prisma.appointment.findMany({
+  const meetings = await db.appointment.findMany({
     where: {
-      managerId: userId,
-      date: { gte: startOfDay(new Date()) },
+      ...(scope.all ? {} : { managerId: scope.managerId }),
+      date: { gte: startOfDay(now) },
       status: { in: ["PENDING", "APPROVED"] },
     },
     include: {
@@ -1242,62 +1253,56 @@ export const getPmDashboardSummary = asyncHandler(async (req, res) => {
     take: 12,
   });
 
-  const cardRows = await Promise.all(
-    projects.map(async (project) => {
-      const activeProposal = getAcceptedProposal(project);
-      const conversations = await resolvePmProjectChatConversations(project);
-      const conversationIds = conversations.map((conversation) => conversation.id);
-
-      const unreadMessages = conversationIds.length
-        ? await prisma.chatMessage.count({
-            where: {
-              conversationId: { in: conversationIds },
-              readAt: null,
-              NOT: [{ senderId: userId }, { senderRole: PM_ROLE }],
-            },
-          })
-        : 0;
-
-      const latestConversation = [...conversations].sort(compareProjectChatConversations)[0] || null;
-      const latestMessage = latestConversation?.messages?.[0] || null;
-      const totalMessages = conversations.reduce(
-        (sum, conversation) => sum + Number(conversation?._count?.messages || 0),
-        0
-      );
-
-      const freelancer = activeProposal?.freelancer;
-      const mappedStatus = mapProjectStatusForPm(project);
-      const milestones = buildMilestonesForProject(project);
-      const completedMilestones = countCompletedMilestones(milestones);
-
-      const nextMeeting = meetings.find((meeting) => String(meeting.projectId || "") === String(project.id));
-      const nextMeetingWindow = nextMeeting ? getMeetingWindow(nextMeeting) : null;
-
-      return {
-        unreadMessages,
-        card: {
-          id: project.id,
-          projectName: project.title,
-          clientName: project?.owner?.fullName || "Unknown Client",
-          assignedFreelancer: freelancer?.fullName || "Unassigned",
-          freelancerAvatar: freelancer?.avatar || null,
-          status: mappedStatus.label,
-          statusColor: mappedStatus.color,
-          totalMessages,
-          unreadMessages,
-          lastMessageSender:
-            String(latestMessage?.senderRole || "").toUpperCase() === PM_ROLE
-              ? "Project Manager"
-              : latestMessage?.senderName || latestMessage?.senderRole || null,
-          lastActivityTime: toIsoOrNull(latestMessage?.createdAt || project.updatedAt),
-          milestoneProgress: Math.round((completedMilestones / 4) * 100),
-          upcomingMeeting: nextMeetingWindow ? nextMeetingWindow.startsAt.toISOString() : null,
-          urgentMeeting: nextMeetingWindow ? getRelativeMeetingFlags(nextMeetingWindow.startsAt).isInThirtyMinutes : false,
-          hasIssue: mappedStatus.label === "Issue Raised",
-        },
-      };
-    })
+  // Every project in scope (any status), so the open issues match the AI page's open decisions.
+  const healthEntries = await loadProjectHealth(db, scope.all ? { all: true } : { managerId: scope.managerId }, { now });
+  const healthById = new Map(healthEntries.map((entry) => [String(entry.project.id), entry]));
+  const chat = await loadChatStats(
+    db,
+    projects.map((project) => healthById.get(String(project.id))).filter(Boolean),
+    { viewerId: userId, withLast: true }
   );
+  const noIssues = { disputes: 0, decisions: 0, total: 0 };
+
+  const cardRows = projects.map((project) => {
+    const activeProposal = getAcceptedProposal(project);
+    const health = healthById.get(String(project.id))?.health || null;
+    const chatRow = chat.get(String(project.id)) || { unread: 0, total: 0, last: null };
+    const latestMessage = chatRow.last;
+    const openIssues = health?.openIssues || noIssues;
+
+    const freelancer = activeProposal?.freelancer;
+    const mappedStatus = mapProjectStatusForPm(project);
+
+    const nextMeeting = meetings.find((meeting) => String(meeting.projectId || "") === String(project.id));
+    const nextMeetingWindow = nextMeeting ? getMeetingWindow(nextMeeting) : null;
+
+    return {
+      unreadMessages: chatRow.unread,
+      card: {
+        id: project.id,
+        projectName: project.title,
+        clientName: project?.owner?.fullName || "Unknown Client",
+        assignedFreelancer: freelancer?.fullName || "Unassigned",
+        freelancerAvatar: freelancer?.avatar || null,
+        status: mappedStatus.label,
+        statusColor: mappedStatus.color,
+        totalMessages: chatRow.total,
+        unreadMessages: chatRow.unread,
+        lastMessageSender:
+          String(latestMessage?.senderRole || "").toUpperCase() === PM_ROLE
+            ? "Project Manager"
+            : latestMessage?.senderName || latestMessage?.senderRole || null,
+        lastActivityTime: toIsoOrNull(latestMessage?.createdAt || project.updatedAt),
+        // Done tasks out of all tasks (the merged SOP + AI list), the same number as the project page.
+        milestoneProgress: health?.progressPercent ?? 0,
+        upcomingMeeting: nextMeetingWindow ? nextMeetingWindow.startsAt.toISOString() : null,
+        urgentMeeting: nextMeetingWindow ? getRelativeMeetingFlags(nextMeetingWindow.startsAt).isInThirtyMinutes : false,
+        hasIssue: openIssues.total > 0,
+        openIssues,
+        health,
+      },
+    };
+  });
 
   const cards = cardRows.map((entry) => entry.card);
   const totalUnread = cardRows.reduce(
@@ -1305,20 +1310,23 @@ export const getPmDashboardSummary = asyncHandler(async (req, res) => {
     0
   );
 
-  const activeCount = await prisma.project.count({
-    where: {
-      managerId: userId,
-      status: { notIn: NON_ACTIVE_PROJECT_STATUSES },
-    },
-  });
+  const activeCount = await db.project.count({ where: activeWhere });
 
-  const openIssues = cards.filter((card) => card.hasIssue).length;
+  const issueTotals = healthEntries.reduce(
+    (sum, entry) => ({
+      disputes: sum.disputes + Number(entry.health?.openIssues?.disputes || 0),
+      decisions: sum.decisions + Number(entry.health?.openIssues?.decisions || 0),
+    }),
+    { disputes: 0, decisions: 0 }
+  );
 
   res.json({
     data: {
       stats: {
         activeProjects: activeCount,
-        openIssues,
+        openIssues: issueTotals.disputes + issueTotals.decisions,
+        openDisputes: issueTotals.disputes,
+        decisionsWaiting: issueTotals.decisions,
         unreadMessages: totalUnread,
         upcomingMeetings: meetings.length,
       },
@@ -1329,6 +1337,7 @@ export const getPmDashboardSummary = asyncHandler(async (req, res) => {
       },
       projects: cards,
       upcomingMeetings: meetings.map((meeting) => serializeMeeting(meeting)),
+      viewer: { isLead: Boolean(scope.isLead) },
     },
   });
 });
@@ -1617,6 +1626,7 @@ export const getPmProjectMessages = asyncHandler(async (req, res) => {
       id: true,
       title: true,
       ownerId: true,
+      managerId: true,
       proposals: {
         where: { status: { in: ["ACCEPTED", "REPLACED"] } },
         select: { freelancerId: true },
@@ -1653,6 +1663,8 @@ export const getPmProjectMessages = asyncHandler(async (req, res) => {
   });
   // The PM sees the original text; mark what the client and the expert see as hidden.
   const hiddenMarks = await createChatContactPrivacy({ prisma }).staffMarks(messages);
+  // Who wrote each message, by account id: "AI project manager", "Project manager (Asha)", "Client", "Expert".
+  const senders = await labelProjectMessages(prisma, { project, messages });
 
   res.json({
     data: {
@@ -1675,10 +1687,11 @@ export const getPmProjectMessages = asyncHandler(async (req, res) => {
         // { name, size, type, url } of a file sent in the chat (by anyone), or null.
         attachment: message.deleted ? null : message.attachment || null,
         senderRole: message.senderRole,
-        senderLabel:
-          String(message.senderRole || "").toUpperCase() === PM_ROLE
-            ? "Project Manager"
-            : message.senderName || message.senderRole || "User",
+        // AI | PM | CLIENT | EXPERT | STAFF | OTHER and the words to show for it.
+        senderKind: senders[index].senderKind,
+        senderLabel: senders[index].senderLabel,
+        // Written by the person reading (the AI writes under the PM's account but is never "you").
+        isMine: senders[index].senderKind !== SENDER_KIND.AI && String(message.senderId || "") === String(userId),
         createdAt: toIsoOrNull(message.createdAt),
         ...hiddenMarks[index],
       })),
@@ -1794,6 +1807,17 @@ export const sendPmProjectMessage = asyncHandler(async (req, res) => {
     )
   );
 
+  // The sender is the project's PM or an active admin (checked above): "Project manager" / "Catalance team".
+  const sender = describeChatSender(
+    message,
+    chatPeople({
+      ownerId: project.ownerId,
+      managerId: project.managerId,
+      expertIds: projectExpertIds(project),
+      users: new Map([[String(userId), { name: "", staff: true, expert: false }]]),
+    })
+  );
+
   res.status(201).json({
     data: {
       id: message.id,
@@ -1801,7 +1825,9 @@ export const sendPmProjectMessage = asyncHandler(async (req, res) => {
       attachment: message.attachment || attachment || null,
       scope,
       senderRole: message.senderRole,
-      senderLabel: "Project Manager",
+      senderKind: sender.senderKind,
+      senderLabel: sender.senderLabel,
+      isMine: true,
       createdAt: toIsoOrNull(message.createdAt),
       conversationId: conversation.id,
     },
@@ -1863,7 +1889,12 @@ export const announcePmProjectUpdate = async ({ projectId, actorId, title, text 
   return result;
 };
 
-const CONVERSATION_FILTERS = ["active", "all"];
+const CONVERSATION_FILTERS = ["active", "all", "no_reply", "client_unhappy", "ai_needs_help", "unread"];
+// The attention filters. Each has a count, over every project that is not finished (paused ones too).
+const ATTENTION_FILTERS = ["no_reply", "client_unhappy", "ai_needs_help", "unread"];
+// Open AI decisions that mean "the client is unhappy": escalations.js qualityEscalation ("The client is
+// unhappy with the quality…", "The client rejected … again").
+const CLIENT_UNHAPPY_DECISION_TYPES = new Set(["QUALITY"]);
 const MAX_CONVERSATION_PROJECTS = 1000;
 const LAST_MESSAGE_PREVIEW_LENGTH = 500;
 
@@ -1882,11 +1913,78 @@ const toPartyCard = (user) =>
   user?.id ? { id: user.id, fullName: user.fullName || null, avatar: user.avatar || null } : null;
 
 /**
- * GET /pm/conversations?filter=active|all&q=&limit=
- * One row per project the caller manages (managerId = caller, admins included), newest activity
- * first. Uses the same chat conversations as the PM message endpoints: the project chat
- * (CHAT:<projectId>:…, project:<projectId>) and, when a project has none, its legacy client↔expert
- * chat (CHAT:<clientId>:<expertId>). Read only: nothing is migrated or marked read here.
+ * When the client or the expert started waiting for a reply, per project: their first message after the
+ * last message from anyone else (the PM, the AI or the Catalance team). `entries` are the projects whose
+ * latest message is from the client or the expert: [{ projectId, conversationIds, party: Set, latestAt }].
+ * Two grouped reads for all of them. Returns Map(projectId → Date).
+ */
+const findReplyWaitingSince = async (db, entries = []) => {
+  const result = new Map();
+  if (!entries.length) return result;
+  for (const entry of entries) result.set(entry.projectId, entry.latestAt);
+  if (typeof db.chatMessage?.groupBy !== "function") return result;
+
+  // A legacy client↔expert chat can belong to more than one project.
+  const entriesByConversation = new Map();
+  for (const entry of entries) {
+    for (const conversationId of entry.conversationIds) {
+      entriesByConversation.set(conversationId, [...(entriesByConversation.get(conversationId) || []), entry]);
+    }
+  }
+
+  const lastBySender = await db.chatMessage.groupBy({
+    by: ["conversationId", "senderId"],
+    where: { conversationId: { in: [...entriesByConversation.keys()] } },
+    _max: { createdAt: true },
+  });
+  const lastReplyAt = new Map();
+  for (const row of asArray(lastBySender)) {
+    const senderId = normalizeText(row?.senderId);
+    const at = row?._max?.createdAt ? new Date(row._max.createdAt).getTime() : 0;
+    if (!senderId || !at) continue;
+    for (const entry of entriesByConversation.get(row.conversationId) || []) {
+      if (entry.party.has(senderId)) continue;
+      if (at > (lastReplyAt.get(entry.projectId) || 0)) lastReplyAt.set(entry.projectId, at);
+    }
+  }
+
+  const firstWaiting = await db.chatMessage.groupBy({
+    by: ["conversationId"],
+    where: {
+      OR: entries.map((entry) => ({
+        conversationId: { in: entry.conversationIds },
+        senderId: { in: [...entry.party] },
+        ...(lastReplyAt.has(entry.projectId) ? { createdAt: { gt: new Date(lastReplyAt.get(entry.projectId)) } } : {}),
+      })),
+    },
+    _min: { createdAt: true },
+  });
+  const earliest = new Map();
+  for (const row of asArray(firstWaiting)) {
+    const at = row?._min?.createdAt ? new Date(row._min.createdAt).getTime() : 0;
+    if (!at) continue;
+    for (const entry of entriesByConversation.get(row.conversationId) || []) {
+      // Only a message after this project's last reply counts (the OR above is per project).
+      if (lastReplyAt.has(entry.projectId) && at <= lastReplyAt.get(entry.projectId)) continue;
+      if (!earliest.has(entry.projectId) || at < earliest.get(entry.projectId)) earliest.set(entry.projectId, at);
+    }
+  }
+  for (const [projectId, at] of earliest) result.set(projectId, new Date(at));
+  return result;
+};
+
+/**
+ * GET /pm/conversations?filter=active|all|no_reply|client_unhappy|ai_needs_help|unread&q=&limit=
+ * → { data: [row], counts: { no_reply, client_unhappy, ai_needs_help, unread } }
+ * One row per project: an admin (the lead PM) sees every project, a project manager the projects they
+ * manage. Newest activity first; "no_reply" puts the longest wait first. Uses the same chat
+ * conversations as the PM message endpoints: the project chat (CHAT:<projectId>:…, project:<projectId>)
+ * and, when a project has none, its legacy client↔expert chat (CHAT:<clientId>:<expertId>). Read only:
+ * nothing is migrated or marked read here.
+ * Each row: { projectId, title, status, client, freelancer, lastMessage: { content, senderRole,
+ * senderKind, senderLabel, isMine, createdAt } | null, unreadCount, needsReply, waitingSince,
+ * clientUnhappy, aiNeedsHelp, updatedAt }.
+ * The counts cover every project that is not finished and match the search.
  */
 export const listPmConversations = asyncHandler(async (req, res) => {
   const userId = getRequestUserId(req);
@@ -1895,15 +1993,18 @@ export const listPmConversations = asyncHandler(async (req, res) => {
   const db = deps.prisma;
   const rawFilter = normalizeText(req.query?.filter).toLowerCase();
   if (rawFilter && !CONVERSATION_FILTERS.includes(rawFilter)) {
-    throw new AppError("filter must be active or all.", 400);
+    throw new AppError(`filter must be one of: ${CONVERSATION_FILTERS.join(", ")}.`, 400);
   }
   const filter = rawFilter || "active";
   const q = normalizeText(req.query?.q).slice(0, 80);
   const limit = clampInteger(req.query?.limit, 100, 1, 200);
+  // The lead PM is an admin: admins see every project's chat.
+  const isLead = await isActiveAdminUser(userId);
 
   const where = {
-    managerId: String(userId),
-    ...(filter === "active" ? { status: { notIn: NON_ACTIVE_PROJECT_STATUSES } } : {}),
+    ...(isLead ? {} : { managerId: String(userId) }),
+    // Finished projects only for "All". Paused ones are always read: the attention counts include them.
+    ...(filter === "all" ? {} : { status: { not: "COMPLETED" } }),
     ...(q
       ? {
           OR: [
@@ -1929,6 +2030,7 @@ export const listPmConversations = asyncHandler(async (req, res) => {
       title: true,
       status: true,
       ownerId: true,
+      managerId: true,
       updatedAt: true,
       owner: { select: { id: true, fullName: true, avatar: true } },
       proposals: {
@@ -1946,15 +2048,16 @@ export const listPmConversations = asyncHandler(async (req, res) => {
     take: MAX_CONVERSATION_PROJECTS,
   });
 
+  const counts = Object.fromEntries(ATTENTION_FILTERS.map((key) => [key, 0]));
   if (!projects.length) {
-    res.json({ data: [] });
+    res.json({ data: [], counts });
     return;
   }
 
   const lastMessageSelect = {
     orderBy: { createdAt: "desc" },
     take: 1,
-    select: { content: true, senderRole: true, createdAt: true },
+    select: { id: true, content: true, senderId: true, senderName: true, senderRole: true, createdAt: true },
   };
   const projectIds = new Set(projects.map((project) => String(project.id)));
   const conversationsByProject = new Map(projects.map((project) => [String(project.id), []]));
@@ -2010,18 +2113,77 @@ export const listPmConversations = asyncHandler(async (req, res) => {
       })
     : [];
   const unreadByConversation = new Map(
-    unreadRows.map((row) => [row.conversationId, Number(row?._count?._all || 0)])
+    asArray(unreadRows).map((row) => [row.conversationId, Number(row?._count?._all || 0)])
+  );
+
+  // AI PM rows: the account the AI writes under (humanPmId) and the AI decisions still open.
+  const aiRows =
+    typeof db.aiPmProject?.findMany === "function"
+      ? await db.aiPmProject
+          .findMany({
+            where: { projectId: { in: [...projectIds] } },
+            select: { projectId: true, humanPmId: true, escalations: { where: { status: "OPEN" }, select: { type: true } } },
+          })
+          .catch(() => [])
+      : [];
+  const aiByProject = new Map(asArray(aiRows).map((row) => [String(row.projectId), row]));
+
+  // Each project's latest message, and who wrote it (by account id, lib/chat-sender-kind.js).
+  const partyOf = (project) => new Set([normalizeText(project.ownerId), ...projectExpertIds(project)].filter(Boolean));
+  const latestByProject = new Map(
+    projects.map((project) => [
+      String(project.id),
+      (conversationsByProject.get(String(project.id)) || [])
+        .map((conversation) => conversation?.messages?.[0])
+        .filter(Boolean)
+        .sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt))[0] || null,
+    ])
+  );
+  const staffLookup = new Set();
+  for (const project of projects) {
+    const senderId = normalizeText(latestByProject.get(String(project.id))?.senderId);
+    if (senderId && !partyOf(project).has(senderId)) staffLookup.add(senderId);
+  }
+  const chatUsers = await loadChatUsers(db, [...staffLookup]);
+  const senderByProject = new Map(
+    projects.map((project) => {
+      const latest = latestByProject.get(String(project.id));
+      const people = chatPeople({
+        ownerId: project.ownerId,
+        managerId: project.managerId,
+        humanPmId: aiByProject.get(String(project.id))?.humanPmId || null,
+        expertIds: projectExpertIds(project),
+        users: chatUsers,
+      });
+      return [String(project.id), latest ? describeChatSender(latest, people) : null];
+    })
+  );
+
+  // "No reply": the latest message is from the client or the expert, with no later PM or AI message.
+  const isPartyKind = (kind) => kind === SENDER_KIND.CLIENT || kind === SENDER_KIND.EXPERT;
+  const waitingSinceByProject = await findReplyWaitingSince(
+    db,
+    projects
+      .filter((project) => isPartyKind(senderByProject.get(String(project.id))?.senderKind))
+      .map((project) => ({
+        projectId: String(project.id),
+        conversationIds: (conversationsByProject.get(String(project.id)) || []).map((conversation) => conversation.id),
+        party: partyOf(project),
+        latestAt: new Date(latestByProject.get(String(project.id)).createdAt),
+      }))
   );
 
   const rows = projects.map((project) => {
-    const conversations = conversationsByProject.get(String(project.id)) || [];
-    const latest = conversations
-      .map((conversation) => conversation?.messages?.[0])
-      .filter(Boolean)
-      .sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt))[0] || null;
+    const projectId = String(project.id);
+    const conversations = conversationsByProject.get(projectId) || [];
+    const latest = latestByProject.get(projectId);
+    const sender = senderByProject.get(projectId);
+    const decisions = asArray(aiByProject.get(projectId)?.escalations);
+    const needsReply = isPartyKind(sender?.senderKind);
     const lastMessageAt = latest?.createdAt ? new Date(latest.createdAt).getTime() : 0;
     const projectUpdatedAt = project.updatedAt ? new Date(project.updatedAt).getTime() : 0;
     const activityAt = Math.max(lastMessageAt, projectUpdatedAt);
+    const waitingSince = needsReply ? toIsoOrNull(waitingSinceByProject.get(projectId) || latest.createdAt) : null;
 
     return {
       row: {
@@ -2034,6 +2196,10 @@ export const listPmConversations = asyncHandler(async (req, res) => {
           ? {
               content: String(latest.content || "").slice(0, LAST_MESSAGE_PREVIEW_LENGTH),
               senderRole: latest.senderRole || null,
+              senderKind: sender.senderKind,
+              senderLabel: sender.senderLabel,
+              // Written by the person reading (the AI writes under the PM's account but is never "you").
+              isMine: sender.senderKind !== SENDER_KIND.AI && normalizeText(latest.senderId) === String(userId),
               createdAt: toIsoOrNull(latest.createdAt),
             }
           : null,
@@ -2041,15 +2207,39 @@ export const listPmConversations = asyncHandler(async (req, res) => {
           (sum, conversation) => sum + (unreadByConversation.get(conversation.id) || 0),
           0
         ),
+        needsReply,
+        waitingSince,
+        clientUnhappy: decisions.some((decision) => CLIENT_UNHAPPY_DECISION_TYPES.has(normalizeText(decision?.type).toUpperCase())),
+        aiNeedsHelp: decisions.length > 0,
         updatedAt: activityAt ? new Date(activityAt).toISOString() : null,
       },
       activityAt,
+      waitingAt: waitingSince ? new Date(waitingSince).getTime() : 0,
     };
   });
 
-  rows.sort((left, right) => right.activityAt - left.activityAt);
+  const statusOf = (row) => normalizeText(row.status).toUpperCase();
+  const isOpen = (row) => statusOf(row) !== "COMPLETED";
+  const attention = {
+    no_reply: (row) => isOpen(row) && row.needsReply,
+    client_unhappy: (row) => isOpen(row) && row.clientUnhappy,
+    ai_needs_help: (row) => isOpen(row) && row.aiNeedsHelp,
+    unread: (row) => isOpen(row) && row.unreadCount > 0,
+  };
+  for (const { row } of rows) {
+    for (const key of ATTENTION_FILTERS) if (attention[key](row)) counts[key] += 1;
+  }
+  const matchesFilter =
+    attention[filter] ||
+    (filter === "active" ? (row) => !NON_ACTIVE_PROJECT_STATUSES.includes(statusOf(row)) : () => true);
+  const visible = rows.filter((entry) => matchesFilter(entry.row));
+  if (filter === "no_reply") {
+    visible.sort((left, right) => left.waitingAt - right.waitingAt);
+  } else {
+    visible.sort((left, right) => right.activityAt - left.activityAt);
+  }
 
-  res.json({ data: rows.slice(0, limit).map((entry) => entry.row) });
+  res.json({ data: visible.slice(0, limit).map((entry) => entry.row), counts });
 });
 
 export const getPmProjectMilestones = asyncHandler(async (req, res) => {

@@ -2,8 +2,9 @@ import { prisma } from "../lib/prisma.js";
 
 const PROJECT_MANAGER_ROLE = "PROJECT_MANAGER";
 const ACTIVE_STATUS = "ACTIVE";
-const ACTIVE_PROJECT_EXCLUDED_STATUSES = ["COMPLETED", "PAUSED", "DRAFT"];
-const MAX_ACTIVE_PROJECTS = 10;
+// A PM's running projects (the capacity count) leave these statuses out; also used by pm-handover.js.
+export const ACTIVE_PROJECT_EXCLUDED_STATUSES = ["COMPLETED", "PAUSED", "DRAFT"];
+export const MAX_ACTIVE_PROJECTS = 10;
 
 const normalizeText = (value) => String(value || "").trim();
 
@@ -246,9 +247,40 @@ export const findBudgetBandProjectManager = async ({
   };
 };
 
+const AUTO_REASSIGN_REASON = "The previous project manager's account was suspended.";
+const AUTO_UNASSIGN_REASON = "The previous project manager's account was suspended and no other project manager was free.";
+
+/**
+ * Every change of project manager goes through modules/projects/pm-handover.js applyManagerChange: a
+ * manager-history entry, the AI's alerts follow the new PM, and the client, the expert and the new PM are
+ * told (in the background). A failure there never stops the reassignment.
+ */
+const recordAutomaticManagerChange = async (recordChange, { dbClient, projectId, fromManagerId, toManagerId }) => {
+  try {
+    const apply =
+      typeof recordChange === "function"
+        ? recordChange
+        : (await import("../modules/projects/pm-handover.js")).applyManagerChange;
+    await apply({
+      db: dbClient,
+      projectId,
+      fromManagerId,
+      toManagerId: toManagerId || null,
+      actorId: null,
+      reason: toManagerId ? AUTO_REASSIGN_REASON : AUTO_UNASSIGN_REASON,
+      source: "auto_reassign",
+      waitForNotices: false,
+    });
+  } catch (error) {
+    console.error("[PM assignment] could not record the automatic change of project manager:", error?.message || error);
+  }
+};
+
 export const reassignProjectsFromProjectManager = async ({
   dbClient = prisma,
   managerId,
+  // Tests pass a fake; by default pm-handover.js applyManagerChange.
+  recordChange = null,
 } = {}) => {
   if (!managerId) {
     return { reassignedCount: 0, unassignedCount: 0 };
@@ -283,6 +315,13 @@ export const reassignProjectsFromProjectManager = async ({
       data: {
         managerId: fallbackManager?.id || null,
       },
+    });
+
+    await recordAutomaticManagerChange(recordChange, {
+      dbClient,
+      projectId: project.id,
+      fromManagerId: managerId,
+      toManagerId: fallbackManager?.id || null,
     });
 
     if (fallbackManager?.id) {

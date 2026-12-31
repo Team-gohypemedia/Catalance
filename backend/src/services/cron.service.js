@@ -566,6 +566,43 @@ export const startCronJobs = () => {
     }, { noOverlap: true });
 
     // ============================================================
+    // PM Morning Summary: daily at 09:00 IST, one message per project manager with their stuck, late
+    // and waiting projects (every project, not only AI ones; once per PM per IST date).
+    // ============================================================
+    cron.schedule('0 9 * * *', async () => {
+        if (shouldSkipCronRun('pm morning summary cron')) {
+            return;
+        }
+        try {
+            const { sendPmMorningSummaries } = await import('../modules/projects/pm-morning-summary.js');
+            await sendPmMorningSummaries();
+        } catch (error) {
+            handleCronError('pm morning summary cron', error);
+        }
+    }, { noOverlap: true, timezone: 'Asia/Kolkata' });
+
+    // ============================================================
+    // PM Silent Projects: 10:00 and 16:00 IST. A running project waiting on a client quiet for 7 days
+    // or an expert quiet for 2 days raises ONE alert to its PM per silence period (project-health.js).
+    // ============================================================
+    cron.schedule('0 10,16 * * *', async () => {
+        if (shouldSkipCronRun('pm silent projects cron')) {
+            return;
+        }
+        try {
+            const { runSilentProjectAlerts } = await import('../modules/projects/silent-projects.js');
+            const result = await runSilentProjectAlerts();
+            if (result.decisions || result.notices || result.errors) {
+                console.log(
+                    `[Cron] Silent projects: ${result.silent} silent of ${result.checked}; ${result.decisions} AI decisions, ${result.notices} notices, ${result.errors} errors.`
+                );
+            }
+        } catch (error) {
+            handleCronError('pm silent projects cron', error);
+        }
+    }, { noOverlap: true, timezone: 'Asia/Kolkata' });
+
+    // ============================================================
     // Freelancer Profile Completion Reminder: Run daily at 10:00 AM
     // ============================================================
     cron.schedule('0 10 * * *', async () => {

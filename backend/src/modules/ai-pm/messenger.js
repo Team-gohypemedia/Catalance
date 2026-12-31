@@ -2,12 +2,13 @@
 //
 // enqueue decides the status of a new message:
 //   project PAUSED / STOPPED                 -> nothing created ({ skipped: "paused" })
-//   takeoverById set                         -> nothing created ({ skipped: "takeover" })
+//   takeoverById set (client / expert only)  -> nothing created ({ skipped: "takeover" })
 //   guard refuses it                         -> BLOCKED (logged, never sent)
 //   client/freelancer message in DRAFT mode  -> DRAFT (a human presses send)
 //   client/freelancer outside working hours  -> QUEUED with scheduledFor = next opening
 //   otherwise                                -> sent now: SENT (all channels ok) / PARTIAL / FAILED
-// PM escalations go now (no working hours, no draft mode) but still pass the guard.
+// PM escalations have no working hours and no draft mode but still pass the guard; they go out grouped
+// per project (round 3, below), or at once when pmAlertGrouping is false.
 // dedupeKey is unique per AI project: a second enqueue with the same key returns the first row.
 // Working hours: 9 to 21 IST unless the caller passes `workHours: { startHour, endHour }` to enqueue /
 // flushDue (the engine passes the hours set in AI PM Control → Rules).
@@ -23,6 +24,18 @@
 //   - FIXED_TEXT_KINDS (fixed, admin-edited texts) are sent even when client messages are in draft
 //     mode; MONEY_OK_KINDS may name payments (guard option allowMoney).
 //   - retry(outboxId): sends the failed channels of a FAILED / PARTIAL row again (any role).
+//
+// Round 3 (alerts to the project manager):
+//   - A takeover stops messages to the client and the expert only; alerts to the PM still go.
+//   - PM alerts are grouped per project (option pmAlertGrouping, on by default): a new PM row is QUEUED
+//     for gatherMs (2 minutes) so the rest of the same run can join it, and at most one PM message per
+//     project goes out per windowMs (10 minutes). Urgent or money items wait only gatherMs, never the
+//     window. flushPmAlerts (a timer per project, every minute from the scheduler, and flushDue) sends every queued PM row
+//     of a project as ONE WhatsApp and ONE email listing each item; each row keeps its own record and
+//     gets the shared deliveries (marked `group: { leaderId, size }`). A single item keeps its own text.
+//     retry on a row of a group retries the group's failed rows together, as one message again.
+//   - The PM's in-app notice is one per project: an earlier unread AI PM notice about the same project
+//     is replaced by one that lists the earlier items and the new ones.
 
 import { AI_PM_SENDER_NAME, CHANNEL, MESSAGE_MODE, OUTBOX_STATUS, PROJECT_STATUS } from "./constants.js";
 import { isWorkingHours, nextOpening } from "./clock.js";
@@ -189,11 +202,57 @@ const statusFromDeliveries = (deliveries) => {
   return OUTBOX_STATUS.FAILED;
 };
 
-const blockedReason = (aiProject) => {
+// A takeover silences the AI towards the client and the expert; the PM keeps getting alerts.
+const blockedReason = (aiProject, role = null) => {
   if (!aiProject) return "missing";
   if (aiProject.status === PROJECT_STATUS.PAUSED || aiProject.status === PROJECT_STATUS.STOPPED) return "paused";
-  if (aiProject.takeoverById) return "takeover";
+  if (aiProject.takeoverById && role !== "PM") return "takeover";
   return null;
+};
+
+// ------------------------------------------------------------------ PM alert grouping
+
+export const PM_ALERT_GROUPING = Object.freeze({ gatherMs: 2 * 60 * 1000, windowMs: 10 * 60 * 1000 });
+const PM_NOTICE_TYPE = "ai_pm";
+const URGENT_WORDS = /\b(urgent|payments?|paid|refunds?|invoices?|money)\b|₹/i;
+
+/** Urgent or money PM items never wait for the 10-minute window (only for the short gather). */
+export const isUrgentPmAlert = ({ kind, subject, body, urgent } = {}) =>
+  urgent === true || MONEY_OK_KINDS.has(String(kind || "")) || URGENT_WORDS.test(`${subject || ""}\n${body || ""}`);
+
+/** The short name of one PM alert: its subject without the "[Catalance AI PM]" tag, else its first line. */
+export const pmItemTitle = (row = {}) => {
+  const subject = text(row.subject).replace(/^\[Catalance AI PM\]\s*/i, "");
+  if (subject) return clamp(subject, 120);
+  const line = String(row.body ?? "")
+    .split("\n")
+    .map((value) => value.trim())
+    .find((value) => value && !/^project:/i.test(value));
+  return clamp(line || "Needs your attention", 120);
+};
+
+const pmItemDetails = (row = {}) =>
+  String(row.body ?? "")
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((value) => value.trim())
+    .filter((value, index) => value && !(index === 0 && /^project:/i.test(value)));
+
+/**
+ * One message for several PM alerts about one project → { subject, body, whatsappTitle, whatsappBody }.
+ * The email lists every item with its details; WhatsApp lists the item names.
+ */
+export const buildPmGroupMessage = (rows = [], projectTitle = "") => {
+  const title = text(projectTitle) || "a project";
+  const count = rows.length;
+  const heading = `${count} things need you on ${title}`;
+  const body = [
+    `Project: ${title}`,
+    `${count} things need your attention. Each one is also on the AI Project Manager page.`,
+    ...rows.flatMap((row, index) => ["", `${index + 1}) ${pmItemTitle(row)}`, ...pmItemDetails(row)]),
+  ].join("\n");
+  const whatsappBody = [`Catalance AI PM: ${heading}`, ...rows.map((row, index) => `${index + 1}. ${pmItemTitle(row)}`), "Open the AI Project Manager page to decide each one."].join("\n");
+  return { subject: `[Catalance AI PM] ${heading}`, body, whatsappTitle: heading, whatsappBody };
 };
 
 // ------------------------------------------------------------------ factory
@@ -215,8 +274,26 @@ export const createMessenger = ({
   // WS-A: async (projectId) => true for a test project (test-projects.js). AiPmProject.settings.isTest
   // is honoured without it.
   isTestProject = null,
+  // Round 3: { gatherMs, windowMs } groups PM alerts per project (see the header); false sends each PM
+  // row at once, one message per row (the old behaviour).
+  pmAlertGrouping = PM_ALERT_GROUPING,
+  // Round 3: (fn, ms) => handle, for the in-process timer that sends a project's grouped alerts when
+  // their wait is over (null: only flushPmAlerts / flushDue send them). Unref'd by default.
+  setTimer = (fn, ms) => {
+    const handle = setTimeout(fn, ms);
+    handle?.unref?.();
+    return handle;
+  },
+  clearTimer = (handle) => clearTimeout(handle),
 } = {}) => {
   const inFlight = new Set();
+  const grouping =
+    pmAlertGrouping && typeof pmAlertGrouping === "object"
+      ? {
+          gatherMs: Math.max(0, Number(pmAlertGrouping.gatherMs ?? PM_ALERT_GROUPING.gatherMs) || 0),
+          windowMs: Math.max(0, Number(pmAlertGrouping.windowMs ?? PM_ALERT_GROUPING.windowMs) || 0),
+        }
+      : null;
 
   /** The live Rules, or null (alerts then use only the people on the project). Never throws. */
   const rulesNow = async () => {
@@ -343,7 +420,7 @@ export const createMessenger = ({
     let sessionCode = windowOpen ? null : WINDOW_CLOSED_CODE;
     if (sendWhatsapp && windowOpen) {
       try {
-        const result = await sendWhatsapp(phone, buildText(row.body));
+        const result = await sendWhatsapp(phone, buildText(row.whatsappBody || row.body));
         if (result?.ok) return { channel: CHANNEL.WHATSAPP, ok: true, id: result.id || null, mode: "session" };
         sessionError = result?.error || "send_failed";
         sessionCode = result?.code ?? null;
@@ -357,8 +434,8 @@ export const createMessenger = ({
         const result = await sendWhatsappTemplate({
           to: phone,
           userName: user?.fullName || "there",
-          title: clamp(row.subject || project?.title || "Project update", 60),
-          message: templateLine(row.body),
+          title: clamp(row.whatsappTitle || row.subject || project?.title || "Project update", 60),
+          message: templateLine(row.whatsappBody || row.body),
           link: projectPagePath(row.toRole, aiProject.projectId),
         });
         if (result?.delivered) {
@@ -445,90 +522,278 @@ export const createMessenger = ({
 
   const rowChannels = (row) => (Array.isArray(row.channels) && row.channels.length ? row.channels : DEFAULT_CHANNELS[row.toRole] || []);
 
-  // `retry`: only the channels that failed are sent again; deliveries that worked are kept.
+  /**
+   * Round 3: the PM's in-app notice, one per project. An earlier unread AI PM notice about this project
+   * is deleted and its items are carried into the new one (the notification table has no in-place
+   * update that also reaches the bell). Never throws.
+   */
+  const notifyPmInApp = async ({ user, aiProject, project, row, items = null }) => {
+    const fresh = (items && items.length ? items : [row]).map((item) => ({ id: item.id || null, title: pmItemTitle(item) }));
+    let earlier = [];
+    if (typeof prisma.notification?.findMany === "function") {
+      try {
+        const unread = await prisma.notification.findMany({
+          where: { userId: user.id, type: PM_NOTICE_TYPE, read: false },
+          orderBy: { createdAt: "desc" },
+          take: 50,
+          select: { id: true, title: true, data: true },
+        });
+        const same = (unread || []).filter((notice) => notice?.data && typeof notice.data === "object" && notice.data.aiProjectId === aiProject.id);
+        if (same.length) {
+          earlier = [...same]
+            .reverse()
+            .flatMap((notice) => (Array.isArray(notice.data.items) ? notice.data.items : [{ id: notice.data.aiPmOutboxId || null, title: pmItemTitle({ subject: notice.title }) }]));
+          await prisma.notification.deleteMany({ where: { id: { in: same.map((notice) => notice.id) } } });
+        }
+      } catch (error) {
+        logger.warn?.("[AI PM] could not replace the earlier in-app notice:", error?.message || error);
+        earlier = [];
+      }
+    }
+    const seen = new Set();
+    const merged = [];
+    for (const item of [...earlier, ...fresh]) {
+      const key = item?.id || item?.title;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push({ id: item.id || null, title: clamp(text(item.title), 120) });
+    }
+    const single = merged.length <= 1;
+    const projectTitle = text(project?.title) || "a project";
+    const listed = merged.slice(-10);
+    await Promise.resolve(
+      notifyUser(user.id, {
+        type: PM_NOTICE_TYPE,
+        title: clamp(single ? row.subject || "AI project manager" : `${merged.length} things need you on ${projectTitle}`, 120),
+        message: clamp(single ? row.body : listed.map((item, index) => `${index + 1}. ${item.title}`).join("\n"), 300),
+        data: {
+          projectId: aiProject.projectId,
+          aiProjectId: aiProject.id,
+          aiPmOutboxId: row.id,
+          link: projectPagePath("PM", aiProject.projectId),
+          items: merged.slice(-20),
+          inAppOnly: true,
+        },
+      })
+    ).catch(() => null);
+  };
+
+  /**
+   * Sends one outbox row (or one grouped PM message) on its channels → { deliveries, user }. Writes
+   * nothing to the outbox. `retry`: only the channels that failed are sent again; deliveries that
+   * worked are kept. `items`: the outbox rows a grouped PM message stands for (for the in-app notice).
+   */
+  const dispatch = async (row, aiProject, { retry = false, items = null, project: preloaded = undefined } = {}) => {
+    const project = preloaded === undefined ? await loadProject(aiProject.projectId) : preloaded;
+    const channels = rowChannels(row);
+    const previous = retry && Array.isArray(row.deliveries) ? row.deliveries.filter(Boolean) : [];
+    const kept = previous.filter((delivery) => delivery.ok);
+    const sendChannels = retry ? channels.filter((channel) => !kept.some((d) => d.channel === channel) || previous.some((d) => d.channel === channel && !d.ok)) : channels;
+    const deliveries = [...kept];
+    let user = null;
+    if (row.toRole === "PM") {
+      // Addressed now (WS-A): the current project manager, else the fallbacks, plus the team contacts.
+      const rules = await rulesNow();
+      const resolved = await resolvePmPerson({ prisma, aiProject, rules });
+      user = resolved.user;
+      await followProjectManager(aiProject, resolved);
+      const contacts = alertContactsOf(rules);
+      const skip = reachedKeys(previous);
+      for (const channel of sendChannels) {
+        try {
+          if (channel === CHANNEL.WHATSAPP || channel === CHANNEL.EMAIL) {
+            deliveries.push(...(await sendPmChannel({ channel, row, aiProject, project, person: user, source: resolved.source, contacts, skip: skip.get(channel) || new Set() })));
+          } else if (channel === CHANNEL.CHAT) {
+            deliveries.push(await sendChat({ row, aiProject, project, user }));
+          } else {
+            deliveries.push({ channel, ok: false, error: "unknown_channel" });
+          }
+        } catch (error) {
+          deliveries.push({ channel, ok: false, error: error?.message || "send_failed" });
+        }
+      }
+    } else {
+      const userId = row.toUserId || recipientId(aiProject, row.toRole, null);
+      user = userId ? await prisma.user.findUnique({ where: { id: userId }, select: USER_SELECT }).catch(() => null) : null;
+      for (const channel of sendChannels) {
+        let result;
+        try {
+          if (channel === CHANNEL.CHAT) result = await sendChat({ row, aiProject, project, user });
+          else if (channel === CHANNEL.WHATSAPP) result = await sendWhatsappChannel({ row, aiProject, project, user });
+          else if (channel === CHANNEL.EMAIL) result = await sendEmailChannel({ row, project, user });
+          else result = { channel, ok: false, error: "unknown_channel" };
+        } catch (error) {
+          result = { channel, ok: false, error: error?.message || "send_failed" };
+        }
+        // Who it went to, masked (never the full number in the log).
+        const phone = result?.channel === CHANNEL.WHATSAPP ? whatsappNumber(user?.phoneNumber || user?.phone) : "";
+        if (phone) result = { ...result, to: maskPhone(phone) };
+        else if (result?.channel === CHANNEL.EMAIL && user?.email) result = { ...result, to: maskEmail(user.email) };
+        deliveries.push(retry ? { ...result, retry: true } : result);
+      }
+    }
+    if (!deliveries.length) deliveries.push({ channel: null, ok: false, error: "no_channels" });
+
+    // The human PM also gets an in-app notice, one per project (round 3).
+    if (row.toRole === "PM" && notifyUser && user?.id && !retry) await notifyPmInApp({ user, aiProject, project, row, items });
+    return { deliveries, user };
+  };
+
+  /** Writes the result of a send on one outbox row → the updated row. */
+  const saveResult = async (row, { deliveries, user, retry = false }) => {
+    const status = statusFromDeliveries(deliveries);
+    const errors = deliveries.filter((d) => !d.ok).map((d) => `${d.channel || "none"}: ${d.error}`);
+    const updated = await prisma.aiPmOutbox.update({
+      where: { id: row.id },
+      data: {
+        status,
+        deliveries,
+        sentAt: status === OUTBOX_STATUS.FAILED ? (retry ? row.sentAt ?? null : null) : (retry && row.sentAt) || now(),
+        error: errors.length ? errors.join(" | ") : null,
+        // A PM alert records the person it was addressed to when it went out.
+        ...(row.toRole === "PM" && user?.id && user.id !== row.toUserId ? { toUserId: user.id } : {}),
+      },
+    });
+    if (status !== OUTBOX_STATUS.SENT) logger.warn?.(`[AI PM] Outbox ${row.id} ${status}: ${errors.join(" | ")}`);
+    return updated;
+  };
+
   const deliver = async (row, aiProject, { retry = false } = {}) => {
     if (inFlight.has(row.id)) return row;
     inFlight.add(row.id);
     try {
-      const project = await loadProject(aiProject.projectId);
-      const channels = rowChannels(row);
-      const previous = retry && Array.isArray(row.deliveries) ? row.deliveries.filter(Boolean) : [];
-      const kept = previous.filter((delivery) => delivery.ok);
-      const sendChannels = retry ? channels.filter((channel) => !kept.some((d) => d.channel === channel) || previous.some((d) => d.channel === channel && !d.ok)) : channels;
-      const deliveries = [...kept];
-      let user = null;
-      if (row.toRole === "PM") {
-        // Addressed now (WS-A): the current project manager, else the fallbacks, plus the team contacts.
-        const rules = await rulesNow();
-        const resolved = await resolvePmPerson({ prisma, aiProject, rules });
-        user = resolved.user;
-        await followProjectManager(aiProject, resolved);
-        const contacts = alertContactsOf(rules);
-        const skip = reachedKeys(previous);
-        for (const channel of sendChannels) {
-          try {
-            if (channel === CHANNEL.WHATSAPP || channel === CHANNEL.EMAIL) {
-              deliveries.push(...(await sendPmChannel({ channel, row, aiProject, project, person: user, source: resolved.source, contacts, skip: skip.get(channel) || new Set() })));
-            } else if (channel === CHANNEL.CHAT) {
-              deliveries.push(await sendChat({ row, aiProject, project, user }));
-            } else {
-              deliveries.push({ channel, ok: false, error: "unknown_channel" });
-            }
-          } catch (error) {
-            deliveries.push({ channel, ok: false, error: error?.message || "send_failed" });
-          }
-        }
-      } else {
-        const userId = row.toUserId || recipientId(aiProject, row.toRole, null);
-        user = userId ? await prisma.user.findUnique({ where: { id: userId }, select: USER_SELECT }).catch(() => null) : null;
-        for (const channel of sendChannels) {
-          let result;
-          try {
-            if (channel === CHANNEL.CHAT) result = await sendChat({ row, aiProject, project, user });
-            else if (channel === CHANNEL.WHATSAPP) result = await sendWhatsappChannel({ row, aiProject, project, user });
-            else if (channel === CHANNEL.EMAIL) result = await sendEmailChannel({ row, project, user });
-            else result = { channel, ok: false, error: "unknown_channel" };
-          } catch (error) {
-            result = { channel, ok: false, error: error?.message || "send_failed" };
-          }
-          // Who it went to, masked (never the full number in the log).
-          const phone = result?.channel === CHANNEL.WHATSAPP ? whatsappNumber(user?.phoneNumber || user?.phone) : "";
-          if (phone) result = { ...result, to: maskPhone(phone) };
-          else if (result?.channel === CHANNEL.EMAIL && user?.email) result = { ...result, to: maskEmail(user.email) };
-          deliveries.push(retry ? { ...result, retry: true } : result);
-        }
-      }
-      if (!deliveries.length) deliveries.push({ channel: null, ok: false, error: "no_channels" });
-
-      // The human PM also gets an in-app notification for escalations and other PM messages.
-      if (row.toRole === "PM" && notifyUser && user?.id && !retry) {
-        await Promise.resolve(
-          notifyUser(user.id, {
-            type: "ai_pm",
-            title: clamp(row.subject || "AI project manager", 120),
-            message: clamp(row.body, 300),
-            data: { projectId: aiProject.projectId, aiProjectId: aiProject.id, aiPmOutboxId: row.id, link: projectPagePath("PM", aiProject.projectId), inAppOnly: true },
-          })
-        ).catch(() => null);
-      }
-
-      const status = statusFromDeliveries(deliveries);
-      const errors = deliveries.filter((d) => !d.ok).map((d) => `${d.channel || "none"}: ${d.error}`);
-      const updated = await prisma.aiPmOutbox.update({
-        where: { id: row.id },
-        data: {
-          status,
-          deliveries,
-          sentAt: status === OUTBOX_STATUS.FAILED ? (retry ? row.sentAt ?? null : null) : (retry && row.sentAt) || now(),
-          error: errors.length ? errors.join(" | ") : null,
-          // A PM alert records the person it was addressed to when it went out.
-          ...(row.toRole === "PM" && user?.id && user.id !== row.toUserId ? { toUserId: user.id } : {}),
-        },
-      });
-      if (status !== OUTBOX_STATUS.SENT) logger.warn?.(`[AI PM] Outbox ${row.id} ${status}: ${errors.join(" | ")}`);
-      return updated;
+      return await saveResult(row, { ...(await dispatch(row, aiProject, { retry })), retry });
     } finally {
       inFlight.delete(row.id);
+    }
+  };
+
+  /**
+   * Round 3: several queued PM alerts of one project as ONE message (one WhatsApp, one email, one in-app
+   * notice). Every row gets the same deliveries, marked with the group. One row keeps its own text.
+   * → the updated rows
+   */
+  const deliverGroup = async (rows, aiProject) => {
+    if (rows.length === 1) return [await deliver(rows[0], aiProject)];
+    const ids = rows.map((row) => row.id);
+    if (ids.some((id) => inFlight.has(id))) return rows;
+    ids.forEach((id) => inFlight.add(id));
+    try {
+      const project = await loadProject(aiProject.projectId);
+      const leader = rows[0];
+      const message = buildPmGroupMessage(rows, project?.title);
+      const channels = [...new Set(rows.flatMap((row) => rowChannels(row)))];
+      const groupRow = { ...leader, ...message, channels };
+      const { deliveries, user } = await dispatch(groupRow, aiProject, { items: rows, project });
+      const marked = deliveries.map((delivery) => ({ ...delivery, group: { leaderId: leader.id, size: rows.length } }));
+      const out = [];
+      for (const row of rows) out.push(await saveResult(row, { deliveries: marked, user }));
+      logger.info?.(`[AI PM] ${aiProject.id}: ${rows.length} alerts to the project manager sent as one message.`);
+      return out;
+    } finally {
+      ids.forEach((id) => inFlight.delete(id));
+    }
+  };
+
+  // One timer per project for its earliest queued PM alert. The scheduler's every-minute check is the
+  // safety net (a restart loses timers); without the scheduler (AI_PM_ENABLED off, "Run now") the timer
+  // is what sends them.
+  const pmTimers = new Map();
+  const armPmTimer = (aiProjectId, dueAt) => {
+    if (typeof setTimer !== "function" || !aiProjectId || !dueAt) return;
+    const due = new Date(dueAt).getTime();
+    const current = pmTimers.get(aiProjectId);
+    if (current && current.due <= due) return;
+    if (current && typeof clearTimer === "function") clearTimer(current.handle);
+    const delay = Math.max(0, due - new Date(now()).getTime()) + 1000;
+    const handle = setTimer(() => {
+      pmTimers.delete(aiProjectId);
+      Promise.resolve(flushPmAlerts({ aiProjectId })).catch(() => null);
+    }, delay);
+    pmTimers.set(aiProjectId, { due, handle });
+  };
+
+  /** When a new PM alert of this project may go out (see the header). */
+  const pmDueAt = async (aiProjectId, at, urgent) => {
+    const gathered = new Date(at.getTime() + grouping.gatherMs);
+    if (urgent || !grouping.windowMs) return gathered;
+    let last = null;
+    try {
+      last = await prisma.aiPmOutbox.findFirst({
+        where: { aiProjectId, toRole: "PM", status: { in: [OUTBOX_STATUS.SENT, OUTBOX_STATUS.PARTIAL] }, sentAt: { gte: new Date(at.getTime() - grouping.windowMs) } },
+        orderBy: { sentAt: "desc" },
+        select: { sentAt: true },
+      });
+    } catch {
+      last = null;
+    }
+    const nextSlot = last?.sentAt ? new Date(new Date(last.sentAt).getTime() + grouping.windowMs) : null;
+    return nextSlot && nextSlot.getTime() > gathered.getTime() ? nextSlot : gathered;
+  };
+
+  /**
+   * Sends every queued PM alert of one AI project as one message (the guard runs again on each).
+   * A paused or missing project keeps its rows queued. Adds to `summary`.
+   */
+  const sendPmGroup = async (aiProjectId, summary) => {
+    const aiProject = await loadAiProject(aiProjectId);
+    const rows = await prisma.aiPmOutbox.findMany({
+      where: { aiProjectId, toRole: "PM", status: OUTBOX_STATUS.QUEUED },
+      orderBy: [{ createdAt: "asc" }],
+    });
+    if (!rows?.length) return;
+    if (blockedReason(aiProject, "PM")) {
+      summary.skipped += rows.length;
+      return;
+    }
+    const trusted = await trustedTermsFor(aiProjectId);
+    const ready = [];
+    for (const row of rows) {
+      const check = checkOutgoing(fullText(row.subject, row.body), { ...guardOptionsFor(row.kind, "PM"), trusted });
+      if (check.ok) {
+        ready.push(row);
+        continue;
+      }
+      await prisma.aiPmOutbox.update({ where: { id: row.id }, data: { status: OUTBOX_STATUS.BLOCKED, error: `Blocked by safety check: ${check.reasons.join(", ")}` } });
+      summary.blocked += 1;
+    }
+    if (!ready.length) return;
+    const sent = await deliverGroup(ready, aiProject);
+    for (const row of sent) {
+      if (row.status === OUTBOX_STATUS.SENT) summary.sent += 1;
+      else if (row.status === OUTBOX_STATUS.PARTIAL) summary.partial += 1;
+      else if (row.status === OUTBOX_STATUS.QUEUED) summary.skipped += 1;
+      else summary.failed += 1;
+    }
+  };
+
+  /** The group a PM alert went out in (its first row's id), or null. */
+  const groupLeaderOf = (row) => (Array.isArray(row?.deliveries) ? row.deliveries : []).find((delivery) => delivery?.group?.leaderId)?.group.leaderId || null;
+
+  /** The FAILED / PARTIAL rows of one sent group that still pass the guard, oldest first. */
+  const failedGroupOf = async (found, leaderId, guardOptions) => {
+    const rows = await prisma.aiPmOutbox.findMany({
+      where: { aiProjectId: found.aiProjectId, toRole: "PM", status: { in: [OUTBOX_STATUS.FAILED, OUTBOX_STATUS.PARTIAL] } },
+      orderBy: [{ createdAt: "asc" }],
+    });
+    return (rows || []).filter((row) => groupLeaderOf(row) === leaderId && !inFlight.has(row.id) && checkOutgoing(fullText(row.subject, row.body), guardOptions).ok);
+  };
+
+  /** Retries a group as one message: only the channels that failed, nobody twice. → the updated rows */
+  const retryGroup = async (rows, aiProject, leaderId) => {
+    const ids = rows.map((row) => row.id);
+    ids.forEach((id) => inFlight.add(id));
+    try {
+      const project = await loadProject(aiProject.projectId);
+      const channels = [...new Set(rows.flatMap((row) => rowChannels(row)))];
+      const groupRow = { ...rows[0], ...buildPmGroupMessage(rows, project?.title), channels };
+      const { deliveries, user } = await dispatch(groupRow, aiProject, { retry: true, project });
+      const marked = deliveries.map((delivery) => (delivery.group ? delivery : { ...delivery, group: { leaderId, size: rows.length } }));
+      const out = [];
+      for (const row of rows) out.push(await saveResult(row, { deliveries: marked, user, retry: true }));
+      return out;
+    } finally {
+      ids.forEach((id) => inFlight.delete(id));
     }
   };
 
@@ -537,16 +802,17 @@ export const createMessenger = ({
   // ---------------------------------------------------------------- public API
 
   /**
-   * @returns {Promise<{ skipped?: "paused"|"takeover"|"missing", outbox?: object, status?: string, duplicate?: boolean, reasons?: string[] }>}
+   * `urgent`: a PM alert that must not wait for the 10-minute window (money items count as urgent).
+   * @returns {Promise<{ skipped?: "paused"|"takeover"|"missing", outbox?: object, status?: string, duplicate?: boolean, reasons?: string[], grouped?: boolean }>}
    */
   const enqueue = async (
     aiProjectInput,
-    { kind, toRole, toUserId = null, subject = null, body, channels = null, dedupeKey = null, workHours = null } = {}
+    { kind, toRole, toUserId = null, subject = null, body, channels = null, dedupeKey = null, workHours = null, urgent = false } = {}
   ) => {
     const role = String(toRole || "").toUpperCase();
     if (!ROLES.has(role)) throw new Error(`AI PM messenger: unknown toRole "${toRole}"`);
     const aiProject = await loadAiProject(aiProjectInput);
-    const skip = blockedReason(aiProject);
+    const skip = blockedReason(aiProject, role);
     if (skip) return { skipped: skip };
     // WS-A: a test project's client and expert never get a message (the run log says why).
     if (role !== "PM" && (await isTest(aiProject))) {
@@ -576,6 +842,10 @@ export const createMessenger = ({
     else if (role !== "PM" && !isWorkingHours(at, workHours)) {
       status = OUTBOX_STATUS.QUEUED;
       scheduledFor = nextOpening(at, workHours);
+    } else if (role === "PM" && grouping) {
+      // Round 3: waits a moment for the rest of the run, and for the project's 10-minute window.
+      status = OUTBOX_STATUS.QUEUED;
+      scheduledFor = await pmDueAt(aiProject.id, at, isUrgentPmAlert({ kind, subject, body, urgent }));
     } else {
       status = OUTBOX_STATUS.QUEUED;
       scheduledFor = at;
@@ -610,8 +880,18 @@ export const createMessenger = ({
       logger.warn?.(`[AI PM] Message ${row.id} (${kind} to ${role}) blocked: ${reasons.join(", ")}`);
       return { outbox: row, status, reasons };
     }
-    if (status === OUTBOX_STATUS.DRAFT || (scheduledFor && scheduledFor.getTime() > at.getTime())) return { outbox: row, status };
+    const grouped = role === "PM" && Boolean(grouping);
+    if (status === OUTBOX_STATUS.DRAFT || (scheduledFor && scheduledFor.getTime() > at.getTime())) {
+      if (grouped) armPmTimer(aiProject.id, scheduledFor);
+      return { outbox: row, status, ...(grouped ? { grouped } : {}) };
+    }
 
+    if (grouped) {
+      // Due at once (no wait set): any other queued PM alert of the project goes with it.
+      await sendPmGroup(aiProject.id, { sent: 0, partial: 0, failed: 0, skipped: 0, blocked: 0 });
+      const fresh = (await prisma.aiPmOutbox.findUnique({ where: { id: row.id } }).catch(() => null)) || row;
+      return { outbox: fresh, status: fresh.status, grouped };
+    }
     const sent = await deliver(row, aiProject);
     return { outbox: sent, status: sent.status };
   };
@@ -653,7 +933,10 @@ export const createMessenger = ({
     return { ok: true, outbox: updated };
   };
 
-  /** Sends QUEUED rows whose time has come. Rows of paused / taken-over projects stay QUEUED. */
+  /**
+   * Sends QUEUED rows whose time has come. Rows of paused projects stay QUEUED; so do client and expert
+   * rows of taken-over projects. Due PM alerts go out grouped per project (round 3).
+   */
   const flushDue = async ({ limit = 100, workHours = null } = {}) => {
     const at = now();
     const rows = await prisma.aiPmOutbox.findMany({
@@ -662,11 +945,16 @@ export const createMessenger = ({
       take: limit,
     });
     const summary = { checked: rows.length, sent: 0, partial: 0, failed: 0, skipped: 0, blocked: 0 };
+    const pmGroups = new Set();
     for (const row of rows) {
+      if (grouping && row.toRole === "PM") {
+        pmGroups.add(row.aiProjectId);
+        continue;
+      }
       try {
         // Fresh read per row: projects never share state, and a pause may have happened mid-flush.
         const aiProject = await loadAiProject(row.aiProjectId);
-        if (blockedReason(aiProject)) {
+        if (blockedReason(aiProject, row.toRole)) {
           summary.skipped += 1;
           continue;
         }
@@ -692,6 +980,45 @@ export const createMessenger = ({
       } catch (error) {
         summary.failed += 1;
         logger.error?.(`[AI PM] Flushing outbox ${row.id} failed:`, error?.message || error);
+      }
+    }
+    for (const aiProjectId of pmGroups) {
+      try {
+        await sendPmGroup(aiProjectId, summary);
+      } catch (error) {
+        summary.failed += 1;
+        logger.error?.(`[AI PM] Flushing the alerts of ${aiProjectId} failed:`, error?.message || error);
+      }
+    }
+    return summary;
+  };
+
+  /**
+   * Round 3: sends the PM alerts whose time has come, one message per project with every queued item
+   * (the scheduler calls it every minute; `aiProjectId` limits it to one project). Never throws.
+   * → { projects, sent, partial, failed, skipped, blocked }
+   */
+  const flushPmAlerts = async ({ aiProjectId = null, limit = 200 } = {}) => {
+    const summary = { projects: 0, sent: 0, partial: 0, failed: 0, skipped: 0, blocked: 0 };
+    let due = [];
+    try {
+      due = await prisma.aiPmOutbox.findMany({
+        where: { status: OUTBOX_STATUS.QUEUED, toRole: "PM", ...(aiProjectId ? { aiProjectId } : {}), OR: [{ scheduledFor: null }, { scheduledFor: { lte: now() } }] },
+        orderBy: [{ scheduledFor: "asc" }, { createdAt: "asc" }],
+        take: limit,
+        select: { aiProjectId: true },
+      });
+    } catch (error) {
+      logger.error?.("[AI PM] could not read the queued alerts:", error?.message || error);
+      return summary;
+    }
+    for (const id of [...new Set((due || []).map((row) => row.aiProjectId).filter(Boolean))]) {
+      summary.projects += 1;
+      try {
+        await sendPmGroup(id, summary);
+      } catch (error) {
+        summary.failed += 1;
+        logger.error?.(`[AI PM] Sending the alerts of ${id} failed:`, error?.message || error);
       }
     }
     return summary;
@@ -752,7 +1079,10 @@ export const createMessenger = ({
       const bodyText = found.toRole === "PM" ? edited.trim() : checkOutgoing(edited, guardOptions).text;
       row = await prisma.aiPmOutbox.update({ where: { id: found.id }, data: { body: bodyText, approvedById: userId || found.approvedById || null } });
     }
-    const sent = await deliver(row, aiProject, { retry: true });
+    // Round 3: a PM alert that went out in a group is retried with the rest of its group, as one message.
+    const leaderId = edited === null && found.toRole === "PM" ? groupLeaderOf(found) : null;
+    const group = leaderId ? await failedGroupOf(found, leaderId, guardOptions) : [];
+    const sent = group.length > 1 ? (await retryGroup(group, aiProject, leaderId)).find((entry) => entry.id === row.id) || row : await deliver(row, aiProject, { retry: true });
     if (sent === row) return { ok: false, error: "busy" };
     logger.info?.(`[AI PM] Outbox ${row.id} retried${userId ? " by a person" : ""}: ${row.status} -> ${sent.status}`);
     return { ok: sent.status !== OUTBOX_STATUS.FAILED, outbox: sent, status: sent.status, previousStatus: row.status };
@@ -790,7 +1120,7 @@ export const createMessenger = ({
     return { deliveries, person: person ? { id: person.id, name: text(person.fullName) || null } : null };
   };
 
-  return { enqueue, sendDraft, discard, flushDue, sendTest, retry, sendAlertTest };
+  return { enqueue, sendDraft, discard, flushDue, flushPmAlerts, sendTest, retry, sendAlertTest };
 };
 
 export const __testables = { statusFromDeliveries, templateLine, escapeHtml, blockedReason, guardOptionsFor };

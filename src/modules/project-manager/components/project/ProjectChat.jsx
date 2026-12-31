@@ -4,6 +4,7 @@
 // (readMessageAttachment). The page keeps the draft, so switching tabs does not lose it.
 import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
+import { useParams } from "react-router-dom";
 import CalendarIcon from "lucide-react/dist/esm/icons/calendar";
 import ExternalLink from "lucide-react/dist/esm/icons/external-link";
 import FileText from "lucide-react/dist/esm/icons/file-text";
@@ -33,8 +34,11 @@ import {
   readMessageAttachment,
 } from "@/modules/project-manager/services/pm-files-api";
 import { isUsableMeetingLink } from "@/shared/lib/pm-workspace";
+import { chatSenderLabel, isTeamMessage } from "@/shared/lib/chat-labels";
+import { ChatSummary } from "@/modules/project-manager/components/chat/ChatSummary";
 
-const isPmMessage = (message) => String(message?.senderRole || "").toUpperCase() === "PROJECT_MANAGER";
+// The Catalance side (the AI, a project manager, the team) is on the right.
+const isPmMessage = (message) => isTeamMessage(message);
 
 // Meeting messages the server posts ("Meeting "Project Sync" scheduled for ... Join Meeting: https://...").
 const readMeetingMessage = (text) => {
@@ -121,7 +125,8 @@ export function ChatMessage({ message, compact = false }) {
   return (
     <div className={cn("flex min-w-0 flex-col", mine ? "items-end" : "items-start")}>
       <p className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-        <span className="font-medium text-foreground">{message?.senderLabel || (mine ? "Project Manager" : "User")}</span>
+        {/* "You" on your own messages; else "AI project manager", "Project manager (name)", "Client", "Expert". */}
+        <span className="font-medium text-foreground">{message?.isMine ? "You" : chatSenderLabel(message)}</span>
         {when ? <span>{when}</span> : null}
         {tag ? (
           <span className="inline-flex items-center gap-1 rounded-full border border-border px-1.5 py-px text-[11px]">
@@ -171,9 +176,13 @@ ChatMessage.propTypes = {
   compact: PropTypes.bool,
 };
 
-export function ChatMessageList({ messages, loading = false, className = "" }) {
+export function ChatMessageList({ messages, loading = false, className = "", projectId = "" }) {
   const scrollRef = useRef(null);
   const count = messages.length;
+  // The project page's route gives the project when the page does not pass it.
+  const params = useParams();
+  const summaryProjectId = String(projectId || params?.projectId || "");
+  const lastMessageId = count > 0 ? String(messages[count - 1]?.id || "") : "";
 
   useEffect(() => {
     const box = scrollRef.current;
@@ -181,21 +190,25 @@ export function ChatMessageList({ messages, loading = false, className = "" }) {
   }, [count]);
 
   return (
-    <div ref={scrollRef} className={cn("subtle-scrollbar min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5", className)}>
-      {loading && count === 0 ? (
-        <p className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-          Loading messages...
-        </p>
-      ) : count > 0 ? (
-        messages.map((message) => <ChatMessage key={message.id} message={message} />)
-      ) : (
-        <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-          <MessageCircle className="size-8 text-muted-foreground/60" aria-hidden="true" />
-          <p className="text-sm text-muted-foreground">No messages yet. Send the first one.</p>
-        </div>
-      )}
-    </div>
+    <>
+      {/* Two lines: the facts, and where the problem is (PM only) */}
+      <ChatSummary projectId={summaryProjectId} refreshKey={lastMessageId} className="sm:px-5" />
+      <div ref={scrollRef} className={cn("subtle-scrollbar min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5", className)}>
+        {loading && count === 0 ? (
+          <p className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            Loading messages...
+          </p>
+        ) : count > 0 ? (
+          messages.map((message) => <ChatMessage key={message.id} message={message} />)
+        ) : (
+          <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+            <MessageCircle className="size-8 text-muted-foreground/60" aria-hidden="true" />
+            <p className="text-sm text-muted-foreground">No messages yet. Send the first one.</p>
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -203,6 +216,8 @@ ChatMessageList.propTypes = {
   messages: PropTypes.arrayOf(PropTypes.object).isRequired,
   loading: PropTypes.bool,
   className: PropTypes.string,
+  // The project whose chat summary shows above the list (default: the route's :projectId).
+  projectId: PropTypes.string,
 };
 
 export function ChatComposer({

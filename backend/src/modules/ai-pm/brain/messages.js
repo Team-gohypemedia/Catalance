@@ -156,6 +156,8 @@ const CATALOG = [
 
   // ------------------------------------------------------------ answers
   m("answer.greeting", "answers", "label", "Start of an answer", "Hi {name},", { vars: ["name"], hint: "The answer follows after a space." }),
+  // Round 3: an answer may never say the work is on track while a task is past its due date.
+  m("answer.behind", "answers", "line", "Answer while work is late", "Some of the work is running behind the plan. Our team is checking it today and will update you here soon.", { hint: "Used instead of an answer that would say the work is on track, on schedule or going as planned while a task is past its due date. Never say the work is on track here." }),
 
   // ------------------------------------------------------------ email subjects
   m("subject.kickoff", "subjects", "subject", "First message", "{title}: let's get started", { vars: ["title"] }),

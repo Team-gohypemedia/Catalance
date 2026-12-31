@@ -125,54 +125,86 @@ const fireAndForget = (label, promise) => {
 // email and WhatsApp (catalance_notification_v2 template) when the user has a
 // phone number — the same channel every other notification uses.
 // ---------------------------------------------------------------------------
+// reason: "payment" (welcome) | "admin_change" | "manager_change" (any later change of project manager,
+// from modules/projects/pm-handover.js). On a change the hired expert (freelancerId) is told too, and
+// notifyManager: false leaves out the short "New project assigned" note when the new PM gets a handover.
+// Returns who was told: { client, expert, manager }.
 export const sendProjectManagerAssignmentNotifications = async ({
   project,
   manager,
   reason = "payment",
   notifyUser = sendNotificationToUser,
+  freelancerId = null,
+  notifyManager = true,
 } = {}) => {
-  if (!project?.id || !manager?.id) return;
+  if (!project?.id || !manager?.id) return { client: false, expert: false, manager: false };
   const publicManager = toPublicProjectManager(manager);
   const clientName = project.owner?.fullName || "the client";
   const projectTitle = project.title || "your project";
+  const isChange = reason === "admin_change" || reason === "manager_change";
   const whatsappSuffix = publicManager.whatsappLink
     ? ` Say hi on WhatsApp: ${publicManager.whatsappLink}`
     : "";
 
   const tasks = [];
   if (project.ownerId) {
-    tasks.push(
+    tasks.push([
+      "client",
       notifyUser(project.ownerId, {
         audience: "client",
         type: PM_WELCOME_NOTIFICATION_TYPE,
-        title: reason === "admin_change" ? "Your project manager has changed" : "Welcome aboard!",
-        message:
-          reason === "admin_change"
-            ? `${publicManager.fullName} is now your project manager for "${projectTitle}".${whatsappSuffix}`
-            : `Welcome aboard! ${publicManager.fullName} is your project manager for "${projectTitle}".${whatsappSuffix}`,
+        title: isChange ? "Your project manager has changed" : "Welcome aboard!",
+        message: isChange
+          ? `Your project manager is now ${publicManager.fullName} for "${projectTitle}".${whatsappSuffix}`
+          : `Welcome aboard! ${publicManager.fullName} is your project manager for "${projectTitle}".${whatsappSuffix}`,
         data: {
           projectId: project.id,
           managerId: manager.id,
           link: `client/project/${project.id}`,
         },
-      })
-    );
+      }),
+    ]);
   }
 
-  tasks.push(
-    notifyUser(manager.id, {
-      type: PM_NEW_PROJECT_NOTIFICATION_TYPE,
-      title: "New project assigned",
-      message: `New project assigned: "${projectTitle}" for client ${clientName}.`,
-      data: {
-        projectId: project.id,
-        clientId: project.ownerId || null,
-        link: `project-manager/projects/${project.id}`,
-      },
-    })
-  );
+  if (isChange && freelancerId) {
+    tasks.push([
+      "expert",
+      notifyUser(freelancerId, {
+        audience: "freelancer",
+        type: PM_WELCOME_NOTIFICATION_TYPE,
+        title: "Your project manager has changed",
+        message: `Your project manager is now ${publicManager.fullName} for "${projectTitle}".`,
+        data: {
+          projectId: project.id,
+          managerId: manager.id,
+          link: `freelancer/project/${project.id}`,
+        },
+      }),
+    ]);
+  }
 
-  await Promise.allSettled(tasks);
+  if (notifyManager) {
+    tasks.push([
+      "manager",
+      notifyUser(manager.id, {
+        type: PM_NEW_PROJECT_NOTIFICATION_TYPE,
+        title: "New project assigned",
+        message: `New project assigned: "${projectTitle}" for client ${clientName}.`,
+        data: {
+          projectId: project.id,
+          clientId: project.ownerId || null,
+          link: `project-manager/projects/${project.id}`,
+        },
+      }),
+    ]);
+  }
+
+  const settled = await Promise.allSettled(tasks.map(([, task]) => Promise.resolve(task)));
+  const told = { client: false, expert: false, manager: false };
+  settled.forEach((result, index) => {
+    told[tasks[index][0]] = result.status === "fulfilled";
+  });
+  return told;
 };
 
 const alertAdminsNoProjectManager = async ({ dbClient, project, projectBand, notifyUser }) => {

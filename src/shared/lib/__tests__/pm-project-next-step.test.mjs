@@ -5,6 +5,7 @@ import {
   isPhaseDone,
   pickNextStep,
   projectBadge,
+  readHealthFacts,
   readProjectFacts,
 } from "../../../modules/project-manager/lib/pm-project-next-step.js";
 
@@ -244,4 +245,180 @@ test("projectBadge: dispute, pause and finish first, then the raw status", () =>
   // No record: the details label.
   assert.deepEqual(projectBadge(facts({ details: baseDetails(), record: null })), { status: "In Progress" });
   assert.deepEqual(projectBadge(null), { status: "IN_PROGRESS" });
+});
+
+// ---- the shared project health (GET /pm/projects/:id/health) ----
+
+const health = (overrides = {}) => ({
+  status: "ON_TRACK",
+  reason: "",
+  waitingOn: "NONE",
+  waitingSince: null,
+  daysWaiting: 0,
+  tasks: { total: 24, done: 12, late: 0 },
+  lateTasks: [],
+  progressPercent: 50,
+  endDate: null,
+  openIssues: { disputes: 0, decisions: 0, total: 0 },
+  decisionsWaiting: 0,
+  drafts: 0,
+  silent: null,
+  managedBy: { mode: "AI", pmId: "", pmName: "" },
+  ...overrides,
+});
+
+test("readHealthFacts: reads the parts the next step needs, null without a health", () => {
+  assert.equal(readHealthFacts(null), null);
+  assert.equal(readHealthFacts("nope"), null);
+  const facts = readHealthFacts(
+    health({
+      status: "late",
+      waitingOn: "expert",
+      daysWaiting: 3.7,
+      tasks: { total: 24, done: 12, late: 1 },
+      lateTasks: [{ title: "Logo", dueDate: "2026-12-28T06:30:00.000Z", role: "EXPERT" }, null, { title: "Menu" }],
+      openIssues: { disputes: 0, decisions: 2, total: 2 },
+      silent: { flagged: true, party: "CLIENT", days: 7 },
+    })
+  );
+  assert.equal(facts.status, "LATE");
+  assert.equal(facts.waitingOn, "EXPERT");
+  assert.equal(facts.daysWaiting, 3);
+  assert.equal(facts.lateCount, 2); // the list is longer than the count: the list wins
+  assert.equal(facts.decisionsWaiting, 2);
+  assert.deepEqual(facts.silent, { party: "CLIENT", days: 7 });
+  // Unknown words fall back to on track / nobody; a silent flag without a party is ignored.
+  const odd = readHealthFacts({ status: "WEIRD", waitingOn: "BOSS", silent: { flagged: true } });
+  assert.equal(odd.status, "ON_TRACK");
+  assert.equal(odd.waitingOn, "NONE");
+  assert.equal(odd.silent, null);
+});
+
+test("pickNextStep: no reply from the expert comes right after a dispute and a pause", () => {
+  const stuck = health({
+    status: "STUCK",
+    waitingOn: "EXPERT",
+    daysWaiting: 3,
+    reason: "Waiting on the expert: 4 tasks are still to do.",
+  });
+  // Before "approve the work plan" and "a part waiting for your check".
+  const result = step({
+    details: baseDetails({
+      project: { isSopApprovedByPM: false },
+      rest: { milestones: milestones(["Completed", "Pending Approval", "Locked", "Locked"]) },
+    }),
+    record: baseRecord(),
+    health: stuck,
+  });
+  assert.equal(result.key, "stuck");
+  assert.equal(result.tone, "red");
+  assert.equal(result.title, "No reply from the expert for 3 days");
+  assert.equal(result.detail, "Waiting on the expert: 4 tasks are still to do.");
+  assert.deepEqual(result.action, { label: "Message the expert", kind: "messages", scope: "FREELANCER" });
+
+  // A dispute and a pause still come first.
+  const disputed = step({
+    details: baseDetails({ project: { status: { label: "Issue Raised" } } }),
+    record: baseRecord({ disputes: [{ id: "d1", status: "OPEN" }] }),
+    health: stuck,
+  });
+  assert.equal(disputed.key, "dispute");
+  assert.equal(step({ details: baseDetails(), record: baseRecord({ status: "PAUSED" }), health: stuck }).key, "paused");
+  // A finished project is finished, whatever an old health says.
+  assert.equal(step({ details: baseDetails(), record: baseRecord({ status: "COMPLETED" }), health: stuck }).key, "finished");
+});
+
+test("pickNextStep: stuck on the client asks to message the client", () => {
+  const result = step({
+    details: baseDetails(),
+    record: baseRecord(),
+    health: health({ status: "STUCK", waitingOn: "CLIENT", daysWaiting: 2, reason: "Waiting on the client: 6 finished tasks need their check" }),
+  });
+  assert.equal(result.title, "No reply from the client for 2 days");
+  assert.equal(result.detail, "Waiting on the client: 6 finished tasks need their check");
+  assert.deepEqual(result.action, { label: "Message the client", kind: "messages", scope: "CLIENT" });
+});
+
+test("pickNextStep: stuck on the PM opens the decisions, or the work plan", () => {
+  const withDecisions = step({
+    details: baseDetails(),
+    record: baseRecord(),
+    health: health({ status: "STUCK", waitingOn: "PM", daysWaiting: 4, decisionsWaiting: 1, reason: "Waiting on you: 1 decision from the AI." }),
+  });
+  assert.equal(withDecisions.title, "Waiting on you for 4 days");
+  assert.deepEqual(withDecisions.action, { label: "See the decisions", kind: "link", href: "/project-manager/ai-pm/prj_1" });
+
+  const approval = step({
+    details: baseDetails(),
+    record: baseRecord(),
+    health: health({ status: "STUCK", waitingOn: "PM", daysWaiting: 1 }),
+  });
+  assert.equal(approval.title, "Waiting on you for 1 day");
+  assert.equal(approval.detail, "Something on this project needs your answer.");
+  assert.deepEqual(approval.action, { label: "Open the work plan", kind: "work-plan" });
+});
+
+test("pickNextStep: a silent party comes before stuck and late", () => {
+  const result = step({
+    details: baseDetails(),
+    record: baseRecord(),
+    health: health({
+      status: "STUCK",
+      waitingOn: "CLIENT",
+      daysWaiting: 9,
+      tasks: { total: 10, done: 2, late: 3 },
+      silent: { flagged: true, party: "CLIENT", days: 7 },
+      reason: "Waiting on the client: the logo files.",
+    }),
+  });
+  assert.equal(result.key, "silent");
+  assert.equal(result.title, "No reply from the client for 7 days");
+  assert.equal(result.detail, "Waiting on the client: the logo files.");
+  assert.deepEqual(result.action, { label: "Message the client", kind: "messages", scope: "CLIENT" });
+
+  const expert = step({
+    details: baseDetails(),
+    record: baseRecord(),
+    health: health({ status: "STUCK", waitingOn: "EXPERT", silent: { flagged: true, party: "EXPERT", days: 2 } }),
+  });
+  assert.equal(expert.title, "No reply from the expert for 2 days");
+  assert.match(expert.detail, /has not said or done anything/);
+  assert.equal(expert.action.scope, "FREELANCER");
+});
+
+test("pickNextStep: late tasks open the work plan", () => {
+  const result = step({
+    details: baseDetails(),
+    record: baseRecord(),
+    health: health({
+      status: "LATE",
+      waitingOn: "EXPERT",
+      tasks: { total: 24, done: 12, late: 2 },
+      lateTasks: [
+        { title: "Logo design", dueDate: "2026-12-28T06:30:00.000Z", role: "EXPERT" },
+        { title: "Menu page", dueDate: "2026-12-29T06:30:00.000Z", role: "EXPERT" },
+      ],
+    }),
+  });
+  assert.equal(result.key, "late");
+  assert.equal(result.tone, "amber");
+  assert.equal(result.title, "2 tasks are late");
+  assert.equal(result.detail, '"Logo design" was due 28 Dec 2026. 1 more is late too.');
+  assert.deepEqual(result.action, { label: "Open the work plan", kind: "work-plan" });
+
+  const one = step({
+    details: baseDetails(),
+    record: baseRecord(),
+    health: health({ status: "LATE", tasks: { total: 3, done: 1, late: 1 }, reason: "1 task is past its due date." }),
+  });
+  assert.equal(one.title, "1 task is late");
+  assert.equal(one.detail, "1 task is past its due date.");
+});
+
+test("pickNextStep: on track health keeps the old order; no health is the old behaviour", () => {
+  const onTrack = step({ details: baseDetails({ project: { isSopApprovedByPM: false } }), record: baseRecord(), health: health() });
+  assert.equal(onTrack.key, "approve-plan");
+  const paused = step({ details: baseDetails(), record: baseRecord(), health: health({ status: "PAUSED" }) });
+  assert.equal(paused.key, "idle");
+  assert.equal(step({ details: baseDetails(), record: baseRecord(), health: null }).key, "idle");
 });

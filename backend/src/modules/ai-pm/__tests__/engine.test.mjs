@@ -6,6 +6,14 @@ import { createAiPmEngine, markSopTasksVerified, PROJECT_SCOPE_SELECT } from "..
 import { buildPlan as realBuildPlan, createPlanStore as realCreatePlanStore } from "../plan-builder.js";
 import { atIst } from "../clock.js";
 import { checkOutgoing } from "../guard.js";
+import { getSopFromTitle } from "../../../../../src/shared/data/sopTemplates.js";
+
+// Round 3: tasks go to their lead role (SOP assignedRole, else phase 1 = client, phase 4 = PM). These tests are
+// about the expert's daily work, so the projects' agreed step list (the website steps) marks every step as the expert's.
+const expertLedSop = (title) => {
+  const sop = getSopFromTitle(title);
+  return { ...sop, tasks: sop.tasks.map((task) => ({ ...task, assignedRole: "FREELANCER" })) };
+};
 
 const checkOutgoingForTest = (text) => checkOutgoing(text, { role: "PM" }).ok;
 
@@ -145,8 +153,8 @@ const makeWorld = ({ start = day(MON, 9, 30), realPlan = false, rules = null } =
   ];
   prisma.user.rows.push(...users);
   prisma.project.rows.push(
-    { id: "p1", title: "Business website", description: "A 5 page website", budget: 50000, spent: 999999, budgetSummary: "50k", ownerId: "client_1", managerId: "pm_1", featuresDeliverables: ["Home", "About"], proposalJson: { scope: "5 pages", budget: 50000, price: 1 }, verifiedTasks: ["0-legacy"], completedTasks: [], customSop: null, status: "IN_PROGRESS", paymentPlanVersion: "v1" },
-    { id: "p2", title: "Shop website", description: "Shop", budget: 90000, spent: 999999, ownerId: "client_2", managerId: null, featuresDeliverables: [], proposalJson: null, verifiedTasks: [], completedTasks: [], customSop: null, status: "IN_PROGRESS" },
+    { id: "p1", title: "Business website", description: "A 5 page website", budget: 50000, spent: 999999, budgetSummary: "50k", ownerId: "client_1", managerId: "pm_1", featuresDeliverables: ["Home", "About"], proposalJson: { scope: "5 pages", budget: 50000, price: 1 }, verifiedTasks: ["0-legacy"], completedTasks: [], customSop: expertLedSop("Business website"), status: "IN_PROGRESS", paymentPlanVersion: "v1" },
+    { id: "p2", title: "Shop website", description: "Shop", budget: 90000, spent: 999999, ownerId: "client_2", managerId: null, featuresDeliverables: [], proposalJson: null, verifiedTasks: [], completedTasks: [], customSop: expertLedSop("Shop website"), status: "IN_PROGRESS" },
     { id: "p3", title: "No proposal yet", description: "x", ownerId: "client_1", managerId: "pm_1" }
   );
   prisma.proposal.rows.push(

@@ -14,12 +14,26 @@ import FolderOpen from "lucide-react/dist/esm/icons/folder-open";
 import { useAuth } from "@/shared/context/AuthContext";
 import { PmShell } from "@/modules/project-manager/components/PmShell";
 import { StatusBadge } from "@/modules/project-manager/components/StatusBadge";
+import { HealthChip } from "@/modules/project-manager/components/home/HealthChip";
 import { pmApi } from "@/modules/project-manager/services/pm-api";
+import { pmAssignApi } from "@/modules/project-manager/services/pm-assign-api";
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { filterProjectRows, matchesSyncFilter } from "@/shared/lib/pm-workspace";
 import { formatRupees, timeAgo } from "@/modules/project-manager/lib/pm-plain";
+import { isAdminUser } from "@/modules/project-manager/lib/pm-assign";
+import {
+  PROJECT_HEALTH_OPTIONS,
+  clientFilterOptions,
+  expertFilterOptions,
+  expertSelectValue,
+  managerFilterOptions,
+  matchesProjectFilters,
+  needsAttention,
+  parseExpertSelectValue,
+  projectHealthFields,
+} from "@/modules/project-manager/lib/pm-projects-list";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/shared/lib/utils";
 
@@ -131,7 +145,7 @@ const normalizePresetFilter = (value) => {
 
 const mapProjectRow = (project) => {
   const proposalRows = Array.isArray(project?.proposals) ? project.proposals : [];
-  const freelancer = (
+  const expertProposal =
     proposalRows.find(
       (proposal) =>
         String(proposal?.status || "").toUpperCase() === "ACCEPTED" &&
@@ -142,17 +156,22 @@ const mapProjectRow = (project) => {
         String(proposal?.status || "").toUpperCase() === "REPLACED" &&
         proposal?.freelancer
     ) ||
-    proposalRows.find((proposal) => proposal?.freelancer)
-  )?.freelancer;
+    proposalRows.find((proposal) => proposal?.freelancer);
+  const freelancer = expertProposal?.freelancer;
 
   return {
     id: project.id,
     title: project.title,
+    clientId: project?.ownerId || project?.owner?.id || null,
     clientName: project?.owner?.fullName || "Not known",
+    expertId: freelancer ? expertProposal?.freelancerId || freelancer?.id || null : null,
     freelancerName: freelancer?.fullName || NO_EXPERT,
+    managerId: project?.managerId || project?.manager?.id || null,
     status: deriveProjectStatus(project),
     budget: Number(project?.budget || 0),
     updatedAt: project?.updatedAt || project?.createdAt,
+    // health and openIssues come with each GET /pm/projects row.
+    ...projectHealthFields(project),
   };
 };
 
@@ -164,7 +183,10 @@ const ProjectGridCard = ({ row, onOpen }) => (
     className="group flex w-full cursor-pointer flex-col justify-between gap-5 rounded-3xl border border-border bg-card p-5 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md sm:p-6"
   >
     <div className="space-y-3">
-      <StatusBadge status={row.status} />
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusBadge status={row.status} />
+        {row.healthStatus ? <HealthChip status={row.healthStatus} /> : null}
+      </div>
       <h3 className="truncate text-lg font-semibold text-foreground transition-colors group-hover:text-primary" title={row.title}>
         {row.title}
       </h3>
@@ -205,6 +227,7 @@ const ProjectListRow = ({ row, onOpen }) => (
       <div className="flex flex-wrap items-center gap-2">
         <p className="truncate text-sm font-semibold text-foreground" title={row.title}>{row.title}</p>
         <StatusBadge status={row.status} />
+        {row.healthStatus ? <HealthChip status={row.healthStatus} /> : null}
       </div>
       <p className="text-xs text-muted-foreground">
         Client: <span className="text-foreground">{row.clientName}</span> ·{" "}
@@ -274,9 +297,11 @@ const EmptyState = ({ icon: Icon, title, text, action }) => (
 );
 
 const ProjectsPage = () => {
-  const { authFetch } = useAuth();
+  const { authFetch, user } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  // The lead PM is an admin: they see every project and can filter by project manager.
+  const isLead = isAdminUser(user);
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [assignmentFilter, setAssignmentFilter] = useState("ALL");
   const [presetFilter, setPresetFilter] = useState("ALL");
@@ -289,10 +314,34 @@ const ProjectsPage = () => {
     [authFetch]
   );
 
+  // GET /pm/projects rows carry health and openIssues. The PM names for the lead's filter come from
+  // GET /pm/managers (only loaded for the lead).
+  const { data: managers } = useAsyncResource(
+    () => (isLead ? pmAssignApi.listManagers(authFetch).catch(() => []) : Promise.resolve([])),
+    [authFetch, isLead]
+  );
+
   const rows = useMemo(
     () => (Array.isArray(data) ? data : []).map((project) => mapProjectRow(project)),
     [data]
   );
+
+  // Read straight from the URL: client, one expert, project manager (lead only) and health.
+  const clientFilter = searchParams.get("clientId") || "";
+  const expertIdFilter = searchParams.get("expertId") || "";
+  const managerFilter = isLead ? searchParams.get("managerId") || "" : "";
+  const healthFilter = pick(PROJECT_HEALTH_OPTIONS, String(searchParams.get("health") || "").toUpperCase());
+  const hasHealth = rows.some((row) => row.healthStatus);
+
+  const clientOptions = useMemo(() => clientFilterOptions(rows), [rows]);
+  const expertOptions = useMemo(
+    () => [
+      ...EXPERT_OPTIONS,
+      ...expertFilterOptions(rows).map((option) => ({ value: expertSelectValue({ expertId: option.value }), label: option.label })),
+    ],
+    [rows]
+  );
+  const managerOptions = useMemo(() => managerFilterOptions(managers, rows), [managers, rows]);
 
   useEffect(() => {
     setStatusFilter(pick(STATUS_OPTIONS, searchParams.get("status")));
@@ -310,7 +359,8 @@ const ProjectsPage = () => {
     () =>
       filterProjectRows(rows, searchQuery).filter((row) => {
         if (presetFilter === "ACTIVE" && !RUNNING_STATUSES.has(row.status)) return false;
-        if (presetFilter === "ISSUES" && row.status !== "Issue Raised") return false;
+        // Same meaning as Home: an open issue (dispute or AI decision) or stuck.
+        if (presetFilter === "ISSUES" && !needsAttention(row)) return false;
         if (isPastProjectsView) {
           if (!PAST_STATUSES.has(row.status)) return false;
         } else if (statusFilter !== "ALL" && row.status !== statusFilter) {
@@ -322,15 +372,38 @@ const ProjectsPage = () => {
 
         if (!matchesSyncFilter(row.updatedAt, syncFilter)) return false;
 
+        if (
+          !matchesProjectFilters(row, {
+            clientId: clientFilter,
+            expertId: expertIdFilter,
+            managerId: managerFilter,
+            health: healthFilter,
+          })
+        ) {
+          return false;
+        }
+
         return true;
       }),
-    [rows, searchQuery, presetFilter, statusFilter, assignmentFilter, syncFilter, isPastProjectsView]
+    [
+      rows,
+      searchQuery,
+      presetFilter,
+      statusFilter,
+      assignmentFilter,
+      syncFilter,
+      isPastProjectsView,
+      clientFilter,
+      expertIdFilter,
+      managerFilter,
+      healthFilter,
+    ]
   );
 
   const tabCounts = useMemo(
     () => ({
       ACTIVE: rows.filter((row) => RUNNING_STATUSES.has(row.status)).length,
-      ISSUES: rows.filter((row) => row.status === "Issue Raised").length,
+      ISSUES: rows.filter(needsAttention).length,
       ALL: rows.length,
     }),
     [rows]
@@ -342,6 +415,8 @@ const ProjectsPage = () => {
     hasSearch ||
     assignmentFilter !== "ALL" ||
     syncFilter !== "ALL" ||
+    Boolean(clientFilter || expertIdFilter || managerFilter) ||
+    healthFilter !== "ALL" ||
     (!isPastProjectsView && statusFilter !== "ALL");
 
   // Clears the filters and the search but keeps the tab (or Past projects) the PM is on.
@@ -364,6 +439,22 @@ const ProjectsPage = () => {
         const next = new URLSearchParams(current);
         if (!value || value === "ALL") next.delete(key);
         else next.set(key, value);
+        return next;
+      });
+    },
+    [setSearchParams]
+  );
+
+  // The Expert select sets either ?assignment= (has an expert / no expert yet) or ?expertId= (one expert).
+  const handleExpertChange = useCallback(
+    (value) => {
+      const { assignment, expertId } = parseExpertSelectValue(value);
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        if (assignment) next.set("assignment", assignment);
+        else next.delete("assignment");
+        if (expertId) next.set("expertId", expertId);
+        else next.delete("expertId");
         return next;
       });
     },
@@ -411,7 +502,7 @@ const ProjectsPage = () => {
         <EmptyState
           icon={Search}
           title="No projects match these filters"
-          text={hasSearch ? `Nothing matches "${searchQuery.trim()}" with the filters you picked.` : "Try a different status, expert or date."}
+          text={hasSearch ? `Nothing matches "${searchQuery.trim()}" with the filters you picked.` : "Try a different status, client, expert or date."}
           action={
             <Button type="button" variant="outline" className={outlineButton} onClick={handleClearFilters}>
               Clear filters
@@ -439,7 +530,7 @@ const ProjectsPage = () => {
         <EmptyState
           icon={CircleCheckBig}
           title="No projects need attention. Nice work."
-          text="If a client or expert reports a problem, the project shows up here."
+          text="A project shows up here when it has an open issue or has been stuck for 2 days."
           action={
             <Button type="button" variant="outline" className={outlineButton} onClick={() => handleSelectTab("ACTIVE")}>
               See running projects
@@ -552,13 +643,38 @@ const ProjectsPage = () => {
                 onChange={(value) => updateParam("status", value)}
               />
             ) : null}
+            {hasHealth ? (
+              <FilterSelect
+                id="project-health-filter"
+                label="Health"
+                value={healthFilter}
+                options={PROJECT_HEALTH_OPTIONS}
+                onChange={(value) => updateParam("health", value)}
+              />
+            ) : null}
+            <FilterSelect
+              id="project-client-filter"
+              label="Client"
+              value={clientFilter}
+              options={clientOptions}
+              onChange={(value) => updateParam("clientId", value)}
+            />
             <FilterSelect
               id="project-expert-filter"
               label="Expert"
-              value={assignmentFilter}
-              options={EXPERT_OPTIONS}
-              onChange={(value) => updateParam("assignment", value)}
+              value={expertSelectValue({ assignment: assignmentFilter, expertId: expertIdFilter })}
+              options={expertOptions}
+              onChange={handleExpertChange}
             />
+            {isLead ? (
+              <FilterSelect
+                id="project-manager-filter"
+                label="Project manager"
+                value={managerFilter}
+                options={managerOptions}
+                onChange={(value) => updateParam("managerId", value)}
+              />
+            ) : null}
             <FilterSelect
               id="project-update-filter"
               label="Last update"

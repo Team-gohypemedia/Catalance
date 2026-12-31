@@ -17,6 +17,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 // 7 days (FAILED or PARTIAL, any role), with "Retry all", and the failed delivery log in a side panel
 // (also opened with ?log=failed): time, project, to whom, channels, the reasons in plain words, Retry.
 // Admins see every project, project managers their own (the server decides).
+// Round 3: alerts to a project manager about one project go out together as one message, so one
+// message can show here as several alerts; a missing WhatsApp number gets a line on how to fix it.
 
 const BANNER_DAYS = 7;
 const ALL = "__all__";
@@ -120,6 +122,10 @@ export const AiPmAlertsPanel = ({ authFetch, projects = NO_PROJECTS, onChanged }
   const total = Number(banner.data?.total || 0);
   const pmAlerts = Number(banner.data?.counts?.pmAlerts || 0);
   const topReasons = useMemo(() => [...new Set(bannerRows.flatMap((row) => row.reasons || []))].slice(0, 3), [bannerRows]);
+  const noWhatsappNumber = useMemo(
+    () => bannerRows.some((row) => row.toRole === "PM" && (row.reasons || []).some((reason) => /^No WhatsApp number for/.test(reason))),
+    [bannerRows]
+  );
   const logRows = Array.isArray(log.data?.rows) ? log.data.rows : [];
   const projectOptions = useMemo(() => {
     const seen = new Map();
@@ -172,6 +178,11 @@ export const AiPmAlertsPanel = ({ authFetch, projects = NO_PROJECTS, onChanged }
                 ))}
               </ul>
             ) : null}
+            {noWhatsappNumber ? (
+              <p className="text-xs">
+                A project manager without a WhatsApp number gets alerts by email only. An admin adds the number in Admin → Project managers.
+              </p>
+            ) : null}
           </div>
           <div className="flex shrink-0 flex-wrap gap-2">
             <Button size="sm" className="h-8 rounded-full bg-rose-600 px-3 text-xs text-white hover:bg-rose-700" disabled={busy} onClick={retryAll}>
@@ -198,6 +209,7 @@ export const AiPmAlertsPanel = ({ authFetch, projects = NO_PROJECTS, onChanged }
             <SheetTitle>Failed delivery log</SheetTitle>
             <SheetDescription>
               Messages from the AI project manager that did not reach everyone. Retry sends only the parts that failed, so nobody gets a copy twice.
+              Alerts to a project manager about one project go out together as one message, so one message can show here as several alerts.
             </SheetDescription>
           </SheetHeader>
           <div className="space-y-4 px-4 pb-6">

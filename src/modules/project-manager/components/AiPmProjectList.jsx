@@ -162,7 +162,7 @@ export const AiPmProjectList = ({ authFetch, resource, rows, onChanged }) => {
                       <p className="truncate text-sm font-semibold text-foreground">{project.title}</p>
                       <p className="text-xs text-muted-foreground">
                         {project.clientName ? `Client: ${project.clientName}` : "Client"}
-                        {project.freelancerName ? ` · Freelancer: ${project.freelancerName}` : ""}
+                        {project.freelancerName ? ` · Expert: ${project.freelancerName}` : ""}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -203,9 +203,15 @@ export const AiPmProjectList = ({ authFetch, resource, rows, onChanged }) => {
                     <span className={project.counts?.openEscalations ? "text-amber-700" : ""}>
                       <span className="font-semibold">{project.counts?.openEscalations ?? 0}</span> need your decision
                     </span>
+                    {/* Drafts are DRAFT messages only; blocked and failed ones are never counted as drafts. */}
                     <span className={project.counts?.draftsWaiting ? "text-blue-700" : ""}>
-                      <span className="font-semibold">{project.counts?.draftsWaiting ?? 0}</span> drafts
+                      <span className="font-semibold">{project.counts?.draftsWaiting ?? 0}</span> drafts to check
                     </span>
+                    {(project.counts?.failedOrBlocked ?? project.failedOrBlocked) ? (
+                      <span className="text-rose-700">
+                        <span className="font-semibold">{project.counts?.failedOrBlocked ?? project.failedOrBlocked}</span> failed or blocked
+                      </span>
+                    ) : null}
                     <span>Client messages: {project.clientMessageMode === "AUTO" ? "automatic" : "draft first"}</span>
                     {project.endDate ? <span>Ends {formatDate(project.endDate)}</span> : null}
                     {project.lastRunAt ? <span>Last check {formatDateTime(project.lastRunAt)}</span> : null}

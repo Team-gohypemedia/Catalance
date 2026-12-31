@@ -75,6 +75,23 @@ export const phoneOf = (user) => {
 
 export const emailOf = (user) => (isEmail(user?.email) ? text(user.email) : "");
 
+/**
+ * Round 3: an Indian mobile number → "+91" and 10 digits (first digit 6 to 9), else "". Spaces, dashes
+ * and brackets are fine; "+91", "91" or "0" may come first. Any other country code is refused.
+ */
+export const normalizeIndianMobile = (value) => {
+  const raw = text(value);
+  if (!raw || raw.length > 24 || /[^\d\s()+-]/.test(raw)) return "";
+  if (raw.includes("+") && !/^\(?\s*\+\s*91/.test(raw)) return "";
+  let d = digits(raw);
+  if (d.length === 12 && d.startsWith("91")) d = d.slice(2);
+  else if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
+  return /^[6-9]\d{9}$/.test(d) ? `+91${d}` : "";
+};
+
+/** The person's WhatsApp number masked for a screen or a log ("91******8703"), or "" when none. */
+export const maskedPhoneOf = (user) => maskPhone(phoneOf(user));
+
 const isActive = (user) => !user?.status || String(user.status).toUpperCase() === "ACTIVE";
 
 // ------------------------------------------------------------------ settings values

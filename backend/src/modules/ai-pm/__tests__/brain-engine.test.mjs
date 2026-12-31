@@ -15,6 +15,14 @@ import { validateContent } from "../brain/content.js";
 import { resolveAiPmSettings } from "../brain/settings.js";
 import { errorHandler } from "../../../middlewares/error-handler.js";
 import { createFakePrisma as createMessengerPrisma, quietLogger, seedProject } from "./messenger-fakes.mjs";
+import { getSopFromTitle } from "../../../../../src/shared/data/sopTemplates.js";
+
+// Round 3: tasks go to their lead role (SOP assignedRole, else phase 1 = client, phase 4 = PM). These tests are
+// about the expert's daily work, so the projects' agreed step list (the website steps) marks every step as the expert's.
+const expertLedSop = (title) => {
+  const sop = getSopFromTitle(title);
+  return { ...sop, tasks: sop.tasks.map((task) => ({ ...task, assignedRole: "FREELANCER" })) };
+};
 
 const quiet = { log() {}, info() {}, warn() {}, error() {} };
 
@@ -151,8 +159,8 @@ const makeWorld = ({ start = day(MON, 9, 30), getBrain } = {}) => {
     { id: "admin_1", fullName: "Admin", email: "admin@x.in", role: "ADMIN", createdAt: new Date("2020-01-01") }
   );
   prisma.project.rows.push(
-    { id: "p1", title: "Business website", description: "A 5 page website", ownerId: "client_1", managerId: "pm_1", featuresDeliverables: ["Home", "About"], proposalJson: { scope: "5 pages" }, verifiedTasks: [], completedTasks: [], customSop: null, status: "IN_PROGRESS" },
-    { id: "p2", title: "Shop website", description: "Shop", ownerId: "client_2", managerId: null, featuresDeliverables: [], proposalJson: null, verifiedTasks: [], completedTasks: [], customSop: null, status: "IN_PROGRESS" }
+    { id: "p1", title: "Business website", description: "A 5 page website", ownerId: "client_1", managerId: "pm_1", featuresDeliverables: ["Home", "About"], proposalJson: { scope: "5 pages" }, verifiedTasks: [], completedTasks: [], customSop: expertLedSop("Business website"), status: "IN_PROGRESS" },
+    { id: "p2", title: "Shop website", description: "Shop", ownerId: "client_2", managerId: null, featuresDeliverables: [], proposalJson: null, verifiedTasks: [], completedTasks: [], customSop: expertLedSop("Shop website"), status: "IN_PROGRESS" }
   );
   prisma.proposal.rows.push(
     { id: "prop_1", projectId: "p1", freelancerId: "fl_1", status: "ACCEPTED" },
@@ -406,6 +414,7 @@ const FACT_OVERRIDES = {
   "fact.task_ready": "Ready to check: {task}.",
   "fact.change_added": "Change noted (round {round}/{max}).",
   "fact.phase_ongoing": "Still working on {phase}.",
+  "fact.phase_checking": "Checking {phase} today.",
   "task.reason.link": "send the link",
   "task.reason.change": "client asked",
   "task.reason.carried": "from yesterday",
@@ -452,7 +461,8 @@ const phaseScenario = async (w) => {
 
 test("progress facts and task notes: exactly the built-in English without training", async () => {
   const { monday, tuesday, wednesday } = await factScenario(makeWorld());
-  assert.deepEqual(monday.moved, ['Work on "Onboarding (Business website)" is going on.']);
+  // Round 3: Step 4 is past its due date, so the client is never told "work is going on" that day.
+  assert.deepEqual(monday.moved, ['Our team is checking the work on "Onboarding (Business website)" today and will update you soon.']);
   assert.deepEqual(monday.reasons, [
     ["Step 4 for Business website", "this one is behind, please finish it first"],
     ["Step 1 for Business website", null],
@@ -477,7 +487,7 @@ test("progress facts and task notes: exactly the built-in English without traini
 test("progress facts and task notes: the team's wording from the training", async () => {
   const { getBrain } = brainWith({}, FACT_OVERRIDES);
   const { monday, tuesday, wednesday } = await factScenario(makeWorld({ getBrain }));
-  assert.deepEqual(monday.moved, ["Still working on Onboarding (Business website)."]);
+  assert.deepEqual(monday.moved, ["Checking Onboarding (Business website) today."]); // Round 3: Step 4 is late
   assert.deepEqual(monday.reasons[0], ["Step 4 for Business website", "late, do first"]);
   assert.deepEqual(tuesday.moved, ["Ready to check: Step 1 for Business website."]); // WS-B1: the change is confirmed on its own
   assert.deepEqual(
@@ -844,8 +854,11 @@ test("messenger: messages to people wait outside the given hours; flushDue respe
   assert.equal(prisma.tables.aiPmOutbox[0].scheduledFor.getTime(), day(WED, 10).getTime());
   const now = await messenger.enqueue(aiProject, { kind: "NOTE", toRole: "FREELANCER", body: "Hi Aman, thanks again.", dedupeKey: "b" });
   assert.equal(now.status, "SENT", "without hours: 9 to 21");
+  // Round 3: a PM alert waits only the 2-minute gather (alerts are grouped per project), never the hours.
   const pm = await messenger.enqueue(aiProject, { kind: "ESCALATION", toRole: "PM", body: "Please check.", dedupeKey: "c", workHours: hours });
-  assert.equal(pm.status, "SENT", "PM messages are never held");
+  assert.equal(pm.status, "QUEUED");
+  clock = day(TUE, 19, 32);
+  assert.equal((await messenger.flushPmAlerts()).sent, 1, "PM messages are never held for the working hours");
 
   clock = day(WED, 9, 30);
   prisma.tables.aiPmOutbox[0].scheduledFor = day(WED, 9); // planned for 9:00 before the hours changed

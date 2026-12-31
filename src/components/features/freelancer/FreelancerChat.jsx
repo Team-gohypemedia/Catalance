@@ -58,6 +58,7 @@ import { toast } from "sonner";
 import { cn } from "@/shared/lib/utils";
 import { isSameSentText } from "@/shared/lib/contact-mask";
 import { isUsableMeetingLink } from "@/shared/lib/pm-workspace";
+import { chatSenderKind, chatSenderLabel, formatChatDateTime } from "@/shared/lib/chat-labels";
 import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 
 // PM messages carry a "[SCOPE:CLIENT|FREELANCER|BOTH]" tag for who may see them; never show the tag itself.
@@ -66,12 +67,8 @@ const SERVICE_LABEL = "Project Chat";
 const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
 const CHAT_EMOJIS = ["😀", "😂", "😊", "😍", "🔥", "👍", "👏", "🙏", "🎉", "✅", "🤝", "💡"];
 
-const formatTime = (value) => {
-  if (!value) return "";
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-};
+// The date with the time on each message: "Today, 9:52 PM", "30 Dec, 9:52 PM" (India time).
+const formatTime = (value) => formatChatDateTime(value);
 
 const getConversationKey = (conversation) =>
   conversation?.id || conversation?.serviceKey || null;
@@ -1059,7 +1056,26 @@ const ChatArea = ({
             const previousRoleLabel = previousMessage
               ? getMessageRoleLabel(previousMessage, previousOwnMessage)
               : "";
+            const projectManagerName =
+              conversation?.projectManagerName || conversation?.projectManager?.fullName || conversation?.projectManager?.name || conversation?.managerName || conversation?.pmName || "";
+            // Someone else's message always says who wrote it: "AI project manager", "Project manager (name)",
+            // "Client" (by account id from the server; a live message uses its role until the next load).
+            const senderKind = ownMessage ? "" : chatSenderKind(message);
+            const otherLabel = ownMessage
+              ? ""
+              : senderKind === "OTHER"
+                ? roleLabel
+                : chatSenderLabel(message, { pmName: projectManagerName });
+            const avatarKind =
+              senderKind === "OTHER"
+                ? roleLabel.toUpperCase() === "PROJECT MANAGER"
+                  ? "PM"
+                  : roleLabel.toUpperCase() === "ADMIN"
+                    ? "STAFF"
+                    : "OTHER"
+                : senderKind;
             const showRoleLabel =
+              !ownMessage ||
               showDateDivider ||
               !previousMessage ||
               ownMessage !== previousOwnMessage ||
@@ -1078,11 +1094,11 @@ const ChatArea = ({
                 <div className={cn("flex items-end gap-3", ownMessage ? "justify-end" : "justify-start")}>
                   {!ownMessage ? (
                     <Avatar className="hidden size-8 shrink-0 self-end border border-border sm:flex">
-                      {roleLabel.toUpperCase() === "PROJECT MANAGER" ? (
+                      {avatarKind === "AI" || avatarKind === "PM" ? (
                         <AvatarFallback className="bg-blue-100 text-[11px] font-semibold text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
-                          P
+                          {avatarKind === "AI" ? "AI" : "P"}
                         </AvatarFallback>
-                      ) : roleLabel.toUpperCase() === "ADMIN" ? (
+                      ) : avatarKind === "STAFF" ? (
                         <AvatarFallback className="bg-rose-100 text-[11px] font-semibold text-rose-700 dark:bg-rose-900/30 dark:text-rose-400">
                           A
                         </AvatarFallback>
@@ -1104,9 +1120,21 @@ const ChatArea = ({
                     )}
                   >
                     {showRoleLabel ? (() => {
+                      if (!ownMessage) {
+                        // The client's name after their label ("Client • Rohit"); the AI and PM labels already say who.
+                        const partyName = ["CLIENT", "EXPERT", "OTHER"].includes(senderKind) ? String(message?.senderName || "").trim() : "";
+                        const showPartyName =
+                          partyName &&
+                          !["project manager", "catalance ai pm", otherLabel.toLowerCase()].includes(partyName.toLowerCase());
+                        return (
+                          <p className="mb-1.5 px-1 text-left text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+                            {otherLabel}{showPartyName ? ` • ${partyName}` : ""}
+                          </p>
+                        );
+                      }
                       let displaySenderName = message?.senderName || "";
                       if (roleLabel?.toUpperCase() === "PROJECT MANAGER" && displaySenderName.toUpperCase() === "PROJECT MANAGER") {
-                        displaySenderName = conversation?.projectManagerName || conversation?.projectManager?.fullName || conversation?.projectManager?.name || conversation?.managerName || conversation?.pmName || displaySenderName;
+                        displaySenderName = projectManagerName || displaySenderName;
                       }
                       if (displaySenderName.toUpperCase() === roleLabel?.toUpperCase()) {
                         displaySenderName = "";

@@ -9,6 +9,10 @@
 //     closed by itself once no draft is that old any more;
 //   - ALERT_FAILED: a PM alert in the last 24 hours reached nobody → one open decision per project (no
 //     message: the alert channel is what is broken); closed by itself when no such alert is left.
+//     Round 3: also when an alert went out only partly because the project manager has no WhatsApp
+//     number (PARTIAL, email worked) → at most one decision per project manager per IST day (dedupeKey
+//     alert-no-phone:<userId>:<date>, on the project of the newest such alert); closed by itself once
+//     the person has a WhatsApp number or no such alert is left in the last 7 days.
 // Once a day at the daily run hour (daily):
 //   - PROJECT_PAST_DUE: the AI still runs a project whose planned end (AiPmProject.endDate, or the last
 //     part's due date when that is later) has passed → one decision a day while none is open, with an
@@ -19,7 +23,7 @@ import { ESCALATION_STATUS, OUTBOX_STATUS, PROJECT_STATUS, RUN_KIND } from "./co
 import { atIst, istDateKey, isWorkingHours } from "./clock.js";
 import { checkOutgoing } from "./guard.js";
 import { listTestProjectIds } from "./test-projects.js";
-import { plainRowReasons } from "./contacts.js";
+import { phoneOf, plainRowReasons } from "./contacts.js";
 
 export const OPS_ESCALATION_TYPE = Object.freeze({
   DRAFTS_WAITING: "DRAFTS_WAITING",
@@ -32,6 +36,19 @@ const DAY_MS = 24 * HOUR_MS;
 const ALERT_FAILED_RAISE_MS = DAY_MS;
 const ALERT_FAILED_KEEP_MS = 7 * DAY_MS;
 const AUTO_RESOLVED = "AUTO_RESOLVED";
+const NO_PHONE_KEY = "alert-no-phone:";
+
+/** The WhatsApp delivery of a PM alert that failed because the person has no number, or null. */
+const noPhoneDelivery = (row) =>
+  (Array.isArray(row?.deliveries) ? row.deliveries : []).find(
+    (delivery) => delivery && delivery.ok === false && String(delivery.channel || "").toUpperCase() === "WHATSAPP" && String(delivery.error || "").includes("no_phone")
+  ) || null;
+
+/** A PM alert that went out only partly (email worked) because WhatsApp had no number. */
+export const isNoPhonePartial = (row) => row?.status === OUTBOX_STATUS.PARTIAL && Boolean(noPhoneDelivery(row));
+
+const noPhonePmOf = (row) => noPhoneDelivery(row)?.recipient?.userId || row?.toUserId || null;
+const pmIdOfNoPhoneKey = (dedupeKey) => String(dedupeKey || "").slice(NO_PHONE_KEY.length).split(":")[0] || null;
 
 const isUniqueViolation = (error) => error?.code === "P2002" || /unique constraint/i.test(String(error?.message || ""));
 const asDate = (value) => (value ? new Date(value) : null);
@@ -308,12 +325,14 @@ export const createAiPmOps = ({ prisma, messenger = null, getRules = null, pause
     const at = clock();
     const ids = projects.map((row) => row.id);
     if (!ids.length) return { raised: 0, closed: 0 };
-    const rows = await prisma.aiPmOutbox.findMany({
-      where: { aiProjectId: { in: ids }, toRole: "PM", status: OUTBOX_STATUS.FAILED, createdAt: { gte: new Date(at.getTime() - ALERT_FAILED_KEEP_MS) } },
+    const all = await prisma.aiPmOutbox.findMany({
+      where: { aiProjectId: { in: ids }, toRole: "PM", status: { in: [OUTBOX_STATUS.FAILED, OUTBOX_STATUS.PARTIAL] }, createdAt: { gte: new Date(at.getTime() - ALERT_FAILED_KEEP_MS) } },
       select: { id: true, aiProjectId: true, createdAt: true, deliveries: true, error: true, status: true, toRole: true, toUserId: true },
     });
+    const rows = (all || []).filter((row) => row.status === OUTBOX_STATUS.FAILED);
     const byProject = groupBy(rows, "aiProjectId");
-    const open = await openOfType(OPS_ESCALATION_TYPE.ALERT_FAILED, ids);
+    const openAll = (await openOfType(OPS_ESCALATION_TYPE.ALERT_FAILED, ids)) || [];
+    const open = openAll.filter((row) => !String(row.dedupeKey || "").startsWith(NO_PHONE_KEY));
     const openByProject = new Set((open || []).map((row) => row.aiProjectId));
     const dateKey = istDateKey(at);
     let raised = 0;
@@ -340,10 +359,85 @@ export const createAiPmOps = ({ prisma, messenger = null, getRules = null, pause
         logger.warn?.(`[AI PM] ops: failed-alert check failed for ${aiProject.id}:`, error?.message || error);
       }
     }
-    const closed = await autoResolve(
+    let closed = await autoResolve(
       (open || []).filter((row) => !(byProject.get(row.aiProjectId) || []).length),
       "The alerts that failed were sent again or are older than 7 days."
     );
+    const noPhone = await checkNoPhoneAlerts(projects, (all || []).filter(isNoPhonePartial), openAll.filter((row) => String(row.dedupeKey || "").startsWith(NO_PHONE_KEY)));
+    raised += noPhone.raised;
+    closed += noPhone.closed;
+    return { raised, closed };
+  };
+
+  /** Does this person have a WhatsApp number now? null when it cannot be read. */
+  const hasPhoneNow = async (userId) => {
+    if (!userId || typeof prisma.user?.findUnique !== "function") return null;
+    try {
+      const user = await prisma.user.findUnique({ where: { id: userId }, select: { phoneNumber: true, phone: true } });
+      return user ? Boolean(phoneOf(user)) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * Round 3: PM alerts that reached the person by email only, because they have no WhatsApp number →
+   * one ALERT_FAILED decision per project manager per IST day (no message: email already told them).
+   */
+  const checkNoPhoneAlerts = async (projects, partialRows, openRows) => {
+    const at = clock();
+    const dateKey = istDateKey(at);
+    const byId = new Map(projects.map((row) => [row.id, row]));
+    const recent = partialRows.filter((row) => asDate(row.createdAt)?.getTime() >= at.getTime() - ALERT_FAILED_RAISE_MS);
+    const byPm = new Map();
+    for (const row of recent) {
+      const pmId = noPhonePmOf(row);
+      if (!pmId) continue;
+      if (!byPm.has(pmId)) byPm.set(pmId, []);
+      byPm.get(pmId).push(row);
+    }
+    const phoneNow = new Map();
+    const phoneOfPm = async (pmId) => {
+      if (!phoneNow.has(pmId)) phoneNow.set(pmId, await hasPhoneNow(pmId));
+      return phoneNow.get(pmId);
+    };
+    let raised = 0;
+    for (const [pmId, list] of byPm) {
+      try {
+        if (openRows.some((row) => pmIdOfNoPhoneKey(row.dedupeKey) === pmId)) continue;
+        const dedupeKey = `${NO_PHONE_KEY}${pmId}:${dateKey}`;
+        if (await prisma.aiPmEscalation.findFirst({ where: { type: OPS_ESCALATION_TYPE.ALERT_FAILED, dedupeKey } })) continue;
+        if ((await phoneOfPm(pmId)) === true) continue;
+        const newest = [...list].sort((a, b) => asDate(b.createdAt).getTime() - asDate(a.createdAt).getTime())[0];
+        const aiProject = byId.get(newest.aiProjectId);
+        if (!aiProject) continue;
+        const name = String(noPhoneDelivery(newest)?.recipient?.name || "").trim() || "The project manager";
+        const projectCount = new Set(list.map((row) => row.aiProjectId)).size;
+        const result = await raiseDecision(
+          aiProject,
+          {
+            type: OPS_ESCALATION_TYPE.ALERT_FAILED,
+            dedupeKey,
+            title: "Alerts reach the project manager by email only",
+            whatHappened: `${name} has no WhatsApp number, so ${plural(list.length, "alert")}${projectCount > 1 ? ` on ${projectCount} projects` : ""} went by email only in the last 24 hours.`,
+            triedSoFar: "The AI sent the alerts by email. WhatsApp had no number to send to, and no team WhatsApp number is set in AI PM Control → Rules.",
+            decisionNeeded: "Ask an admin to add the project manager's WhatsApp number (Admin → Project managers), or set a team WhatsApp number in AI PM Control → Rules.",
+          },
+          { alert: false }
+        );
+        if (result.created) raised += 1;
+      } catch (error) {
+        logger.warn?.("[AI PM] ops: no-WhatsApp check failed:", error?.message || error);
+      }
+    }
+    // Closed once the person has a number, or no such alert of the project is left in the last 7 days.
+    const left = new Set(partialRows.map((row) => row.aiProjectId));
+    const toClose = [];
+    for (const row of openRows) {
+      const pmId = pmIdOfNoPhoneKey(row.dedupeKey);
+      if (!left.has(row.aiProjectId) || (pmId && (await phoneOfPm(pmId)) === true)) toClose.push(row);
+    }
+    const closed = await autoResolve(toClose, "The project manager has a WhatsApp number now, or no alert went by email only in the last 7 days.");
     return { raised, closed };
   };
 
