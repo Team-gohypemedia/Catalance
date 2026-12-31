@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import LabPlanCard from "./LabPlanCard";
 import LabResultsHeader from "./LabResultsHeader";
+import LabRunAll from "./LabRunAll";
 import LabScript from "./LabScript";
 import LabTimeline from "./LabTimeline";
 import { LabEmptyState, LabErrorState, LabLoadingState } from "./LabRunStates";
@@ -109,17 +110,17 @@ export default function ScenarioLab({ content, data, authFetch, apiBase, onOpenT
 
   /** What a run depends on: a result whose key differs from the current one is out of date. */
   const keyFor = useCallback(
-    (mode, source) =>
+    (mode, source, played = script) =>
       JSON.stringify({
         mode,
         source: mode === "compare" ? "both" : source,
-        steps: toApiSteps(script.steps),
-        serviceKey: script.serviceKey,
-        projectTitle: script.projectTitle.trim(),
-        useAi,
+        steps: toApiSteps(played.steps),
+        serviceKey: played.serviceKey,
+        projectTitle: played.projectTitle.trim(),
+        useAi: llm && played.useAi,
         content: mode === "compare" || source === "draft" ? contentKey : null,
       }),
-    [script, useAi, contentKey]
+    [script, llm, contentKey]
   );
 
   const run = useCallback(
@@ -207,6 +208,39 @@ export default function ScenarioLab({ content, data, authFetch, apiBase, onOpenT
   const stop = () => pending?.controller.abort();
   const retry = () => run(error?.mode || record?.mode || "single");
 
+  // "Run all" → Open: the same ready-made script for that service, played again and shown here.
+  const openRun = async (row, { useAi: rowAi, source }) => {
+    if (memory.pending) return;
+    const withAi = llm && rowAi;
+    const body = { scenarioId: row.scenarioId, serviceKey: row.serviceKey, useAi: withAi, ...(source === "live" ? { useLive: true } : { content: content ?? {} }) };
+    const controller = new AbortController();
+    const entry = { controller, mode: "single", useAi: withAi, startedAt: Date.now(), labels: [row.title], promise: null };
+    entry.promise = requestSimulation({ authFetch, apiBase, body, signal: controller.signal }).then((result) => {
+      const steps = fromApiSteps(result.script);
+      const next = { ...script, steps: steps.length ? steps : script.steps, serviceKey: row.serviceKey, source, useAi: rowAi };
+      setScript(next);
+      return { mode: "single", source, result, steps: next.steps, useAi: withAi, key: keyFor("single", source, next), ranAt: Date.now() };
+    });
+    entry.promise
+      .then(
+        (next) => {
+          memory.record = next;
+          memory.error = null;
+        },
+        (failure) => {
+          if (failure?.name !== "AbortError") memory.error = toError(failure, "single");
+        }
+      )
+      .finally(() => {
+        if (memory.pending === entry) memory.pending = null;
+      });
+    memory.pending = entry;
+    memory.error = null;
+    setError(null);
+    setPending(entry);
+    setNow(Date.now());
+  };
+
   // ------------------------------------------------------------------ script actions
   const loadScenario = (scenario) => {
     const steps = fromApiSteps(scenario.steps);
@@ -256,6 +290,19 @@ export default function ScenarioLab({ content, data, authFetch, apiBase, onOpenT
 
   return (
     <LabContext.Provider value={lab}>
+      <div className="mb-6">
+        <LabRunAll
+          authFetch={authFetch}
+          apiBase={apiBase}
+          content={content}
+          services={services}
+          scenarios={scenarios}
+          llm={llm}
+          hasLive={Boolean(data?.live)}
+          source={script.source}
+          onOpen={openRun}
+        />
+      </div>
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(300px,370px)_minmax(0,1fr)]">
         <aside aria-label="Script" className="rounded-2xl border bg-card p-4 shadow-sm lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
           <LabScript
@@ -282,6 +329,17 @@ export default function ScenarioLab({ content, data, authFetch, apiBase, onOpenT
 
           {!pending && primary ? (
             <>
+              {!comparing && primary.checks?.length ? (
+                <ul className="space-y-1 rounded-2xl border bg-card p-4 text-sm shadow-sm" aria-label="Checks of this run">
+                  {primary.checks.map((check) => (
+                    <li key={check.id} className={check.passed ? "text-muted-foreground" : "font-medium text-rose-700 dark:text-rose-300"}>
+                      {check.passed ? "Passed: " : "Failed: "}
+                      {check.label}
+                      {check.detail ? `. ${check.detail}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
               <LabResultsHeader
                 record={record}
                 shown={shown}

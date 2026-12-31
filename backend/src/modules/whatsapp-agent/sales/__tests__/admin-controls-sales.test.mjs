@@ -476,7 +476,7 @@ test("no dashes or emojis: proposal title, summary, template params", () => {
   assert.equal(toClientText("Payment received ✅ – Sweet Crumbs"), "Payment received: Sweet Crumbs");
   const source = fs.readFileSync(new URL("../../../../lib/whatsapp.js", import.meta.url), "utf8");
   assert.match(source, /text: plain\(title, "Update"\)/, "the template title is cleaned");
-  assert.match(source, /text: plain\(message, "New update available"\)/, "the template message is cleaned");
+  assert.match(source, /const messageText = plain\(message, "New update available"\)/, "the template message is cleaned");
   assert.ok(planText({ language: "en" }) === getAnswer("payment_plan", "en"));
   assert.equal(planText({ t: createTexts({ "proposal.plan": "Pay 20% now." }, "en") }), "Pay 20% now.");
   assert.equal(planText({ t: () => "" , language: "hi" }), getAnswer("payment_plan", "hi"));

@@ -227,8 +227,28 @@ export const createSalesRuntime = async ({
           return sendNotificationToUser(managerId, { type: "project", title, message, data: { projectId, link } });
         }
       : null);
+  // round 5 (P3): "Let us choose": the scheduler sends the requests itself after the AI PM Rules' hours
+  // (late-bound: the flow and the takeover check exist only below).
+  let boundAutoChoose = null;
+  let boundTakenOver = null;
+  const liveAiPmBrain = async () => (await import("../../ai-pm/brain/store.js")).getLiveAiPmBrain();
   const scheduler = make(logger, "scheduler", () =>
-    parts.followups?.createSalesScheduler?.({ prisma, leadStore, settings, sendToLead, experts, handoff, payments, now, logger, getBotTexts: botTexts, notifyPm: tellPm })
+    parts.followups?.createSalesScheduler?.({
+      prisma,
+      leadStore,
+      settings,
+      sendToLead,
+      experts,
+      handoff,
+      payments,
+      now,
+      logger,
+      getBotTexts: botTexts,
+      notifyPm: tellPm,
+      autoChoose: (lead) => (boundAutoChoose ? boundAutoChoose(lead) : Promise.resolve({ done: false, reason: "no_flow" })),
+      isTakenOver: (phone) => (boundTakenOver ? boundTakenOver(phone) : false),
+      getAiPmBrain: prisma ? liveAiPmBrain : null,
+    })
   );
 
   let outSender = sender;
@@ -289,7 +309,7 @@ export const createSalesRuntime = async ({
     now,
     logger,
     // The AI PM's live training: "Change rounds included in each part" (lazy, so tests never load Prisma).
-    getAiPmBrain: async () => (await import("../../ai-pm/brain/store.js")).getLiveAiPmBrain(),
+    getAiPmBrain: liveAiPmBrain,
     // Bot Control texts and settings outside a turn (in a turn the flow uses turn.t).
     getBotTexts: botTexts,
     getBotSettings: botSettings,
@@ -311,6 +331,8 @@ export const createSalesRuntime = async ({
   const createFlow = (overrides = {}) => parts.flow.createSalesFlow({ ...deps, sender: outSender, ...overrides });
   const flow = createFlow();
   boundSendToLead = flow.sendToLead;
+  boundAutoChoose = typeof flow.autoChoose === "function" ? flow.autoChoose : null; // round 5 (P3)
+  boundTakenOver = isTakenOver;
   if (handoff?.alertTeam && typeof payments?.setTeamAlert === "function") {
     try {
       payments.setTeamAlert((input) => handoff.alertTeam(input));

@@ -2,7 +2,9 @@
 //
 // An AiPmSop row is the editable "how we deliver this service" list:
 //   phases: [{ id, name, order, checklist?, steps: [{ id, title, doneDefinition, typicalDays, description?,
-//              needsClientInput?, clientLabel?, clientAsk?, inputDueDays? }] }]
+//              needsClientInput?, clientLabel?, clientAsk?, inputDueDays?, clientProvides? }] }]
+// Round 5 (P4): clientProvides = the client provides it and the step has no expert work (a "collection"
+// step such as "Get the logo and photos from the client"): it closes when the client sends it.
 // WS-B2: needsClientInput marks a step the client must send something for (logo, photos, page text,
 // access). clientLabel names the step in client messages, clientAsk is what the AI asks the client
 // ("Please share {clientAsk} by Wednesday"), inputDueDays how many working days the client gets
@@ -28,6 +30,7 @@ import {
   clientAskFromTitle,
   clientInputSeedFor,
   clientLabelFromTitle,
+  defaultClientProvides,
   defaultNeedsClientInput,
 } from "./client-wording.js";
 
@@ -60,6 +63,8 @@ const stepSchema = z.object({
   clientLabel: z.string().trim().max(80).optional().nullable(),
   clientAsk: z.string().trim().max(300).optional().nullable(),
   inputDueDays: z.number().int().min(1).max(10).optional().nullable(),
+  // Round 5 (P4): "the client provides it (no expert work)": the step closes when the client sends it.
+  clientProvides: z.boolean().optional(),
 });
 
 const phaseSchema = z.object({
@@ -385,7 +390,7 @@ export const DEFAULT_SOP_CATALOG = Object.freeze([
 // WS-B2: what the client must send for a step
 // ---------------------------------------------------------------------------------------------
 
-const CLIENT_FIELDS = ["needsClientInput", "clientLabel", "clientAsk", "inputDueDays"];
+const CLIENT_FIELDS = ["needsClientInput", "clientLabel", "clientAsk", "inputDueDays", "clientProvides"];
 const cleanWords = (value) => (typeof value === "string" && value.trim() ? value.replace(/\s+/g, " ").trim() : null);
 
 // "<stepId>|<title>" of every built-in step with hand-written client words, so a library SOP seeded
@@ -404,18 +409,23 @@ const SEED_BY_STEP = (() => {
 /**
  * The client fields of one step: its own values when it has them, else the built-in words of the same
  * built-in step, else from its title ("Collect…", "Request…", "Gather…" steps need the client).
- * → { needsClientInput, clientLabel, clientAsk, inputDueDays }
+ * Round 5 (P4): clientProvides = the client provides it and there is no expert work in the step (a
+ * "collection" step: it closes when the client sends it). Only for a step that needs the client: its own
+ * value, else true for a built-in input step or a collection title ("Get … from the client").
+ * → { needsClientInput, clientLabel, clientAsk, inputDueDays, clientProvides }
  */
 export const stepClientFields = (step) => {
   const title = String(step?.title || "");
   const seed = SEED_BY_STEP.get(`${step?.id ?? ""}|${normalizeTitle(cleanStepTitle(title))}`) || null;
   const needsClientInput = typeof step?.needsClientInput === "boolean" ? step.needsClientInput : seed ? true : defaultNeedsClientInput(title);
   const days = Number(step?.inputDueDays);
+  const clientProvides = needsClientInput && (typeof step?.clientProvides === "boolean" ? step.clientProvides : seed ? true : defaultClientProvides(title));
   return {
     needsClientInput,
     clientLabel: cleanWords(step?.clientLabel) || seed?.label || (needsClientInput ? clientLabelFromTitle(title) || null : null),
     clientAsk: cleanWords(step?.clientAsk) || seed?.ask || (needsClientInput ? clientAskFromTitle(title) || null : null),
     inputDueDays: Number.isInteger(days) && days >= 1 && days <= 10 ? days : DEFAULT_INPUT_DUE_DAYS,
+    clientProvides,
   };
 };
 
@@ -432,7 +442,7 @@ const ownClientFields = (source) =>
 const seedClientFields = (templateKey, stepId) => {
   const seed = clientInputSeedFor(templateKey, stepId);
   return seed
-    ? { needsClientInput: true, clientLabel: seed.label, clientAsk: seed.ask, inputDueDays: DEFAULT_INPUT_DUE_DAYS }
+    ? { needsClientInput: true, clientLabel: seed.label, clientAsk: seed.ask, inputDueDays: DEFAULT_INPUT_DUE_DAYS, clientProvides: true } // round 5: built-in input steps are collection steps
     : { needsClientInput: false };
 };
 

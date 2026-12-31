@@ -1,8 +1,9 @@
 import { memo, useRef } from "react";
-import { Eye, RotateCcw } from "lucide-react";
+import { Eye, Lock, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/shared/lib/utils";
 import { isMultiLine, messageMax, previewParts } from "./control-utils";
 import { CharCount, RoleBadge, TextArea } from "./parts";
@@ -15,11 +16,12 @@ const BUBBLE = {
   ANY: "border-border bg-muted/30",
 };
 
-function MessageField({ entry, value, reworded, unpublished, problems, onSet, onReset, samples }) {
+function MessageField({ entry, value, reworded, unpublished, problems, onSet, onReset, locked = false, lockUnpublished = false, onToggleLock, samples }) {
   const ref = useRef(null);
   const caret = useRef(null);
   const id = `msg-${entry.key}`;
   const multi = isMultiLine(entry);
+  const lockable = entry.kind !== "subject" && typeof onToggleLock === "function";
   const parts = previewParts(value.trim() ? value : entry.text, samples, entry.vars || []);
 
   const remember = (event) => {
@@ -55,15 +57,32 @@ function MessageField({ entry, value, reworded, unpublished, problems, onSet, on
             <span className="rounded-full border px-2 py-0.5 text-[11px] text-muted-foreground">{entry.kindName || entry.kind}</span>
             <RoleBadge role={entry.role} />
             {reworded ? <span className="rounded-full bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground">Reworded</span> : null}
-            {unpublished ? <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">Not published</span> : null}
+            {unpublished || lockUnpublished ? <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">Not published</span> : null}
+            {locked ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                <Lock className="h-3 w-3" aria-hidden="true" />
+                Locked
+              </span>
+            ) : null}
           </div>
         </div>
-        {reworded || value !== entry.text ? (
-          <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => onReset(entry.key)}>
-            <RotateCcw className="mr-1 h-3 w-3" aria-hidden="true" />
-            Reset to built-in
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {lockable ? (
+            <label
+              className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs text-muted-foreground"
+              title="Locked: sent exactly as written. The AI never rewords a message that uses this text."
+            >
+              <Switch checked={locked} onCheckedChange={(next) => onToggleLock(entry, next)} aria-label={`Lock "${entry.label}"`} className="scale-75" />
+              Lock
+            </label>
+          ) : null}
+          {reworded || value !== entry.text ? (
+            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => onReset(entry.key)}>
+              <RotateCcw className="mr-1 h-3 w-3" aria-hidden="true" />
+              Reset to built-in
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {multi ? (
@@ -140,6 +159,9 @@ function MessageField({ entry, value, reworded, unpublished, problems, onSet, on
         </p>
       ))}
       {entry.hint ? <p className="text-xs text-muted-foreground">{entry.hint}</p> : null}
+      {locked && lockable ? (
+        <p className="text-xs text-muted-foreground">Locked: the message that uses this text is sent exactly as written. To a Hindi or Hinglish speaker the built-in translation is sent, because the AI does not translate a locked text.</p>
+      ) : null}
       {/* round 4: change rounds have "No limit" by default, so a round number in a text is dropped when sent */}
       {/\{(?:round|max)\}/.test(value) ? (
         <p className="text-xs font-medium text-amber-600">
@@ -164,6 +186,9 @@ const same = (a, b) =>
   a.samples === b.samples &&
   a.onSet === b.onSet &&
   a.onReset === b.onReset &&
+  a.locked === b.locked &&
+  a.lockUnpublished === b.lockUnpublished &&
+  a.onToggleLock === b.onToggleLock &&
   a.problems.join("\n") === b.problems.join("\n");
 
 export default memo(MessageField, same);

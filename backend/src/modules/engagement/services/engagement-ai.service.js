@@ -78,7 +78,6 @@ const requestOpenRouterJson = async ({
   if (!apiKey) {
     throw new AppError("OpenRouter API key not configured.", 500);
   }
-  const startedAt = Date.now();
   const trackingContext = buildAiUsageContext({
     featureKey: "engagement_ai_generation",
   });
@@ -93,6 +92,10 @@ const requestOpenRouterJson = async ({
     const hasFallback = index < modelsToTry.length - 1;
     let response;
     let data = null;
+    const attemptStartedAt = Date.now();
+    // One AI usage row for every attempt, also a failed one before the fallback model.
+    const recordAttempt = (fields) =>
+      recordAiUsageEventSafe({ context: trackingContext, provider: "openrouter", model, title, durationMs: Date.now() - attemptStartedAt, ...fields });
 
     try {
       response = await fetch(OPENROUTER_API_URL, {
@@ -112,10 +115,12 @@ const requestOpenRouterJson = async ({
             { role: "user", content: userPrompt },
           ],
           response_format: { type: "json_object" },
+          usage: { include: true },
         }),
       });
       data = await response.json().catch(() => null);
     } catch (error) {
+      await recordAttempt({ responseStatus: "error", metadata: { errorMessage: error?.message || "Network request failed" } });
       throw new AppError("OpenRouter network error during engagement generation.", 502, {
         cause: error?.message || "Network request failed",
         provider: "openrouter",
@@ -124,16 +129,7 @@ const requestOpenRouterJson = async ({
     }
 
     if (response.ok) {
-      await recordAiUsageEventSafe({
-        context: trackingContext,
-        provider: "openrouter",
-        model,
-        title,
-        usage: data?.usage || null,
-        responseStatus: "success",
-        responseStatusCode: response.status,
-        durationMs: Date.now() - startedAt,
-      });
+      await recordAttempt({ usage: data?.usage || null, responseStatus: "success", responseStatusCode: response.status });
       return extractFirstJsonBlock(extractTextResponse(data));
     }
 
@@ -143,17 +139,9 @@ const requestOpenRouterJson = async ({
       response.status === 403 ||
       OPENROUTER_AUTH_ERROR_REGEX.test(errorMessage);
 
+    await recordAttempt({ usage: data?.usage || null, responseStatus: "error", responseStatusCode: response.status, metadata: { errorMessage } });
+
     if (isAuthError) {
-      await recordAiUsageEventSafe({
-        context: trackingContext,
-        provider: "openrouter",
-        model,
-        title,
-        responseStatus: "error",
-        responseStatusCode: response.status,
-        durationMs: Date.now() - startedAt,
-        metadata: { errorMessage },
-      });
       throw new AppError("OpenRouter authentication failed.", 502, {
         provider: "openrouter",
         providerStatus: response.status,
@@ -165,16 +153,6 @@ const requestOpenRouterJson = async ({
       continue;
     }
 
-    await recordAiUsageEventSafe({
-      context: trackingContext,
-      provider: "openrouter",
-      model,
-      title,
-      responseStatus: "error",
-      responseStatusCode: response.status,
-      durationMs: Date.now() - startedAt,
-      metadata: { errorMessage },
-    });
     throw new AppError(errorMessage || "OpenRouter request failed.", 502, {
       provider: "openrouter",
       providerStatus: response.status,

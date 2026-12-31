@@ -12,7 +12,10 @@ import {
   parseClientBudgetAmount,
 } from "../utils/client-chat-launch.js";
 import { currentChatStyle } from "../modules/site-content/site-content.js"; // round 4 (E1): website chat style
+import { getCurrentRequest } from "../lib/request-context.js";
+import { getAiContext } from "../lib/ai-usage-context.js";
 import { buildAiUsageContext, recordAiUsageEventSafe } from "./ai-usage.service.js";
+import { chatFeatureKey } from "./ai-feature-keys.js";
 import { buildProjectFreelancerMatchingSeed } from "../../../src/shared/lib/project-proposal-fields.js";
 import { getSopFromTitle } from "../../../src/shared/data/sopTemplates.js";
 
@@ -291,6 +294,9 @@ const requestOpenRouterCompletion = async ({
   maxTokens,
   trackingContext = null,
   trackingMetadata = {},
+  featureKey = null,
+  projectId = null,
+  userId = null,
 }) => {
   const modelsToTry = [DEFAULT_MODEL];
   if (FALLBACK_MODEL && !modelsToTry.includes(FALLBACK_MODEL)) {
@@ -299,7 +305,10 @@ const requestOpenRouterCompletion = async ({
 
   const overallStartedAt = getAiServiceNow();
   const attempts = [];
-  const resolvedTrackingContext = trackingContext || buildAiUsageContext();
+  const resolvedTrackingContext = trackingContext || buildAiUsageContext({ featureKey, projectId, userId });
+  // One AI usage row for every attempt, also one that never got an answer.
+  const recordAttempt = (model, fields) =>
+    recordAiUsageEventSafe({ context: resolvedTrackingContext, provider: "openrouter", model, title, ...fields });
 
   for (let index = 0; index < modelsToTry.length; index += 1) {
     const model = modelsToTry[index];
@@ -320,10 +329,16 @@ const requestOpenRouterCompletion = async ({
           model,
           messages,
           temperature,
-          max_tokens: maxTokens
+          max_tokens: maxTokens,
+          usage: { include: true }
         })
       });
     } catch (error) {
+      await recordAttempt(model, {
+        responseStatus: "error",
+        durationMs: roundDurationMs(getAiServiceNow() - attemptStartedAt),
+        metadata: { errorMessage: error?.message || "Network request failed", temperature, maxTokens, ...trackingMetadata },
+      });
       throw new AppError("AI provider network error. Please try again.", 502, {
         provider: "openrouter",
         model,
@@ -336,6 +351,12 @@ const requestOpenRouterCompletion = async ({
 
     if (response.ok) {
       if (!data) {
+        await recordAttempt(model, {
+          responseStatus: "error",
+          responseStatusCode: response.status,
+          durationMs: attemptDurationMs,
+          metadata: { errorMessage: "Invalid response", temperature, maxTokens, ...trackingMetadata },
+        });
         throw new AppError("AI API returned an invalid response", 502, {
           provider: "openrouter",
           model
@@ -349,15 +370,11 @@ const requestOpenRouterCompletion = async ({
         ok: true,
       });
 
-      await recordAiUsageEventSafe({
-        context: resolvedTrackingContext,
-        provider: "openrouter",
-        model,
-        title,
+      await recordAttempt(model, {
         usage: data?.usage || null,
         responseStatus: "success",
         responseStatusCode: response.status,
-        durationMs: roundDurationMs(getAiServiceNow() - overallStartedAt),
+        durationMs: attemptDurationMs,
         metadata: {
           attemptCount: attempts.length,
           attempts,
@@ -389,15 +406,11 @@ const requestOpenRouterCompletion = async ({
       response.status === 403 ||
       OPENROUTER_AUTH_ERROR_REGEX.test(errorMessage);
 
-    await recordAiUsageEventSafe({
-      context: resolvedTrackingContext,
-      provider: "openrouter",
-      model,
-      title,
+    await recordAttempt(model, {
       usage: data?.usage || null,
       responseStatus: "error",
       responseStatusCode: response.status,
-      durationMs: roundDurationMs(getAiServiceNow() - overallStartedAt),
+      durationMs: attemptDurationMs,
       metadata: {
         attemptCount: attempts.length,
         attempts,
@@ -4873,6 +4886,7 @@ export const generateProposalMarkdown = async (
 
   const { data } = await requestOpenRouterCompletion({
     apiKey,
+    featureKey: "proposal_writer",
     title: "Catalance AI Proposal Generator",
     messages: [
       {
@@ -4911,6 +4925,7 @@ export const generateProposalMarkdown = async (
     try {
       const { data: repairedData } = await requestOpenRouterCompletion({
         apiKey,
+        featureKey: "proposal_repair",
         title: "Catalance AI Proposal Repair",
         messages: [
           {
@@ -4951,6 +4966,25 @@ export const generateProposalMarkdown = async (
   });
 };
 
+/** "Edit with AI" on a client's proposal (POST /api/ai/proposal-editor-chat). */
+export const completeProposalEditorChat = async ({ messages, userId = null, projectId = null }) => {
+  const apiKey = env.OPENROUTER_API_KEY?.trim();
+  if (!apiKey) {
+    throw new AppError("The AI editor is not available right now.", 503);
+  }
+  const { data } = await requestOpenRouterCompletion({
+    apiKey,
+    featureKey: "proposal_editor_chat",
+    userId,
+    projectId,
+    title: "Catalance AI Editor",
+    messages,
+    temperature: 0.2,
+    maxTokens: 4000,
+  });
+  return data?.choices?.[0]?.message?.content || "";
+};
+
 export const generateProjectSopJson = async (projectContext = {}, currentSop = null, instructions = "") => {
   await ensureServicesCatalogLoaded();
 
@@ -4987,6 +5021,8 @@ export const generateProjectSopJson = async (projectContext = {}, currentSop = n
 
     const { data } = await requestOpenRouterCompletion({
       apiKey,
+      featureKey: "sop_writer",
+      projectId: contextPayload.projectId || null,
       title: "Catalance Project SOP Generator",
       messages: [
         {
@@ -5049,6 +5085,8 @@ export const generateFreelancerMatchingJson = async (
   try {
     const { data } = await requestOpenRouterCompletion({
       apiKey,
+      featureKey: "expert_matching",
+      projectId: contextPayload.projectId || null,
       title: "Catalance Freelancer Matching Generator",
       messages: [
         { role: "system", content: buildFreelancerMatchingSystemPrompt(servicePrompt) },
@@ -5141,6 +5179,8 @@ export const generateProposalMatchInsights = async ({
     attempts,
   } = await requestOpenRouterCompletion({
     apiKey,
+    featureKey: "match_insights",
+    projectId: normalizedProposal.projectId || null,
     title: "Catalance Cata AI Proposal Match Insights",
     messages: [
       { role: "system", content: buildProposalMatchInsightsSystemPrompt() },
@@ -5280,6 +5320,11 @@ export const chatWithAI = async (
     attempts,
   } = await requestOpenRouterCompletion({
     apiKey,
+    featureKey: chatFeatureKey({
+      taskName: normalizedServiceName,
+      requestPath: getCurrentRequest()?.originalUrl,
+      userId: getCurrentRequest()?.user?.sub || getCurrentRequest()?.user?.id || getAiContext().userId,
+    }),
     title: requestProfile.title,
     messages: [systemMessage, ...formattedHistory, ...formattedMessages],
     temperature: requestProfile.temperature,

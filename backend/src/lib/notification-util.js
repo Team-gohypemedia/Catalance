@@ -122,6 +122,7 @@ const shouldSkipWhatsappForSalesLead = async (recipientUserId, notification = {}
   if (process.env.WHATSAPP_SALES_FLOW_ENABLED !== "true") return false;
   const projectId = notification?.data?.projectId;
   if (!projectId || !recipientUserId) return false;
+  if (notification?.data?.fromPerson) return false; // a project manager's own message always goes out
   try {
     const project = await prisma.project.findUnique({
       where: { id: String(projectId) },

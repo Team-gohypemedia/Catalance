@@ -14,6 +14,7 @@ export const PM_SOURCE = Object.freeze({
   AI_PM: "ai_pm",
   DEFAULT_PM: "default_pm",
   ADMIN: "admin",
+  ROUTED: "routed", // round 5 (P2): a request for a person, addressed to the person-request.js choice
 });
 
 export const PM_SOURCE_LABELS = Object.freeze({
@@ -22,6 +23,7 @@ export const PM_SOURCE_LABELS = Object.freeze({
   default_pm: "the default project manager (AI PM Control → Rules)",
   admin: "an admin (no project manager is assigned)",
   team: "the team contacts (AI PM Control → Rules)",
+  routed: "the manager chosen for a request for a person (the manager of the project's service first)",
 });
 
 export const MAX_TEAM_CONTACTS = 5;

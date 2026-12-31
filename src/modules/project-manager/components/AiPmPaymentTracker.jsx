@@ -137,6 +137,64 @@ function MonthRow({ month, available, busy, onSend, onAskCancel, onCopy }) {
   );
 }
 
+// Round 5 (P5): paid extra work the client asked for (AI PM Control, Rules, The AI prices extra work).
+const EXTRA_STATUS_LABELS = {
+  quoted: "Price sent",
+  link_sent: "Link sent",
+  paid: "Paid",
+  done: "Approved",
+  expired: "Price ended",
+  replaced: "Replaced",
+  closed: "Link closed",
+  failed: "Needs a person",
+};
+const EXTRA_STATUS_STYLES = {
+  quoted: STATUS_STYLES.UPCOMING,
+  link_sent: STATUS_STYLES.LINK_SENT,
+  paid: STATUS_STYLES.PAID,
+  done: STATUS_STYLES.PAID,
+  expired: STATUS_STYLES.CANCELLED,
+  replaced: STATUS_STYLES.CANCELLED,
+  closed: STATUS_STYLES.CANCELLED,
+  failed: STATUS_STYLES.OVERDUE,
+};
+
+function ExtraRow({ extra, onCopy }) {
+  const status = String(extra.status || "quoted");
+  const meta = [];
+  if (extra.optionLabel) meta.push(`${extra.optionLabel} price`);
+  if (extra.usualTime) meta.push(`Usual time ${extra.usualTime}`);
+  if (extra.quotedAt) meta.push(`Price sent ${formatDateTime(extra.quotedAt)}`);
+  if (extra.expiresAt) meta.push(`Price ends ${formatDate(extra.expiresAt)}`);
+  if (extra.paidAt) meta.push(`Paid ${formatDateTime(extra.paidAt)}`);
+  if (extra.dueDate) meta.push(`Work due ${formatDate(extra.dueDate)}`);
+  if (extra.approvedAt) meta.push(`Approved ${formatDate(extra.approvedAt)}`);
+  if (extra.countedInRevenue === false) meta.push("Counted in revenue once the plan is fully paid");
+  return (
+    <div className="rounded-2xl border border-border/60 bg-muted/20 p-4 space-y-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <p className="min-w-0 text-sm font-semibold text-foreground">Extra: {extra.work}</p>
+        <Badge variant="outline" className={EXTRA_STATUS_STYLES[status] || STATUS_STYLES.UPCOMING}>
+          {EXTRA_STATUS_LABELS[status] || status}
+        </Badge>
+      </div>
+      <p className="text-sm text-muted-foreground">
+        {money(extra.baseAmount)} + GST {money(extra.gstAmount)} ={" "}
+        <span className="font-semibold text-foreground">{money(extra.totalAmount)}</span>
+      </p>
+      {extra.statusText ? <p className="text-xs text-muted-foreground">{extra.statusText}</p> : null}
+      {meta.length ? (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          {meta.map((item) => (
+            <span key={item}>{item}</span>
+          ))}
+        </div>
+      ) : null}
+      {status === "link_sent" ? <OpenLink link={extra.openLink} onCopy={onCopy} /> : null}
+    </div>
+  );
+}
+
 const LINK_STATUS_LABELS = { CREATED: "Open", PAID: "Paid", CANCELLED: "Cancelled", EXPIRED: "Expired", FAILED: "Failed" };
 const PAID_VIA_LABELS = { LINK: "with the payment link", WEBSITE: "on the website" };
 const SENDABLE = new Set(["DUE", "LINK_SENT", "OVERDUE"]);
@@ -422,6 +480,7 @@ export function AiPmPaymentTracker({ projectId, onChanged }) {
   const installments = asArray(tracker?.installments);
   const billing = tracker?.billing || null;
   const months = asArray(billing?.months);
+  const extras = asArray(tracker?.extras); // round 5 (P5)
   const totals = tracker?.totals || null;
   const available = Boolean(tracker?.available);
   const reminderDays = Number(tracker?.reminderDays) || 0;
@@ -542,6 +601,18 @@ export function AiPmPaymentTracker({ projectId, onChanged }) {
                     onAskCancel={setCancelTarget}
                     onCopy={copy}
                   />
+                ))}
+              </div>
+            ) : null}
+
+            {extras.length ? (
+              <div className="space-y-2 pt-1">
+                <p className="text-sm font-semibold text-foreground">Extras</p>
+                <p className="text-xs text-muted-foreground">
+                  Work the client added after a price from the price table. Each is paid with its own link before its tasks start.
+                </p>
+                {extras.map((extra) => (
+                  <ExtraRow key={extra.id} extra={extra} onCopy={copy} />
                 ))}
               </div>
             ) : null}

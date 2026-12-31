@@ -114,6 +114,55 @@ export const templateShape = (template) => {
   };
 };
 
+/**
+ * A dynamic link button whose fixed part (the text before its {{n}}) is broken in Meta, e.g.
+ * "https://catalance.in/%7B%7B1%7D%7D{{1}}": a literal "{{1}}" typed into the fixed part, so every link opens
+ * "catalance.in/{{1}}freelancer/..." (404). Also a bare host with no slash before {{n}} (our value has none).
+ * Returns null when the button is fine (or there is no dynamic link button), else { url, fixed, reason }.
+ */
+export const urlButtonProblem = (template) => {
+  const buttons = Array.isArray(componentOf(template, "BUTTONS")?.buttons) ? componentOf(template, "BUTTONS").buttons : [];
+  for (const entry of buttons) {
+    if (String(entry?.type || "").toUpperCase() !== "URL") continue;
+    const url = String(entry?.url || "");
+    const at = url.indexOf("{{");
+    if (at < 0) continue;
+    const fixed = url.slice(0, at);
+    if (/%7B|%7D|[{}]/i.test(fixed)) return { url, fixed, reason: "The link's fixed part has a typed {{1}} in it" };
+    if (/^https?:\/\/[^/]+$/i.test(fixed)) return { url, fixed, reason: "The link has no / between the site and {{1}}" };
+  }
+  return null;
+};
+
+/** "https://catalance.in/%7B%7B1%7D%7D{{1}}" -> "https://catalance.in" (null when it can't be read). */
+const originOf = (url) => {
+  try {
+    return new URL(String(url || "").split("{{")[0]).origin;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * How a notification's page link goes out with `templateName`, given Meta's approved templates:
+ *   { mode: "button" }: on the template's link button (as before; also when the list can't be read);
+ *   { mode: "text", templateName, origin, problem }: the button's link is broken in Meta, so the message goes
+ *     out with `textTemplateName` (no link button, the same 3 values: first name, title, message) and the full
+ *     link at the end of the message. Once the template is fixed in Meta this returns "button" again.
+ */
+export const notificationLinkRoute = ({ templates, templateName, textTemplateName = "catalance_notification" } = {}) => {
+  const list = Array.isArray(templates) ? templates : [];
+  const named = list.find((entry) => entry?.name === templateName);
+  const problem = named ? urlButtonProblem(named) : null;
+  if (!problem) return { mode: "button" };
+  const textTemplate = list.find((entry) => entry?.name === textTemplateName);
+  const origin = originOf(problem.url);
+  if (!textTemplate || !origin) return { mode: "button", problem };
+  const shape = templateShape(textTemplate);
+  const fits = shape.bodyParams === MAX_BODY_FILLS && !shape.paramNames && shape.header !== "media" && shape.header !== "text" && !shape.button;
+  return fits ? { mode: "text", templateName: textTemplateName, origin, problem } : { mode: "button", problem };
+};
+
 /** Can we fill this shape? */
 const usableShape = (shape) => shape.bodyParams <= MAX_BODY_FILLS && shape.header !== "media" && shape.button !== "other";
 
@@ -136,6 +185,8 @@ export const describeTemplate = (template) => {
   if (shape.header === "text") warnings.push("Its header has a value: we put the title there.");
   if (shape.button === "other") warnings.push("A button needs a value we can't fill (a code, catalogue or second link). The default template goes out instead.");
   if (shape.button === "url") warnings.push(`Its link button has a value: we put the page path there (the proposal page, or "${NO_LINK_PATH}" when there is none).`);
+  const linkProblem = urlButtonProblem(template);
+  if (linkProblem) warnings.push(`Its link button is broken in Meta (${linkProblem.url}): ${linkProblem.reason}, so every link would open a wrong page. Fix the button link in WhatsApp Manager to the site address followed by {{1}}, e.g. https://catalance.in/{{1}}.`);
   return {
     name: String(template?.name || ""),
     language: String(template?.language || ""),

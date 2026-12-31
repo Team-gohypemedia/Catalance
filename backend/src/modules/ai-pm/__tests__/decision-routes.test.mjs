@@ -136,6 +136,7 @@ test("problems queue: a PM sees only their own open decisions with project, owne
   assert.equal(late.ownerName, "PM One");
   assert.ok(late.ageHours >= 49 && late.ageHours <= 51);
   assert.deepEqual(late.actions, ["move_date", "close"]);
+  assert.equal(late.takenOver, false); // the home panel's Take over / Hand back button
   assert.equal(JSON.stringify(res.json).includes("budget"), false);
 
   const all = await call("pm1", "GET", "/decisions?status=ALL");

@@ -413,7 +413,9 @@ test("final handover: after the last approval with everything paid, the handover
   assert.match(handover.body, /Your final files and links:\nhttps:\/\/example\.com\/bloom\/part4-task1/);
   assert.match(handover.body, /A short guide:/);
   assert.ok(handover.body.includes(SANDBOX_REVIEWS_URL));
-  assert.match(handover.body, /Need help with SEO for your new website next\?/);
+  // Round 5 (P1): where the logins are (never a password); the offer of another service only with the Rules switch on.
+  assert.match(handover.body, /Your logins and access are shared with you in the project chat on Catalance\./);
+  assert.doesNotMatch(handover.body, /Need help with SEO/, "Rules: Offer another service at handover is off by default");
   assert.ok(!/[\u2012-\u2015]/.test(handover.body), "no dashes");
   assert.equal(w.outbox({ kind: "HANDOVER", toRole: "FREELANCER" }).length, 1);
   assert.equal(w.aiProject().status, "DELIVERED");
@@ -461,7 +463,8 @@ test("after a payment was refunded in full (spent lowered), the AI never asks fo
 });
 
 test("PAYMENT_OVERDUE decision: \"Remind the client\" sends the payment link again (amount and link), not a general reminder", async () => {
-  const w = await makeWorld({ rules: { paymentReminderDays: 1 } });
+  // Round 5 (P2): the manager's button needs the decision open: Who handles each event → the manager.
+  const w = await makeWorld({ rules: { paymentReminderDays: 1, handlePaymentOverdue: "manager" } });
   await toPaymentPoint(w);
   await w.daily(WEEK.wed);
   await w.daily(WEEK.thu);

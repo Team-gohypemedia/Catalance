@@ -46,6 +46,8 @@ import { adminTemplate, salesLabel, salesText } from "./bot-texts.js";
 import { followUpKind, followUpTemplateKind } from "./wa-templates.js";
 import { DEFAULT_FOLLOWUP_SEQUENCE_HOURS, FOLLOWUP_STEPS } from "./settings.js";
 import { formatRupees } from "./pricing.js";
+// round 5 (P3): AI PM Control → Rules → Starting a project → hours before the AI sends the requests itself.
+import { resolveAiPmSettings } from "../../ai-pm/brain/settings.js";
 
 const HOUR = 3600 * 1000;
 const DAY = 24 * HOUR;
@@ -149,6 +151,12 @@ export const createSalesScheduler = ({
   findServiceManager = null,
   // Round 4 (C2): () → the internal team experts' User ids. Default: experts/internal-team.js on this prisma.
   listInternalExperts = null,
+  // round 5 (P3): (lead) → { done } (sales-flow autoChoose: the AI sends the requests itself); none = no step.
+  autoChoose = null,
+  // round 5 (P3): (phone) → boolean (takeover.js): a chat the team has taken over is never chosen for.
+  isTakenOver = null,
+  // round 5 (P3): () → the AI PM's live training content (its Rules hold autoChooseHours).
+  getAiPmBrain = null,
 } = {}) => {
   const log = logger || console;
   let botT = null;
@@ -739,9 +747,59 @@ export const createSalesScheduler = ({
   // The 20% link still not paid: no separate reminder any more (round 4). A lead at the payment link step gets
   // the same 3 follow-ups, with the pay button (sendSequenceFollowUp).
 
+  // round 5 (P3): "Let us choose": after the payment the client got the expert cards (brief.autoChoose.
+  // offeredAt); when they sent no request within AI PM Control → Rules "The AI sends the requests itself
+  // when the client has not chosen after" (default 12 hours, 0 = only on the client's tap), the AI sends
+  // them (sales-flow autoChoose). Never 21:00–9:00 IST, never for a lead past this step, a chat the team
+  // has taken over, STOP or a bot, or a project an expert already accepted. Claimed on updatedAt.
+  const AUTO_CHOOSE_LOOKBACK = 14 * DAY;
+  const autoChooseHours = async () => {
+    try {
+      const hours = Number(resolveAiPmSettings((typeof getAiPmBrain === "function" ? await getAiPmBrain() : null)?.settings).autoChooseHours);
+      return Number.isInteger(hours) && hours >= 0 ? hours : 12;
+    } catch {
+      return 12;
+    }
+  };
+  const takenOverNow = (phone) =>
+    typeof isTakenOver === "function" && phone
+      ? Promise.resolve()
+          .then(() => isTakenOver(phone))
+          .then(Boolean)
+          .catch(() => true) // unknown: leave it to the team
+      : Promise.resolve(false);
+  const runAutoChoose = async (at) => {
+    if (typeof autoChoose !== "function" || isQuietHoursAt(new Date(at))) return 0;
+    const hours = await autoChooseHours();
+    if (!hours) return 0;
+    const rows = await prisma.whatsAppLead.findMany({
+      where: { stage: { in: [STAGES.PAID, STAGES.EXPERTS] }, requestsSentAt: null, updatedAt: { gte: new Date(at - AUTO_CHOOSE_LOOKBACK) } },
+      orderBy: { updatedAt: "asc" },
+      take: batchSize * 4,
+    });
+    let done = 0;
+    for (const lead of rows) {
+      if (done >= batchSize) break;
+      const offer = lead.brief?.autoChoose;
+      const offeredAt = toMs(offer?.offeredAt);
+      if (!lead.projectId || !offeredAt || offer?.doneAt || offeredAt + hours * HOUR > at) continue;
+      if (blocked(lead) || (lead.brief?.sentIds || []).length) continue;
+      if (await takenOverNow(lead.phone)) continue;
+      if (await hasOpenAcceptance(lead.projectId)) continue;
+      if (!(await claim({ id: lead.id, updatedAt: lead.updatedAt }, { updatedAt: new Date(Math.max(at, toMs(lead.updatedAt) + 1)) }))) continue;
+      try {
+        const outcome = await autoChoose(lead);
+        if (outcome?.done) done += 1;
+      } catch (error) {
+        log.warn?.("[sales/followups] the AI's expert choice failed:", error?.message || error);
+      }
+    }
+    return done;
+  };
+
   let running = false;
   const tick = async () => {
-    const result = { followUps: 0, reminders: 0, noAccept24: 0, internalRound: 0, pmTold: 0, noAccept48: 0 };
+    const result = { followUps: 0, reminders: 0, noAccept24: 0, internalRound: 0, pmTold: 0, noAccept48: 0, autoChoose: 0 };
     if (running) return result;
     running = true;
     try {
@@ -755,6 +813,7 @@ export const createSalesScheduler = ({
         ["internalRound", runInternalRound],
         ["pmTold", runPmAlert],
         ["noAccept48", runNoAccept48],
+        ["autoChoose", runAutoChoose], // round 5 (P3)
       ];
       for (const [key, step] of steps) {
         try {

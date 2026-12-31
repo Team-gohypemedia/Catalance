@@ -5,8 +5,11 @@ import {
   getServiceTools,
   getAllServices,
   generateProposalMarkdown,
-  generateProjectSopJson
+  generateProjectSopJson,
+  completeProposalEditorChat,
 } from "../services/ai.service.js";
+import { createProposalEditorChatHandler } from "../modules/ai-usage/proposal-editor-chat.js";
+import { runWithAiContext } from "../lib/ai-usage-context.js";
 import { optionalAuth } from "../middlewares/optional-auth.js";
 import { requireAuth } from "../middlewares/require-auth.js";
 import { requireStaffAccess } from "../controllers/user.controller.js";
@@ -69,6 +72,9 @@ aiRouter.post("/chat", requireAuth, async (req, res) => {
   }
 });
 
+// "Edit with AI" on a proposal: the model key stays on the server and the call is counted in AI Usage.
+aiRouter.post("/proposal-editor-chat", requireAuth, createProposalEditorChatHandler({ complete: completeProposalEditorChat }));
+
 aiRouter.post("/proposal", requireAuth, async (req, res) => {
   try {
     const { proposalContext = {}, chatHistory = [], serviceName } = req.body || {};
@@ -108,7 +114,9 @@ aiRouter.post("/proposal", requireAuth, async (req, res) => {
 aiRouter.post("/sop", requireAuth, requireStaffAccess, async (req, res) => {
   try {
     const { projectContext = {}, currentSop = null, instructions = "" } = req.body || {};
-    const sop = await generateProjectSopJson(projectContext, currentSop, instructions);
+    const sop = await runWithAiContext({ projectId: projectContext?.projectId || projectContext?.id }, () =>
+      generateProjectSopJson(projectContext, currentSop, instructions),
+    );
     res.json({ success: true, sop });
   } catch (error) {
     console.error("AI SOP Error:", error);

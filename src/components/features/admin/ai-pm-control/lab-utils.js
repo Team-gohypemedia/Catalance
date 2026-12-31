@@ -284,6 +284,9 @@ export function normalizeResult(data) {
       })),
     },
     usedAi: Boolean(source.usedAi),
+    // Set for a ready-made script run for one service ("Run all"): its pass / fail checks and its steps.
+    checks: list(source.checks).map((check) => ({ id: str(check?.id), label: str(check?.label), passed: check?.passed === true, detail: str(check?.detail) })),
+    script: list(source.script),
     warnings: list(source.warnings).map(str).filter(Boolean),
     steps: list(source.steps).map((step, position) => ({
       index: Number.isInteger(step?.index) ? step.index : position,

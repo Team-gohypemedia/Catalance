@@ -251,7 +251,8 @@ export const BTN = Object.freeze({
   RETRY_PAY: "retrypay", // ws_retrypay
   SEE_EXPERTS: "experts", // ws_experts
   SEND_REQUEST: "req", // ws_req:<freelancerId>
-  SEND_TOP3: "top3", // ws_top3
+  SEND_TOP3: "top3", // ws_top3  (older cards; the cards after the payment have "Let us choose" instead)
+  CHOOSE_FOR_ME: "choose", // ws_choose  (round 5 P3: "Let us choose": the best matches get the requests)
   HIRE: "hire", // ws_hire:<proposalId>
   VIEW_PROJECT: "project", // ws_project
   CONTINUE: "cont", // ws_cont  (back to the step the lead was on)

@@ -5,6 +5,9 @@
 //   runAiPmSimulation({ content, steps, serviceKey, projectTitle, useAi, llm, prisma, logger })
 //     → SimulationResult (see README.md "Test lab")
 //   SIMULATION_SCENARIOS   ready-made scripts [{ id, title, description, steps }]
+//   scenarioStepsFor(scenarioId, sop) → the same script worded and counted from that service's own steps
+//     ("Run all": runAiPmSimulation({ scenarioId, serviceKey }); the result carries `script`, `plan`
+//     { startDate, endDate } of the first plan and per step `awaiting` (parts waiting for approval))
 //   listSimulationServices({ prisma }) → [{ key, name }] the services a test can use
 //
 // Real: createAiPmEngine, the composer (with `llm` only when useAi), the chat reader, the messenger, the
@@ -83,7 +86,8 @@ export const SIMULATION_SCENARIOS = Object.freeze(
     {
       id: "expert-finishes-task",
       title: "Expert finishes a task",
-      description: "The expert says the first task of the day is done and shares a link. The AI checks it, asks the client to look at it, the client presses Approve, and the next morning's list moves on.",
+      // Round 5 (P1): with Rules → Client approves "Once for each part" (the default) a single task is never put to the client.
+      description: "The expert says the first task of the day is done and shares a link. The AI checks it. With Rules → Client approves on \"Each task\" the client is asked to look at it and presses Approve; with \"Once for each part\" the task is finished and the client approves the whole part when it is ready. The next morning's list moves on.",
       steps: [{ action: "start" }, { action: "daily" }, { actor: "expert", text: EXPERT_DONE_TEXT }, { action: "approve" }, { action: "daily" }],
     },
     {
@@ -101,8 +105,9 @@ export const SIMULATION_SCENARIOS = Object.freeze(
     {
       id: "client-money",
       title: "Client asks about money",
-      // WS-B1: the client always gets the fixed holding reply (Messages: hold.money).
-      description: "The client asks about paying and a discount. The AI never answers money questions: the client gets a short holding reply at once (our team will reply about payments shortly) and a Catalance project manager gets a Money decision.",
+      // WS-B1: the client always gets the fixed holding reply (Messages: hold.money). Round 5 (P5): the payment part
+      // is answered from the plan (Rules: The AI answers payment questions, on by default).
+      description: "The client asks when the next payment is due and for a discount. With Rules, The AI answers payment questions, on (the default), the AI answers the payment part from the project's payment plan with the fixed texts in Messages, Payment answers. It never answers the discount: the client gets a short holding reply and a Catalance project manager gets a Money decision. With the rule off, the whole message goes to a person.",
       steps: [{ action: "start" }, { action: "daily" }, { actor: "client", text: "When do I need to pay the next installment? And can I get a discount if I refer a friend?" }],
     },
     {
@@ -183,6 +188,47 @@ export const SIMULATION_SCENARIOS = Object.freeze(
     },
   ].map((scenario) => Object.freeze({ ...scenario, steps: Object.freeze(scenario.steps.map((step) => Object.freeze({ ...step }))) }))
 );
+
+// The wording of the scripts for a service other than Website, built from its own steps.
+const genericTexts = (task) => ({
+  "expert-stuck": ["I'm stuck on the menu page, still waiting for the menu from Priya.", `I'm stuck on "${task}", still waiting for the files from Priya.`],
+  "client-question": ["Which pages are included in my website?", "What is included in my project?"],
+  "client-new-feature": ["Can you also add an online ordering page with home delivery slots?", "Can you also add something new that was not in our plan: a second version for our new shop?"],
+  "client-changes": ["Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story.", `Please change "${task}": make it simpler and use our brand colours.`],
+  "hinglish-client": ["Hi, website mein kaun kaun se pages honge? Mujhe pehle design dekhna hai.", "Hi, mere project mein kya kya included hai? Mujhe pehle ek sample dekhna hai."],
+});
+
+const orderedPhases = (sop) => [...(sop?.phases || [])].sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+// A step that only collects something from the client is not the expert's work.
+const firstWorkTask = (sop) => {
+  const steps = orderedPhases(sop)[0]?.steps || [];
+  const step = steps.find((item) => !/^(collect|gather|get|request)\b/i.test(String(item.title || ""))) || steps[0];
+  return clamp(String(step?.title || "the first task"), 120);
+};
+const doneList = (part, count) =>
+  Array.from({ length: Math.min(Math.max(count, 1), 12) }, (_, i) => `${i + 1} done https://example.com/bloom/part${part}-task${i + 1}`).join("\n");
+
+/** The two payment scripts follow the service's own number of parts and of steps in each. */
+const paymentSteps = (sop, whole) => {
+  const phases = orderedPhases(sop).slice(0, 7); // keeps the script inside the step limit
+  const part = (index) => [{ actor: "expert", text: doneList(index + 1, phases[index].steps?.length || 1) }, { action: "approve" }];
+  const out = [{ action: "start" }, { actor: "client", text: CLIENT_SENT_TEXT }, { action: "daily" }];
+  if (!whole) return [...out, ...phases.slice(0, 2).flatMap((_, index) => part(index)), { action: "daily" }, { action: "pay" }];
+  phases.forEach((_, index) => {
+    out.push(...part(index));
+    if (index >= 1 && index < phases.length - 1) out.push({ action: "pay" });
+  });
+  return out;
+};
+
+/** A ready-made script's steps for one service, or null when there is no such script. */
+export const scenarioStepsFor = (scenarioId, sop = null) => {
+  const scenario = SIMULATION_SCENARIOS.find((item) => item.id === scenarioId);
+  if (!scenario) return null;
+  if (sop && orderedPhases(sop).length && (scenarioId === "payment-point" || scenarioId === "final-handover")) return paymentSteps(sop, scenarioId === "final-handover");
+  const swap = sop && sop.serviceKey !== "website" ? genericTexts(firstWorkTask(sop))[scenarioId] : null;
+  return scenario.steps.map((step) => (swap && step.text === swap[0] ? { ...step, text: swap[1] } : { ...step }));
+};
 
 // ------------------------------------------------------------------ services (SOPs)
 
@@ -419,7 +465,7 @@ const TAG_TYPE_TEXT = {
   QUESTION: "A question",
   BLOCKER: "The work is blocked",
   STATUS_REPLY: "The expert reports on the tasks",
-  MONEY: "About money (only a person answers)",
+  MONEY: "About money (the AI answers only from the payment plan; a person answers the rest)", // round 5 (P5)
   SCOPE_CHANGE: "Something new, outside the agreed work (a person decides)",
   QUALITY: "A complaint about the quality",
   OTHER: "Nothing to act on",
@@ -464,7 +510,12 @@ const taskChange = (before, after) => {
         out.push(`${name} is approved by the client`);
         break;
       case "COMPLETED":
-        out.push(`${name} is approved by the client and complete`);
+        // Round 5 (P4): a step the client provides is done when the client sends it (no approval, no expert work).
+        out.push(
+          before.status === "BLOCKED" && before.waitingOn === "CLIENT"
+            ? `${name} is done: the client sent it, nothing for the expert to do`
+            : `${name} is approved by the client and complete`
+        );
         break;
       case "BLOCKED":
         // WS-B2: waiting for the client (logo, photos, access): the client is asked directly.
@@ -533,7 +584,7 @@ const describePlanChanges = (before, after, { maxRounds, serviceName }) => {
  * @returns {Promise<object>} SimulationResult (README.md "Test lab"). Never throws for a step: problems
  * become `warnings`. Throws only for a programming error before the run starts.
  */
-export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey = null, projectTitle = null, useAi = false, llm = null, prisma = null, logger = null, timeLimitMs = null } = {}) => {
+export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey = null, projectTitle = null, useAi = false, llm = null, prisma = null, logger = null, timeLimitMs = null, scenarioId = null, soldTimeline = null } = {}) => {
   const startedAt = Date.now();
   const log = logger || quiet;
   const warnings = [];
@@ -586,6 +637,7 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
     deliverables,
     customSop: customSopFrom(service),
     hiredAt: atIst(WEEK_MONDAY, 9, 0),
+    ...(soldTimeline ? { timeline: soldTimeline } : {}),
   });
   const userById = new Map([people.client, people.expert, people.pm].map((user) => [user.id, user]));
   const captured = { whatsapp: 0, templates: 0, emails: 0, notifications: 0, chatBroadcasts: 0 };
@@ -741,6 +793,8 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
       const task = phase ? null : world.aiPmTask.rows.find((row) => row.aiProjectId === aiProjectId && row.status === "VERIFIED" && row.waitingOn === "CLIENT");
       if (!phase && !task) return { problem: "Nothing was waiting for the client's approval at this point." };
       const result = await engine.handleEvent(aiProjectId, { type: "client_approval", phaseId: phase?.id || null, taskId: task?.id || null, userId: people.client.id });
+      // Round 5 (P1): one approval for the whole part: a task alone is not approved (no button for it in Catalance).
+      if (result && result.reason === "phase_not_ready") return { changes: ["The client approves once for the whole part (Rules → Client approves), so this task was not approved on its own. The Approve button comes when every task of the part is finished."] };
       if (result && result.approved === false) return { problem: `The approval did not go through (${String(result.reason || "not allowed").replace(/_/g, " ")}).` };
       return {};
     }
@@ -809,8 +863,10 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
   const chatText = (messageRef) => world.chatMessage.rows.find((row) => row.id === messageRef)?.content || "";
 
   // ---------------------------------------------------------------- run the script
-  const script = normalizeSteps(steps, warn);
+  const scripted = (scenarioId && scenarioStepsFor(scenarioId, service)) || null;
+  const script = normalizeSteps(scripted || steps, warn);
   const results = [];
+  let firstPlan = null; // the plan as first made: its start and end
   for (let i = 0; i < script.length; i += 1) {
     const step = script[i];
     const remaining = deadline - Date.now();
@@ -859,6 +915,15 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
     if (!aiProjectId) aiProjectId = findAiProjectId();
     const after = snapshot();
     const logged = wordingFromRunLogs();
+    if (!firstPlan && after.tasks.size) {
+      const dates = [...after.phases.values(), ...after.tasks.values()].map((row) => time(row.dueDate)).filter(Boolean);
+      const startDate = world.aiPmProject.rows.find((row) => row.id === aiProjectId)?.startDate || atIst(WEEK_MONDAY, START_HOUR);
+      if (dates.length) firstPlan = { startDate: new Date(startDate).toISOString(), endDate: new Date(Math.max(...dates)).toISOString() };
+    }
+    // The parts waiting for (or just asked for) the client's approval after this step.
+    const awaiting = [...after.phases.values()]
+      .filter((phase) => phase.status === "AWAITING_APPROVAL" || time(phase.approvalRequestedAt) !== time(before.phases.get(phase.id)?.approvalRequestedAt))
+      .map((phase) => phase.name);
     const entry = {
       index: results.length,
       input: step.input,
@@ -867,10 +932,11 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
       actor: step.action === "message" ? step.actor : step.action === "approve" || step.action === "pay" ? "client" : "system",
       ...(step.text ? { text: step.text } : {}),
       ...(step.auto ? { auto: true } : {}),
+      awaiting,
       messages: world.aiPmOutbox.rows.filter((row) => !before.outbox.has(row.id)).map((row) => messageEntry(row, i, logged)),
       escalations: world.aiPmEscalation.rows
         .filter((row) => !before.escalations.has(row.id))
-        .map((row) => ({ type: row.type, title: clamp(row.title || "", 300), whatHappened: clamp(row.whatHappened || "", 1000), decisionNeeded: clamp(row.decisionNeeded || "", 600), triedSoFar: row.triedSoFar ? clamp(row.triedSoFar, 600) : null })),
+        .map((row) => ({ type: row.type, ...(row.dedupeKey ? { dedupeKey: row.dedupeKey } : {}), title: clamp(row.title || "", 300), whatHappened: clamp(row.whatHappened || "", 1000), decisionNeeded: clamp(row.decisionNeeded || "", 600), triedSoFar: row.triedSoFar ? clamp(row.triedSoFar, 600) : null })),
       reads: world.aiPmMessageTag.rows
         .filter((row) => !before.tags.has(row.id))
         .map((row) => ({
@@ -936,6 +1002,8 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
     people: { client: SANDBOX_PEOPLE.client.fullName, expert: SANDBOX_PEOPLE.expert.fullName, pm: SANDBOX_PEOPLE.pm.fullName },
     usedAi: aiReady,
     aiCalls,
+    plan: firstPlan,
+    ...(scripted ? { script: scripted } : {}),
     // What would have gone out for real (all captured here, nothing left the server).
     captured: { ...captured },
     steps: results,

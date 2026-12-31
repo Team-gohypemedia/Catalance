@@ -64,7 +64,7 @@ const defaultAuth = [
 
 const defaultGetLlm = async () => {
   const { createLlmClient } = await import("../llm.js");
-  return createLlmClient({ timeoutMs: 45000, featureKey: "whatsapp_bot_test" });
+  return createLlmClient({ timeoutMs: 45000, featureKey: "whatsapp_bot_test", isTest: true });
 };
 
 const asyncRoute = (handler) => (req, res, next) => {

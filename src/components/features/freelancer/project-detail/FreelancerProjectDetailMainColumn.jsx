@@ -17,6 +17,7 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { cn } from "@/shared/lib/utils";
+import { clientWaitBadge } from "@/shared/lib/client-wait-labels"; // round 5 (P4)
 import AlertCircle from "lucide-react/dist/esm/icons/alert-circle";
 import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2";
 import ChevronDown from "lucide-react/dist/esm/icons/chevron-down";
@@ -98,6 +99,7 @@ const FreelancerProjectDetailMainColumn = ({
   billingRoadmap,
   getPhaseIcon,
   handleTaskClick,
+  clientWaits = null, // round 5 (P4): Map(task.uniqueKey → { state, label, dueDate }) from the AI project manager
 }) => {
   const [expandedPhaseId, setExpandedPhaseId] = useState(() =>
     activePhase?.id != null ? String(activePhase.id) : "",
@@ -539,7 +541,37 @@ const FreelancerProjectDetailMainColumn = ({
                                     On Hold
                                   </Badge>
                                 ) : null}
+                                {(() => {
+                                  // Round 5 (P4): the step waits for the client, or is the client's own step.
+                                  const wait = task.verified ? null : clientWaitBadge(clientWaits?.get?.(task.uniqueKey));
+                                  if (!wait) return null;
+                                  return (
+                                    <Badge
+                                      variant="outline"
+                                      title={wait.title}
+                                      className={cn(
+                                        "no-underline uppercase text-[9px] tracking-wider py-0 px-1.5 h-4",
+                                        wait.tone === "waiting"
+                                          ? "bg-amber-50 text-amber-700 border-amber-200"
+                                          : wait.tone === "received"
+                                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                            : "bg-sky-50 text-sky-700 border-sky-200"
+                                      )}
+                                    >
+                                      {wait.text}
+                                    </Badge>
+                                  );
+                                })()}
                               </span>
+                              {(() => {
+                                const wait = task.verified ? null : clientWaits?.get?.(task.uniqueKey);
+                                return wait && wait.state !== "received" ? (
+                                  <span className="text-xs text-muted-foreground mt-0.5 no-underline">
+                                    {wait.state === "waiting" ? "Waiting for the client: " : "The client sends: "}
+                                    {wait.label}
+                                  </span>
+                                ) : null;
+                              })()}
                               {task.timeline && (
                                 <span className="text-xs text-muted-foreground mt-0.5 no-underline">
                                   Due: {task.timeline}

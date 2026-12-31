@@ -15,6 +15,7 @@
 import { createHmac } from "node:crypto";
 import { createInstallmentLinkService, loadProjectForPlan, planForProject, PAYMENT_LINK_STATUS } from "../payments/installment-links.js";
 import { recordProjectInstallmentPayment } from "../../../services/project-installment-payment.service.js";
+import { recordProjectExtraPayment } from "../payments/extra-links.js"; // round 5 (P5)
 import { formatRupees, installmentAmounts } from "../payments/payment-points.js";
 import { clonePaymentPlan, defaultPaymentPlanFor } from "../../projects/service-payment-plan.js";
 
@@ -126,6 +127,8 @@ export const createSandboxPayments = ({ world, now = () => new Date(), projectId
     now: () => new Date(now()).getTime(),
     logger,
     recordPayment: record,
+    // Round 5 (P5): a paid extra work link (2001 to 2999), recorded as production does (real-service.js).
+    recordExtraPayment: (args) => recordProjectExtraPayment({ prisma: world, now, logger, ...args, deps: { notifyUser: deps.notifyUser } }),
     alertTeam: async (alert) => {
       alerts.push(alert);
     },

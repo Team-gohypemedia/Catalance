@@ -7,6 +7,9 @@ import { buildPlan as realBuildPlan, createPlanStore as realCreatePlanStore } fr
 import { atIst } from "../clock.js";
 import { checkOutgoing } from "../guard.js";
 import { getSopFromTitle } from "../../../../../src/shared/data/sopTemplates.js";
+import { everyEventTo } from "../event-handling.js";
+// Round 5 (P2): tests about the manager's alerts run with every event set to "The manager" (Rules → Who handles each event).
+const MANAGER = everyEventTo("manager");
 
 // Round 3: tasks go to their lead role (SOP assignedRole, else phase 1 = client, phase 4 = PM). These tests are
 // about the expert's daily work, so the projects' agreed step list (the website steps) marks every step as the expert's.
@@ -415,7 +418,7 @@ test("done without a link -> claimed done (not verified) and the AI asks for the
 });
 
 test("done with a working link -> verified, pending until the client approves; 'looks good, approved' -> completed", async () => {
-  const w = makeWorld();
+  const w = makeWorld({ rules: { clientApproves: "per_task" } }); // round 5 (P1): the client approves each task
   const id = await startP1(w);
   w.setTime(day(MON, 10));
   await w.engine.runDaily(id);
@@ -451,7 +454,7 @@ test("done with a working link -> verified, pending until the client approves; '
 });
 
 test("link that does not show the work stays claimed done; a link that cannot be opened goes to the PM", async () => {
-  const w = makeWorld();
+  const w = makeWorld({ rules: MANAGER });
   const id = await startP1(w);
   w.setTime(day(MON, 10));
   await w.engine.runDaily(id);
@@ -520,14 +523,14 @@ test("change request -> change task at the top of the next task message and revi
   const result = await w.engine.resolveEscalation(fourth[0].id, { decision: "APPROVED", instruction: "ok one more round", userId: "pm_1" });
   assert.ok(result.actions.includes("change_task_added"));
   assert.equal(w.tasks(id).filter((task) => task.isChangeRequest).length, 3);
-  assert.match(w.tasks(id).filter((task) => task.isChangeRequest).find((task) => task.revisionRound === null).title, /^Extra change \(approved by Catalance\): change 3\. Client's words: "change number 3"$/);
+  assert.match(w.tasks(id).filter((task) => task.isChangeRequest).find((task) => task.revisionRound === null).title, /^Extra change \(approved by Catalance\): change number 3$/);
   assert.equal(w.prisma.aiPmProject.rows.find((r) => r.id === id).settings.pmInstructions.at(-1).instruction, "ok one more round");
 });
 
 // WS-C: the silent expert is escalated the same evening (Rules silentEscalationHour, 19:00), not a
 // working day after the reminder.
 test("freelancer silent: no reply to the day's tasks by the evening -> escalation the same evening", async () => {
-  const w = makeWorld();
+  const w = makeWorld({ rules: MANAGER });
   const id = await startP1(w);
   w.setTime(day(MON, 10));
   await w.engine.runDaily(id);
@@ -834,7 +837,8 @@ test("work slipping: task 2 days late -> escalation", async () => {
 });
 
 test("client approve button: verified task -> completed, awaiting phase -> approved + PHASE_READY; anything else refused silently", async () => {
-  const w = makeWorld({ rules: { pmConfirmsApproval: true } }); // WS-D: PHASE_READY only when the PM confirms approvals
+  // WS-D: PHASE_READY only when the PM confirms approvals. Round 5 (P1): a task alone is approved only with "Each task".
+  const w = makeWorld({ rules: { pmConfirmsApproval: true, clientApproves: "per_task" } });
   const id = await startP1(w);
   w.setTime(day(MON, 10));
   await w.engine.runDaily(id);
@@ -946,7 +950,7 @@ test("change request with unknown scope (reader isOutsideScope null, no LLM) -> 
 });
 
 test("PM alert whose quoted text the guard would block is replaced by a safe dashboard alert", async () => {
-  const w = makeWorld();
+  const w = makeWorld({ rules: MANAGER });
   const id = await startP1(w);
   w.say("p1", "client_1", "Please pay the rest via my UPI handle meera@okhdfcbank, my password is X1", { type: "MONEY" }, day(MON, 11));
   w.setTime(day(MON, 11, 1));

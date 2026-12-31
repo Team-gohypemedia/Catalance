@@ -215,7 +215,8 @@ test("waiting mode: no tasks, no daily update, no reminders and no expert or lat
 });
 
 test("48 hours with no expert: the fixed client text once and a refund decision for the PM", async () => {
-  const lab = await makeLab();
+  // Round 5 (P2): "The manager" for this event (the built-in table: AI and tell the manager, event-handling.test.mjs).
+  const lab = await makeLab({ settings: { handleNoExpert: "manager" } });
   await lab.engine.startAtPayment(PID, { source: "whatsapp", paidAt: lab.clock.now() });
   lab.clock.add(47 * HOUR);
   await lab.engine.sweep();
@@ -460,6 +461,48 @@ test("start hooks: first payment and WhatsApp 20% start the AI, a hire brings th
   assert.equal(registered.payment, null);
   assert.equal(registered.paid, null);
   assert.equal(registered.proposal, null);
+});
+
+// round 5 (P3): the client chooses the expert (WhatsApp cards or the website), and WhatsApp files reach the expert.
+test("client welcome while no expert: WhatsApp says how to choose on WhatsApp, the website links the proposal page", async () => {
+  {
+    const lab = await makeLab();
+    await lab.world.whatsAppLead.create({ data: { id: "lead_1", projectId: PID, phone: "919000000001", stage: "experts", createdAt: atIst(MONDAY, 9) } });
+    await lab.engine.startAtPayment(PID, { source: "whatsapp", paidAt: lab.clock.now() });
+    const [kickoff] = lab.outbox({ toRole: "CLIENT", kind: "KICKOFF" });
+    assert.match(kickoff.body, /tap Send request on the ones you like, or tap Let us choose/);
+    assert.doesNotMatch(kickoff.body, /confirming the right expert/);
+  }
+  {
+    const lab = await makeLab();
+    await lab.world.whatsAppLead.create({ data: { id: "lead_2", projectId: PID, phone: "919000000001", stage: "sent", createdAt: atIst(MONDAY, 9) } });
+    await lab.engine.startAtPayment(PID, { source: "whatsapp", paidAt: lab.clock.now() });
+    assert.match(lab.outbox({ toRole: "CLIENT", kind: "KICKOFF" })[0].body, /confirming the right expert/, "requests already out: the line as before");
+  }
+  {
+    const lab = await makeLab();
+    await lab.world.proposal.update({ where: { id: lab.people.proposal.id }, data: { status: "REJECTED" } }); // no request yet
+    await lab.engine.startAtPayment(PID, { source: "payment_success", paidAt: lab.clock.now() });
+    const [kickoff] = lab.outbox({ toRole: "CLIENT", kind: "KICKOFF" });
+    assert.match(kickoff.body, /choose the expert for your website and send requests here: https:\/\/catalance\.in\/client\/proposal\?projectId=sandbox_project&action=view/);
+  }
+});
+
+test("files the client sent on WhatsApp before the hire: the expert is told and the project manager gets a note", async () => {
+  const lab = await makeLab({ customSop: EXPERT_LED_WEBSITE });
+  await lab.world.whatsAppLead.create({ data: { id: "lead_3", projectId: PID, phone: "919000000001", stage: "experts", createdAt: atIst(MONDAY, 8) } });
+  for (const [id, messageType, direction] of [["m1", "image", "INBOUND"], ["m2", "document", "INBOUND"], ["m3", "text", "INBOUND"], ["m4", "image", "OUTBOUND"]]) {
+    await lab.world.whatsAppMessage.create({ data: { id, fromPhone: direction === "INBOUND" ? "919000000001" : "910000000000", direction, messageType, createdAt: atIst(MONDAY, 9) } });
+  }
+  await lab.engine.startAtPayment(PID, { source: "whatsapp", paidAt: lab.clock.now() });
+  lab.clock.set(atIst("2027-01-05", 12));
+  await lab.world.proposal.update({ where: { id: lab.people.proposal.id }, data: { status: "ACCEPTED" } });
+  await lab.engine.attachExpert(PID, EXPERT, { mode: "hire" });
+  const [welcome] = lab.outbox({ toRole: "FREELANCER", kind: "KICKOFF" });
+  assert.match(welcome.body, /The client also sent 2 files on WhatsApp before you joined/);
+  const notes = lab.outbox({ toRole: "PM", kind: "NOTE" }).filter((row) => String(row.dedupeKey).startsWith("whatsapp-files:"));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].body, /sent 2 pictures or documents to the Catalance WhatsApp number/);
 });
 
 test("scheduler: the auto-start tick retries failed payment starts even with auto-start off", async () => {

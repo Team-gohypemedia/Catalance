@@ -180,9 +180,12 @@ const EMPTY_ROW_FORM = {
   time: "",
   basic: "",
   recommended: "",
+  // Round 5: the premium version, offered by the AI project manager when a client wants a bigger version of extra work.
+  premium: "",
   // What each plan includes, one item per line (backend price row "includes"). Empty = the bot's own lists.
   includesBasic: "",
   includesRecommended: "",
+  includesPremium: "",
   // null = default (on for Performance Marketing rows, off for the rest).
   adSpendNote: null,
   // round 4 (B1): words that mean a small version of this work ("8 posts"): the one price is then the
@@ -303,10 +306,12 @@ const rowToForm = (row) => ({
   high: row?.high ?? "",
   basic: row?.basic ?? "",
   recommended: row?.recommended ?? "",
+  premium: row?.premium ?? "",
   openEnded: Boolean(row?.openEnded),
   time: row?.time ?? "",
   includesBasic: (row?.includes?.basic || []).join("\n"),
   includesRecommended: (row?.includes?.recommended || []).join("\n"),
+  includesPremium: (row?.includes?.premium || []).join("\n"),
   adSpendNote: typeof row?.adSpendNote === "boolean" ? row.adSpendNote : null,
   smallWords: (Array.isArray(row?.smallWords) ? row.smallWords : []).join("\n"),
   serviceId: row?.serviceId ?? "",
@@ -325,7 +330,7 @@ const validateRowForm = (form, rows, editingIndex, { serviceIds = null } = {}) =
   if (!isWholeRupees(form.low)) errors.push("Low must be a whole number of rupees.");
   if (!isWholeRupees(form.high)) errors.push("High must be a whole number of rupees.");
   if (isWholeRupees(form.low) && isWholeRupees(form.high) && Number(form.low) > Number(form.high)) errors.push("High must be ≥ low.");
-  for (const [field, label] of [["basic", "Basic"], ["recommended", "Recommended"]]) {
+  for (const [field, label] of [["basic", "Basic"], ["recommended", "Recommended"], ["premium", "Premium"]]) {
     if (form[field] === "") continue;
     if (!isWholeRupees(form[field])) errors.push(`${label} must be a whole number of rupees or empty.`);
     else if (Number(form[field]) < Number(form.low) || Number(form[field]) > Number(form.high)) errors.push(`${label} must be between low and high.`);
@@ -333,7 +338,13 @@ const validateRowForm = (form, rows, editingIndex, { serviceIds = null } = {}) =
   if (form.basic !== "" && form.recommended !== "" && Number(form.basic) >= Number(form.recommended)) {
     errors.push("Recommended must be higher than Basic.");
   }
-  for (const [field, label] of [["includesBasic", "What Basic includes"], ["includesRecommended", "What Recommended includes"]]) {
+  if (form.premium !== "" && form.recommended !== "" && Number(form.premium) <= Number(form.recommended)) {
+    errors.push("Premium must be higher than Recommended.");
+  }
+  if (form.premium !== "" && form.recommended === "" && form.basic !== "" && Number(form.premium) <= Number(form.basic)) {
+    errors.push("Premium must be higher than Basic.");
+  }
+  for (const [field, label] of [["includesBasic", "What Basic includes"], ["includesRecommended", "What Recommended includes"], ["includesPremium", "What Premium includes"]]) {
     const items = includeLines(form[field]);
     if (items.length > MAX_INCLUDES) errors.push(`${label}: at most ${MAX_INCLUDES} items.`);
     if (items.some((item) => item.length > MAX_INCLUDE_CHARS)) errors.push(`${label}: at most ${MAX_INCLUDE_CHARS} characters per item.`);
@@ -361,8 +372,11 @@ const formToRow = (form) => {
   };
   if (form.basic !== "") row.basic = Number(form.basic);
   if (form.recommended !== "") row.recommended = Number(form.recommended);
+  if (form.premium !== "") row.premium = Number(form.premium);
   const includes = { basic: includeLines(form.includesBasic), recommended: includeLines(form.includesRecommended) };
-  if (includes.basic.length || includes.recommended.length) row.includes = includes;
+  const includesPremium = includeLines(form.includesPremium);
+  if (includesPremium.length) includes.premium = includesPremium;
+  if (includes.basic.length || includes.recommended.length || includesPremium.length) row.includes = includes;
   // Stored only when it differs from the default of the service.
   if (typeof form.adSpendNote === "boolean" && form.adSpendNote !== adSpendDefault(form.service)) row.adSpendNote = form.adSpendNote;
   const small = includeLines(form.smallWords).map((item) => item.toLowerCase());
@@ -2426,7 +2440,7 @@ export default function AdminWhatsappSalesBot() {
           <DialogHeader>
             <DialogTitle>{editingIndex >= 0 ? "Edit price row" : "Add price row"}</DialogTitle>
             <DialogDescription>
-              Prices in whole rupees, before GST. Leave Basic and Recommended empty to let the bot compute them from the range.
+              Prices in whole rupees, before GST. Leave Basic and Recommended empty to let the bot compute them from the range. Premium is never computed: it is offered only when you fill it in.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-2 md:grid-cols-2">
@@ -2550,6 +2564,20 @@ export default function AdminWhatsappSalesBot() {
               />
             </Field>
             <Field
+              label="Premium (₹, optional)"
+              htmlFor="row-premium"
+              hint="The bigger version. The AI project manager offers it when a client asks for more than Recommended. Empty: a manager handles that ask."
+            >
+              <Input
+                id="row-premium"
+                type="number"
+                min="0"
+                value={rowForm.premium}
+                onChange={(event) => setRowForm((form) => ({ ...form, premium: event.target.value }))}
+                placeholder="not offered"
+              />
+            </Field>
+            <Field
               label="What Basic includes (optional)"
               htmlFor="row-includes-basic"
               hint={`One item per line, up to ${MAX_INCLUDES}. Empty: the bot's own list for the service.`}
@@ -2573,6 +2601,19 @@ export default function AdminWhatsappSalesBot() {
                 value={rowForm.includesRecommended}
                 onChange={(event) => setRowForm((form) => ({ ...form, includesRecommended: event.target.value }))}
                 placeholder={"a product gallery\na WhatsApp order button\nonline orders\nGoogle Maps"}
+              />
+            </Field>
+            <Field
+              label="What Premium includes (optional)"
+              htmlFor="row-includes-premium"
+              hint="Its own full list, one item per line. Used when a client picks the Premium version."
+            >
+              <Textarea
+                id="row-includes-premium"
+                rows={4}
+                value={rowForm.includesPremium}
+                onChange={(event) => setRowForm((form) => ({ ...form, includesPremium: event.target.value }))}
+                placeholder={"a product gallery\nonline orders\nGoogle Maps\na blog\nsearch engine setup"}
               />
             </Field>
             <Field

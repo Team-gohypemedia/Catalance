@@ -57,8 +57,11 @@ export const FIXED_TEXT_KINDS = new Set([
   "DELAY_NOTICE",
   "EXPERT_NOTICE",
   "PM_REPLY", // WS-C: a project manager's own words from a decision card (a person wrote them)
+  "MONEY_ANSWER", // round 5 (P5): the answer to a payment question, built by code from the payment plan
+  "EXTRA_WORK", // round 5 (P5): the quote, link and notes of paid extra work (price table amounts)
+  "EXPERT_OFFER", // round 5 (P3): the offer of a new expert (Rules switch, off by default) and the invite
 ]);
-export const MONEY_OK_KINDS = new Set(["HOLDING", "PAYMENT_REQUEST", "PAYMENT_REMINDER", "HANDOVER", "PM_REPLY"]);
+export const MONEY_OK_KINDS = new Set(["HOLDING", "PAYMENT_REQUEST", "PAYMENT_REMINDER", "HANDOVER", "PM_REPLY", "MONEY_ANSWER", "EXTRA_WORK"]);
 
 /** Guard options for a message of this kind to this role. */
 export const guardOptionsFor = (kind, role) => (MONEY_OK_KINDS.has(String(kind || "")) ? { role, allowMoney: true } : { role });
@@ -190,8 +193,20 @@ export const bodyToHtml = (body) => {
   return out.join("\n");
 };
 
-/** One line for the WhatsApp template parameter (Meta refuses new lines and long space runs there). */
-const templateLine = (body, max = 480) => clamp(String(body ?? "").replace(/\s*\n+\s*/g, " · ").replace(/\s{2,}/g, " "), max);
+/**
+ * One line for the WhatsApp template parameter (Meta refuses new lines and long space runs there).
+ * Round 5 (P1): a text that must be shortened never loses a link: the links (the pay link comes first in a
+ * morning message) then go in front, whole, and the words after them are shortened instead.
+ */
+const TEMPLATE_LINK = /https?:\/\/[^\s<>"]+/gi;
+const templateLine = (body, max = 480) => {
+  const line = String(body ?? "").replace(/\s*\n+\s*/g, " · ").replace(/\s{2,}/g, " ");
+  const cut = clamp(line, max);
+  const links = [...new Set(line.match(TEMPLATE_LINK) || [])];
+  if (cut.length >= line.trim().length || !links.length || links.every((link) => cut.includes(link))) return cut;
+  const rest = links.reduce((text, link) => text.split(link).join(" "), line).replace(/\s{2,}/g, " ").trim();
+  return clamp(`${links.join(" ")} · ${rest}`, max);
+};
 
 const isUniqueViolation = (error) => error?.code === "P2002" || /unique constraint/i.test(String(error?.message || ""));
 
@@ -215,6 +230,9 @@ const blockedReason = (aiProject, role = null) => {
 export const PM_ALERT_GROUPING = Object.freeze({ gatherMs: 2 * 60 * 1000, windowMs: 10 * 60 * 1000 });
 const PM_NOTICE_TYPE = "ai_pm";
 const URGENT_WORDS = /\b(urgent|payments?|paid|refunds?|invoices?|money)\b|₹/i;
+
+/** Round 5 (P2): a PM alert addressed to one chosen person (PERSON_ALERT with toUserId): sent at once, alone. */
+export const isPinnedPmAlert = (row = {}) => String(row?.kind || "") === "PERSON_ALERT" && String(row?.toRole || "").toUpperCase() === "PM" && Boolean(row?.toUserId);
 
 /** Urgent or money PM items never wait for the 10-minute window (only for the short gather). */
 export const isUrgentPmAlert = ({ kind, subject, body, urgent } = {}) =>
@@ -285,8 +303,22 @@ export const createMessenger = ({
     return handle;
   },
   clearTimer = (handle) => clearTimeout(handle),
+  // Round 5 (P3): (row) => a WhatsApp message with buttons for this row, or null for plain text
+  // (expert-replacement.js expertOfferInteractive: the offer of a new expert). Template fallback unchanged.
+  interactiveFor = null,
 } = {}) => {
   const inFlight = new Set();
+  const whatsappMessageOf = (row) => {
+    if (typeof interactiveFor === "function") {
+      try {
+        const message = interactiveFor(row);
+        if (message && typeof message === "object") return message;
+      } catch (error) {
+        logger.warn?.("[AI PM] WhatsApp buttons not built; sending plain text:", error?.message || error);
+      }
+    }
+    return buildText(row.whatsappBody || row.body);
+  };
   const grouping =
     pmAlertGrouping && typeof pmAlertGrouping === "object"
       ? {
@@ -358,6 +390,17 @@ export const createMessenger = ({
   const loadProject = async (projectId) =>
     projectId ? prisma.project.findUnique({ where: { id: projectId }, select: { id: true, title: true, ownerId: true } }).catch(() => null) : null;
 
+  /** Round 5 (P2): the chosen person of a PERSON_ALERT row → { user, source } or null. Never throws. */
+  const pinnedPmPerson = async (row) => {
+    if (!isPinnedPmAlert(row) || typeof prisma.user?.findUnique !== "function") return null;
+    try {
+      const user = await prisma.user.findUnique({ where: { id: row.toUserId }, select: ALERT_USER_SELECT });
+      return user ? { user, source: PM_SOURCE.ROUTED } : null;
+    } catch {
+      return null;
+    }
+  };
+
   const recipientId = (aiProject, toRole, toUserId) => {
     if (toUserId) return toUserId;
     if (toRole === "FREELANCER") return aiProject.freelancerId || null;
@@ -420,7 +463,7 @@ export const createMessenger = ({
     let sessionCode = windowOpen ? null : WINDOW_CLOSED_CODE;
     if (sendWhatsapp && windowOpen) {
       try {
-        const result = await sendWhatsapp(phone, buildText(row.whatsappBody || row.body));
+        const result = await sendWhatsapp(phone, whatsappMessageOf(row));
         if (result?.ok) return { channel: CHANNEL.WHATSAPP, ok: true, id: result.id || null, mode: "session" };
         sessionError = result?.error || "send_failed";
         sessionCode = result?.code ?? null;
@@ -593,10 +636,13 @@ export const createMessenger = ({
     let user = null;
     if (row.toRole === "PM") {
       // Addressed now (WS-A): the current project manager, else the fallbacks, plus the team contacts.
+      // Round 5 (P2): a PERSON_ALERT goes to the person it was addressed to (the manager of the project's
+      // service first); only when that person cannot be read does it fall back to the usual order.
       const rules = await rulesNow();
-      const resolved = await resolvePmPerson({ prisma, aiProject, rules });
+      const pinned = await pinnedPmPerson(row);
+      const resolved = pinned || (await resolvePmPerson({ prisma, aiProject, rules }));
       user = resolved.user;
-      await followProjectManager(aiProject, resolved);
+      if (!pinned) await followProjectManager(aiProject, resolved);
       const contacts = alertContactsOf(rules);
       const skip = reachedKeys(previous);
       for (const channel of sendChannels) {
@@ -758,7 +804,11 @@ export const createMessenger = ({
       summary.blocked += 1;
     }
     if (!ready.length) return;
-    const sent = await deliverGroup(ready, aiProject);
+    // Round 5 (P2): a PERSON_ALERT goes alone, to its person; the rest as one message.
+    const sent = [];
+    for (const row of ready.filter((item) => isPinnedPmAlert(item))) sent.push(await deliver(row, aiProject));
+    const together = ready.filter((item) => !isPinnedPmAlert(item));
+    if (together.length) sent.push(...(await deliverGroup(together, aiProject)));
     for (const row of sent) {
       if (row.status === OUTBOX_STATUS.SENT) summary.sent += 1;
       else if (row.status === OUTBOX_STATUS.PARTIAL) summary.partial += 1;
@@ -838,11 +888,12 @@ export const createMessenger = ({
     if (reasons.length) status = OUTBOX_STATUS.BLOCKED;
     // Fixed admin texts (FIXED_TEXT_KINDS) go out even when client messages wait for a person's check.
     else if (role === "CLIENT" && aiProject.clientMessageMode === MESSAGE_MODE.DRAFT && !FIXED_TEXT_KINDS.has(String(kind || ""))) status = OUTBOX_STATUS.DRAFT;
-    else if (role === "FREELANCER" && aiProject.freelancerMessageMode === MESSAGE_MODE.DRAFT) status = OUTBOX_STATUS.DRAFT;
+    // Round 5 (P3): the invite to an offered expert is a fixed text to someone not on the project yet.
+    else if (role === "FREELANCER" && aiProject.freelancerMessageMode === MESSAGE_MODE.DRAFT && String(kind || "") !== "EXPERT_OFFER") status = OUTBOX_STATUS.DRAFT;
     else if (role !== "PM" && !isWorkingHours(at, workHours)) {
       status = OUTBOX_STATUS.QUEUED;
       scheduledFor = nextOpening(at, workHours);
-    } else if (role === "PM" && grouping) {
+    } else if (role === "PM" && grouping && !isPinnedPmAlert({ kind, toRole: role, toUserId })) {
       // Round 3: waits a moment for the rest of the run, and for the project's 10-minute window.
       status = OUTBOX_STATUS.QUEUED;
       scheduledFor = await pmDueAt(aiProject.id, at, isUrgentPmAlert({ kind, subject, body, urgent }));
@@ -880,7 +931,7 @@ export const createMessenger = ({
       logger.warn?.(`[AI PM] Message ${row.id} (${kind} to ${role}) blocked: ${reasons.join(", ")}`);
       return { outbox: row, status, reasons };
     }
-    const grouped = role === "PM" && Boolean(grouping);
+    const grouped = role === "PM" && Boolean(grouping) && !isPinnedPmAlert(row); // round 5 (P2): a PERSON_ALERT goes alone
     if (status === OUTBOX_STATUS.DRAFT || (scheduledFor && scheduledFor.getTime() > at.getTime())) {
       if (grouped) armPmTimer(aiProject.id, scheduledFor);
       return { outbox: row, status, ...(grouped ? { grouped } : {}) };

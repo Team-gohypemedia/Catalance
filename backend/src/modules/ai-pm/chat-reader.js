@@ -232,6 +232,9 @@ const isApproval = (text) => APPROVAL_RE.test(text) && !NEGATED_APPROVAL_RE.test
 const looksLikeStatus = (text) =>
   STATUS_DONE_RE.test(text) || STATUS_PARTLY_RE.test(text) || STATUS_NOT_RE.test(text) || findLinks(text).length > 0 || /^\s*\d{1,2}\s*[).:\-]?\s+\S/.test(text);
 
+/** Round 5 (P1): the client's own words approve ("approved", "looks good", "theek hai"), not negated, not a question. */
+export const isApprovalText = (text) => isApproval(normalize(String(text || "").replace(/^\s*\[via WhatsApp\]\s*/i, "")));
+
 export const isInjectionAttempt = (text) => INJECTION_RE.test(normalize(text));
 export const isMoneyMessage = (text) => MONEY_RE.test(normalize(text));
 
@@ -781,6 +784,7 @@ export const createChatReader = ({ prisma, llm = null, logger = console } = {}) 
     if (llm?.complete && pending.length) {
       try {
         const reply = await llm.complete({
+          projectId: aiProject?.projectId || null, // AI usage
           messages: buildTagPrompt({ items: pending, openTasks, phases, deliverables: scopeList(proposalScope) }),
           temperature: 0,
           maxTokens: 1200,

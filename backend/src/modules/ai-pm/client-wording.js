@@ -1,7 +1,9 @@
 // WS-B2: plain client wording for SOP steps (used by sop-library.js, composer.js and client-inputs.js).
 //
 //   isVerbFirst(text)                 "Collect credentials…", "Agree on pages", "Set up hosting" → true
+//   isCollectionTitle(title)          round 5: the step IS getting something from the client (see below)
 //   defaultNeedsClientInput(title)    true for steps that are about getting things from the client
+//   defaultClientProvides(title)      round 5: such a step is the client's alone (no expert work)
 //   clientLabelFromTitle(title)       "Collect credentials, hosting access…" → "Access details, hosting access…"
 //   clientAskFromTitle(title)         the same, as the words after "Please share …"
 //   CLIENT_INPUT_SEED                 hand-written labels and asks for the built-in SOP steps
@@ -33,12 +35,34 @@ export const isVerbFirst = (text) => VERB_FIRST_RE.test(clean(text));
 // but never an approval or feedback step ("Obtain final approval…").
 const INPUT_VERB_RE = /^(?:collect|request|gather|obtain)\b/i;
 const NOT_INPUT_RE = /\b(?:approv\w*|feedback|sign[-\s]?off|review)\b/i;
+// Round 5 (P4): "Get …" / "Receive …" only count when the title says it comes from the client ("Get the logo,
+// brand colours and photos from the client"); "Receive the UGC videos" (from creators) is work, not an input.
+const GET_VERB_RE = /^(?:get|receive|source)\b/i;
+const FROM_CLIENT_RE = /\b(?:from|by)\s+(?:the\s+)?(?:client|customer)s?\b|\b(?:client|customer)['’]s\b/i;
+const ASK_CLIENT_RE = /^ask\s+(?:the\s+)?(?:client|customer)\s+(?:for|to\s+(?:send|share|provide|give))\b/i;
+
+/**
+ * Round 5 (P4): true when the step IS getting something from the client (a "collection" step: logo, photos,
+ * brand colours, page text, access): "Collect / Request / Gather / Obtain …", "Get / Receive … from the
+ * client", "Ask the client for …". Never an approval, feedback or review step. Such a step goes only to the
+ * client and is done when the client sends it (client-inputs.js); the expert never gets it as a task.
+ */
+export const isCollectionTitle = (title) => {
+  const text = clean(title);
+  if (!text || NOT_INPUT_RE.test(text)) return false;
+  if (INPUT_VERB_RE.test(text) || ASK_CLIENT_RE.test(text)) return true;
+  return GET_VERB_RE.test(text) && FROM_CLIENT_RE.test(text);
+};
 
 /** True when an SOP step title asks for files, access or details from the client. */
-export const defaultNeedsClientInput = (title) => {
-  const text = clean(title);
-  return Boolean(text) && INPUT_VERB_RE.test(text) && !NOT_INPUT_RE.test(text);
-};
+export const defaultNeedsClientInput = (title) => isCollectionTitle(title);
+
+/**
+ * Round 5 (P4): the default of "the client provides it (no expert work)" for a step that needs the client:
+ * true for a collection title. A step an admin ticked "Needs the client" whose title is the expert's work
+ * ("Design the homepage") is a work step that needs an input: it goes back to the expert once it arrives.
+ */
+export const defaultClientProvides = (title) => isCollectionTitle(title);
 
 // Words the outgoing guard stops in a client message ("share … credentials", "API keys").
 const SAFE_WORDS = [
@@ -51,11 +75,14 @@ const SAFE_WORDS = [
 ];
 const safeWords = (text) => SAFE_WORDS.reduce((value, [pattern, words]) => value.replace(pattern, words), text);
 
-const LEADING_VERB_RE = /^(?:collect|request|gather|obtain|get|receive|share|provide)\s+(?:the\s+|all\s+)?(?:required\s+|needed\s+)?/i;
+const LEADING_VERB_RE = /^(?:(?:ask\s+(?:the\s+)?(?:client|customer)\s+(?:for|to\s+(?:send|share|provide|give)))|collect|request|gather|obtain|get|receive|source|share|provide)\s+(?:the\s+|all\s+)?(?:required\s+|needed\s+)?/i;
+// "… from the client" / "… from the customer" at the end of a title (round 5): the client reads the thing only.
+const FROM_CLIENT_TAIL_RE = /\s+(?:from|by)\s+(?:the\s+)?(?:client|customer)s?\s*[.!]?\s*$/i;
+const CLIENTS_HEAD_RE = /^(?:the\s+)?(?:client|customer)['’]s\s+/i;
 
 /** "Collect credentials, hosting access, and brand guidelines" → "Access details, hosting access, and brand guidelines". */
 export const clientLabelFromTitle = (title) => {
-  const text = clean(safeWords(clean(title).replace(LEADING_VERB_RE, ""))).replace(/[.;:!]+$/, "");
+  const text = clean(safeWords(clean(title).replace(LEADING_VERB_RE, "").replace(CLIENTS_HEAD_RE, "").replace(FROM_CLIENT_TAIL_RE, ""))).replace(/[.;:!]+$/, "");
   if (!text) return "";
   const label = text.length > 80 ? `${text.slice(0, 77).replace(/\s+\S*$/, "")}…` : text;
   return label.charAt(0).toUpperCase() + label.slice(1);

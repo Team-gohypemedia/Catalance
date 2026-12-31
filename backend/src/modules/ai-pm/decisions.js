@@ -44,6 +44,7 @@ import { resolveProjectConversation, serializeChatMessage, whatsappNumber } from
 import { parseDueDate } from "./plan-builder.js";
 import { createAiPmTexts, fillPlaceholders, hasOverride } from "./brain/messages.js";
 import { resolveAiPmSettings } from "./brain/settings.js";
+import { EVENT, HANDLING, PERSON_REQUEST_TYPE, decideHandling, handledByAiData, handlingFor, isHandledByAi } from "./event-handling.js"; // round 5 (P2; P3: isHandledByAi)
 
 const { OPEN, APPROVED, REJECTED, RESOLVED } = ESCALATION_STATUS;
 const ACTIVE_PHASES = [PHASE_STATUS.IN_PROGRESS, PHASE_STATUS.AWAITING_APPROVAL];
@@ -117,6 +118,7 @@ export const ACTIONS_BY_TYPE = Object.freeze({
   DRAFTS_WAITING: ["close"],
   ALERT_FAILED: ["close"],
   PHASE_READY: ["confirm", "close"],
+  [PERSON_REQUEST_TYPE]: ["take_over", "reply_client", "reply_expert", "close"], // round 5 (P2): someone asks for a person
 });
 
 /** The fixed text "Remind the client" sends, per kind of decision. */
@@ -298,6 +300,8 @@ export const createDecisions = (deps) => {
     workHoursOf,
     sendPaymentLink = null, // (ctx, { userId }) → the payments module resends the open link (pay.request_due)
     isExpertTask = null, // (ctx, task) → true when the expert leads the task (task-roles.js, from the SOP)
+    eventGate = null, // round 5 (P2): event-handling.js createEventGate (the in-app notice of "AI and tell the manager")
+    expertReplacement = null, // round 5 (P3): expert-replacement.js (the offer of a new expert, Rules switch, off by default)
   } = deps;
   const stamp = () => new Date(nowFn()).toISOString();
   const taskById = (ctx, id) => (id ? ctx.tasks.find((task) => task.id === id) || null : null);
@@ -356,6 +360,8 @@ export const createDecisions = (deps) => {
 
   /** A decision created without an alert (the project manager was already told about these tasks). */
   const createQuietly = async (ctx, spec) => {
+    // Round 5 (P2): with "AI only" for this event the row is written closed (handled by the AI).
+    const gate = decideHandling(ctx.rules, spec);
     try {
       const row = await prisma.aiPmEscalation.create({
         data: {
@@ -369,9 +375,10 @@ export const createDecisions = (deps) => {
           relatedPhaseId: spec.relatedPhaseId || null,
           status: OPEN,
           dedupeKey: spec.dedupeKey,
+          ...(gate.handling === HANDLING.AI ? handledByAiData(ctx.now, gate) : {}),
         },
       });
-      ctx.run.escalations.push({ at: stamp(), id: row.id, type: row.type, title: row.title, dedupeKey: row.dedupeKey, quiet: true });
+      ctx.run.escalations.push({ at: stamp(), id: row.id, type: row.type, title: row.title, dedupeKey: row.dedupeKey, quiet: true, ...(gate.eventKey ? { event: gate.eventKey, handling: gate.handling } : {}) });
       return row;
     } catch (error) {
       if (error?.code === "P2002") return null;
@@ -451,13 +458,29 @@ export const createDecisions = (deps) => {
       dedupeKey: `expert-firm:${silence.sinceKey}`,
     });
     if (!result || result.duplicate || result.skipped) return;
-    await sendMessage(ctx, {
-      kind: OUTBOX_KIND.NOTE,
-      toRole: "PM",
-      toUserId: ctx.aiProject.humanPmId,
-      composed: firmReminderNote({ projectTitle: ctx.project.title, silence }),
-      dedupeKey: `expert-firm-pm:${silence.sinceKey}`,
-    });
+    // Round 5 (P2): Rules → Who handles each event → "Firm reminder sent to a silent expert": "manager" =
+    // the note on WhatsApp and email (as before), "ai_tell" = one in-app notice, "ai" = nobody is told.
+    const note = firmReminderNote({ projectTitle: ctx.project.title, silence });
+    const handling = handlingFor(ctx.rules, EVENT.FIRM_REMINDER);
+    if (handling === HANDLING.MANAGER) {
+      await sendMessage(ctx, {
+        kind: OUTBOX_KIND.NOTE,
+        toRole: "PM",
+        toUserId: ctx.aiProject.humanPmId,
+        composed: note,
+        dedupeKey: `expert-firm-pm:${silence.sinceKey}`,
+      });
+    } else if (handling === HANDLING.AI_TELL && eventGate) {
+      const told = await eventGate.tellManager({
+        aiProject: ctx.aiProject,
+        project: ctx.project,
+        rules: ctx.rules,
+        row: { id: null, aiProjectId: ctx.aiProject.id, eventKey: EVENT.FIRM_REMINDER, title: note.subject.replace(/^\[Catalance AI PM\]\s*/, ""), whatHappened: note.body.split("\n").slice(1, 3).join(" ") },
+      });
+      ctx.run.messages.push({ at: stamp(), kind: "INFO_NOTICE", toRole: "PM", toUserId: told.userId, inApp: true, event: EVENT.FIRM_REMINDER, ...(told.notified ? {} : { skipped: "no_in_app_notice" }) });
+    } else {
+      logChange(ctx, { entity: "project", id: ctx.aiProject.id, note: "firm reminder sent; the project manager is not told (Rules, Who handles each event: AI only)" });
+    }
     const alert = await prisma.aiPmEscalation.findFirst({ where: { aiProjectId: ctx.aiProject.id, dedupeKey: `expert-silent:${silence.sinceKey}` } });
     if (alert && alert.status === OPEN) {
       await prisma.aiPmEscalation.update({
@@ -478,15 +501,22 @@ export const createDecisions = (deps) => {
     for (const row of silentRows) {
       if (lastMessage && lastMessage >= toTime(row.createdAt)) await autoClose(ctx, row, "The expert replied.", closed);
     }
-    if (ctx.silent || !tracked.expertSilentSince || !stillOwesWork(ctx)) return;
+    // round 5 (P3): the offer of a new expert counts only silences that start after its switch was turned on.
+    if (expertReplacement && !ctx.silent) expertReplacement.arm(ctx);
+    if (ctx.silent || !tracked.expertSilentSince || !stillOwesWork(ctx)) {
+      if (expertReplacement && !ctx.silent && !tracked.expertSilentSince) expertReplacement.settle(ctx); // the expert wrote again
+      return;
+    }
     const silence = expertSilence({ settings: ctx.settings, now: ctx.now, rules: ctx.rules });
     if (!silence) return;
     const projectTitle = ctx.project.title;
+    const offer = expertReplacement ? await expertReplacement.step(ctx, silence) : { clientSaidYes: false, status: null };
 
     if (silence.alert && !silence.takeover) {
       const spec = freelancerSilentEscalation({ projectTitle, silence, reminded: Boolean(ctx.settings.lastDailyTasks?.remindedAt) });
       const row = await raiseEscalation(ctx, spec);
-      if (row) {
+      // Round 5 (P2): an alert the AI handled alone (closed at once) never closes a decision that is still open.
+      if (row && row.status === OPEN) {
         for (const old of silentRows) {
           if (old.dedupeKey !== spec.dedupeKey) await autoClose(ctx, old, "A newer alert about the silent expert replaced this one.", closed);
         }
@@ -494,9 +524,23 @@ export const createDecisions = (deps) => {
     }
     if (silence.firm) await sendFirmReminder(ctx, silence);
     if (silence.takeover) {
-      const row = await raiseEscalation(ctx, expertTakeoverEscalation({ projectTitle, silence }));
+      const spec = expertTakeoverEscalation({ projectTitle, silence });
+      // round 5 (P3, lead decision): "AI only" on a silent expert is right only while the AI replaces the expert
+      // because the client said yes. Otherwise (offer switched off, not answered, declined, no expert free) a
+      // person must know: "AI and tell the manager" (the row stays open with one in-app notice, no WhatsApp or
+      // email). A row closed earlier as "AI only" for this silence gets an open companion row.
+      if (handlingFor(ctx.rules, EVENT.EXPERT_SILENT) === HANDLING.AI && !offer.clientSaidYes) {
+        spec.handling = HANDLING.AI_TELL;
+        const earlier = typeof prisma.aiPmEscalation?.findFirst === "function" ? await prisma.aiPmEscalation.findFirst({ where: { aiProjectId: ctx.aiProject.id, dedupeKey: spec.dedupeKey } }) : null;
+        if (earlier && isHandledByAi(earlier)) spec.dedupeKey = `${spec.dedupeKey}:tell`;
+      }
+      const row = await raiseEscalation(ctx, spec);
       if (!row) return;
-      const stillOpen = await prisma.aiPmEscalation.findMany({ where: { aiProjectId: ctx.aiProject.id, status: OPEN } });
+      // Open alerts fold into the takeover only when the takeover goes to the manager, as before. A takeover
+      // the AI handles (alone, or telling the manager) never closes a decision that was already open
+      // ("New rules now, keep open ones").
+      const toManager = decideHandling(ctx.rules, spec).handling === HANDLING.MANAGER;
+      const stillOpen = row.status === OPEN && toManager ? await prisma.aiPmEscalation.findMany({ where: { aiProjectId: ctx.aiProject.id, status: OPEN } }) : [];
       for (const old of stillOpen || []) {
         if (old.type === ESCALATION_TYPE.FREELANCER_SILENT) await autoClose(ctx, old, "Moved into the takeover decision.", closed);
       }
@@ -593,8 +637,8 @@ export const createDecisions = (deps) => {
           notifyUser(toUserId, {
             type: "chat",
             title: "Project update",
-            message: `${senderName}: ${clip(body, 120)}`,
-            data: { projectId: ctx.aiProject.projectId, conversationId: conversation.id, inAppOnly: true },
+            message: `${senderName}: ${clip(body, 900)}`,
+            data: { projectId: ctx.aiProject.projectId, conversationId: conversation.id, inAppOnly: true, fromPerson: true },
           })
         ).catch(() => null);
       }
@@ -1019,6 +1063,47 @@ export const createDecisions = (deps) => {
     }
   };
 
+  // ------------------------------------------------------------------ a new end date for a project
+
+  /**
+   * Sets the project's planned end (bulk "Set new end date"). Run-logged. `tellClient` (off unless
+   * ticked) sends delay.new_date to the client; a note that could not go out never undoes the date.
+   * → { endDate, previous, unchanged?, laterPart?, clientNotice? }
+   */
+  const setEndDate = async (aiProjectId, { date, tellClient = false, userId = null } = {}) => {
+    const due = parseDate(date, new Date(nowFn()));
+    const day = istDateKey(due);
+    return withLock(aiProjectId, async () => {
+      const ctx = await loadContext(aiProjectId, { kind: RUN_KIND.MANUAL, trigger: `set_end_date${userId ? `:${userId}` : ""}` });
+      const previous = ctx.aiProject.endDate ? istDateKey(ctx.aiProject.endDate) : null;
+      // A part due after the new end still counts as the planned end (ops-alerts.js plannedEnd).
+      const laterPart = ctx.phases.some((phase) => phase.status !== PHASE_STATUS.APPROVED && phase.dueDate && istDateKey(phase.dueDate) > day);
+      if (previous === day) return { endDate: day, previous, unchanged: true, laterPart };
+      let clientNotice = null;
+      await runWithLog(ctx, async () => {
+        await prisma.aiPmProject.update({ where: { id: aiProjectId }, data: { endDate: due } });
+        logChange(ctx, { entity: "project", id: aiProjectId, action: "set_end_date", by: userId, set: { endDate: day, previousEndDate: previous } });
+        if (!tellClient) return;
+        try {
+          const vars = { name: firstName(ctx.client), label: ctx.t(clientLabelKey(ctx)), item: "the whole project", date: longDate(due) };
+          const sent = await deliverForPm(ctx, {
+            kind: OUTBOX_KIND.DELAY_NOTICE,
+            toRole: SENDER_ROLE.CLIENT,
+            subject: ctx.t("delay.subject.client", { title: ctx.project.title }),
+            body: fixedText(ctx, "delay.new_date", vars, languageFor(ctx, SENDER_ROLE.CLIENT)),
+            dedupeKey: `delay-date:project:${aiProjectId}:${day}`,
+            userId,
+          });
+          clientNotice = { ...sent, words: SENT_WORDS(sent) };
+        } catch (error) {
+          logger.warn?.("[AI PM] could not tell the client about the new end date:", error?.message || error);
+          clientNotice = { error: String(error?.message || error) };
+        }
+      });
+      return { endDate: day, previous, laterPart, ...(clientNotice ? { clientNotice } : {}) };
+    });
+  };
+
   // ------------------------------------------------------------------ catalog for the page
 
   const catalog = async () => {
@@ -1053,5 +1138,5 @@ export const createDecisions = (deps) => {
     };
   };
 
-  return { checkTiming, runAction, bulkResolve, notifyDateMoved, catalog };
+  return { checkTiming, runAction, bulkResolve, notifyDateMoved, setEndDate, catalog };
 };

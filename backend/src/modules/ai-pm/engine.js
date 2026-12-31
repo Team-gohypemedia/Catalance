@@ -1,7 +1,11 @@
 // AI project manager engine (CONTRACTS.md section D). Runs the daily loop, the follow-up, chat events
 // and the 15-minute sweep for each project, one project at a time, each with its own context.
-// A human project manager stays in charge: the AI never approves phases, never marks payment steps,
-// never changes scope / price / deadline / freelancer, and never answers money questions.
+// A human project manager stays in charge: the AI never approves a phase or releases a payment, never marks
+// payment steps, never changes scope / price / deadline on its own, and never writes an amount. It changes the
+// expert or adds paid extra work only after the client says yes, and only when the team switched that on.
+// Round 5 (P5): it answers payment questions from the payment plan with fixed texts (money-answers.js) and adds
+// paid extra work from the price table (extras.js). Round 5 (P3): it offers a matched expert when the expert is
+// silent and changes the expert once the client tapped Switch and that expert accepted (expert-replacement.js).
 // Every action of a run is appended to that run's AiPmRunLog with an ISO timestamp.
 //
 // Training (Admin → AI PM Control, brain/README.md): `deps.getBrain()` gives the published training
@@ -30,7 +34,7 @@ import {
   WAITING_ON,
 } from "./constants.js";
 import { addWorkingDays, atIst, istDateKey, isWorkingDay, workingHoursBetween } from "./clock.js";
-import { createAiPmTexts } from "./brain/messages.js";
+import { createAiPmTexts, hasOverride } from "./brain/messages.js";
 import { serviceNotesFor } from "./brain/runtime.js";
 import { resolveAiPmSettings } from "./brain/settings.js";
 import { detectLanguage } from "./composer.js";
@@ -72,12 +76,14 @@ import {
   takeCarriedFacts,
   withHeld,
 } from "./client-replies.js";
-import { isMoneyMessage, isRefundRequest, looksLikeRequest } from "./chat-reader.js";
+import { isApprovalText, isMoneyMessage, isRefundRequest, looksLikeRequest } from "./chat-reader.js";
 import { createExpertFlow } from "./expert-flow.js"; // WS-E: kickoff at payment, the expert joins or changes
+import { createExpertReplacement } from "./expert-replacement.js"; // round 5 (P3): the offer of a new expert
 import { isWaitingForExpert } from "./expert-handoff.js";
 import { createDecisions } from "./decisions.js"; // WS-C
-import { createClientInputs } from "./client-inputs.js"; // WS-B2
+import { createClientInputs, saysSent } from "./client-inputs.js"; // WS-B2 (round 5 P1: saysSent)
 import { applyProgressToPlan, progressFromProject } from "./plan-builder.js";
+import { planFitFor, planFitRecord } from "./plan-fit.js"; // round 5 (P4)
 import { getSopFromTitle } from "../../../../src/shared/data/sopTemplates.js";
 import { resolveProjectPaymentPlan } from "../projects/project-payment-plan.js";
 import { buildPhaseOrderMap, isTaskPhaseLockedByPayment } from "../../../../src/shared/lib/project-verification-gates.js";
@@ -87,8 +93,19 @@ import { createMonthlyBilling, findMonthlyProjectIdsWith } from "./billing/month
 import { LEAD_ROLE, leadRoleOfTask, leadRolesForProject, withLeadRoles } from "./task-roles.js";
 import { aiTaskSyncPatch, taskKeySet } from "./task-sync.js";
 import { hasChangeLimit, maxForTexts } from "./change-limit.js"; // round 4: 0 = no limit on change rounds
+// Round 5 (P2): Rules → Who handles each event (the gate of every decision) and requests for a person.
+import { HANDLING, createEventGate, decideHandling, handledByAiData } from "./event-handling.js";
+import { createPersonRequests } from "./person-request.js";
+// Round 5 (P5): payment questions answered from the plan, and paid extra work from the price table.
+import { ANSWERABLE_INTENTS, MONEY_INTENT, asksForNewWork, createMoneyAnswers, moneyPartsOf } from "./money-answers.js";
+import { createExtras } from "./extras.js";
 
 const DONE_TASK_STATUSES = [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED, TASK_STATUS.COMPLETED];
+// Round 5 (P1): the built-in Hindi / Hinglish of Messages → "Client approves before the part is ready".
+const EARLY_APPROVAL_LOCAL = Object.freeze({
+  hi: "ठीक है। पूरा हिस्सा तैयार होने पर आपको उसकी एक ही मंज़ूरी भेजी जाएगी।",
+  hinglish: "Noted. Poora part ready hone par aapko uske liye ek hi approval bheja jayega.",
+});
 const LANGUAGES = ["en", "hi", "hinglish"];
 // A short English message ("ok", "1 done https://…") says nothing about how a person writes: their
 // remembered language changes to English only from a message with at least this many words.
@@ -302,6 +319,8 @@ export const createAiPmEngine = (deps = {}) => {
   } = deps;
   const nowFn = deps.now || (() => new Date());
   const stamp = () => new Date(nowFn()).toISOString();
+  // Round 5 (P2): the in-app notice of "AI and tell the manager" (Rules → Who handles each event).
+  const eventGate = createEventGate({ prisma, notifyUser: typeof deps.notifyUser === "function" ? deps.notifyUser : null, logger });
 
   // ---------------- training (AI PM Control) ----------------
   const getBrain = typeof deps.getBrain === "function" ? deps.getBrain : async () => null;
@@ -452,7 +471,10 @@ export const createAiPmEngine = (deps = {}) => {
     let result;
     try {
       result = await fn(ctx);
-      carryFacts(ctx, { skip: ctx.tasks.map((task) => ctx.t("fact.task_ready", { task: task.title })) }); // WS-B1
+      // WS-B1: "ready for your review" is not repeated (the update lists what waits for the client). Round 5 (P1):
+      // the facts use the client's names of the tasks; "finished" (one approval per part) is kept for the update,
+      // which drops it when the task is not finished any more (currentFacts).
+      carryFacts(ctx, { skip: readyFactsOf(ctx, ctx.tasks, ["fact.task_ready"]) });
     } catch (error) {
       failure = error;
       logger.error?.(`[AI PM] ${ctx.run.kind} run failed for ${ctx.aiProject.id}:`, error?.message || error);
@@ -495,7 +517,37 @@ export const createAiPmEngine = (deps = {}) => {
     return null;
   };
 
-  const sendMessage = async (ctx, { kind, toRole, toUserId, composed, dedupeKey, channels }) => {
+  // ---------------- round 5 (P1): one morning message to the client ----------------
+  // During the morning run (runDaily) the payment reminder / link and the request or reminder for files are
+  // not sent one by one: sendMessage keeps them (with the caller's `after`, which records counters and dates
+  // once the one message really went out) and flushMorning sends ONE message built from the state at that
+  // moment: payment first (fixed text, never reworded, the pay link never cut), then the files, then the
+  // work update. Rules "What the morning message includes" (morningIncludes) picks the parts merged.
+  const MORNING_PART_OF = Object.freeze({
+    [OUTBOX_KIND.PAYMENT_REMINDER]: "PAYMENT",
+    [OUTBOX_KIND.PAYMENT_REQUEST]: "PAYMENT",
+    [OUTBOX_KIND.INPUT_REQUEST]: "INPUTS",
+    [OUTBOX_KIND.INPUT_CHASE]: "INPUTS",
+  });
+  const MORNING_DEFAULT_PARTS = Object.freeze(["INPUTS", "PAYMENT", "PROGRESS"]);
+  const morningPartsOf = (rules) => new Set(Array.isArray(rules?.morningIncludes) && rules.morningIncludes.length ? rules.morningIncludes : MORNING_DEFAULT_PARTS);
+
+  /**
+   * Every message to a person goes through here. `after(result, { dedupeKey })` (optional) runs once the
+   * message was written (or skipped); for a part of the morning message it runs when that one message is sent.
+   */
+  const sendMessage = async (ctx, spec) => {
+    const part = ctx.morning && !ctx.morning.closed && spec?.toRole === SENDER_ROLE.CLIENT ? MORNING_PART_OF[spec.kind] : null;
+    if (part && ctx.morning.include.has(part) && normalizeComposed(spec.composed)) {
+      ctx.morning.parts.push({ part, kind: spec.kind, composed: normalizeComposed(spec.composed), dedupeKey: spec.dedupeKey || null, after: spec.after || null });
+      return { deferred: "morning" };
+    }
+    const result = await deliver(ctx, spec);
+    if (typeof spec?.after === "function") await spec.after(result || {}, { dedupeKey: spec.dedupeKey || null });
+    return result;
+  };
+
+  const deliver = async (ctx, { kind, toRole, toUserId, composed, dedupeKey, channels }) => {
     const message = normalizeComposed(composed);
     const entry = { at: stamp(), kind, toRole, toUserId: toUserId || null, dedupeKey: dedupeKey || null };
     // How the composer wrote it (language, AI wording, which trained texts it used): kept in the run log.
@@ -609,6 +661,9 @@ export const createAiPmEngine = (deps = {}) => {
     const aiProjectId = ctx.aiProject.id;
     const existing = await prisma.aiPmEscalation.findFirst({ where: { aiProjectId, dedupeKey: spec.dedupeKey } });
     if (existing) return null;
+    // Round 5 (P2): Rules → Who handles each event. "ai": the row is written closed (handled by the AI)
+    // and nobody is alerted; "ai_tell": open row + one in-app notice; "manager": open row + alert (as before).
+    const gate = decideHandling(ctx.rules, spec);
     let row;
     try {
       row = await prisma.aiPmEscalation.create({
@@ -624,13 +679,30 @@ export const createAiPmEngine = (deps = {}) => {
           relatedPhaseId: spec.relatedPhaseId || null,
           status: ESCALATION_STATUS.OPEN,
           dedupeKey: spec.dedupeKey,
+          ...(gate.handling === HANDLING.AI ? handledByAiData(ctx.now, gate) : {}),
         },
       });
     } catch (error) {
       if (isP2002(error)) return null;
       throw error;
     }
-    ctx.run.escalations.push({ at: stamp(), id: row.id, type: row.type, title: row.title, dedupeKey: row.dedupeKey });
+    ctx.run.escalations.push({
+      at: stamp(),
+      id: row.id,
+      type: row.type,
+      title: row.title,
+      dedupeKey: row.dedupeKey,
+      ...(gate.eventKey ? { event: gate.eventKey, handling: gate.handling, ...(gate.floored ? { floored: true } : {}) } : {}),
+    });
+    if (gate.handling === HANDLING.AI) {
+      logChange(ctx, { entity: "escalation", id: row.id, type: row.type, set: { status: row.status }, why: `handled by the AI alone (Rules, Who handles each event: ${gate.eventKey})` });
+      return row;
+    }
+    if (gate.handling === HANDLING.AI_TELL) {
+      const told = await eventGate.tellManager({ aiProject: ctx.aiProject, project: ctx.project, rules: ctx.rules, row, userId: spec.alertUserId || null });
+      ctx.run.messages.push({ at: stamp(), kind: "INFO_NOTICE", toRole: "PM", toUserId: told.userId, inApp: true, escalationId: row.id, ...(told.notified ? {} : { skipped: "no_in_app_notice" }) });
+      return row;
+    }
     let composed =
       (await compose(
         ctx,
@@ -663,9 +735,10 @@ export const createAiPmEngine = (deps = {}) => {
     const pmLink = typeof deps.pmPageUrl === "function" ? deps.pmPageUrl(ctx.project?.id || ctx.aiProject.projectId) : null;
     if (pmLink && !String(composed.body || "").includes(pmLink)) composed = { ...composed, body: `${composed.body}\nOpen the project: ${pmLink}` };
     await sendMessage(ctx, {
-      kind: OUTBOX_KIND.ESCALATION,
+      // Round 5 (P2): a request for a person goes to the chosen manager (person-request.js), alone.
+      kind: spec.alertUserId ? OUTBOX_KIND.PERSON_ALERT : OUTBOX_KIND.ESCALATION,
       toRole: "PM",
-      toUserId: ctx.aiProject.humanPmId,
+      toUserId: spec.alertUserId || ctx.aiProject.humanPmId,
       composed,
       dedupeKey: `esc:${spec.dedupeKey}`,
     });
@@ -688,7 +761,8 @@ export const createAiPmEngine = (deps = {}) => {
 
   // Round 3: each task goes to its lead (task-roles.js). An SOP task's role comes from the SOP; a client
   // change is the expert's; a task a project manager added has no role and goes by its waitingOn.
-  const roleOf = (ctx, task) => leadRoleOfTask(task, ctx?.taskRoles instanceof Map ? ctx.taskRoles : null);
+  // Round 5 (P4): with the SOP step meta, a step the client provides is the client's (never in an expert list).
+  const roleOf = (ctx, task) => leadRoleOfTask(task, ctx?.taskRoles instanceof Map ? ctx.taskRoles : null, ctx?.stepMeta instanceof Map ? ctx.stepMeta : null);
   /** The expert's task: sent in the daily list and reminders, and counted for the silent expert. */
   const forExpert = (ctx, task) => {
     const role = roleOf(ctx, task);
@@ -697,14 +771,35 @@ export const createAiPmEngine = (deps = {}) => {
 
   // WS-B2: files and access from the client (client-inputs.js), with the engine's own writes and messages.
   const clientInputs = createClientInputs({ prisma, sopLibrary, logger, updateTask, updatePhase, sendMessage, compose, raiseEscalation, logChange, taskById, phaseById, tasksOfPhase, leadOf: roleOf });
+  // Round 5 (P2): requests for a person (deps.findMappedManager: tests; default pm-per-service.js).
+  const personRequests = createPersonRequests({
+    prisma,
+    raiseEscalation: (...args) => raiseEscalation(...args),
+    sendMessage: (...args) => sendMessage(...args),
+    logChange,
+    languageFor: (...args) => languageFor(...args),
+    logger,
+    ...(typeof deps.findMappedManager === "function" ? { findMapped: deps.findMappedManager } : {}),
+  });
+
+  // Round 5 (P1): Rules "Client approves": "per_phase" (default, running projects too) = one approval for a
+  // whole part; "per_task" = the client approves each checked task (the behaviour before round 5).
+  const perPhase = (ctx) => ctx?.rules?.clientApproves !== "per_task";
 
   const approvalItemForPhase = (ctx, phase) => {
     const phaseTasks = tasksOfPhase(ctx, phase);
     const links = phaseTasks.map((task) => task.workLink).filter(Boolean);
+    // Round 5 (P1): every link of the part, one line each in the one approval request (not only the last link).
+    const pieces = [];
+    for (const task of phaseTasks) {
+      const link = String(task.workLink || "").trim();
+      if (link && !pieces.some((piece) => piece.link === link)) pieces.push({ name: clientInputs.nameOf(ctx, task), link });
+    }
     return {
       name: phase.name,
       link: links[links.length - 1] || null,
       links,
+      pieces,
       whatToCheck: phaseTasks.map((task) => `${clientInputs.nameOf(ctx, task)}${task.workLink ? ` (${task.workLink})` : ""}`).join("; "), // WS-B2: client labels
     };
   };
@@ -716,7 +811,8 @@ export const createAiPmEngine = (deps = {}) => {
       if (phase.status === PHASE_STATUS.AWAITING_APPROVAL && !changeHoldsPhase(ctx, phase)) items.push({ type: "phase", id: phase.id, ...approvalItemForPhase(ctx, phase) });
     }
     for (const task of ctx.tasks) {
-      if (task.status === TASK_STATUS.VERIFIED && task.waitingOn === WAITING_ON.CLIENT) {
+      // Round 5 (P1): one approval per part: a checked task is never put to the client on its own.
+      if (task.status === TASK_STATUS.VERIFIED && task.waitingOn === WAITING_ON.CLIENT && !perPhase(ctx)) {
         const phase = phaseById(ctx, task.phaseId);
         if (phase?.status === PHASE_STATUS.AWAITING_APPROVAL || changeHoldsTask(ctx, task)) continue;
         // WS-B2: the client label; the expert's "done means" and notes never reach the client.
@@ -792,6 +888,7 @@ export const createAiPmEngine = (deps = {}) => {
     sendDailyTasks: (...args) => sendDailyTasks(...args),
     markVerified: (options) => markSopTasksVerified({ prisma, ...options }),
     phaseReadySpec: phaseReadyEscalation,
+    onExtraApproved: (...args) => extras.afterApproved(...args), // round 5 (P5): the client approved a paid extra part
   });
 
   // Round 4 (F): monthly billing for social media, SEO and ads (billing/monthly-billing.js).
@@ -807,6 +904,31 @@ export const createAiPmEngine = (deps = {}) => {
     logChange: (...args) => logChange(...args),
     languageFor: (...args) => languageFor(...args),
     updatePhase: (...args) => updatePhase(...args),
+  });
+
+  // Round 5 (P5): payment answers (money-answers.js) and paid extra work (extras.js).
+  const getPaymentsService = () => (typeof deps.payments === "function" ? deps.payments() : deps.payments || null);
+  const moneyAnswers = createMoneyAnswers({
+    logger,
+    getPayments: getPaymentsService,
+    ...(typeof deps.paymentsPageUrl === "function" ? { paymentsPageUrl: deps.paymentsPageUrl } : {}),
+    loadMoney: (ctx) => paymentPoints.loadMoney(ctx),
+    billingStore: monthlyBilling.store || null,
+    ...(typeof monthlyBilling.longDate === "function" ? { longDate: monthlyBilling.longDate } : {}),
+    sendMessage: (...args) => sendMessage(...args),
+    logChange: (...args) => logChange(...args),
+    languageFor: (...args) => languageFor(...args),
+  });
+  const extras = createExtras({
+    prisma,
+    logger,
+    getPayments: getPaymentsService,
+    ...(typeof deps.getPriceTable === "function" ? { getPriceTable: deps.getPriceTable } : {}),
+    sendMessage: (...args) => sendMessage(...args),
+    raiseEscalation: (...args) => raiseEscalation(...args),
+    sendHolding: (...args) => sendHolding(...args),
+    logChange: (...args) => logChange(...args),
+    languageFor: (...args) => languageFor(...args),
   });
 
   const approvePhase = async (ctx, phase, message) => {
@@ -929,7 +1051,7 @@ export const createAiPmEngine = (deps = {}) => {
         try {
           check = await verifier.verify({
             url: link,
-            task: { title: task.title, description: task.description, doneDefinition: task.doneDefinition },
+            task: { title: task.title, description: task.description, doneDefinition: task.doneDefinition, projectId: ctx.aiProject.projectId },
             serviceNotes: serviceNotesFor(ctx.brain, ctx.aiProject.serviceKey),
           });
         } catch (error) {
@@ -945,7 +1067,8 @@ export const createAiPmEngine = (deps = {}) => {
         };
         if (result === VERIFICATION.VERIFIED) {
           await updateTask(ctx, task, { ...base, status: TASK_STATUS.VERIFIED, waitingOn: WAITING_ON.CLIENT, verifiedAt: ctx.now }, "link opened, work seen");
-          ctx.moved.push(ctx.t("fact.task_ready", { task: clientInputs.nameOf(ctx, task) })); // WS-B2: client label
+          // WS-B2: client label. Round 5 (P1): with one approval per part the client checks it with its part.
+          ctx.moved.push(ctx.t(perPhase(ctx) ? "fact.task_finished" : "fact.task_ready", { task: clientInputs.nameOf(ctx, task) }));
           verifiedNow.push(task);
         } else {
           await updateTask(ctx, task, { ...base, status: TASK_STATUS.CLAIMED_DONE, waitingOn: WAITING_ON.FREELANCER }, `link check: ${result}`);
@@ -971,7 +1094,9 @@ export const createAiPmEngine = (deps = {}) => {
 
     // Ask the client to approve each newly checked item, unless its whole phase is now ready
     // (then one phase approval request goes out instead).
-    if (ctx.silent) return;
+    // Round 5 (P1): with one approval per part (Rules, default) no task is asked on its own: the part's
+    // request goes out from checkPhaseReadiness once every task of the part is checked.
+    if (ctx.silent || perPhase(ctx)) return;
     for (const task of verifiedNow) {
       const phase = phaseById(ctx, task.phaseId);
       const phaseTasks = phase ? tasksOfPhase(ctx, phase) : [];
@@ -997,7 +1122,59 @@ export const createAiPmEngine = (deps = {}) => {
     }
   };
 
+  /**
+   * Round 5 (P1): the fixed reply to an approval that came before its part is ready ("You will get one
+   * approval for the whole part when it is ready"). Nothing is approved. A fixed text (HOLDING kind), so
+   * it goes out even when client messages are drafts; at most once per client message and once a day.
+   */
+  const sendEarlyApprovalReply = async (ctx, message) => {
+    if (ctx.silent) return null;
+    const today = istDateKey(ctx.now);
+    if (ctx.settings.earlyApprovalReplyDate === today) {
+      logChange(ctx, { entity: "approval", note: "approval before the part is ready: the reply was already sent today" });
+      return { skipped: "early_reply_sent_today" };
+    }
+    const language = languageFor(ctx, SENDER_ROLE.CLIENT);
+    const body = language !== "en" && !hasOverride(ctx.brain?.messages, "approval.early") && EARLY_APPROVAL_LOCAL[language] ? EARLY_APPROVAL_LOCAL[language] : ctx.t("approval.early");
+    const result = await sendMessage(ctx, {
+      kind: OUTBOX_KIND.HOLDING,
+      toRole: SENDER_ROLE.CLIENT,
+      toUserId: ctx.client?.id || message?.senderId || null,
+      composed: { subject: ctx.t("subject.hold", { title: ctx.project?.title || "Your project" }), body },
+      dedupeKey: `approval-early:${message?.id || today}`,
+    });
+    if (!result?.skipped) ctx.settings.earlyApprovalReplyDate = today;
+    logChange(ctx, { entity: "approval", note: "the client approved before the part was ready: nothing approved, the fixed reply was sent" });
+    return result;
+  };
+
+  /**
+   * Round 5 (P1): one approval per part. Any approval while a part waits for it resolves to that part (the
+   * linked task's part when several wait). Before a part is ready: the fixed reply, nothing changes, and
+   * tasks already completed stay completed.
+   */
+  const approveForPhase = async (ctx, message, tag) => {
+    const linked = taskById(ctx, tag?.linkedTaskId);
+    const awaiting = ctx.phases.filter((phase) => phase.status === PHASE_STATUS.AWAITING_APPROVAL);
+    const linkedPhase = linked ? awaiting.find((phase) => phase.id === linked.phaseId) || null : null;
+    if (linkedPhase) return approvePhase(ctx, linkedPhase, message);
+    if (awaiting.length === 1) return approvePhase(ctx, awaiting[0], message);
+    if (awaiting.length > 1) {
+      return raiseEscalation(
+        ctx,
+        unclearEscalation({ projectTitle: ctx.project.title, message, reason: "It is an approval, but more than one part waits for the client's approval and it is not clear which one it is for." })
+      );
+    }
+    if (linked && linked.status === TASK_STATUS.COMPLETED) return null;
+    // Work that is checked but whose part is not complete yet (or the task the client named).
+    const open = ctx.phases.filter((phase) => [PHASE_STATUS.IN_PROGRESS, PHASE_STATUS.PENDING].includes(phase.status)).map((phase) => phase.id);
+    const ready = ctx.tasks.some((task) => [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED].includes(task.status) && open.includes(task.phaseId));
+    if (!linked && !ready) return null; // a friendly "looks good" with nothing to approve
+    return sendEarlyApprovalReply(ctx, message);
+  };
+
   const handleApproval = async (ctx, message, tag) => {
+    if (perPhase(ctx)) return approveForPhase(ctx, message, tag); // round 5 (P1)
     const linked = taskById(ctx, tag.linkedTaskId);
     if (linked) {
       const phase = phaseById(ctx, linked.phaseId);
@@ -1367,6 +1544,11 @@ export const createAiPmEngine = (deps = {}) => {
   const handleMoney = async (ctx, message) => {
     const isClient = message.senderRole === SENDER_ROLE.CLIENT;
     const refund = isClient && isRefundRequest(message.content);
+    // Round 5 (P5): what the payment plan can answer is answered; a price for new work is quoted (extras on).
+    if (isClient && !refund && !ctx.silent && (moneyAnswers.enabled(ctx) || extras.enabled(ctx))) {
+      const handled = await answerMoney(ctx, message);
+      if (handled) return handled.row || null;
+    }
     const held = isClient ? await sendHolding(ctx, message, refund ? HOLD.REFUND : HOLD.MONEY) : null;
     const spec = refund
       ? refundEscalation({ projectTitle: ctx.project.title, message, held: Boolean(held && !held.skipped) })
@@ -1378,6 +1560,81 @@ export const createAiPmEngine = (deps = {}) => {
       if (others.length && others.length < all.length) await handleQuestion(ctx, message, null, { parts: others, decided: true });
     }
     return row;
+  };
+
+  /**
+   * Round 5 (P5): a client's money message, part by part (money-answers.js). Status, next payment, amount, link
+   * and invoice parts get one fixed answer from the payment plan (Rules "The AI answers payment questions"); a
+   * price for new work is quoted from the price table (Rules "The AI prices extra work"). Everything else (a
+   * discount, cancelling, other money talk, new work no price row fits) goes to a person as before: a holding
+   * reply and a decision, gated by Rules → Who handles each event (no row fits: always a manager). → null when
+   * the AI did nothing (handleMoney then works exactly as before), else { row }.
+   */
+  const answerMoney = async (ctx, message) => {
+    const parts = moneyPartsOf(message.content);
+    const moneyParts = parts.filter((part) => part.intent);
+    if (!moneyParts.length) return null;
+    const leftovers = [];
+    let quoted = false;
+    let quotedWhole = false; // the price went out for the whole message ("Can you also add a logo? What is the price?")
+    for (const part of moneyParts.filter((item) => item.intent === MONEY_INTENT.EXTRA_PRICE)) {
+      if (quotedWhole) break;
+      const quote = extras.enabled(ctx) ? await extras.tryQuote(ctx, message, { text: part.part, wholeText: message.content }) : null;
+      if (quote?.quoted) {
+        quoted = true;
+        quotedWhole = Boolean(quote.usedWhole);
+        continue;
+      }
+      // No row fits new work the client asked for (or the row has no price for that version): a manager joins. A bare
+      // price question ("how much is it?") that fits no row, or work the plan may already include, is handled like
+      // any other money question (Who handles each event).
+      const noRow = Boolean(quote) && (["no_premium", "no_price"].includes(quote.reason) || (quote.reason === "no_row" && (part.newWork || asksForNewWork(message.content))));
+      leftovers.push({ ...part, noRow, maybeInPlan: quote?.reason === "maybe_in_plan" });
+    }
+    const answerable = moneyAnswers.enabled(ctx) ? moneyParts.filter((part) => ANSWERABLE_INTENTS.has(part.intent)) : [];
+    leftovers.push(...moneyParts.filter((part) => part.intent !== MONEY_INTENT.EXTRA_PRICE && !answerable.includes(part)));
+    const answered = answerable.length ? await moneyAnswers.answer(ctx, message, answerable) : null;
+    if (answerable.length && !answered?.sent) leftovers.push(...answerable); // the plan could not answer: a person does
+    // New work no price row fits: a manager joins (decision 1), even when nothing else was answered.
+    const anyNoRow = leftovers.some((part) => part.noRow);
+    const anyMaybeInPlan = leftovers.some((part) => part.maybeInPlan);
+    if (!quoted && !answered?.sent && !anyNoRow && !anyMaybeInPlan) return null;
+    let row = null;
+    if (leftovers.length || answered?.claimedPaid) {
+      const allNoRow = anyNoRow && leftovers.every((part) => part.noRow);
+      const held = await sendHolding(ctx, message, allNoRow ? HOLD.NEW_REQUEST : HOLD.MONEY);
+      const done = [answered?.sent ? "answered the payment status from the plan" : "", quoted ? "sent a price for the new work from the price table" : ""].filter(Boolean).join(" and ");
+      const base = allNoRow ? scopeEscalation({ projectTitle: ctx.project.title, message }) : moneyEscalation({ projectTitle: ctx.project.title, message });
+      const spec = withHeld(base, held);
+      const notes = [
+        anyNoRow ? "No row of the price table fits the new work the client asked for. Please reply with a price yourself, or add a fitting row in WhatsApp Sales Bot, Price table." : "",
+        anyMaybeInPlan ? "The price table has a row for this work, but the approved plan may already include it, so the AI sent no price. Please check the plan and reply." : "",
+        answered?.claimedPaid ? "The client says they paid, but the payment plan still shows the payment open: please check it." : "",
+      ].filter(Boolean);
+      row = await raiseEscalation(ctx, {
+        ...spec,
+        ...(anyNoRow ? { handling: HANDLING.MANAGER } : {}),
+        ...(done ? { triedSoFar: `${spec.triedSoFar || ""} The AI ${done}; the rest is for a person.`.trim() } : {}),
+        ...(notes.length ? { decisionNeeded: `${notes.join(" ")} ${spec.decisionNeeded || ""}`.trim() } : {}),
+      });
+    }
+    if (ctx.rules.answerQuestions !== false && !quotedWhole) {
+      const others = parts.filter((part) => !part.intent && askableParts(part.part).length).map((part) => part.part);
+      if (others.length) await handleQuestion(ctx, message, null, { parts: others, decided: true });
+    }
+    return { row };
+  };
+
+  /** Round 5 (P5): a client message the reader did not tag MONEY that the payment plan or the price table can answer. */
+  const readsAsMoney = (ctx, message, tag) => {
+    if (message.senderRole !== SENDER_ROLE.CLIENT || ctx.silent) return false;
+    const plainQuestion = [TAG_TYPE.QUESTION, TAG_TYPE.OTHER].includes(tag.type);
+    const unsureChange = tag.type === TAG_TYPE.CHANGE_REQUEST && tag.isOutsideScope === null;
+    if (!plainQuestion && !unsureChange) return false;
+    const parts = moneyPartsOf(message.content);
+    const priceAsk = extras.enabled(ctx) && parts.some((part) => part.intent === MONEY_INTENT.EXTRA_PRICE);
+    const planAnswer = plainQuestion && moneyAnswers.enabled(ctx) && parts.some((part) => ANSWERABLE_INTENTS.has(part.intent));
+    return priceAsk || planAnswer;
   };
 
   /** An approval tag that names other work waiting for the client (not the steps the client just sent). */
@@ -1397,13 +1654,34 @@ export const createAiPmEngine = (deps = {}) => {
     if (role !== SENDER_ROLE.CLIENT && role !== SENDER_ROLE.FREELANCER) return; // Catalance staff: record only
     const receivedInputs = role === SENDER_ROLE.CLIENT ? (await clientInputs.onClientMessage(ctx, message)) || [] : []; // WS-B2: files the client sent
 
+    // Round 5 (P2): "talk to a person", "call me", "manager se baat": a fixed reply and a decision for the
+    // manager of the project's service (person-request.js). A message that is only the request stops here.
+    const person = await personRequests.handle(ctx, message, tag);
+    if (person?.stop) return person.row || null;
+
+    // Round 5 (P5): the client's YES to a price for extra work, or the smaller / bigger version of it (extras.js).
+    if (role === SENDER_ROLE.CLIENT) {
+      const extra = await extras.onClientReply(ctx, message);
+      if (extra?.stop) return null;
+    }
+
     // WS-B1: the client always gets a short holding reply while a person decides (money, refunds,
     // something new, messages the AI cannot place); the AI itself still answers none of it.
-    if (tag.type === TAG_TYPE.MONEY) return handleMoney(ctx, message);
+    // Round 5 (P5): a payment question the reader took for a plain question (Hindi script, "kisht") is money too, so
+    // the payment plan answers it; so is a price question for new work ("how much extra to add a logo?") when Rules
+    // "The AI prices extra work" is on, also when the reader was not sure it is new work.
+    if (tag.type === TAG_TYPE.MONEY || readsAsMoney(ctx, message, tag)) return handleMoney(ctx, message);
 
     // The client said they sent what was asked (the expert is told, the client is thanked). The reader often
     // calls "I have sent everything" an approval: it approves nothing, unless it names work that is ready.
     if (receivedInputs.length && [TAG_TYPE.APPROVAL, TAG_TYPE.OTHER, TAG_TYPE.STATUS_REPLY].includes(tag.type) && !namesReadyWork(ctx, tag, receivedInputs)) return null;
+    // Round 5 (P1): a fixed rule, whatever the reader or the AI says: "I have sent everything" (a message that
+    // says it sent something, or a file) is never an approval unless the client's own words approve
+    // ("Sent, looks good, approved" still approves). Also when nothing was asked for and when the AI linked it to ready work.
+    if (role === SENDER_ROLE.CLIENT && tag.type === TAG_TYPE.APPROVAL && saysSent(message) && !isApprovalText(message.content)) {
+      logChange(ctx, { entity: "message", id: message.id, note: "says something was sent: not read as an approval" });
+      return null;
+    }
 
     const lowConfidence = tag.confidence !== null && tag.confidence < ctx.rules.confidence;
     if (lowConfidence && ![TAG_TYPE.OTHER, TAG_TYPE.STATUS_REPLY].includes(tag.type)) {
@@ -1423,6 +1701,18 @@ export const createAiPmEngine = (deps = {}) => {
     }
 
     if (tag.type === TAG_TYPE.SCOPE_CHANGE || (tag.isOutsideScope && role === SENDER_ROLE.CLIENT)) {
+      // Round 5 (P5): Rules "The AI prices extra work" on: a price from the price table, else a manager joins.
+      if (role === SENDER_ROLE.CLIENT && extras.enabled(ctx) && !ctx.silent) {
+        const quote = await extras.tryQuote(ctx, message, { text: message.content, outsidePlan: tag.type === TAG_TYPE.SCOPE_CHANGE || tag.isOutsideScope === true });
+        if (quote?.quoted) return null;
+        const heldNoRow = await sendHolding(ctx, message, HOLD.NEW_REQUEST);
+        const spec = withHeld(scopeEscalation({ projectTitle: ctx.project.title, message, summary: tag.summary }), heldNoRow);
+        return raiseEscalation(ctx, {
+          ...spec,
+          handling: HANDLING.MANAGER, // the AI cannot price it: a manager joins
+          decisionNeeded: `No row of the price table fits this request${quote?.reason === "no_premium" ? " in the bigger version the client asked for (the row has no Premium price)" : ""}. ${spec.decisionNeeded}`,
+        });
+      }
       const held = role === SENDER_ROLE.CLIENT ? await sendHolding(ctx, message, HOLD.NEW_REQUEST) : null;
       return raiseEscalation(ctx, withHeld(scopeEscalation({ projectTitle: ctx.project.title, message, summary: tag.summary }), held));
     }
@@ -1669,16 +1959,43 @@ export const createAiPmEngine = (deps = {}) => {
     }
   };
 
-  const sendProgress = async (ctx) => {
+  // ---------------- round 5 (P1): "ready" facts from the state at send time ----------------
+  /** Every "ready for your review" / "finished" fact these tasks can have (by the client's name and by the title). */
+  const readyFactsOf = (ctx, tasks = ctx.tasks, keys = ["fact.task_ready", "fact.task_finished"]) => {
+    const facts = [];
+    for (const task of tasks) {
+      for (const name of new Set([clientInputs.nameOf(ctx, task), task.title].filter(Boolean))) {
+        for (const key of keys) facts.push(ctx.t(key, { task: name }));
+      }
+    }
+    return facts;
+  };
+  /** Checked work that still waits for the client now: not done since, not changed back, no open change on it. */
+  const isReadyNow = (ctx, task) =>
+    [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED].includes(task.status) && !changeHoldsTask(ctx, task) && !changeHoldsPhase(ctx, phaseById(ctx, task.phaseId));
+  /** The day's facts without a "ready" line for work that is not ready any more (a change request came after it). */
+  const currentFacts = (ctx) => {
+    const factText = (fact) => String(typeof fact === "string" ? fact : fact?.text || fact?.summary || "").trim();
+    const fresh = new Set(readyFactsOf(ctx, ctx.tasks.filter((task) => isReadyNow(ctx, task))).map(factText));
+    const stale = new Set(readyFactsOf(ctx, ctx.tasks.filter((task) => !isReadyNow(ctx, task))).map(factText).filter((fact) => !fresh.has(fact)));
+    return ctx.moved.filter((fact) => !stale.has(factText(fact)));
+  };
+
+  /**
+   * The client's work update for today, built from the current state → { composed, dedupeKey } or { skipped }.
+   * Round 5 (P1): `inputsAsked` = the same morning message already asks for the files (then the update does not
+   * say it again, and a day with nothing else to say needs no update).
+   */
+  const progressMessage = async (ctx, { inputsAsked = false } = {}) => {
     // WS-B2: what the client must send is said in plain words (waitingFor), and while anything waits for
     // the client or is on hold the update never says the work is going on as planned.
     const pending = pendingFromClient(ctx).filter((item) => item.type !== "input");
     const status = clientInputs.progressArgs(ctx);
-    const moved = ctx.moved.slice(0, 6);
+    const moved = currentFacts(ctx).slice(0, 6);
     // Never "on track" while the expert has not answered since an earlier day or work is late: the AI
     // wording is told the work waits, and a day with no news says the team is checking the work.
     const behind = workIsBehind(ctx);
-    if (!moved.length && !pending.length && status.askedToday) {
+    if (!moved.length && !pending.length && (status.askedToday || inputsAsked)) {
       // The client was asked for the files this morning: that message says it all.
       ctx.run.messages.push({ at: stamp(), kind: OUTBOX_KIND.PROGRESS, toRole: SENDER_ROLE.CLIENT, toUserId: ctx.client?.id || null, skipped: "inputs_asked" });
       return { skipped: "inputs_asked" };
@@ -1700,19 +2017,107 @@ export const createAiPmEngine = (deps = {}) => {
         client: ctx.client,
         moved,
         pendingFromClient: pending.map(({ name, link, whatToCheck, type }) => ({ name, link, whatToCheck, type })),
-        waitingFor: status.waitingFor,
+        waitingFor: inputsAsked ? [] : status.waitingFor,
         onHold: status.onHold,
         blocked: status.blocked || behind,
       },
       SENDER_ROLE.CLIENT
     );
-    await sendMessage(ctx, {
-      kind: OUTBOX_KIND.PROGRESS,
-      toRole: SENDER_ROLE.CLIENT,
-      toUserId: ctx.client?.id,
-      composed,
-      dedupeKey: `progress:${istDateKey(ctx.now)}`,
-    });
+    return { composed, dedupeKey: `progress:${istDateKey(ctx.now)}` };
+  };
+
+  const sendProgress = async (ctx, options = {}) => {
+    const built = await progressMessage(ctx, options);
+    if (built.skipped) return built;
+    return sendMessage(ctx, { kind: OUTBOX_KIND.PROGRESS, toRole: SENDER_ROLE.CLIENT, toUserId: ctx.client?.id, composed: built.composed, dedupeKey: built.dedupeKey });
+  };
+
+  /** The outbox row written under this key for the project, or null (never throws). */
+  const findOutboxByKey = async (ctx, dedupeKey) => {
+    try {
+      if (typeof prisma.aiPmOutbox?.findFirst !== "function") return null;
+      return (await prisma.aiPmOutbox.findFirst({ where: { aiProjectId: ctx.aiProject.id, dedupeKey } })) || null;
+    } catch {
+      return null;
+    }
+  };
+
+  /** Round 5 (P1): the morning run keeps the client's payment and files messages (sendMessage) until flushMorning. */
+  const openMorning = (ctx) => {
+    ctx.morning = { include: morningPartsOf(ctx.rules), parts: [], closed: false };
+  };
+
+  /**
+   * Round 5 (P1): ONE client message for the morning: the payment part first (a fixed text, never reworded; a
+   * WhatsApp template that must shorten the text keeps the pay link, messenger.js), then the files, then the
+   * work update, each built from the state now. The kind is the first part's own (a payment or files kind is a
+   * fixed text: it goes out even when client messages are drafts, and its money words pass the money check);
+   * in draft mode the work update stays its own message, a draft for a person, as before. One part alone keeps
+   * its own kind and key, exactly as before. Each kept part's `after` records its counters and dates.
+   */
+  const flushMorning = async (ctx, { progress = true } = {}) => {
+    const morning = ctx.morning;
+    if (!morning) return null;
+    morning.closed = true;
+    ctx.morning = null;
+    const fixed = [...morning.parts.filter((item) => item.part === "PAYMENT"), ...morning.parts.filter((item) => item.part === "INPUTS")];
+    const inputsAsked = fixed.some((item) => item.part === "INPUTS");
+    const draftMode = ctx.aiProject.clientMessageMode === MESSAGE_MODE.DRAFT;
+    const mergeProgress = progress && morning.include.has("PROGRESS") && (!fixed.length || !draftMode);
+    const all = [...fixed];
+    let alone = null;
+    if (mergeProgress) {
+      const built = await progressMessage(ctx, { inputsAsked });
+      const composed = built.skipped ? null : normalizeComposed(built.composed);
+      // The work update may be worded by the AI: it never rides on the money check of a fixed payment text.
+      // One the plain check refuses goes on its own (then stopped and reported as usual).
+      if (composed?.body && fixed.length && !checkOutgoing(`${composed.subject || ""}\n${composed.body}`, { role: SENDER_ROLE.CLIENT }).ok) alone = { composed, dedupeKey: built.dedupeKey };
+      else if (!built.skipped) all.push({ part: "PROGRESS", kind: OUTBOX_KIND.PROGRESS, composed, dedupeKey: built.dedupeKey, after: null });
+    }
+    let parts = all.filter((item) => item.composed?.body);
+    // A second run of the day: the work update already went out inside today's one morning message.
+    if (parts.some((item) => item.part === "PROGRESS") && (await findOutboxByKey(ctx, `morning:${istDateKey(ctx.now)}`))) {
+      parts = parts.filter((item) => item.part !== "PROGRESS");
+      ctx.run.messages.push({ at: stamp(), kind: OUTBOX_KIND.PROGRESS, toRole: SENDER_ROLE.CLIENT, toUserId: ctx.client?.id || null, skipped: "sent_this_morning" });
+    }
+    if (parts.length > 1) {
+      // A part already sent today under its own key (a second run of the day) is not sent again inside the merged one.
+      const fresh = [];
+      for (const item of parts) {
+        const existing = item.dedupeKey ? await findOutboxByKey(ctx, item.dedupeKey) : null;
+        if (!existing) fresh.push(item);
+        else if (typeof item.after === "function") await item.after({ outbox: existing, duplicate: true }, { dedupeKey: item.dedupeKey });
+      }
+      parts = fresh;
+    }
+    let result = null;
+    if (parts.length === 1) {
+      const [only] = parts;
+      result = await deliver(ctx, { kind: only.kind, toRole: SENDER_ROLE.CLIENT, toUserId: ctx.client?.id, composed: only.composed, dedupeKey: only.dedupeKey });
+      if (typeof only.after === "function") await only.after(result || {}, { dedupeKey: only.dedupeKey });
+    } else if (parts.length > 1) {
+      const dedupeKey = `morning:${istDateKey(ctx.now)}`;
+      result = await deliver(ctx, {
+        kind: parts[0].kind,
+        toRole: SENDER_ROLE.CLIENT,
+        toUserId: ctx.client?.id,
+        composed: { subject: parts[0].composed.subject || null, body: parts.map((item) => String(item.composed.body).trim()).join("\n\n"), language: parts.find((item) => item.composed.language)?.composed.language },
+        dedupeKey,
+      });
+      const logged = ctx.run.messages[ctx.run.messages.length - 1];
+      if (logged && logged.dedupeKey === dedupeKey) logged.parts = parts.map((item) => ({ part: item.part, kind: item.kind, dedupeKey: item.dedupeKey }));
+      for (const item of parts) if (typeof item.after === "function") await item.after(result || {}, { dedupeKey });
+    }
+    // A part with no text (the composer failed) is logged as not sent, like a single message would be.
+    for (const item of all) {
+      if (item.composed?.body) continue;
+      ctx.run.messages.push({ at: stamp(), kind: item.kind, toRole: SENDER_ROLE.CLIENT, toUserId: ctx.client?.id || null, dedupeKey: item.dedupeKey, skipped: "empty" });
+      if (typeof item.after === "function") await item.after({ skipped: "empty" }, { dedupeKey: item.dedupeKey });
+    }
+    // The work update on its own: not merged (Rules), or a draft for a person while the fixed parts go out now.
+    if (progress && !mergeProgress) await sendProgress(ctx, { inputsAsked });
+    if (alone) await deliver(ctx, { kind: OUTBOX_KIND.PROGRESS, toRole: SENDER_ROLE.CLIENT, toUserId: ctx.client?.id, composed: alone.composed, dedupeKey: alone.dedupeKey });
+    return result;
   };
 
   const runStateEscalations = async (ctx) => {
@@ -1727,7 +2132,12 @@ export const createAiPmEngine = (deps = {}) => {
       now: ctx.now,
       rules: ctx.rules, // thresholds from AI PM Control → Rules
     });
-    for (const spec of specs) await raiseEscalation(ctx, spec);
+    for (const spec of specs) {
+      // Round 5 (P1): with one approval per part a single checked task is never put to the client, so the
+      // client cannot be "silent" on it (the part's own approval request has its rule).
+      if (perPhase(ctx) && String(spec.dedupeKey || "").startsWith("client-silent:task:")) continue;
+      await raiseEscalation(ctx, spec);
+    }
     // WS-C: one late work decision per project, the silent expert ladder, decisions that close themselves.
     await decisions.checkTiming(ctx);
   };
@@ -1787,8 +2197,11 @@ export const createAiPmEngine = (deps = {}) => {
       const now = new Date(nowFn());
       const scope = { ...project, proposalJson: stripMoney(project.proposalJson) };
       const sop = await sopLibrary.resolveForProject(scope);
+      // Round 5 (P4): the plan fits the time we sold (Rules "Fit the plan to the proposal's time"; new plans only).
+      const fit = await planFitFor({ prisma, project: scope, sop, rules: rulesOf(brain), getPriceTable: deps.getPriceTable, logger });
       // Round 3: each task waits on its lead role from the start (the project's SOP, like the project page).
-      const plan = withLeadRoles(applyProgressToPlan(buildPlan({ project: scope, sop, startDate: now, now, progress }), progress), rolesOfProject(project));
+      const plan = withLeadRoles(applyProgressToPlan(buildPlan({ project: scope, sop, startDate: now, now, progress, fit }), progress), rolesOfProject(project));
+      const planFit = planFitRecord(fit, plan);
       const planTasks = (plan?.phases || []).flatMap((phase) => phase.tasks || []);
       const doneBefore = planTasks.filter((task) => task.status === TASK_STATUS.COMPLETED).length;
       const submittedBefore = planTasks.filter((task) => task.status === TASK_STATUS.CLAIMED_DONE).length;
@@ -1820,6 +2233,7 @@ export const createAiPmEngine = (deps = {}) => {
             ...(waitingForExpert ? { waitingForExpert: true } : {}),
             ...(startedBy ? { startedBy: String(startedBy) } : {}),
             ...(paidAt ? { paidAt: new Date(paidAt).toISOString() } : {}),
+            ...(planFit ? { planFit } : {}), // round 5 (P4): how the plan got its length
           },
         },
       });
@@ -1841,6 +2255,7 @@ export const createAiPmEngine = (deps = {}) => {
           humanPmId,
           humanPmFallback,
           endDate: plan?.endDate ? new Date(plan.endDate).toISOString() : null,
+          ...(planFit ? { planFit } : {}), // round 5 (P4)
           auto: Boolean(auto),
           joining,
           doneBefore,
@@ -1891,7 +2306,7 @@ export const createAiPmEngine = (deps = {}) => {
             kind: OUTBOX_KIND.KICKOFF,
             toRole: role,
             toUserId: person?.id,
-            composed: waitingForExpert ? expertFlow.addWaitingLine(ctx, composed) : composed,
+            composed: waitingForExpert ? await expertFlow.addWaitingLine(ctx, composed) : composed, // round 5 (P3): async
             dedupeKey: `kickoff:${role.toLowerCase()}`,
           });
         }
@@ -2017,15 +2432,26 @@ export const createAiPmEngine = (deps = {}) => {
           await processInbox(ctx); // 1–4
           await checkPhaseReadiness(ctx);
           const waiting = isWaitingForExpert(ctx.aiProject); // WS-E: no expert yet: no tasks, no daily update
-          if (!waiting) await paymentPoints.reconcile(ctx, { mode: "daily" }); // WS-D: paid? due? remind?
-          // WS-B2: ask, remind, move dates, alert. Not while the client waits for an expert (WS-E: quiet then;
-          // the files were asked for in the first message and the reminders start once the expert joins).
-          if (!ctx.silent && !waiting) await clientInputs.runDaily(ctx);
-          const picked = waiting ? [] : planToday(ctx); // 5
-          ctx.run.read.planned = picked.map(({ task, reason }) => ({ id: task.id, title: task.title, reason }));
+          // Round 5 (P1): the payment reminder, the files and the work update go to the client as ONE message.
+          const morning = !ctx.silent && !waiting;
+          if (morning) openMorning(ctx);
+          let picked = [];
           let sent = null;
-          if (!ctx.silent && picked.length) sent = await sendDailyTasks(ctx, picked); // 6
-          if (!ctx.silent && !waiting) await sendProgress(ctx); // 7
+          let finished = false;
+          try {
+            if (!waiting) await paymentPoints.reconcile(ctx, { mode: "daily" }); // WS-D: paid? due? remind?
+            if (!waiting) await extras.reconcile(ctx); // round 5 (P5): paid extra work joins the plan before today's tasks
+            // WS-B2: ask, remind, move dates, alert. Not while the client waits for an expert (WS-E: quiet then;
+            // the files were asked for in the first message and the reminders start once the expert joins).
+            if (!ctx.silent && !waiting) await clientInputs.runDaily(ctx);
+            picked = waiting ? [] : planToday(ctx); // 5
+            ctx.run.read.planned = picked.map(({ task, reason }) => ({ id: task.id, title: task.title, reason }));
+            if (!ctx.silent && picked.length) sent = await sendDailyTasks(ctx, picked); // 6
+            finished = true;
+          } finally {
+            // 7: a step that failed still lets the payment reminder and files ask already built go out (no work update then).
+            if (morning) await flushMorning(ctx, { progress: finished });
+          }
           await runStateEscalations(ctx); // 9
           return { date: dateKey, planned: picked.length, sent: Boolean(sent && !sent.skipped) };
         },
@@ -2047,6 +2473,7 @@ export const createAiPmEngine = (deps = {}) => {
         await processInbox(ctx);
         await checkPhaseReadiness(ctx);
         await paymentPoints.reconcile(ctx, { mode: "light" }); // WS-D
+        await extras.reconcile(ctx); // round 5 (P5)
         // Silence is judged against the previous reminder, before today's reminder goes out.
         await runStateEscalations(ctx);
         let reminded = false;
@@ -2148,6 +2575,11 @@ export const createAiPmEngine = (deps = {}) => {
       await approvePhase(ctx, phase, source);
       return { approved: true, phaseId: phase.id };
     }
+    // Round 5 (P1): one approval for the whole part (Rules → Client approves): a single task is never approved.
+    if (perPhase(ctx)) {
+      logChange(ctx, { entity: "approval", taskId: task.id, ignored: "the part is not ready for approval yet" });
+      return { approved: false, reason: "phase_not_ready", message: ctx.t("approval.early") };
+    }
     await completeTask(ctx, task, "client pressed approve");
     await checkPhaseReadiness(ctx);
     return { approved: true, taskId: task.id };
@@ -2190,6 +2622,7 @@ export const createAiPmEngine = (deps = {}) => {
         await checkOverdueAnswers(ctx);
         await checkPhaseReadiness(ctx);
         await paymentPoints.reconcile(ctx, { mode: "light" }); // WS-D
+        await extras.reconcile(ctx); // round 5 (P5): a paid extra link whose webhook was missed
         await runStateEscalations(ctx);
         return {};
       });
@@ -2472,7 +2905,22 @@ export const createAiPmEngine = (deps = {}) => {
       if (!aiProject) return { skipped: "not_found" };
       if (aiProject.status !== PROJECT_STATUS.ACTIVE) return { skipped: String(aiProject.status || "").toLowerCase() };
       const ctx = await loadContext(aiProject, { kind: RUN_KIND.EVENT, trigger: `payments:${trigger}`, lazyLog: true });
-      return runWithLog(ctx, () => paymentPoints.reconcile(ctx, { mode: ["paid", "light", "daily"].includes(mode) ? mode : "paid" }));
+      return runWithLog(ctx, async () => {
+        const result = await paymentPoints.reconcile(ctx, { mode: ["paid", "light", "daily"].includes(mode) ? mode : "paid" });
+        await extras.reconcile(ctx); // round 5 (P5): the plan may be fully paid now: extras paid earlier count in revenue
+        return result;
+      });
+    });
+
+  // ---------------- public: paid extra work (round 5, P5) ----------------
+  /** An extra work link was paid (webhook → extra-links.js): add the extra part and its tasks, tell both sides. */
+  const runExtras = (aiProjectId, { trigger = "extra_paid" } = {}) =>
+    withLock(aiProjectId, async () => {
+      const aiProject = await prisma.aiPmProject.findUnique({ where: { id: aiProjectId } });
+      if (!aiProject) return { skipped: "not_found" };
+      if (aiProject.status !== PROJECT_STATUS.ACTIVE) return { skipped: String(aiProject.status || "").toLowerCase() };
+      const ctx = await loadContext(aiProject, { kind: RUN_KIND.EVENT, trigger: `extras:${trigger}`, lazyLog: true });
+      return runWithLog(ctx, () => extras.reconcile(ctx));
     });
 
   /** Staff pressed Send link / Resend link on the Payments card. */
@@ -2649,6 +3097,8 @@ export const createAiPmEngine = (deps = {}) => {
     const live = tasks.filter((task) => task.status !== TASK_STATUS.CANCELLED);
 
     if (audience === "CLIENT") {
+      // Round 5 (P1): with one approval per part (Rules → Client approves) a checked task is not approved on its own.
+      const onePerPart = rulesOf(await readBrain()).clientApproves !== "per_task";
       const pendingApprovals = [];
       for (const phase of phases) {
         if (phase.status === PHASE_STATUS.AWAITING_APPROVAL) {
@@ -2658,7 +3108,7 @@ export const createAiPmEngine = (deps = {}) => {
       }
       for (const task of live) {
         const phase = phases.find((item) => item.id === task.phaseId);
-        if (task.status === TASK_STATUS.VERIFIED && phase?.status !== PHASE_STATUS.AWAITING_APPROVAL) {
+        if (!onePerPart && task.status === TASK_STATUS.VERIFIED && phase?.status !== PHASE_STATUS.AWAITING_APPROVAL) {
           pendingApprovals.push({ kind: "work", id: task.id, name: task.title, links: task.workLink ? [task.workLink] : [] });
         }
       }
@@ -2675,7 +3125,7 @@ export const createAiPmEngine = (deps = {}) => {
             .map((task) => ({
               id: task.id,
               title: task.title,
-              status: CLIENT_TASK_WORDS[task.status] || "In progress",
+              status: onePerPart && task.status === TASK_STATUS.VERIFIED ? "Finished, you check it with the whole part" : CLIENT_TASK_WORDS[task.status] || "In progress",
               done: COMPLETED_TASK_STATUSES.includes(task.status),
               link: [TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED, TASK_STATUS.COMPLETED].includes(task.status) ? task.workLink || null : null,
             })),
@@ -2746,6 +3196,24 @@ export const createAiPmEngine = (deps = {}) => {
     startProjectWith,
     isTestProject: deps.isTestProject,
     moveChat: deps.moveChat,
+    forExpert, // round 5 (P4): the expert's welcome lists only the expert's own tasks
+    frontendUrl: deps.frontendUrl, // round 5 (P3): the client's proposal page link in the welcome
+  });
+
+  // round 5 (P3): the offer of a new expert when the expert is silent (Rules switch, off by default).
+  const expertReplacement = createExpertReplacement({
+    prisma,
+    logger,
+    nowFn,
+    withLock,
+    loadContext,
+    runWithLog,
+    logChange,
+    sendMessage,
+    raiseEscalation,
+    attachExpert: expertFlow.attachExpert,
+    changeExpert: typeof deps.changeExpertForClient === "function" ? deps.changeExpertForClient : null,
+    findCandidates: typeof deps.findExpertCandidates === "function" ? deps.findExpertCandidates : null,
   });
 
   // ---------------- decisions (WS-C): buttons, bulk close, timing checks (decisions.js) ----------------
@@ -2773,6 +3241,8 @@ export const createAiPmEngine = (deps = {}) => {
     workHoursOf,
     sendPaymentLink: (ctx, options) => paymentPoints.sendLinkNow(ctx, options), // WS-D: "Remind the client" on a payment decision
     isExpertTask: forExpert, // Round 3: the silent expert counts only the expert's own tasks
+    eventGate, // Round 5 (P2): Rules → Who handles each event (firm reminder note, quiet decisions)
+    expertReplacement, // round 5 (P3): the offer of a new expert; "AI only" on the takeover needs the client's yes
   });
 
   return {
@@ -2803,6 +3273,7 @@ export const createAiPmEngine = (deps = {}) => {
     confirmPhasePayment,
     checkPayments, // WS-D
     sendPaymentLink, // WS-D
+    runExtras, // round 5 (P5): paid extra work
     runBilling, // round 4 (F)
     sendBillingLink, // round 4 (F)
     runMonthlyBillingAll, // round 4 (F)
@@ -2819,5 +3290,8 @@ export const createAiPmEngine = (deps = {}) => {
     escalationAction: decisions.runAction,
     bulkResolveEscalations: decisions.bulkResolve,
     decisionActions: decisions.catalog,
+    setEndDate: decisions.setEndDate, // bulk "Set new end date" (ops-router.js)
+    // round 5 (P3): a WhatsApp reply to the offer of a new expert (whatsapp-agent/index.js, before the bridge).
+    handleExpertOfferReply: expertReplacement.handleReply,
   };
 };

@@ -261,7 +261,7 @@ function LockedRulesCard({ rules }) {
           </ul>
         ) : (
           <p className="text-sm text-muted-foreground">
-            The AI never approves work by itself, never discusses discounts, price changes or refunds, and never changes scope, price, deadline or the expert.
+            The AI never approves a phase or releases a payment, and never discusses discounts or refunds. It answers payment questions only from the project&apos;s payment plan, with fixed texts. It changes the expert or adds paid extra work only after the client taps yes, and only when the team switched that on in Rules. Who hears about each event is set in Rules, Who handles each event.
           </p>
         )}
       </CardContent>

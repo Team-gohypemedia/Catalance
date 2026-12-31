@@ -119,25 +119,29 @@ test("running projects: the daily run corrects who a task waits on from the SOP 
   assert.ok(changes.some((change) => /the SOP says the project manager leads this task/.test(change.why || "")), "logged");
 });
 
-test("the client sends a client-led step: it waits for the project manager to check it in Catalance, and Catalance's tick moves it on", async () => {
+test("the client sends a client-led step: a step the client provides is done at once; another client step follows Catalance's tick", async () => {
   const w = await roleWorld();
   w.setTime(at(MON, 11));
   await clientSays(w, "I have shared the hosting access and the brand colours.");
   const w1 = byKey(w, "1-w1");
-  assert.deepEqual([w1.status, w1.waitingOn], ["CLAIMED_DONE", "CATALANCE"], "the project manager checks what the client sent");
+  // Round 5 (P4): "Collect credentials, hosting access, and brand guidelines" is a step the client provides
+  // (a collection step): it is done when the client sends it, with no expert work and nothing approved.
+  assert.deepEqual([w1.status, w1.waitingOn], ["COMPLETED", "NONE"], "the client's part is done");
   assert.equal(byKey(w, "1-w3").status, "BLOCKED", "only what was named");
   const note = sentTo(w, "FREELANCER", "NOTE").at(-1);
   assert.match(note.body, /Priya has shared "Website access and brand details"/);
+  assert.notEqual(w.phases()[0].status, "APPROVED", "nothing is approved by it");
 
-  // The project manager ticks it done in Catalance: the AI follows before its next run.
-  project(w).completedTasks = ["1-w1"];
+  // A client-led step that is not a collection (the client's input on the sitemap): the project manager ticks
+  // it done in Catalance and the AI follows before its next run.
+  project(w).completedTasks = ["1-w2"];
   w.setTime(at(TUE, 10));
   await w.engine.runDaily(w.aiProjectId, { trigger: "test" });
-  assert.deepEqual([byKey(w, "1-w1").status, byKey(w, "1-w1").waitingOn], ["VERIFIED", "CLIENT"], "done but not verified waits on the client");
-  project(w).verifiedTasks = ["1-w1"];
+  assert.deepEqual([byKey(w, "1-w2").status, byKey(w, "1-w2").waitingOn], ["VERIFIED", "CLIENT"], "done but not verified waits on the client");
+  project(w).verifiedTasks = ["1-w2"];
   w.setTime(at(TUE, 12));
   await w.engine.sweep();
-  assert.deepEqual([byKey(w, "1-w1").status, byKey(w, "1-w1").waitingOn], ["COMPLETED", "NONE"]);
+  assert.deepEqual([byKey(w, "1-w2").status, byKey(w, "1-w2").waitingOn], ["COMPLETED", "NONE"]);
 
   // Every phase 1 step verified in Catalance: the part waits for the client's approval; the AI never approves it.
   project(w).verifiedTasks = ["1-w1", "1-w2", "1-w3", "1-w4"];
@@ -155,7 +159,10 @@ test("done in Catalance is done for the AI before the morning list; the AI does 
   const w = await makeDecisionWorld();
   w.setTime(at(MON, 10));
   await w.start();
-  const [t1, t2, t3] = w.activeTasks();
+  const [t1, t2] = w.activeTasks();
+  // Round 5 (P4): 1-w3 ("Gather required content") is a step the client provides, never in the expert's list;
+  // the next expert task is 1-w4.
+  const t3 = byKey(w, "1-w4");
   project(w).completedTasks = [t1.sopTaskKey];
   project(w).verifiedTasks = [t2.sopTaskKey];
   w.setTime(at(TUE, 10));
@@ -177,7 +184,9 @@ test("a task one day past its date: the client update never says the work is goi
   const w = await makeDecisionWorld();
   w.setTime(at(MON, 10));
   await w.start();
-  const [t1] = w.activeTasks();
+  // Round 5 (P4): 1-w1 is a step the client provides; the world's start says the client sent it, so the morning
+  // run closes it. The expert's first task is 1-w2.
+  const t1 = byKey(w, "1-w2");
   t1.dueDate = at(MON, 18);
   w.setTime(at(TUE, 10));
   await w.engine.runDaily(w.aiProjectId, { trigger: "test" });

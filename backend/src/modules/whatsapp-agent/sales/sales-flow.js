@@ -43,6 +43,8 @@ import { PLAN_LANGUAGES as PLAN_LANGS, describePaymentPlan } from "../../project
 import { adSpendNoteOf } from "./plan-includes.js";
 import { adminTemplate, currentBotTexts, inBotTextsScope, isSalesKey, salesLabel, salesText, withBotTextsScope } from "./bot-texts.js";
 import { DEFAULT_CHANGE_ROUNDS, liveChangeRounds } from "../change-rounds.js";
+// round 5 (P3): AI PM Control → Rules → Starting a project (what a card shows, when the AI chooses).
+import { EXPERT_CARD_FIELDS, resolveAiPmSettings } from "../../ai-pm/brain/settings.js";
 
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
@@ -70,6 +72,7 @@ const HANDOFF_TIMEOUT_MS = 15000;
 const HISTORY_KEEP = 20; // chat lines kept in the session (the hand-off alert sends the last 15)
 const HANDOFF_CHAT = 15;
 const DEFAULT_EXPERT_CARDS = 3; // Bot Control Settings → Experts → max shown (getBotSettings), at most 5
+const MAX_CHOSEN_REQUESTS = 5; // round 5 (P3): "Let us choose" / the AI's own choice: at most the website's 5 open invites
 
 /** Rejects with code TIMEOUT after `ms`, so a hung call never holds the phone's queue. */
 export const withDeadline = (work, ms, label = "step") =>
@@ -558,6 +561,19 @@ export const createSalesFlow = ({
     } catch {
       return DEFAULT_EXPERT_CARDS;
     }
+  };
+  // round 5 (P3): AI PM Control → Rules → Starting a project: what a card shows and the hours before the
+  // AI sends the requests itself (0 = only when the client taps "Let us choose"). Never throws.
+  const startRules = async () => {
+    let rules = null;
+    try {
+      rules = resolveAiPmSettings((typeof getAiPmBrain === "function" ? await getAiPmBrain() : null)?.settings);
+    } catch {
+      rules = resolveAiPmSettings(null);
+    }
+    const fields = Array.isArray(rules?.expertCardFields) ? rules.expertCardFields.filter((field) => EXPERT_CARD_FIELDS.includes(field)) : [...EXPERT_CARD_FIELDS];
+    const hours = Number(rules?.autoChooseHours);
+    return { cardFields: fields, autoChooseHours: Number.isInteger(hours) && hours >= 0 ? hours : 12 };
   };
   const svcName = (key, language = "en", options = {}) => {
     try {
@@ -1259,9 +1275,22 @@ export const createSalesFlow = ({
     return say(ctx, buildButtons({ body: join(prefix, local("choose_experts", language)), buttons: [{ id: buttonId(BTN.SEE_EXPERTS), title: lbl("see_experts", language) }, talkButton(language)] }));
   };
 
+  // round 5 (P3): under the cards: "Tap Send request..." + "Let us choose for you" (+ when the AI chooses
+  // itself) with [Let us choose] [Talk to a human]. The old [Send to top 3] still works on old messages.
+  const chooseFooter = (language, hours, prefix = null) =>
+    buildButtons({
+      body: join(prefix, local("experts_choose", language), hours > 0 ? local("experts_choose_wait", language, { hours: String(hours) }) : null),
+      buttons: [{ id: buttonId(BTN.CHOOSE_FOR_ME), title: salesLabel(botT(), "sales.btn_choose_for_me", language) }, talkButton(language)],
+    });
+  /** Hours left before the AI chooses (0 = it will not: switched off, already done or requests sent). */
+  const hoursLeft = (lead, brief, hours) => {
+    if (!(hours > 0) || brief?.autoChoose?.doneAt || brief?.sentIds?.length || stageIndex(lead?.stage) >= stageIndex(STAGES.SENT)) return 0;
+    const start = asTime(brief?.autoChoose?.offeredAt) || now();
+    return Math.max(1, Math.ceil((start + hours * HOUR - now()) / HOUR));
+  };
   const sendExpertsFooter = async (ctx, prefix = null) => {
-    const language = L(ctx);
-    return say(ctx, buildButtons({ body: join(prefix, t("experts_intro", language)), buttons: [{ id: buttonId(BTN.SEND_TOP3), title: lbl("send_top3", language) }, talkButton(language)] }));
+    const { autoChooseHours } = await startRules();
+    return say(ctx, chooseFooter(L(ctx), hoursLeft(ctx.lead, ctx.brief, autoChooseHours), prefix));
   };
 
   /** After the requests: before a hire the proposal page, after it the project page. */
@@ -1731,25 +1760,48 @@ export const createSalesFlow = ({
     );
   };
 
-  const expertCard = (card, language) => {
+  // round 5 (P3): `fields` = AI PM Control → Rules → "What an expert card shows" (the name always shows).
+  const expertCard = (card, language, fields = EXPERT_CARD_FIELDS) => {
+    const show = new Set(Array.isArray(fields) ? fields : EXPERT_CARD_FIELDS);
     const reviews = Number(card.reviewCount) || 0;
     const reviewWords = reviews === 1 ? local("card_review", language) : local("card_reviews", language, { n: String(reviews) });
     const rating = Number(card.rating) > 0 ? local("card_rating", language, { rating: Number(card.rating).toFixed(1), reviews: reviewWords }) : local("card_new", language);
-    const links = (Array.isArray(card.links) ? card.links : []).filter((link) => link?.url).slice(0, 2);
+    const links = show.has("PAST_WORK") ? (Array.isArray(card.links) ? card.links : []).filter((link) => link?.url).slice(0, 2) : [];
     const body = [
       `*${clamp(card.name, 60)}*`,
-      card.headline ? clamp(card.headline, 60) : null,
-      rating,
-      Number(card.projectsDone) > 1 ? local("card_projects", language, { n: String(Number(card.projectsDone)) }) : Number(card.projectsDone) === 1 ? local("card_project", language) : null,
+      show.has("HEADLINE") && card.headline ? clamp(card.headline, 60) : null,
+      show.has("RATING") ? rating : null,
+      !show.has("PROJECTS") ? null : Number(card.projectsDone) > 1 ? local("card_projects", language, { n: String(Number(card.projectsDone)) }) : Number(card.projectsDone) === 1 ? local("card_project", language) : null,
       ...links.map((link) => `${link.title ? `${clamp(link.title, 40)}: ` : ""}${link.url}`),
-      card.deliveryTime ? local("card_delivery", language, { time: clamp(card.deliveryTime, 40) }) : null,
+      show.has("DELIVERY") && card.deliveryTime ? local("card_delivery", language, { time: clamp(card.deliveryTime, 40) }) : null,
     ]
       .filter(Boolean)
       .join("\n");
-    return buildButtons({ body, buttons: [{ id: buttonId(BTN.SEND_REQUEST, card.freelancerId), title: lbl("send_request", language) }], image: card.photoUrl || null });
+    return buildButtons({ body, buttons: [{ id: buttonId(BTN.SEND_REQUEST, card.freelancerId), title: lbl("send_request", language) }], image: show.has("PHOTO") ? card.photoUrl || null : null });
   };
 
-  /** Step 7: the top expert cards (Bot Control max shown: 3 by default, at most 5) + Send to top 3. */
+  // round 5 (P3): the matched expert cards of a lead, in a turn or out of one (right after the payment).
+  const topCards = async (lead, brief) => {
+    if (typeof experts?.top !== "function" || !lead?.projectId) return [];
+    const limit = await expertCardCount();
+    try {
+      const cards = await experts.top({
+        projectId: lead.projectId,
+        service: brief?.services?.[0] || null,
+        business: brief?.business,
+        businessText: brief?.businessText || null,
+        amount: Number(lead.amount) || null,
+        limit,
+        excludeIds: brief?.sentIds || [],
+      });
+      return (Array.isArray(cards) ? cards : []).filter((card) => card?.freelancerId).slice(0, limit);
+    } catch (error) {
+      logger.warn?.("[WhatsApp Sales] experts.top failed:", error?.message || error);
+      return [];
+    }
+  };
+
+  /** Step 7: the top expert cards (Expert rules: 3 by default, at most 5) + [Let us choose] (round 5, P3). */
   const showExperts = async (ctx) => {
     const language = L(ctx);
     if (!ctx.lead.projectId) return askStep(ctx);
@@ -1758,44 +1810,27 @@ export const createSalesFlow = ({
       return askStep(ctx);
     }
     typing(ctx);
-    const limit = await expertCardCount();
-    let cards = [];
-    if (typeof experts?.top === "function") {
-      try {
-        cards = await experts.top({
-          projectId: ctx.lead.projectId,
-          service: primaryKey(ctx),
-          business: ctx.brief.business,
-          businessText: ctx.brief.businessText || null,
-          amount: Number(ctx.lead.amount) || null,
-          limit,
-          excludeIds: ctx.brief.sentIds || [],
-        });
-      } catch (error) {
-        logger.warn?.("[WhatsApp Sales] experts.top failed:", error?.message || error);
-      }
-    }
-    cards = (Array.isArray(cards) ? cards : []).filter((card) => card?.freelancerId).slice(0, limit);
+    const cards = await topCards(ctx.lead, ctx.brief);
     if (!cards.length) {
       await say(ctx, buildButtons({ body: t("still_finding", language), buttons: [talkButton(language)] }), { kind: "free" });
       if (await onceEvent(ctx.lead.id, "no_experts_alert")) await alertTeam(ctx, "No experts found for a paid WhatsApp lead", briefText(ctx.brief));
       return;
     }
+    const { cardFields } = await startRules();
     setBrief(ctx, { expertIds: cards.map((card) => String(card.freelancerId)) });
+    // round 5 (P3): the AI's choice timer runs from the first time the client sees the cards.
+    if (!ctx.brief.autoChoose?.offeredAt && !(ctx.brief.sentIds || []).length) setBrief(ctx, { autoChoose: { offeredAt: new Date(now()).toISOString() } });
     if (stageIndex(ctx.lead.stage) < stageIndex(STAGES.EXPERTS)) setStage(ctx, STAGES.EXPERTS);
-    for (const card of cards) await say(ctx, expertCard(card, language), { kind: "free" });
+    for (const card of cards) await say(ctx, expertCard(card, language, cardFields), { kind: "free" });
     return sendExpertsFooter(ctx);
   };
 
-  const sendRequests = async (ctx, ids) => {
-    const language = L(ctx);
+  /**
+   * round 5 (P3): sends the requests (experts.sendRequests) and updates the brief and the stage; no message.
+   * → { sent: [ids], all: [ids], result } (sent empty = nothing went out).
+   */
+  const requestExperts = async (ctx, fresh) => {
     const already = new Set(ctx.brief.sentIds || []);
-    const fresh = uniq(ids.map((id) => String(id || "").trim())).filter((id) => id && !already.has(id));
-    if (!ctx.lead.projectId) return askStep(ctx);
-    if (!fresh.length) {
-      if (already.size) return say(ctx, buildText(t("experts_sent", language, { count: already.size })));
-      return showExperts(ctx);
-    }
     const user = await resolveUser(ctx);
     let result = null;
     if (typeof experts?.sendRequests === "function" && user) {
@@ -1812,17 +1847,56 @@ export const createSalesFlow = ({
     ]
       .map((entry) => String(entry?.freelancerId || ""))
       .filter(Boolean);
+    if (!sent.length) return { sent: [], all: [...already], result };
+    const all = uniq([...already, ...sent]);
+    setBrief(ctx, { sentIds: all });
+    if (!ctx.lead.requestsSentAt) setLead(ctx, { requestsSentAt: new Date(now()) });
+    if (stageIndex(ctx.lead.stage) < stageIndex(STAGES.SENT)) setStage(ctx, STAGES.SENT);
+    return { sent, all, result };
+  };
+
+  const sendRequests = async (ctx, ids, { text = null } = {}) => {
+    const language = L(ctx);
+    const already = new Set(ctx.brief.sentIds || []);
+    const fresh = uniq(ids.map((id) => String(id || "").trim())).filter((id) => id && !already.has(id));
+    if (!ctx.lead.projectId) return askStep(ctx);
+    if (!fresh.length) {
+      if (already.size) return say(ctx, buildText(t("experts_sent", language, { count: already.size })));
+      return showExperts(ctx);
+    }
+    const { sent, all, result } = await requestExperts(ctx, fresh);
     if (!sent.length) {
       await say(ctx, buildButtons({ body: local("request_failed", language), buttons: [talkButton(language)] }));
       await alertTeam(ctx, "WhatsApp expert request failed", JSON.stringify(result?.skipped || []).slice(0, 500));
       return;
     }
-    const all = uniq([...already, ...sent]);
-    setBrief(ctx, { sentIds: all });
-    if (!ctx.lead.requestsSentAt) setLead(ctx, { requestsSentAt: new Date(now()) });
-    if (stageIndex(ctx.lead.stage) < stageIndex(STAGES.SENT)) setStage(ctx, STAGES.SENT);
-    await say(ctx, buildText(t("experts_sent", language, { count: all.length })), { kind: "free" });
+    await say(ctx, buildText(typeof text === "function" ? text(all.length) : t("experts_sent", language, { count: all.length })), { kind: "free" });
     return maybeOfferAddOn(ctx);
+  };
+
+  /**
+   * round 5 (P3): "Let us choose for you": the requests go to the best matches the client was shown (the
+   * cards not sent yet, else fresh matches), at most MAX_CHOSEN_REQUESTS.
+   */
+  const chooseFor = async (lead, brief) => {
+    const sent = new Set(brief?.sentIds || []);
+    const shown = (Array.isArray(brief?.expertIds) ? brief.expertIds : []).map(String).filter((id) => id && !sent.has(id));
+    if (shown.length) return shown.slice(0, MAX_CHOSEN_REQUESTS);
+    return (await topCards(lead, brief)).map((card) => String(card.freelancerId)).slice(0, MAX_CHOSEN_REQUESTS);
+  };
+  const chooseForMe = async (ctx) => {
+    const language = L(ctx);
+    if (!ctx.lead.projectId || stageIndex(ctx.lead.stage) < stageIndex(STAGES.PAID)) return askStep(ctx);
+    if ((ctx.brief.sentIds || []).length) return sendSentStatus(ctx);
+    const ids = await chooseFor(ctx.lead, ctx.brief);
+    if (!ids.length) {
+      await say(ctx, buildButtons({ body: t("still_finding", language), buttons: [talkButton(language)] }), { kind: "free" });
+      if (await onceEvent(ctx.lead.id, "no_experts_alert")) await alertTeam(ctx, "No experts found for a paid WhatsApp lead", briefText(ctx.brief));
+      return;
+    }
+    setBrief(ctx, { autoChoose: { ...(ctx.brief.autoChoose || {}), doneAt: new Date(now()).toISOString(), how: "client_tap" } });
+    void onceEvent(ctx.lead.id, "chosen_for_client", { how: "client_tap", count: ids.length });
+    return sendRequests(ctx, ids, { text: (count) => local("chosen_for_you", language, { count: String(count) }) });
   };
 
   /** One gentle add-on, only after the 20% is paid, at a calm moment, never again. */
@@ -2376,6 +2450,8 @@ export const createSalesFlow = ({
         const sent = new Set(b.sentIds || []);
         return sendRequests(ctx, (b.expertIds || []).filter((id) => !sent.has(id)).slice(0, 3));
       }
+      case BTN.CHOOSE_FOR_ME: // round 5 (P3): "Let us choose for you"
+        return chooseForMe(ctx);
       case BTN.HIRE:
         return hire(ctx, arg0);
       case BTN.CONTINUE:
@@ -2722,7 +2798,39 @@ export const createSalesFlow = ({
     return "";
   };
 
-  /** Step 6: the 20% is paid → "Payment received…" + invoice note + [See experts], within seconds. */
+  /**
+   * round 5 (P3): right after the payment, the top expert cards (each [Send request]) and the footer with
+   * [Let us choose] [Talk to a human]; the AI's choice timer starts (brief.autoChoose.offeredAt). Nothing
+   * when requests already went out. No match: "still finding" + one team alert (as [See experts] did).
+   */
+  const offerExperts = async (lead, language, template) => {
+    const brief = lead?.brief && typeof lead.brief === "object" ? lead.brief : {};
+    if (!lead?.projectId || (brief.sentIds || []).length || stageIndex(lead.stage) >= stageIndex(STAGES.SENT)) return { sent: false, via: "none", reason: "already_chosen" };
+    if (await takenOver(lead.phone)) {
+      // The team has the chat: [See experts] as before (no cards, and the AI never chooses there).
+      const body = local("choose_experts", language);
+      const seeExperts = buildButtons({ body, buttons: [{ id: buttonId(BTN.SEE_EXPERTS), title: lbl("see_experts", language) }, talkButton(language)] });
+      return sendToLead(lead, [seeExperts], { template: { ...template, message: body }, always: true });
+    }
+    const cards = await topCards(lead, brief);
+    if (!cards.length) {
+      const body = t("still_finding", language);
+      const result = await sendToLead(lead, [buildButtons({ body, buttons: [talkButton(language)] })], { template: { ...template, message: body }, always: true });
+      if (await onceEvent(lead.id, "no_experts_alert")) await alertTeam(makeCtx(null, lead), "No experts found for a paid WhatsApp lead", briefText(brief));
+      return result;
+    }
+    const { cardFields, autoChooseHours } = await startRules();
+    const briefPatch = { expertIds: cards.map((card) => String(card.freelancerId)), autoChoose: { offeredAt: new Date(now()).toISOString() } };
+    const stagePatch = stageIndex(lead.stage) < stageIndex(STAGES.EXPERTS) ? { stage: STAGES.EXPERTS } : {};
+    await leadStore.update(lead.id, { ...stagePatch, brief: briefPatch });
+    const view = { ...lead, ...stagePatch, brief: { ...brief, ...briefPatch } };
+    // After STOP or for a bot: the cards, but no promise that the AI chooses (it never does for them).
+    const hours = brief.optOut || brief.bot ? 0 : hoursLeft(view, view.brief, autoChooseHours);
+    const messages = [...cards.map((card) => expertCard(card, language, cardFields)), chooseFooter(language, hours)];
+    return sendToLead(view, messages, { template: { ...template, message: local("choose_experts", language) }, always: true });
+  };
+
+  /** Step 6: the 20% is paid → "Payment received…" + invoice note, then the expert cards + [Let us choose] (round 5). */
   const onPaid = async ({ prepayment = null, lead = null } = {}) => {
     const current = await findLead(lead, prepayment);
     if (!current) return { sent: false, via: "none" };
@@ -2760,16 +2868,68 @@ export const createSalesFlow = ({
       ]);
       if (timer) clearTimeout(timer);
       const fresh = (await leadStore.getById?.(current.id)) || { ...current, ...patch };
-      const body = local("choose_experts", language);
-      const seeExperts = buildButtons({ body, buttons: [{ id: buttonId(BTN.SEE_EXPERTS), title: lbl("see_experts", language) }, talkButton(language)] });
-      await sendToLead(fresh, [seeExperts], { template: { ...paidTemplate, message: body }, always: true });
+      // round 5 (P3): the expert cards + [Let us choose] instead of [See experts].
+      await offerExperts(fresh, language, paidTemplate);
       return confirmed;
     }
-    const message = buildButtons({ body: join(paidText, t("invoice_note", language)), buttons: [{ id: buttonId(BTN.SEE_EXPERTS), title: lbl("see_experts", language) }] });
-    return sendToLead({ ...current, ...patch }, [message], {
+    if (await takenOver(current.phone)) {
+      // round 5 (P3): the team has the chat: one message with [See experts] as before (no cards, no AI choice).
+      const message = buildButtons({ body: join(paidText, t("invoice_note", language)), buttons: [{ id: buttonId(BTN.SEE_EXPERTS), title: lbl("see_experts", language) }] });
+      return sendToLead({ ...current, ...patch }, [message], { template: paidTemplate, always: true });
+    }
+    // round 5 (P3): the confirmation, then the expert cards + [Let us choose] (was one message with [See experts]).
+    const confirmed = await sendToLead({ ...current, ...patch }, [buildText(join(paidText, t("invoice_note", language)))], {
       template: paidTemplate,
       always: true,
     });
+    const fresh = (await leadStore.getById?.(current.id)) || { ...current, ...patch };
+    await offerExperts(fresh, language, paidTemplate);
+    return confirmed;
+  };
+
+  /**
+   * round 5 (P3): the AI sends the requests itself (sales/followups.js, AI PM Control → Rules → "The AI sends
+   * the requests itself when the client has not chosen after", default 12 hours), or nothing:
+   * { done, reason?, count? }. Never for a lead past this step, a chat the team has taken over, STOP or a
+   * bot, a project with an expert hired or no longer open. Marks brief.autoChoose.doneAt either way, so it
+   * runs once.
+   */
+  const autoChoose = async (input) => {
+    const current = await findLead(input, null);
+    if (!current?.id) return { done: false, reason: "no_lead" };
+    const brief = current.brief && typeof current.brief === "object" ? current.brief : {};
+    const mark = (how, extra = {}) =>
+      Promise.resolve(leadStore.update(current.id, { brief: { autoChoose: { ...(brief.autoChoose || {}), doneAt: new Date(now()).toISOString(), how, ...extra } } })).catch(() => null);
+    if (brief.autoChoose?.doneAt) return { done: false, reason: "done_before" };
+    if (![STAGES.PAID, STAGES.EXPERTS].includes(current.stage) || (brief.sentIds || []).length || current.requestsSentAt) return { done: false, reason: "past_step" };
+    if (brief.optOut || brief.bot) return { done: false, reason: "opted_out" };
+    if (await takenOver(current.phone)) return { done: false, reason: "taken_over" };
+    const project = await getProject(current.projectId);
+    if (!project || !PAY_READY_PROJECT_STATUSES.has(String(project.status || "").toUpperCase())) {
+      await mark("skipped", { reason: "project_not_open" });
+      return { done: false, reason: "project_not_open" };
+    }
+    const ctx = makeCtx(null, current);
+    const ids = await chooseFor(ctx.lead, ctx.brief);
+    if (!ids.length) {
+      await mark("skipped", { reason: "no_match" });
+      if (await onceEvent(current.id, "no_experts_alert")) await alertTeam(ctx, "No experts found for a paid WhatsApp lead", briefText(ctx.brief));
+      return { done: false, reason: "no_match" };
+    }
+    const { sent, all, result } = await requestExperts(ctx, ids);
+    setBrief(ctx, { autoChoose: { ...(ctx.brief.autoChoose || {}), doneAt: new Date(now()).toISOString(), how: sent.length ? "after_wait" : "failed" } });
+    await persist(ctx);
+    if (!sent.length) {
+      await alertTeam(ctx, "WhatsApp expert request failed", JSON.stringify(result?.skipped || []).slice(0, 500));
+      return { done: false, reason: "request_failed" };
+    }
+    void onceEvent(current.id, "chosen_for_client", { how: "after_wait", count: all.length });
+    const language = LANGS.has(current.language) ? current.language : "en";
+    const text = local("chosen_after_wait", language, { count: String(all.length) });
+    await sendToLead({ ...current, ...ctx.patch, stage: ctx.lead.stage, brief: ctx.brief }, [buildButtons({ body: text, buttons: [talkButton(language)] })], {
+      template: { title: local("tpl_paid_title", language), message: text, link: proposalPagePath(current.projectId) },
+    });
+    return { done: true, count: all.length };
   };
 
   /** The team's "Payment failed" alert (Alert routing → Payment failed): once per payment link, never for a paid lead or a bot. */
@@ -3218,6 +3378,7 @@ export const createSalesFlow = ({
     handle: (turn, options) => withBotTexts(turn, () => handle(turn, options)),
     onPaid: (input) => withBotTexts(null, () => onPaid(input)),
     onFailed: (input) => withBotTexts(null, () => onFailed(input)),
+    autoChoose: (lead) => withBotTexts(null, () => autoChoose(lead)), // round 5 (P3): the scheduler's "Let us choose"
     sendToLead,
     getLead,
     hasLeadForProject,

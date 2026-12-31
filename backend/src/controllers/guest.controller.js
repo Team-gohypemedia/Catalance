@@ -1255,6 +1255,7 @@ const analyzeImageAttachmentWithVision = async ({ url = "", name = "", type = ""
         // Send the image as a data URL payload instead.
         const imageDataUrl = `data:${imageMimeType};base64,${imageBuffer.toString("base64")}`;
 
+        const callStartedAt = Date.now();
         const response = await fetch(OPENROUTER_API_URL, {
             method: "POST",
             headers: {
@@ -1276,8 +1277,21 @@ const analyzeImageAttachmentWithVision = async ({ url = "", name = "", type = ""
                 ],
                 temperature: 0.2,
                 max_tokens: 260,
+                usage: { include: true },
             }),
             signal: AbortSignal.timeout(25000),
+        }).catch(async (error) => {
+            // A call that never got an answer (network, timeout) is recorded too.
+            await recordAiUsageEventSafe({
+                context: trackingContext,
+                provider: "openrouter",
+                model,
+                title: "Catalance Guest Attachment Analyzer",
+                responseStatus: "error",
+                durationMs: Date.now() - callStartedAt,
+                metadata: { errorMessage: error?.message || "Network request failed", fileName: name || "image" },
+            });
+            throw error;
         });
 
         const data = await response.json().catch(() => null);

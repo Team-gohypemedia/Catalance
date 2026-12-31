@@ -61,7 +61,9 @@ export function MessageBody({ body, className }) {
                 <span className="min-w-0 wrap-break-word">
                   <span className="sr-only">{item.num}. </span>
                   {item.prefix ? (
-                    <span className="mr-1.5 inline-block rounded bg-amber-500/15 px-1.5 py-px text-[11px] font-medium text-amber-800 dark:text-amber-300">{item.prefix}</span>
+                    <>
+                      <span className="mr-1.5 inline-block rounded bg-amber-500/15 px-1.5 py-px text-[11px] font-medium text-amber-800 dark:text-amber-300">{item.prefix.trim()}</span>{" "}
+                    </>
                   ) : null}
                   <Linkified text={item.text} />
                 </span>

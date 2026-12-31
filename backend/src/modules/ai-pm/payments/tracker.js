@@ -14,6 +14,8 @@ import {
   periodLinkInstallment,
   reminderTimeOf,
 } from "../../projects/monthly-billing/billing-periods.js";
+// Round 5 (P5): paid extra work (ai-pm/extras.js), links at installment 2000 + n.
+import { extraAmounts, extraNameOf, isExtraLink } from "./extra-links.js";
 
 const MONTH_STATUS_TEXT = Object.freeze({
   UPCOMING: "Not due yet",
@@ -106,6 +108,84 @@ export const presentLink = (row) => ({
   cancelledAt: [PAYMENT_LINK_STATUS.CANCELLED, PAYMENT_LINK_STATUS.EXPIRED].includes(row.status) ? iso(notesOf(row).closedAt || row.updatedAt) : null,
   note: linkNote(row),
 });
+
+// ------------------------------------------------------------------ round 5 (P5): extra work
+const EXTRA_STATUS_TEXT = Object.freeze({
+  quoted: "Price sent, waiting for the client's YES",
+  link_sent: "Link sent, waiting for the payment",
+  paid: "Paid: the work is in the plan",
+  done: "Paid and approved by the client",
+  expired: "The price ended without a YES",
+  replaced: "Replaced by another version",
+  closed: "The link closed before it was paid",
+  failed: "No link could be made: a person was asked",
+});
+const EXTRA_OPTION_LABELS = Object.freeze({ basic: "Basic", recommended: "Recommended", premium: "Premium" });
+
+/** The extra work of a project for the Payments card: every quote (newest first) with its links, then any link without one. */
+export const presentExtras = ({ links = [], quotes = [], now = new Date() } = {}) => {
+  const nowMs = new Date(now).getTime();
+  const rows = (links || []).filter(isExtraLink);
+  const used = new Set();
+  const openOf = (list) => list.find((row) => row.status === PAYMENT_LINK_STATUS.CREATED && (!row.expiresAt || new Date(row.expiresAt).getTime() > nowMs)) || null;
+  const items = [];
+  for (const quote of (Array.isArray(quotes) ? quotes : []).slice().reverse()) {
+    if (!quote || typeof quote !== "object") continue;
+    const own = rows.filter((row) => (quote.linkId && row.id === quote.linkId) || notesOf(row).extraQuoteId === quote.id);
+    own.forEach((row) => used.add(row.id));
+    const { base, gst, total } = extraAmounts(quote.base);
+    const paid = own.find((row) => row.status === PAYMENT_LINK_STATUS.PAID) || null;
+    const open = openOf(own);
+    items.push({
+      id: String(quote.id || ""),
+      work: String(quote.work || "Extra work"),
+      option: quote.option || "recommended",
+      optionLabel: EXTRA_OPTION_LABELS[quote.option] || "Recommended",
+      status: quote.status || "quoted",
+      statusText: EXTRA_STATUS_TEXT[quote.status] || String(quote.status || ""),
+      baseAmount: base,
+      gstAmount: gst,
+      totalAmount: total,
+      usualTime: quote.time || null,
+      quotedAt: iso(quote.quotedAt),
+      expiresAt: quote.status === "quoted" ? iso(quote.expiresAt) : null,
+      installment: Number(quote.installment) || null,
+      paidAt: iso(paid?.paidAt || quote.paidAt),
+      dueDate: iso(quote.dueDate),
+      approvedAt: iso(quote.approvedAt),
+      countedInRevenue: paid ? notesOf(paid).countedInSpent === true : null,
+      openLink: open ? { id: open.id, shortUrl: open.shortUrl || null, createdAt: iso(open.createdAt), expiresAt: iso(open.expiresAt) } : null,
+      links: own.map(presentLink),
+    });
+  }
+  for (const row of rows.filter((item) => !used.has(item.id))) {
+    const { base, gst, total } = extraAmounts(row.baseAmount);
+    const open = openOf([row]);
+    const status = row.status === PAYMENT_LINK_STATUS.PAID ? "paid" : open ? "link_sent" : "closed";
+    items.push({
+      id: row.id,
+      work: extraNameOf(row),
+      option: null,
+      optionLabel: null,
+      status,
+      statusText: EXTRA_STATUS_TEXT[status],
+      baseAmount: base,
+      gstAmount: gst,
+      totalAmount: total,
+      usualTime: null,
+      quotedAt: null,
+      expiresAt: null,
+      installment: Number(row.installment) || null,
+      paidAt: iso(row.paidAt),
+      dueDate: null,
+      approvedAt: null,
+      countedInRevenue: row.status === PAYMENT_LINK_STATUS.PAID ? notesOf(row).countedInSpent === true : null,
+      openLink: open ? { id: open.id, shortUrl: open.shortUrl || null, createdAt: iso(open.createdAt), expiresAt: iso(open.expiresAt) } : null,
+      links: [presentLink(row)],
+    });
+  }
+  return items;
+};
 
 const whenDueText = (installment, phases) => {
   const after = Number(installment.dueAfterCompletedPhases) || 0;
@@ -207,5 +287,7 @@ export const buildPaymentTracker = ({
             .map((period) => presentBillingPeriod({ period, billing, links: allLinks, available: available && billingAvailable, now })),
         }
       : null,
+    // Round 5 (P5): paid extra work the client asked for (Rules, The AI prices extra work). [] when none.
+    extras: presentExtras({ links: allLinks, quotes: aiProject?.settings?.extras?.quotes, now }),
   };
 };

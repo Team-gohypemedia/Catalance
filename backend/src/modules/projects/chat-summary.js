@@ -215,7 +215,7 @@ export const createChatSummaryService = ({
     while (cache.size > maxEntries) cache.delete(cache.keys().next().value);
   };
 
-  const askAi = async ({ facts, messages, sourcesText }) => {
+  const askAi = async ({ facts, messages, sourcesText, projectId = null }) => {
     let llm = null;
     try {
       llm = await getLlm();
@@ -224,7 +224,7 @@ export const createChatSummaryService = ({
     }
     if (!llm || typeof llm.complete !== "function" || !messages.length) return null;
     try {
-      const reply = await llm.complete({ messages: buildSummaryPrompt({ facts, messages }), temperature: 0.2, maxTokens: 120, timeoutMs: 15000 });
+      const reply = await llm.complete({ projectId, messages: buildSummaryPrompt({ facts, messages }), temperature: 0.2, maxTokens: 120, timeoutMs: 15000 });
       const content = typeof reply === "string" ? reply : reply?.content;
       const verdict = checkSummaryLine(Array.isArray(content) ? content.map((part) => part?.text || "").join(" ") : content, summarySources(sourcesText));
       if (!verdict.ok) {
@@ -257,7 +257,7 @@ export const createChatSummaryService = ({
         const sourcesText = [...facts, ...messages.map((message) => `${message.senderLabel} ${message.text}`)];
         inflight.set(
           id,
-          askAi({ facts, messages, sourcesText })
+          askAi({ facts, messages, sourcesText, projectId: id })
             .then((aiLine) => {
               const made = { key, at: now(), aiLine };
               remember(id, made);

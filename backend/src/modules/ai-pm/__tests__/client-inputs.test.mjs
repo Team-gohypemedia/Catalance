@@ -66,12 +66,13 @@ test("SOP steps: own values win, else the built-in words, else from the title", 
     clientLabel: "Brand kit",
     clientAsk: "the brand kit",
     inputDueDays: 2,
+    clientProvides: true, // round 5 (P4): a "Collect …" step is the client's (no expert work)
   });
   assert.equal(stepClientFields({ id: "x2", title: "Collect client feedback on the draft" }).needsClientInput, false);
   assert.equal(stepClientFields({ id: "x3", title: "Design the homepage" }).needsClientInput, false);
   assert.equal(stepClientFields({ id: "x3", title: "Design the homepage" }).clientLabel, null);
   const own = stepClientFields({ id: "x4", title: "Design the homepage", needsClientInput: true, clientLabel: "Menu card", clientAsk: "your menu card", inputDueDays: 4 });
-  assert.deepEqual(own, { needsClientInput: true, clientLabel: "Menu card", clientAsk: "your menu card", inputDueDays: 4 });
+  assert.deepEqual(own, { needsClientInput: true, clientLabel: "Menu card", clientAsk: "your menu card", inputDueDays: 4, clientProvides: false });
   assert.equal(stepClientFields({ id: "w1", title: "Collect credentials, hosting access, and brand guidelines", needsClientInput: false }).needsClientInput, false, "an admin can untick a built-in one");
   // A stored step without the fields gets the built-in words of the same built-in step.
   const seeded = stepClientFields({ id: "w3", title: "Gather required content, images, and media assets" });
@@ -298,8 +299,20 @@ test("verb-first titles read well in client text", () => {
   assert.equal(checkWords("Agree on the pages (https://x.com/a); Homepage design"), 'the work for "Agree on the pages" (https://x.com/a); homepage design');
 });
 
+/**
+ * Round 5 (P4): a read-only SOP source for the Test lab with the website steps changed (e.g. w1 as a work step
+ * that needs the client: clientProvides false, so it goes back to the expert once the client sends it).
+ */
+const websiteSopWith = (patch) => {
+  const sop = structuredClone(getDefaultSops().find((item) => item.serviceKey === "website"));
+  for (const phase of sop.phases) for (const step of phase.steps) if (patch[step.id]) Object.assign(step, patch[step.id]);
+  return { aiPmSop: { findMany: async () => [{ ...sop, active: true }] } };
+};
+
 test("approval requests use the step's client label and never the 'done means' words", async () => {
   const result = await runAiPmSimulation({
+    content: { settings: { clientApproves: "per_task" } }, // round 5 (P1): a task alone is asked for only with "Each task"
+    prisma: websiteSopWith({ w1: { clientProvides: false } }), // round 5 (P4): w1 is the expert's work once the client sent it
     steps: [
       { action: "start" },
       { actor: "client", text: "I have sent the logo, photos, page text and hosting access." },
@@ -369,7 +382,12 @@ test("client late: reminders after a working day (at most 2), then one decision 
   assert.ok(!fri.escalations.some((escalation) => escalation.type === ESCALATION_TYPE.CLIENT_INPUT_LATE), "reported once");
   const moved = thu.messages.find((message) => message.kind === "NOTE" && message.to === "FREELANCER" && /moved these dates/.test(message.body));
   assert.ok(moved, JSON.stringify(thu.messages.map((message) => message.body)));
-  assert.ok(thu.changes.some((change) => /is now due/.test(change)));
+  // Round 5 (P4): the steps the client provides are the client's own, so they keep their dates (a late client
+  // step stays late); the expert's next dates move.
+  assert.match(moved.body, /Review client proposal and define website sitemap/);
+  const held = result.project.phases[0].tasks.filter((task) => task.waitingForClient);
+  assert.equal(held.length, 2);
+  assert.ok(!thu.changes.some((change) => /Collect credentials|Gather required content/.test(change) && /is now due/.test(change)), thu.changes.join(" | "));
   const clientUpdates = allMessages(result).filter((item) => item.to === "CLIENT" && ["PROGRESS", "INPUT_REQUEST", "INPUT_CHASE"].includes(item.kind));
   assert.ok(clientUpdates.length >= 3);
   for (const message of clientUpdates) assert.doesNotMatch(message.body, /on track|as planned/i, message.body);
@@ -378,18 +396,37 @@ test("client late: reminders after a working day (at most 2), then one decision 
   assert.ok(!none.steps[1].messages.some((message) => message.kind === "INPUT_CHASE"));
 });
 
-test("client sends it: only what was named is received, the task goes back to the expert, the expert is told at once", async () => {
+test("client sends it: only what was named is received, the step the client provides is done, the expert is told at once", async () => {
   const result = await runAiPmSimulation({ content: AUTO, steps: [{ action: "start" }, { actor: "client", text: "I have shared the logo and photos." }, { action: "daily" }] });
   const step = result.steps[1];
   const note = step.messages.find((message) => message.kind === "NOTE" && message.to === "FREELANCER");
   assert.match(note.body, /Priya has shared "Logo, photos and page text"/);
   assert.doesNotMatch(note.body, /Website access/);
   const tasks = result.project.phases[0].tasks;
-  assert.equal(tasks.find((task) => /Gather required content/.test(task.title)).waitingForClient, undefined);
+  // Round 5 (P4): "Gather required content" is a collection step: done on receipt, never the expert's task.
+  const gathered = tasks.find((task) => /Gather required content/.test(task.title));
+  assert.equal(gathered.waitingForClient, undefined);
+  assert.equal(gathered.status, TASK_STATUS.COMPLETED);
+  assert.ok(step.changes.some((change) => /Gather required content.*is done: the client sent it/.test(change)), step.changes.join(" | "));
   assert.equal(tasks.find((task) => /Collect credentials/.test(task.title)).waitingForClient, true);
   const list = result.steps[2].messages.find((message) => message.kind === "DAILY_TASKS").body;
-  assert.match(list, /Gather required content/);
+  assert.doesNotMatch(list, /Gather required content|Collect credentials/);
   assert.match(list, /Still waiting for Priya: "Website access and brand details"/);
+});
+
+test("client sends it: a work step that needs the input goes back to the expert (clientProvides off)", async () => {
+  const result = await runAiPmSimulation({
+    content: AUTO,
+    prisma: websiteSopWith({ w3: { clientProvides: false } }),
+    steps: [{ action: "start" }, { actor: "client", text: "I have shared the logo and photos." }, { action: "daily" }],
+  });
+  const tasks = result.project.phases[0].tasks;
+  const w3 = tasks.find((task) => /Gather required content/.test(task.title));
+  assert.equal(w3.waitingForClient, undefined);
+  assert.notEqual(w3.status, TASK_STATUS.COMPLETED, "the expert still has the work");
+  const list = result.steps[2].messages.find((message) => message.kind === "DAILY_TASKS").body;
+  assert.match(list, /Gather required content/);
+  assert.doesNotMatch(list, /Collect credentials/, "the collection step stays with the client");
 });
 
 test("'not done, waiting for the client': no blocker alert, the expert is told the client was asked", async () => {

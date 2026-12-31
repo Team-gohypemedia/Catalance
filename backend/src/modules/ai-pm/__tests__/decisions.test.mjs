@@ -456,3 +456,24 @@ test("language: a Hinglish client gets the built-in Hinglish note when Rules lan
   assert.equal(notes.length, 2);
   assert.equal(notes[1].body, "Hello Priya, our team is looking into it.");
 });
+
+test("set new end date: saved and run-logged, the client is told only when asked", async () => {
+  const w = await makeDecisionWorld();
+  w.setTime(at(MON, 10));
+  await w.start();
+  const delayNotes = () => w.world.aiPmOutbox.rows.filter((row) => row.kind === "DELAY_NOTICE");
+
+  const quietly = await w.engine.setEndDate(w.aiProjectId, { date: "2027-03-01", userId: PM });
+  assert.equal(quietly.endDate, "2027-03-01");
+  assert.equal(quietly.clientNotice, undefined);
+  assert.equal(istDateKey(w.world.aiPmProject.rows[0].endDate), "2027-03-01");
+  assert.equal(delayNotes().length, 0);
+  assert.ok(w.world.aiPmRunLog.rows.some((row) => (row.changes || []).some((change) => change.action === "set_end_date" && change.by === PM)));
+
+  const told = await w.engine.setEndDate(w.aiProjectId, { date: "2027-03-08", tellClient: true, userId: PM });
+  assert.ok(told.clientNotice.words);
+  assert.equal(delayNotes().length, 1);
+  assert.match(delayNotes()[0].body, /the whole project will now be ready by Monday 8 March/);
+  assert.equal((await w.engine.setEndDate(w.aiProjectId, { date: "2027-03-08", tellClient: true, userId: PM })).unchanged, true);
+  await rejects(w.engine.setEndDate(w.aiProjectId, { date: "2027-03-07", userId: PM }), 400, /working day/);
+});

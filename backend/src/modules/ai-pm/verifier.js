@@ -428,6 +428,7 @@ export const createVerifier = ({
       if (llm?.complete) {
         try {
           const reply = await llm.complete({
+            projectId: task?.projectId || null, // AI usage
             temperature: 0,
             maxTokens: 200,
             messages: [

@@ -15,8 +15,9 @@
 // `answer` returns null when the answer is not in the given sources.
 
 import { z } from "zod";
+import { scopeAiContext } from "../../lib/ai-usage-context.js";
 import { checkOutgoing } from "./guard.js";
-import { createAiPmTexts, hasOverride } from "./brain/messages.js";
+import { createAiPmTexts, hasOverride, isMessageLocked } from "./brain/messages.js";
 import { resolveAiPmSettings } from "./brain/settings.js";
 import { bestFaqAnswer, pickKnowledge, styleFor } from "./brain/runtime.js";
 import { ruleAnswerFor } from "./client-replies.js"; // WS-B1
@@ -71,17 +72,28 @@ const call = (value) => (typeof value === "function" ? value() : value);
  * built-in Hindi/Hinglish text. `vars` and `local` may be functions (only evaluated when used).
  * `used` collects the reworded catalog keys this message used (trace.overrides).
  */
+// Round 5 (P1): `keys` collects every catalog key the message used (reworded or not), so finish() can
+// skip the AI wording when one of them is locked (Messages → Lock). A locked sentence the team reworded
+// in English still uses the built-in Hindi / Hinglish text for those readers (no AI translation).
 const createWriter = (brain, language) => {
-  const overrides = asBrain(brain)?.messages;
+  const content = asBrain(brain);
+  const overrides = content?.messages;
   const texts = createAiPmTexts(overrides);
   const used = new Set();
+  const keys = new Set();
   const own = (key) => hasOverride(overrides, key);
+  const locked = (key) => isMessageLocked(content, key);
   const t = (key, vars = {}) => {
+    keys.add(key);
     if (own(key)) used.add(key);
     return texts(key, call(vars));
   };
-  const line = (key, vars, local) => (language === "en" || own(key) ? t(key, vars) : call(local));
-  return { t, line, own, used, language };
+  const line = (key, vars, local) => {
+    keys.add(key);
+    if (language === "en" || (own(key) && !(locked(key) && local !== undefined && local !== null))) return t(key, vars);
+    return call(local);
+  };
+  return { t, line, own, used, keys, locked, language };
 };
 
 // ------------------------------------------------------------------ text helpers
@@ -835,15 +847,18 @@ export const createComposer = ({ llm = null, logger = console, polish = true, no
   const finish = async ({ kind, subject, parts, language, role, taskTitles = [], w, brain, dueTexts = [], blocked = false }) => {
     const template = joinParts(parts);
     const rules = resolveAiPmSettings(brain?.settings);
-    const result = rules.aiWriting
+    // Round 5 (P1): a message that uses a locked sentence (Messages → Lock) is sent exactly as written.
+    const lockedKeys = typeof w?.locked === "function" && w.keys ? [...w.keys].filter((key) => w.locked(key)) : [];
+    const result = rules.aiWriting && !lockedKeys.length
       ? await polishText(template, { kind, language, role, taskTitles, style: styleFor(brain), dueTexts, blocked })
       : { body: template, polished: false, rejected: null, styleUsed: false };
+    const traced = trace({ template, w, style: result.styleUsed, polish: result.polished ? "ai" : "template", polishRejected: result.rejected });
     return {
       subject,
       body: result.body,
       language,
       polished: result.polished,
-      trace: trace({ template, w, style: result.styleUsed, polish: result.polished ? "ai" : "template", polishRejected: result.rejected }),
+      trace: lockedKeys.length ? { ...traced, locked: lockedKeys } : traced,
     };
   };
 
@@ -993,28 +1008,49 @@ export const createComposer = ({ llm = null, logger = console, polish = true, no
     const named = stripEndPunct(entry.name || "");
     const what = () => named || w.line("approval.next_part", {}, { hi: "अगला हिस्सा", hinglish: "agla part" }[lang]);
     const whatEn = () => named || w.t("approval.next_part");
-    const link = safeLink(entry.link);
-    const check = stripEndPunct(entry.whatToCheck || "");
+    // Round 5 (P1): a whole part with several links lists every one of them (item.pieces: [{ name, link }]),
+    // and every request ends with the one fixed reply line (approval.reply, locked by default).
+    const pieces = (Array.isArray(entry.pieces) ? entry.pieces : [])
+      .map((piece) => ({ name: stripEndPunct(stripDeadlines(clean(piece?.name))), link: safeLink(piece?.link) }))
+      .filter((piece, index, all) => piece.link && all.findIndex((other) => other.link === piece.link) === index);
+    const many = pieces.length > 1;
+    const link = many ? "" : safeLink(entry.link) || pieces[0]?.link || "";
+    const check = many ? "" : stripEndPunct(entry.whatToCheck || "");
     const local = {
       hi: {
         ready: () => `नमस्ते ${name}, ${clientProjectLabel(project, lang, w)} के लिए ${what()} तैयार है।`,
         check: `कृपया देखें: ${check}।`,
-        lookLink: `इसे यहाँ देखें और बताएं कि यह मंज़ूर है या आप क्या बदलाव चाहते हैं: ${link}`,
-        look: "इसे देखकर बताएं कि यह मंज़ूर है या आप क्या बदलाव चाहते हैं।",
+        lookLink: `इसे यहाँ देखें: ${link}`,
+        look: "कृपया इसे देख लें।",
+        links: "हर हिस्सा यहाँ देखें:",
+        reply: "मंज़ूर हो तो APPROVED लिखें, या बताएं क्या बदलना है।",
       },
       hinglish: {
         ready: () => `Hi ${name}, ${clientProjectLabel(project, lang, w)} ke liye ${what()} ready hai.`,
         check: `Please check karein: ${check}.`,
-        lookLink: `Yahan dekhein aur batayein ki ye approved hai ya aap kya change chahte hain: ${link}`,
-        look: "Dekh kar batayein ki ye approved hai ya aap kya change chahte hain.",
+        lookLink: `Yahan dekhein: ${link}`,
+        look: "Please ek baar dekh lein.",
+        links: "Har hissa yahan dekhein:",
+        reply: "Approve karne ke liye APPROVED likhein, ya batayein kya change chahiye.",
       },
     }[lang] || {};
+    const pieceLines = pieces.map((piece, index) => `${index + 1}. ${piece.name ? `${capitalize(piece.name)}: ` : ""}${piece.link}`);
     const parts = [
       w.line("approval.ready", () => ({ name, item: withThe(whatEn()), label: clientProjectLabel(project, "en", w) }), local.ready),
       check ? w.line("approval.check", { check: checkWords(check) }, local.check) : "",
-      link ? w.line("approval.look_link", { link }, local.lookLink) : w.line("approval.look", {}, local.look),
+      many ? [w.line("approval.links_intro", {}, local.links), ...pieceLines].join("\n") : link ? w.line("approval.look_link", { link }, local.lookLink) : w.line("approval.look", {}, local.look),
+      w.line("approval.reply", {}, local.reply),
     ];
-    return finish({ kind: "approvalRequest", subject: subjectFor("approvalRequest", project, w), parts, language: lang, role: "CLIENT", w, brain: content });
+    return finish({
+      kind: "approvalRequest",
+      subject: subjectFor("approvalRequest", project, w),
+      parts,
+      language: lang,
+      role: "CLIENT",
+      taskTitles: many ? pieces.map((piece) => piece.name).filter(Boolean) : [],
+      w,
+      brain: content,
+    });
   };
 
   const askForLink = async ({ project, freelancer, task, language, brain } = {}) => {
@@ -1278,7 +1314,8 @@ export const createComposer = ({ llm = null, logger = console, polish = true, no
     };
   };
 
-  return { kickoff, dailyTasks, reminder, progress, approvalRequest, askForLink, answer, escalation, inputRequest, inputUpdate };
+  // AI usage is recorded against the project each message is written for.
+  return scopeAiContext({ kickoff, dailyTasks, reminder, progress, approvalRequest, askForLink, answer, escalation, inputRequest, inputUpdate }, (args) => ({ projectId: args?.project?.id }));
 };
 
 export const __testables = { taskLine, theProject, clientProjectLabel, lookHere, parseJson, shownTitle, withThe, checkWords, dueWords };

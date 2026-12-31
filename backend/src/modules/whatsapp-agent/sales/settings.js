@@ -237,11 +237,15 @@ const priceRow = z
     time: shortText(80, "Time").optional().default(""),
     basic: optionalRupees("Basic"),
     recommended: optionalRupees("Recommended"),
+    // Round 5 (P5): the premium version (optional). The AI project manager offers it when a client wants a bigger
+    // version of extra work; without it, that request goes to a person. The Sales Bot's own quote does not use it.
+    premium: optionalRupees("Premium"),
     // What each option includes (shown to the client); empty = the bot's own lists for the service.
     includes: z
       .object({
         basic: includesList("What Basic includes").optional().default([]),
         recommended: includesList("What Recommended includes").optional().default([]),
+        premium: includesList("What Premium includes").optional().default([]), // round 5 (P5)
       })
       .optional(),
     // "Ad spend is paid by you directly to Meta or Google." with the plan; unset = on for ads rows.
@@ -260,22 +264,33 @@ const priceRow = z
   })
   .superRefine((row, ctx) => {
     if (row.low > row.high) ctx.addIssue({ code: "custom", path: ["high"], message: "High must be ≥ low" });
-    for (const field of ["basic", "recommended"]) {
+    const PRICE_NAMES = { basic: "Basic", recommended: "Recommended", premium: "Premium" };
+    for (const field of ["basic", "recommended", "premium"]) {
       const value = row[field];
       if (value === null || value === undefined) continue;
       if (value < row.low || value > row.high) {
-        ctx.addIssue({ code: "custom", path: [field], message: `${field === "basic" ? "Basic" : "Recommended"} must be between low and high` });
+        ctx.addIssue({ code: "custom", path: [field], message: `${PRICE_NAMES[field]} must be between low and high` });
       }
     }
     if (row.basic != null && row.recommended != null && row.basic >= row.recommended) {
       ctx.addIssue({ code: "custom", path: ["recommended"], message: "Recommended must be higher than Basic" });
+    }
+    // Round 5 (P5): Premium is the biggest version.
+    if (row.premium != null && row.recommended != null && row.premium <= row.recommended) {
+      ctx.addIssue({ code: "custom", path: ["premium"], message: "Premium must be higher than Recommended" });
+    }
+    if (row.premium != null && row.recommended == null && row.basic != null && row.premium <= row.basic) {
+      ctx.addIssue({ code: "custom", path: ["premium"], message: "Premium must be higher than Basic" });
     }
   })
   .transform((row) => {
     const out = { ...row };
     if (out.basic == null) delete out.basic;
     if (out.recommended == null) delete out.recommended;
-    if (!out.includes || (!out.includes.basic.length && !out.includes.recommended.length)) delete out.includes;
+    if (out.premium == null) delete out.premium; // round 5 (P5)
+    // An empty "What Premium includes" is not stored, so rows saved before keep their exact shape.
+    if (out.includes && !out.includes.premium?.length) out.includes = { basic: out.includes.basic, recommended: out.includes.recommended };
+    if (!out.includes || (!out.includes.basic.length && !out.includes.recommended.length && !out.includes.premium?.length)) delete out.includes;
     if (typeof out.adSpendNote !== "boolean") delete out.adSpendNote;
     if (!Array.isArray(out.smallWords) || !out.smallWords.length) delete out.smallWords;
     if (!out.serviceId) delete out.serviceId;

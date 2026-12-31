@@ -40,6 +40,8 @@ const KIND_WORDS = {
   CHANGE_TASK: "Change for the expert",
   EXPERT_NOTICE: "New expert notice",
   PM_REPLY: "Project manager's reply",
+  MONEY_ANSWER: "Payment answer", // round 5 (P5)
+  EXTRA_WORK: "Extra work", // round 5 (P5)
 };
 const SKIP_WORDS = {
   paused: "the AI was paused",

@@ -61,12 +61,12 @@ export const monthSpend = async (db, settings, now = new Date()) => {
 /** → { months: [{ key, total, features: [...] }], features: [names], budget: { ... } } */
 export const buildCostReport = async (db, settings, { months = 6, now = new Date() } = {}) => {
   const list = recentMonths(Math.min(Math.max(Number(months) || 6, 1), 12), now);
-  const out = [];
-  for (const month of list) {
+  // The months are read side by side.
+  const out = await Promise.all(list.map(async (month) => {
     const where = { createdAt: { gte: month.start, ...(month.end ? { lt: month.end } : {}) } };
     const features = await featureTotals(db, settings, where);
-    out.push({ key: month.key, total: round2(features.reduce((total, row) => total + row.cost, 0)), calls: features.reduce((total, row) => total + row.calls, 0), features });
-  }
+    return { key: month.key, total: round2(features.reduce((total, row) => total + row.cost, 0)), calls: features.reduce((total, row) => total + row.calls, 0), features };
+  }));
   const current = out[out.length - 1];
   const budget = settings.monthlyBudgetInr || 0;
   return {

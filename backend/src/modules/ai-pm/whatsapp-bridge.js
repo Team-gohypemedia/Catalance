@@ -1,9 +1,12 @@
 // Inbound WhatsApp replies from a project's freelancer or client. See CONTRACTS.md "C".
 //
 // The WhatsApp agent calls claimInbound BEFORE its normal handling (only when AI_PM_ENABLED=true).
-// A message is claimed when the sender is the freelancer or client of an ACTIVE AiPmProject (not taken
-// over by a human) AND either the AI PM sent them a DAILY_TASKS / REMINDER / ASK_LINK / APPROVAL_REQUEST
-// on WhatsApp in the last 18 hours, or the tapped button id starts with "aipm_".
+// A message is claimed when the sender is the freelancer or client of an ACTIVE AiPmProject AND either
+// the AI PM sent them a DAILY_TASKS / REMINDER / ASK_LINK / APPROVAL_REQUEST on WhatsApp in the last
+// 18 hours, or the tapped button id starts with "aipm_".
+// Taken over by a person (takeoverById, also while paused): every message the person TYPES is claimed, so
+// it lands in the project chat for the manager and never reaches the Sales Bot. No automatic reply is
+// sent (a person answers) and the manager who took over is told. Taps on other bots' buttons pass on.
 // Claimed text is saved into that project's chat as a ChatMessage from the sender, prefixed
 // "[via WhatsApp] ", so the chat reader stays the single source of what people said.
 // With 2+ matching projects the most recent outbound one wins; when that is still unclear the person
@@ -43,6 +46,9 @@ const CLAIMING_KINDS = [
   OUTBOX_KIND.PAYMENT_REMINDER, // WS-D
   OUTBOX_KIND.HANDOVER, // WS-D
   OUTBOX_KIND.THANKS, // WS-D
+  OUTBOX_KIND.MONEY_ANSWER, // round 5 (P5)
+  OUTBOX_KIND.EXTRA_WORK, // round 5 (P5): the client's YES to a quote comes back here
+  OUTBOX_KIND.EXPERT_OFFER, // round 5 (P3): other replies to the offer of a new expert land in the project chat
 ].filter(Boolean); // kinds another workstream has not added yet are left out
 const USER_SELECT = { id: true, fullName: true, phoneNumber: true, phone: true };
 
@@ -83,7 +89,7 @@ const mentionsTitle = (text, title) => {
   return Boolean(haystack && needle && needle.length >= 3 && haystack.includes(needle));
 };
 
-export const createWhatsappBridge = ({ prisma, now = () => new Date(), logger = console, emitChat = null } = {}) => {
+export const createWhatsappBridge = ({ prisma, now = () => new Date(), logger = console, emitChat = null, notifyStaff = null } = {}) => {
   // phone -> { text, at, aiProjectIds }: text waiting for the person to pick a project.
   const pending = new Map();
 
@@ -167,7 +173,39 @@ export const createWhatsappBridge = ({ prisma, now = () => new Date(), logger = 
     const title = clean(entry.project?.title) || "your project";
     if (!clean(content)) return { claimed: true, aiProjectId: entry.ai.id, chatMessageId: null, reply: replies.empty(title) };
     const message = await saveToChat({ ai: entry.ai, project: entry.project, user, senderName, content: clean(content) });
-    return { claimed: true, aiProjectId: entry.ai.id, chatMessageId: message.id, reply: replies.noted(title) };
+    if (!entry.ai.takeoverById) return { claimed: true, aiProjectId: entry.ai.id, chatMessageId: message.id, reply: replies.noted(title) };
+    if (notifyStaff) {
+      await Promise.resolve(
+        notifyStaff(entry.ai.takeoverById, {
+          projectId: entry.ai.projectId,
+          conversationId: message.conversationId,
+          title,
+          from: clean(user.fullName) || (entry.ai.freelancerId === user.id ? "The expert" : "The client"),
+          text: clean(content),
+        })
+      ).catch((error) => logger.warn?.("[AI PM] Bridge could not tell the project manager:", error?.message || error));
+    }
+    return { claimed: true, aiProjectId: entry.ai.id, chatMessageId: message.id, reply: null };
+  };
+
+  /** When the manager last wrote in the project chat (else when they took over): picks between projects. */
+  const humanChatAt = async (ai) => {
+    let at = timeOf(ai.takeoverAt);
+    try {
+      const conversations = await prisma.chatConversation.findMany({ where: { service: { startsWith: `CHAT:${ai.projectId}:` } }, select: { id: true } });
+      const ids = (conversations || []).map((row) => row.id);
+      const last = ids.length
+        ? await prisma.chatMessage.findFirst({
+            where: { conversationId: { in: ids }, senderRole: { in: ["PROJECT_MANAGER", "ADMIN"] } },
+            orderBy: { createdAt: "desc" },
+            select: { createdAt: true },
+          })
+        : null;
+      at = Math.max(at, timeOf(last?.createdAt));
+    } catch (error) {
+      logger.warn?.("[AI PM] Bridge could not read the taken over chat:", error?.message || error);
+    }
+    return at;
   };
 
   const claimInbound = async ({ phone, text, buttonId, senderName, userId = null } = {}) => {
@@ -180,15 +218,18 @@ export const createWhatsappBridge = ({ prisma, now = () => new Date(), logger = 
       const user = await findUser({ phone: cleanPhone, userId });
       if (!user) return { claimed: false };
 
-      const aiProjects = await prisma.aiPmProject.findMany({
-        where: { status: PROJECT_STATUS.ACTIVE, takeoverById: null, OR: [{ freelancerId: user.id }, { clientId: user.id }] },
-      });
+      const mine = { OR: [{ freelancerId: user.id }, { clientId: user.id }] };
+      const [aiProjects, takenOver] = await Promise.all([
+        prisma.aiPmProject.findMany({ where: { status: PROJECT_STATUS.ACTIVE, takeoverById: null, ...mine } }),
+        prisma.aiPmProject.findMany({ where: { status: { in: [PROJECT_STATUS.ACTIVE, PROJECT_STATUS.PAUSED] }, takeoverById: { not: null }, ...mine } }),
+      ]);
+      const humanChats = button && !isAipmButton ? [] : takenOver || [];
       const language = detectLanguage([text]);
       const replies = REPLIES[language] || REPLIES.en;
 
       if (button.startsWith(AIPM_PICK_PREFIX)) {
         const pickedId = button.slice(AIPM_PICK_PREFIX.length);
-        const picked = (aiProjects || []).find((p) => p.id === pickedId);
+        const picked = [...(aiProjects || []), ...(takenOver || [])].find((p) => p.id === pickedId);
         if (!picked) {
           pending.delete(cleanPhone);
           return { claimed: true, aiProjectId: null, chatMessageId: null, reply: replies.gone };
@@ -199,13 +240,13 @@ export const createWhatsappBridge = ({ prisma, now = () => new Date(), logger = 
         return await claimInto({ entry, user, senderName, content, language: pendingLanguage });
       }
 
-      if (!aiProjects?.length) return { claimed: false };
+      if (!aiProjects?.length && !humanChats.length) return { claimed: false };
 
       // Which of these projects sent this person a task / approval message on WhatsApp recently?
       const since = new Date(now().getTime() - RECENT_HOURS * 60 * 60 * 1000);
       const outbound = await prisma.aiPmOutbox.findMany({
         where: {
-          aiProjectId: { in: aiProjects.map((p) => p.id) },
+          aiProjectId: { in: (aiProjects || []).map((p) => p.id) },
           toUserId: user.id,
           kind: { in: CLAIMING_KINDS },
           status: { in: [OUTBOX_STATUS.SENT, OUTBOX_STATUS.PARTIAL] },
@@ -221,7 +262,11 @@ export const createWhatsappBridge = ({ prisma, now = () => new Date(), logger = 
         if (!lastSent.has(row.aiProjectId) || lastSent.get(row.aiProjectId) < at) lastSent.set(row.aiProjectId, at);
       }
 
-      let candidates = aiProjects.filter((p) => lastSent.has(p.id));
+      let candidates = (aiProjects || []).filter((p) => lastSent.has(p.id));
+      for (const ai of humanChats) {
+        lastSent.set(ai.id, await humanChatAt(ai));
+        candidates.push(ai);
+      }
       if (!candidates.length) {
         if (!isAipmButton) return { claimed: false };
         candidates = aiProjects;

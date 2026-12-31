@@ -1,7 +1,7 @@
 import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
 import { prisma } from "../lib/prisma.js";
-import { buildAiUsageContext, estimateAiCostInRupees, recordAiUsageEventSafe } from "./ai-usage.service.js";
+import { buildAiUsageContext, recordAiUsageEventSafe } from "./ai-usage.service.js";
 
 const GITHUB_API = "https://api.github.com";
 const GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token";
@@ -338,7 +338,19 @@ export const aiAssistCode = async (messages, projectContext = {}, userId = null,
       ],
       max_tokens: 2048,
       temperature: 0.3,
+      usage: { include: true },
     }),
+  }).catch(async (error) => {
+    await recordAiUsageEventSafe({
+      context: trackingContext,
+      provider: "openrouter",
+      model,
+      title: "Catalance IDE Assistant",
+      responseStatus: "error",
+      durationMs: Date.now() - startedAt,
+      metadata: { errorMessage: error?.message || "Network request failed" },
+    });
+    throw error;
   });
 
   if (!response.ok) {
@@ -365,32 +377,6 @@ export const aiAssistCode = async (messages, projectContext = {}, userId = null,
     throw new Error("No response from AI");
   }
 
-  // ── Log AI usage in DB ────────────────────────────────────────────────────
-  if (false && userId) {
-    try {
-      const promptTokens = data.usage?.prompt_tokens || 0;
-      const completionTokens = data.usage?.completion_tokens || 0;
-
-      // Estimate cost: $2.50 per 1M prompt, $10.00 per 1M completion
-      // USD to INR rate: 85.0
-      const costUSD = (promptTokens * 0.0000025) + (completionTokens * 0.00001);
-      const costInRupees = costUSD * 85.0;
-
-      await prisma.aIUsage.create({
-        data: {
-          userId,
-          projectId: projectId || null,
-          promptTokens,
-          completionTokens,
-          costInRupees,
-        },
-      });
-      console.log(`[AIUsage logged] User: ${userId}, Project: ${projectId}, Tokens: ${promptTokens + completionTokens}, Cost: ₹${costInRupees.toFixed(4)}`);
-    } catch (logErr) {
-      console.error("[AIUsage logging failed]:", logErr);
-    }
-  }
-
   await recordAiUsageEventSafe({
     context: trackingContext,
     provider: "openrouter",
@@ -400,10 +386,6 @@ export const aiAssistCode = async (messages, projectContext = {}, userId = null,
     responseStatus: "success",
     responseStatusCode: response.status,
     durationMs: Date.now() - startedAt,
-    costInRupees: estimateAiCostInRupees({
-      promptTokens: data?.usage?.prompt_tokens || 0,
-      completionTokens: data?.usage?.completion_tokens || 0,
-    }),
     metadata: {
       messageCount: Array.isArray(messages) ? messages.length : 0,
     },
@@ -727,7 +709,19 @@ Required JSON Structure:
       ],
       max_tokens: 1500,
       temperature: 0.1, // low temperature for absolute consistency
+      usage: { include: true },
     }),
+  }).catch(async (error) => {
+    await recordAiUsageEventSafe({
+      context: trackingContext,
+      provider: "openrouter",
+      model,
+      title: "Catalance Code Auditor",
+      responseStatus: "error",
+      durationMs: Date.now() - startedAt,
+      metadata: { repoFullName, errorMessage: error?.message || "Network request failed" },
+    });
+    throw error;
   });
 
   if (!response.ok) {

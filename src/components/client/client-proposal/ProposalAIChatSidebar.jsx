@@ -7,43 +7,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import ReactMarkdown from "react-markdown";
 import { toast } from "sonner";
 import { cn } from "@/shared/lib/utils";
-
-const SYSTEM_PROMPT = `You are an expert AI proposal strategist tasked with refining project proposals based on user requests.
-Your primary role is to act as a thoughtful consultant. You must read the FULL proposal context and understand its holistic goals.
-
-Here are your strict guidelines:
-1. **Holistic Updates**: If a user asks for a sweeping change (e.g., "change budget to 50k" or "switch from WordPress to Shopify"), you must organically cascade that change throughout all relevant fields.
-2. **Incompatible Requests**: If the user requests a change that makes absolutely no sense, is completely irrelevant, or breaks the core logical fabric of the project, politely explain that the change is incompatible with the proposal's scope and DO NOT output a JSON block.
-3. **Conversational Reasoning**: Always respond naturally. Explain your thought process, what you are changing, and why. 
-
-When you make changes to the proposal, you MUST include a JSON block containing the new values for the editable fields and sections.
-The proposal state uses a dynamic structure with \`fields\` (key-value pairs) and \`sections\` (array of objects with title, lines, list).
-
-Enclose the JSON inside a markdown code block like so:
-\`\`\`json
-{
-  "fields": {
-    "budget": "50000",
-    "launchTimeline": "4 weeks"
-  },
-  "sections": [
-    {
-      "key": "project-overview",
-      "title": "Project Overview",
-      "lines": ["This is the updated overview text."],
-      "list": []
-    },
-    {
-      "key": "deliverables",
-      "title": "Deliverables",
-      "lines": [],
-      "list": ["Design system", "Frontend development"]
-    }
-  ]
-}
-\`\`\`
-
-Return a partial JSON containing ONLY the \`fields\` or \`sections\` you strategically updated. Provide your conversational response explaining what you did, followed by the JSON code block.`;
+import { useAuth } from "@/shared/context/AuthContext";
 
 const ProposalAIChatSidebar = ({
   open,
@@ -52,7 +16,9 @@ const ProposalAIChatSidebar = ({
   onDraftChange,
   onDynamicFieldChange,
   onDynamicSectionChange,
+  projectId = null,
 }) => {
+  const { authFetch } = useAuth();
   const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -101,7 +67,7 @@ const ProposalAIChatSidebar = ({
         toast.success("Proposal updated based on your request.");
       }
     } catch (e) {
-      console.error("Failed to parse JSON response from OpenAI", jsonText, e);
+      console.error("Failed to parse the AI response", e);
       toast.error("Failed to apply updates. The AI gave an invalid response.");
     }
   };
@@ -115,40 +81,25 @@ const ProposalAIChatSidebar = ({
     setIsLoading(true);
 
     try {
-      // Create context block
-      const contextBlock = `CURRENT PROPOSAL STATE:
-${JSON.stringify({
-  fields: editableProposalDraft.fields || {},
-  sections: editableProposalDraft.sections || [],
-}, null, 2)}`;
-
-      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      // The server holds the model key and instructions and records the AI usage.
+      const response = await authFetch("/ai/proposal-editor-chat", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${import.meta.env.VITE_OPENROUTER_API_KEY}`,
-          "HTTP-Referer": window.location.origin,
-          "X-Title": "Catalance AI Editor",
-        },
         body: JSON.stringify({
-          model: import.meta.env.VITE_OPENROUTER_MODEL || "openai/gpt-5.1",
-          messages: [
-            { role: "system", content: SYSTEM_PROMPT },
-            { role: "user", content: contextBlock },
-            ...messages.map(m => ({ role: m.role, content: m.content })),
-            { role: "user", content: userMsg.content }
-          ],
-          temperature: 0.2,
+          projectId: projectId || null,
+          proposal: {
+            fields: editableProposalDraft.fields || {},
+            sections: editableProposalDraft.sections || [],
+          },
+          messages: [...messages, userMsg].map((m) => ({ role: m.role, content: m.content })),
         }),
       });
 
+      const data = await response.json().catch(() => null);
       if (!response.ok) {
-        const errorData = await response.json().catch(() => null);
-        throw new Error(errorData?.error?.message || "Failed to call OpenAI API");
+        throw new Error(data?.message || "The AI editor could not answer. Please try again.");
       }
 
-      const data = await response.json();
-      const aiContent = data.choices[0]?.message?.content || "";
+      const aiContent = data?.data?.content || "";
 
       let jsonText = null;
       let displayMessage = aiContent;

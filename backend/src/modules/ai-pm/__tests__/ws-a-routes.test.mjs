@@ -65,6 +65,7 @@ const startOps = async ({ env = { AI_PM_ENABLED: "true" }, retryResult = null } 
       Object.assign(prisma.tables.aiPmProject.find((entry) => entry.id === id), modes);
       return {};
     },
+    setEndDate: async (id, options) => (calls.push({ name: "setEndDate", id, options }), { endDate: options.date }),
     startProject: async (projectId) => (calls.push({ name: "startProject", projectId }), { ok: true }),
     getRules: async () => ({ newProjectClientMode: "DRAFT" }),
     messenger: {
@@ -207,6 +208,29 @@ test("bulk: project managers change only their own projects; every action is pla
 
     assert.equal((await app.call("pm1", "POST", "/projects/bulk", { projectIds: [], action: "pause" })).status, 400);
     assert.equal((await app.call("pm1", "POST", "/projects/bulk", { projectIds: ["p1"], action: "delete" })).status, 400);
+  } finally {
+    await app.close();
+  }
+});
+
+test("bulk set end date: own projects only, clients not told unless ticked, only a real working day", async () => {
+  const app = await startOps();
+  try {
+    const bulk = (user, body) => app.call(user, "POST", "/projects/bulk", { action: "set_end_date", ...body });
+    assert.equal((await bulk("client1", { projectIds: ["p1"], endDate: "2099-01-05" })).status, 403);
+    assert.equal((await bulk("pm1", { projectIds: ["p1"] })).status, 400, "no date");
+    assert.equal((await bulk("pm1", { projectIds: ["p1"], endDate: "2099-01-04" })).status, 400, "a Sunday");
+    assert.equal((await bulk("pm1", { projectIds: ["p1"], endDate: "2020-01-06" })).status, 400, "in the past");
+
+    const res = await bulk("pm1", { projectIds: ["p1", "p2", "p3"], endDate: "2099-01-05" });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data.counts, { changed: 1, skipped: 1, failed: 1 });
+    assert.equal(res.data.results.find((entry) => entry.projectId === "p2").error, "Not found, or not one of your projects.");
+    const sets = app.calls.filter((call) => call.name === "setEndDate");
+    assert.deepEqual(sets, [{ name: "setEndDate", id: "a1", options: { date: "2099-01-05", tellClient: false, userId: "pm1" } }]);
+
+    await bulk("admin1", { projectIds: ["p2"], endDate: "2099-01-05", tellClients: true });
+    assert.equal(app.calls.filter((call) => call.name === "setEndDate")[1].options.tellClient, true);
   } finally {
     await app.close();
   }

@@ -2,7 +2,7 @@ import { env } from "../config/env.js";
 import { AppError } from "../utils/app-error.js";
 import { prisma } from "./prisma.js";
 import { toClientText } from "../modules/whatsapp-agent/plain-words.js";
-import { DEFAULT_GRAPH_VERSION, fetchApprovedTemplates, templateComponents } from "../modules/whatsapp-agent/sales/wa-templates.js";
+import { DEFAULT_GRAPH_VERSION, fetchApprovedTemplates, notificationLinkRoute, templateComponents } from "../modules/whatsapp-agent/sales/wa-templates.js";
 
 const WHATSAPP_PROVIDER = "whatsapp";
 
@@ -308,6 +308,43 @@ export const listApprovedTemplates = async ({ fetchImpl = globalThis.fetch, maxP
     maxPages
   });
 
+// Meta's approved templates, read at most every 10 minutes (and never waited on for more than 5 s), so a
+// notification can tell when its template's link button is broken in Meta (sales/wa-templates.js
+// notificationLinkRoute). If the list can't be read, links go on the button as before.
+const TEMPLATE_LIST_TTL_MS = 10 * 60 * 1000;
+const TEMPLATE_LIST_WAIT_MS = 5000;
+let templateListCache = { at: 0, promise: null };
+const warnedLinkProblems = new Map();
+const cachedApprovedTemplates = () => {
+  if (!templateListCache.promise || Date.now() - templateListCache.at > TEMPLATE_LIST_TTL_MS) {
+    const load = listApprovedTemplates({ maxPages: 3 })
+      .then((result) => (result?.ok ? result.templates : null))
+      .catch(() => null);
+    const wait = new Promise((resolve) => setTimeout(() => resolve(null), TEMPLATE_LIST_WAIT_MS).unref?.());
+    templateListCache = { at: Date.now(), promise: Promise.race([load, wait]) };
+  }
+  return templateListCache.promise;
+};
+const notificationRouteFor = async (templateName) => {
+  try {
+    const route = notificationLinkRoute({
+      templates: await cachedApprovedTemplates(),
+      templateName,
+      textTemplateName: String(process.env.WHATSAPP_NOTIFICATION_TEXT_TEMPLATE_NAME || "").trim() || "catalance_notification"
+    });
+    if (route.problem && Date.now() - (warnedLinkProblems.get(templateName) || 0) > TEMPLATE_LIST_TTL_MS) {
+      warnedLinkProblems.set(templateName, Date.now());
+      console.warn(
+        `[WhatsApp Notification] Template ${templateName} has a broken link button in Meta (${route.problem.url}). ` +
+          (route.mode === "text" ? `Links go in the message text via ${route.templateName} until it is fixed.` : "No template without a link button to use instead: fix it in WhatsApp Manager.")
+      );
+    }
+    return route;
+  } catch {
+    return { mode: "button" };
+  }
+};
+
 /**
  * templateLanguage + templateShape (sales/wa-templates.js pickedTemplate): an admin-picked template, sent
  * in its own language with as many values as it has. If Meta refuses it, the message goes out once more
@@ -347,6 +384,23 @@ export const sendWhatsappNotification = async ({
     const text = toClientText(String(value || fallback)).trim();
     return text || fallback;
   };
+
+  // An admin-picked template whose link button is broken in Meta would send people to a 404: send the
+  // default way instead (which puts the link in the text when that button is broken too).
+  if (overrideTemplateName && templateShape && typeof templateShape === "object" && templateShape.button === "url") {
+    const pickedRoute = await notificationRouteFor(overrideTemplateName);
+    if (pickedRoute.problem) {
+      const fallbackResult = await sendWhatsappNotification({
+        to,
+        userName,
+        title,
+        message,
+        link,
+        overrideTemplateName: fallbackTemplateName && fallbackTemplateName !== overrideTemplateName ? fallbackTemplateName : null
+      });
+      return { ...(fallbackResult || {}), fellBack: true, refusedTemplate: overrideTemplateName, refusedCode: "broken_link_button" };
+    }
+  }
 
   if (overrideTemplateName && templateShape && typeof templateShape === "object") {
     let refusedCode = null;
@@ -417,19 +471,27 @@ export const sendWhatsappNotification = async ({
     return { ...(fallbackResult || {}), fellBack: true, refusedTemplate: overrideTemplateName, refusedCode };
   }
 
+  const defaultTemplateName = overrideTemplateName || env.WHATSAPP_NOTIFICATION_TEMPLATE_NAME || "catalance_notification_v2";
+  const cleanPath = link ? String(link).replace(/^https?:\/\/[^\/]+/, "").replace(/^\/+/, "") : "";
+  // A link button that is broken in Meta (e.g. "https://catalance.in/%7B%7B1%7D%7D{{1}}") would send every
+  // person to a 404: then the full link goes at the end of the message, on a template with no link button.
+  const linkRoute = await notificationRouteFor(defaultTemplateName);
+  const useTextTemplate = linkRoute.mode === "text";
+  const linkInText = useTextTemplate && cleanPath ? ` Open: ${linkRoute.origin}/${cleanPath}` : "";
+  const messageText = plain(message, "New update available");
+
   const components = [
     {
       type: "body",
       parameters: [
         { type: "text", text: cleanFirstName.slice(0, 60) },
         { type: "text", text: plain(title, "Update").slice(0, 60) },
-        { type: "text", text: plain(message, "New update available").slice(0, 500) }
+        { type: "text", text: linkInText ? `${messageText.slice(0, Math.max(0, 500 - linkInText.length))}${linkInText}` : messageText.slice(0, 500) }
       ]
     }
   ];
 
-  if (link) {
-    const cleanPath = String(link).replace(/^https?:\/\/[^\/]+/, "").replace(/^\/+/, "");
+  if (link && !useTextTemplate) {
     components.push({
       type: "button",
       sub_type: "url",
@@ -440,7 +502,7 @@ export const sendWhatsappNotification = async ({
     });
   }
 
-  const templateName = overrideTemplateName || env.WHATSAPP_NOTIFICATION_TEMPLATE_NAME || "catalance_notification_v2";
+  const templateName = useTextTemplate ? linkRoute.templateName : defaultTemplateName;
 
   const url = `https://graph.facebook.com/${config.graphVersion}/${config.phoneNumberId}/messages`;
   const payload = {

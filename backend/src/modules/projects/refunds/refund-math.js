@@ -16,6 +16,9 @@ export const REFUND_STATUS = Object.freeze({
 export const REFUND_SOURCE = Object.freeze({
   WEBSITE: "WEBSITE", // Razorpay Checkout on the website (verifyUpfrontPayment), and any payment recorded the same way
   WHATSAPP_PREPAYMENT: "WHATSAPP_PREPAYMENT", // the 20% paid on WhatsApp before the hire (whatsapp-agent/sales/payments.js)
+  // Round 5 (P5): extra work the client added through the AI PM (payment link, installment 2000 + n). In Project.spent
+  // only once the plan was fully paid (the link row's notes.countedInSpent).
+  AI_PM_EXTRA: "AI_PM_EXTRA",
 });
 
 export const REFUND_MODE = Object.freeze({
@@ -163,4 +166,5 @@ export const buildActorFailureNotice = ({ amountPaise, projectTitle, failureReas
 export const SOURCE_LABELS = Object.freeze({
   [REFUND_SOURCE.WEBSITE]: "Paid online (Razorpay)",
   [REFUND_SOURCE.WHATSAPP_PREPAYMENT]: "WhatsApp 20% payment",
+  [REFUND_SOURCE.AI_PM_EXTRA]: "Extra work (payment link)", // round 5 (P5)
 });

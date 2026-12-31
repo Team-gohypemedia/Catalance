@@ -32,6 +32,9 @@
 //   GET  /client/projects/:projectId               client-safe record (or null when no AI PM)
 //   POST /client/projects/:projectId/approve       { phaseId } | { taskId }
 //     -> engine.handleEvent(aiProjectId, { type: "client_approval", phaseId?, taskId?, userId })
+// Expert (the project's hired expert only; round 5, P4):
+//   GET  /expert/projects/:projectId/client-waits  { items: [{ key, state: "waiting"|"client"|"received", label, dueDate }] }
+//                                                  (no AI PM on the project → { items: [] })
 //
 // Money is never returned: every response passes through stripMoney().
 
@@ -53,6 +56,7 @@ import {
   isAiPmAutoStartEnabled,
 } from "./constants.js";
 import { registerAiPmOpsRoutes } from "./ops-router.js"; // WS-A
+import { clientWaitsForExpert } from "./client-inputs.js"; // round 5 (P4)
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const SERVICE_KEY_PATTERN = /^[a-z0-9_]{2,60}$/; // same rule as sop-library.js
@@ -444,6 +448,30 @@ export const createAiPmRouter = ({
         userId,
       });
       return send(res, { ok: true, result: result ?? null });
+    })
+  );
+
+  // ---- expert (round 5, P4): the steps that wait for the client, for the expert's project page -----------
+
+  router.get(
+    "/expert/projects/:projectId/client-waits",
+    asyncHandler(async (req, res) => {
+      const userId = userIdOf(req);
+      if (!userId) throw new AppError("Authentication required", 401);
+      const projectId = ensureId(req.params.projectId, "project id");
+      const client = await db();
+      const aiProject = await client.aiPmProject.findUnique({
+        where: { projectId },
+        select: { id: true, freelancerId: true, settings: true },
+      });
+      if (!aiProject) return send(res, { items: [] });
+      if (!aiProject.freelancerId || String(aiProject.freelancerId) !== String(userId)) throw new AppError("Project not found.", 404);
+      const tasks = await client.aiPmTask.findMany({
+        where: { aiProjectId: aiProject.id },
+        select: { id: true, sopTaskKey: true, title: true, order: true, status: true, waitingOn: true, dueDate: true, isChangeRequest: true },
+      });
+      const settings = aiProject.settings && typeof aiProject.settings === "object" ? aiProject.settings : {};
+      return send(res, { items: clientWaitsForExpert({ tasks, settings }) });
     })
   );
 

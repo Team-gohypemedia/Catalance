@@ -123,18 +123,23 @@ test("happy path: hi → welcome → Hire an expert → hello list → business 
   const session = await s.store.load(PHONE);
   assert.ok(session.state.magic.some((entry) => entry.jti === payload.jti), "jti saved like sendWebsiteLink");
 
-  // 6. paid (from D) → "Payment received" + invoice note + [See experts], in the 24 h window
+  // 6. paid (from D) → "Payment received" + invoice note, in the 24 h window; round 5 (P3): then the
+  // expert cards and [Let us choose][Talk] right away (was one message with [See experts]).
   const before = s.sender.outbox.length;
   const paid = await s.salesFlow.onPaid({ prepayment: s.payments.rows[0], lead: null });
   assert.deepEqual(paid, { sent: true, via: "session" });
   const paidMsg = s.sender.outbox[before];
   assert.match(bodyOf(paidMsg), /Payment received/);
   assert.match(bodyOf(paidMsg), /payment receipt/);
-  assert.deepEqual(buttonIds(paidMsg), ["ws_experts"]);
-  assert.equal((await s.lead()).stage, "paid");
+  assert.deepEqual(buttonIds(paidMsg), []);
+  const offered = s.sender.outbox.slice(before + 1);
+  assert.equal(offered.length, 4, "3 cards + the footer");
+  assert.deepEqual(buttonIds(offered[3]), ["ws_choose", "ws_talk"]);
+  assert.equal((await s.lead()).stage, "experts");
   assert.equal((await s.salesFlow.onPaid({ prepayment: s.payments.rows[0] })).duplicate, true, "onPaid is idempotent");
 
-  // 7. experts → 3 cards (Bot Control experts max shown, default 3; image header when there is a photo) + [Send to top 3][Talk]
+  // 7. experts (an older [See experts] still works) → 3 cards (Expert rules, default 3; image header when
+  // there is a photo) + [Let us choose][Talk]
   ({ out } = await s.say("See experts", "ws_experts"));
   assert.equal(out.length, 4);
   assert.deepEqual(out[0].message.interactive.header, { type: "image", image: { link: "https://cdn.example/asha.jpg" } });
@@ -143,13 +148,14 @@ test("happy path: hi → welcome → Hire an expert → hello list → business 
   assert.match(bodyOf(out[0]), /9 projects done/);
   assert.match(bodyOf(out[1]), /New/);
   assert.deepEqual(buttonIds(out[0]), ["ws_req:fl_1"]);
-  assert.deepEqual(buttonIds(out[3]), ["ws_top3", "ws_talk"]);
+  assert.deepEqual(buttonIds(out[3]), ["ws_choose", "ws_talk"]);
   assert.equal((await s.lead()).stage, "experts");
 
-  // Send to top 3 → experts_sent + one add-on offer (once)
-  ({ out } = await s.say("Send to top 3", "ws_top3"));
+  // Let us choose → the best matches shown get the requests + one add-on offer (once)
+  ({ out } = await s.say("Let us choose", "ws_choose"));
   assert.deepEqual(s.experts.calls.find((c) => c[0] === "sendRequests")[1].freelancerIds, ["fl_1", "fl_2", "fl_3"]);
-  assert.match(bodyOf(out[0]), /Sent to 3 experts/);
+  assert.match(bodyOf(out[0]), /sent your project to the 3 experts/);
+  assert.equal((await s.lead()).brief.autoChoose.how, "client_tap");
   assert.deepEqual(buttonIds(out[1]), ["ws_addon:yes", "ws_addon:no"]);
   lead = await s.lead();
   assert.equal(lead.stage, "sent");

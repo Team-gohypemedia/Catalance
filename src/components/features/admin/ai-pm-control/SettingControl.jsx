@@ -153,7 +153,7 @@ function Control({ field, value, onChange, id, labelId }) {
       const selected = Array.isArray(value) ? value : [];
       const toggle = (channel, checked) => {
         if (!checked && selected.length <= 1) {
-          toast.error("Keep at least one way to reach them.");
+          toast.error(field.minOneMessage || "Keep at least one way to reach them.");
           return;
         }
         const next = checked ? [...selected, channel] : selected.filter((item) => item !== channel);

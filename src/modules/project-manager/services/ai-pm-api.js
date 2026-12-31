@@ -220,6 +220,7 @@ export const DECISION_STEP_LABELS = {
   close: "Closed",
   bulk_close: "Closed with others",
   auto_closed: "Closed by itself",
+  ai_handled: "Handled by the AI alone", // round 5 (P2): Rules, Who handles each event
   APPROVED: "Approved",
   REJECTED: "Rejected",
   RESOLVED: "Closed",
@@ -314,7 +315,8 @@ Object.assign(aiPmApi, {
   retryAllDeliveries: (authFetch, { projectId, role } = {}) =>
     request(authFetch, "/ai-pm/deliveries/retry-all", json("POST", { ...(projectId ? { projectId } : {}), ...(role ? { role } : {}) })),
   // action: client_auto | client_draft | pause | resume | test_on | test_off → { action, results, counts }
-  bulkProjects: (authFetch, projectIds, action) => request(authFetch, "/ai-pm/projects/bulk", json("POST", { projectIds, action })),
+  // extra: { endDate, tellClients } for "set_end_date".
+  bulkProjects: (authFetch, projectIds, action, extra = {}) => request(authFetch, "/ai-pm/projects/bulk", json("POST", { projectIds, action, ...extra })),
   // { flags: { [aiProjectId]: { isTest, pastDue, failedAlerts } }, testProjectIds }
   getOpsFlags: (authFetch, { projectId } = {}) => request(authFetch, `/ai-pm/ops/flags${query({ projectId })}`),
   // [{ projectId, title, hasAi, aiStatus }]
@@ -340,6 +342,7 @@ export const BULK_ACTION_LABELS = {
   resume: "Resume the AI",
   test_on: "Mark as test project",
   test_off: "Not a test project",
+  set_end_date: "Set new end date",
 };
 // The fixed client texts (messenger FIXED_TEXT_KINDS), unless another part already named them.
 for (const [kind, label] of Object.entries({

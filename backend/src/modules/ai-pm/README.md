@@ -5,8 +5,10 @@ expert today's tasks, reads the project chat (and WhatsApp replies), opens work 
 asks the client for approvals and escalates to the human project manager. Built from the spec
 "Catalance AI project manager: build spec" (Dec 22, 2026). How the parts fit: `CONTRACTS.md`.
 
-**A human project manager stays in charge.** The AI never approves a phase, releases a payment, or
-changes scope, price, deadline or the expert. When the client approves a phase, the human PM
+**A human project manager stays in charge.** The AI never approves a phase or releases a payment. It
+changes the expert or adds paid extra work only after the client says yes, and only when the team switched
+that on (AI PM Control → Rules, both off by default; round 5: `expert-replacement.js`, `extras.js`). It never
+changes scope, price or a deadline by itself. When the client approves a phase, the human PM
 confirms it on the AI PM page, which ticks the phase in Catalance so the existing payment step runs.
 
 ## Switch it on

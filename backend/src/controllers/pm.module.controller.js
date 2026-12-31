@@ -1800,8 +1800,10 @@ export const sendPmProjectMessage = asyncHandler(async (req, res) => {
         type: "chat",
         audience: recipient.audience,
         title: "Project Manager message",
-        message: `Project Manager: ${preview.slice(0, 120)}`,
-        data: { projectId, conversationId: conversation.id },
+        // The client reads it on WhatsApp: the whole message, not a preview, and also while the
+        // Sales Bot normally sends that client's updates (a person wrote it).
+        message: `Project Manager: ${preview.slice(0, recipient.audience === "client" ? 900 : 120)}`,
+        data: { projectId, conversationId: conversation.id, ...(recipient.audience === "client" ? { fromPerson: true } : {}) },
       }).catch(() => null)
     )
   );

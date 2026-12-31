@@ -139,7 +139,8 @@ test("progress, approval and escalation messages read like the spec", async () =
 
   const approval = await composer.approvalRequest({ project: PROJECT, client: { fullName: "Meera" }, item: { name: "Home page design", link: "https://figma.com/file/abc", whatToCheck: "the colours and photos" } });
   assert.match(approval.body, /^Hi Meera, the home page design for your website is ready\./);
-  assert.match(approval.body, /tell us if it is approved or what you would like changed: https:\/\/figma\.com\/file\/abc$/);
+  // Round 5: the link stands alone and the ask always ends with the one fixed, locked instruction.
+  assert.match(approval.body, /Please look at it here: https:\/\/figma\.com\/file\/abc\nReply APPROVED, or tell us what to change\.$/);
 
   const escalation = await composer.escalation({
     project: PROJECT,

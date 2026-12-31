@@ -10,6 +10,8 @@ import { Badge } from "@/components/ui/badge";
 import { AiPmExpertWaitingBadge } from "@/modules/project-manager/components/AiPmExpertWaitingBadge"; // WS-E
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { todayInIndia } from "@/shared/lib/ai-pm-decision-queue";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   AlertDialog,
@@ -34,13 +36,14 @@ const PROJECT_STATUS_STYLES = {
   STOPPED: "bg-rose-100 text-rose-700 border-rose-300",
 };
 
-const ACTION_ORDER = ["client_draft", "client_auto", "pause", "resume", "test_on", "test_off"];
+const ACTION_ORDER = ["client_draft", "client_auto", "pause", "resume", "set_end_date", "test_on", "test_off"];
 
 const CONFIRM_TEXT = {
   pause: "The AI stops sending messages and running daily checks on these projects until someone resumes it.",
   client_auto: "Client messages on these projects go out without a person checking them first. Messages still pass the safety check.",
   test_on: "Test projects keep the AI off: it is paused, never started again by itself, and nothing is sent to their client or expert. Alerts to the team still work.",
   test_off: "These projects become normal projects again. The AI stays paused until someone resumes it.",
+  set_end_date: "The planned end of these projects moves to the day below. Task dates do not change.",
 };
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -52,6 +55,8 @@ export const AiPmProjectList = ({ authFetch, resource, rows, onChanged }) => {
   const [action, setAction] = useState("");
   const [confirming, setConfirming] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [endDate, setEndDate] = useState("");
+  const [tellClients, setTellClients] = useState(false);
 
   const flagsOf = useMemo(() => flags.data?.flags || {}, [flags.data]);
   const visibleIds = useMemo(() => rows.map((row) => row.projectId), [rows]);
@@ -70,7 +75,9 @@ export const AiPmProjectList = ({ authFetch, resource, rows, onChanged }) => {
   const run = async (chosenAction) => {
     setBusy(true);
     try {
-      const result = await aiPmApi.bulkProjects(authFetch, chosen, chosenAction);
+      const result = await aiPmApi.bulkProjects(authFetch, chosen, chosenAction, chosenAction === "set_end_date" ? { endDate, tellClients } : {});
+      const note = (result?.results || []).find((entry) => entry.warning)?.warning;
+      if (note) toast.info(`Some projects: ${note}`);
       const counts = result?.counts || {};
       const firstProblem = (result?.results || []).find((entry) => !entry.ok)?.error || (result?.results || []).find((entry) => entry.skipped)?.skipped;
       const text = [
@@ -85,6 +92,8 @@ export const AiPmProjectList = ({ authFetch, resource, rows, onChanged }) => {
       else toast.info(`Nothing changed${firstProblem ? `: ${firstProblem}` : "."}`);
       setSelected(new Set());
       setAction("");
+      setEndDate("");
+      setTellClients(false);
     } catch (error) {
       toast.error(error?.message || "Could not change the projects.");
     } finally {
@@ -127,7 +136,16 @@ export const AiPmProjectList = ({ authFetch, resource, rows, onChanged }) => {
                     ))}
                   </SelectContent>
                 </Select>
-                <Button size="sm" className="h-8 rounded-full px-4 text-xs" disabled={!action || busy} onClick={apply}>
+                {action === "set_end_date" ? (
+                  <>
+                    <Input type="date" className="h-8 w-40 text-xs" value={endDate} min={todayInIndia()} onChange={(event) => setEndDate(event.target.value)} aria-label="New end date" />
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                      <Checkbox checked={tellClients} onCheckedChange={(next) => setTellClients(next === true)} />
+                      Tell the clients
+                    </label>
+                  </>
+                ) : null}
+                <Button size="sm" className="h-8 rounded-full px-4 text-xs" disabled={!action || busy || (action === "set_end_date" && !endDate)} onClick={apply}>
                   {busy ? "Working..." : "Apply"}
                 </Button>
               </div>
@@ -229,7 +247,10 @@ export const AiPmProjectList = ({ authFetch, resource, rows, onChanged }) => {
             <AlertDialogTitle>
               {confirming ? `${BULK_ACTION_LABELS[confirming]} for ${plural(chosen.length, "project")}?` : ""}
             </AlertDialogTitle>
-            <AlertDialogDescription>{confirming ? CONFIRM_TEXT[confirming] : ""}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {confirming ? CONFIRM_TEXT[confirming] : ""}
+              {confirming === "set_end_date" ? ` New end date: ${formatDate(endDate)}. ${tellClients ? "Each client gets a short note with the new date." : "The clients are not told."}` : ""}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>

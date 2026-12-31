@@ -4,9 +4,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  AI_PM_CLIENT_REQUEST_KEY,
   countPmExpertChanges,
   createExpertChangeService,
   expertChangeAccess,
+  previousExpertRequestsAfterChange,
   summarizeExpertMoney,
 } from "../project-expert-change.js";
 import { moveProjectChat, projectChatServiceKey } from "../../../lib/project-chat-rekey.js";
@@ -292,6 +294,56 @@ test("expert change: candidates are active experts other than the current one, s
   assert.equal(all.pmChangesUsed, 0);
   assert.equal((await service.listCandidates({ projectId: "p1", actorId: "admin_1", search: "wordpress" })).candidates.length, 1);
   assert.equal((await service.listCandidates({ projectId: "p1", actorId: "admin_1", search: "nobody-like-this" })).candidates.length, 0);
+});
+
+// round 5 (P3): the AI project manager changes the expert on the client's request (system actor).
+const withPayoutUpdates = (prisma) => {
+  prisma.payoutRequest.update = async ({ where, data }) => ({ ...Object.assign(prisma.db.payoutRequests.find((row) => row.id === where.id), data) });
+  return prisma;
+};
+
+test("expert change by the system (AI PM on the client's request): no access check, not counted, audited, pending payout requests settled", async () => {
+  const prisma = withPayoutUpdates(makeDb({ priorPmChanges: 2 }));
+  prisma.db.payoutRequests.push({ id: "po_paid", projectId: "p1", freelancerId: "fl_old", amount: 4000, status: "PAID" });
+  const { service, notes } = makeService(prisma);
+  const result = await service.changeExpert({ projectId: "p1", freelancerId: "fl_new", reason: "The expert was silent and the client chose a new one.", system: true });
+  assert.equal(result.changed, true, "past the project manager's 2 changes, the system change still runs");
+  assert.ok(!result.approvalRequired);
+  assert.equal(prisma.db.escalations.length, 0, "no admin approval asked");
+
+  const old = prisma.db.proposals.find((row) => row.id === "prop_old");
+  assert.equal(old.status, "REPLACED");
+  assert.equal(old.rejectionReasonKey, AI_PM_CLIENT_REQUEST_KEY);
+  assert.match(old.rejectionReason, /AI project manager on the client's request/);
+  assert.equal(countPmExpertChanges(prisma.db.proposals), 2, "never counted against the project manager");
+  const accepted = prisma.db.proposals.find((row) => row.status === "ACCEPTED");
+  assert.equal(accepted.freelancerId, "fl_new");
+  assert.equal(accepted.amount, 40000);
+
+  // Money: payments untouched; the request for parts not approved is declined; paid ones untouched.
+  assert.deepEqual(prisma.db.payments.map((row) => row.status), ["COMPLETED", "PENDING"]);
+  assert.equal(prisma.db.payoutRequests.find((row) => row.id === "po_paid").status, "PAID");
+  const pendingRequest = prisma.db.payoutRequests.find((row) => row.id === "po_1");
+  assert.deepEqual(result.payoutCheck.declined, ["po_1"], "no part was approved before the change");
+  assert.equal(pendingRequest.status, "REJECTED");
+  assert.match(pendingRequest.adminNote, /on the client's request/);
+  assert.ok(pendingRequest.processedAt);
+
+  const [audit] = prisma.db.audits;
+  assert.equal(audit.adminId, null, "no person did it");
+  assert.equal(audit.newValue.byRole, "SYSTEM");
+  assert.deepEqual(audit.newValue.payoutCheck.declined, ["po_1"]);
+  assert.match(audit.reason, /AI PM on the client's request/);
+  assert.deepEqual(notes.map((note) => note.userId).sort(), ["client_1", "fl_new", "fl_old"]);
+
+  // Without the system flag, the same caller without an id is refused.
+  const other = makeService(withPayoutUpdates(makeDb()));
+  await assert.rejects(() => other.service.changeExpert({ projectId: "p1", freelancerId: "fl_new", reason: REASON }), (error) => error.statusCode >= 400);
+});
+
+test("previousExpertRequestsAfterChange: only PENDING requests, nothing without a plan", () => {
+  assert.deepEqual(previousExpertRequestsAfterChange({ project: {}, previousFreelancerId: "x", requests: [{ id: "a", status: "PAID", amount: 10 }], at: new Date() }), { decline: [], check: [] });
+  assert.deepEqual(previousExpertRequestsAfterChange({ project: { proposals: [] }, previousFreelancerId: "x", requests: [{ id: "a", status: "PENDING", amount: 10 }], at: new Date() }), { decline: [], check: [], skipped: "no_plan" });
 });
 
 test("summarizeExpertMoney: read only, counts only the previous expert's payments", () => {

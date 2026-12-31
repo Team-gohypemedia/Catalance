@@ -25,6 +25,44 @@ import { APPROVED_EXPERT_WHERE, isApprovedExpert } from "../experts/approval.js"
 import { resolveProjectPayoutPlan } from "./project-payout-plan.js";
 import { moveProjectChat } from "../../lib/project-chat-rekey.js";
 
+// round 5 (P3): the AI project manager changes the expert on the client's request (AI PM Control → Rules →
+// "The AI offers the client a new expert when the expert is silent", off by default; ai-pm/expert-replacement.js).
+// changeExpert({ ..., system: true }): no person, so no access check; never counted against a project manager's 2
+// direct changes (its own reason key); audited as "AI PM on the client's request" (adminId null, byRole SYSTEM).
+// Money, fixed by code: the new expert earns only the parts approved after the change (payout-earnings.js);
+// payouts already released, approved or paid requests and payments are never touched; the previous expert's
+// payout requests still PENDING that are not for a part approved before the change are declined with a note
+// (partly covered ones get a note to check), as project-payout-plan.js allocates them.
+export const SYSTEM_EXPERT_CHANGE_ACTOR = Object.freeze({ id: null, role: "SYSTEM", fullName: "AI PM on the client's request" });
+export const AI_PM_CLIENT_REQUEST_KEY = "ai_pm_client_request";
+
+/**
+ * Pure: the previous expert's PENDING payout requests after the change → { decline: [ids], check: [{ id, covered }] }.
+ * project = the project as loaded (its accepted proposal still the previous expert's); requests = that expert's
+ * PENDING / APPROVED / PAID requests on it; at = the change time.
+ */
+export const previousExpertRequestsAfterChange = ({ project, previousFreelancerId, requests = [], at }) => {
+  const pending = (Array.isArray(requests) ? requests : []).filter((request) => upper(request?.status) === "PENDING");
+  if (!pending.length) return { decline: [], check: [] };
+  let plan = null;
+  try {
+    plan = resolveProjectPayoutPlan(project, { freelancerId: previousFreelancerId, payoutRequests: requests, earnedUntil: new Date(at) });
+  } catch {
+    plan = null;
+  }
+  if (!plan) return { decline: [], check: [], skipped: "no_plan" };
+  const decline = [];
+  const check = [];
+  for (const request of pending) {
+    const pieces = plan.allocations?.[`request:${request.id}`] || [];
+    const covered = pieces.reduce((sum, piece) => sum + (Number(piece?.amount) || 0), 0);
+    const amount = Math.round(Number(request.amount) || 0);
+    if (covered <= 0) decline.push(request.id);
+    else if (covered < amount) check.push({ id: request.id, covered, amount });
+  }
+  return { decline, check };
+};
+
 export const MAX_PM_DIRECT_EXPERT_CHANGES = 2; // same as project.controller MAX_PM_DIRECT_REASSIGNMENTS
 export const PM_REASSIGNMENT_APPROVAL_SOURCE = "PM_FREELANCER_REASSIGNMENT_APPROVAL";
 export const EXPERT_CHANGE_AUDIT_ACTION = "PROJECT_EXPERT_CHANGED";
@@ -273,11 +311,46 @@ export const createExpertChangeService = ({
     );
   };
 
-  const changeExpert = async ({ projectId, actorId, freelancerId, reason } = {}) => {
+  /** round 5 (P3): the system actor (AI PM on the client's request): the project without an access check. */
+  const systemAccess = async (projectId) => {
+    const project = await loadProject(projectId);
+    if (!project) throw new AppError("Project not found", 404);
+    return { actor: SYSTEM_EXPERT_CHANGE_ACTOR, project, role: "SYSTEM" };
+  };
+
+  /** round 5 (P3): the previous expert's pending payout requests not covered by parts approved before the change. */
+  const settlePreviousPayouts = async ({ project, previousId, at }) => {
+    if (!previousId || typeof prisma.payoutRequest?.findMany !== "function") return { declined: [], toCheck: [] };
+    const requests = await prisma.payoutRequest.findMany({
+      where: { projectId: String(project.id), freelancerId: String(previousId), status: { in: ["PENDING", "APPROVED", "PAID"] } },
+      select: { id: true, amount: true, status: true, createdAt: true, freelancerId: true },
+    });
+    const { decline, check } = previousExpertRequestsAfterChange({ project, previousFreelancerId: previousId, requests, at });
+    const day = new Date(at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
+    for (const id of decline) {
+      await prisma.payoutRequest.update({
+        where: { id },
+        data: {
+          status: "REJECTED",
+          processedAt: new Date(at),
+          adminNote: `Declined automatically: the expert was changed on ${day} on the client's request, and this request is for parts that were not approved before the change. Payouts already released stay with the expert.`,
+        },
+      });
+    }
+    for (const entry of check) {
+      await prisma.payoutRequest.update({
+        where: { id: entry.id },
+        data: { adminNote: `Please check before paying: the expert was changed on ${day} on the client's request. Only ₹${entry.covered.toLocaleString("en-IN")} of this request is for parts approved before the change.` },
+      });
+    }
+    return { declined: decline, toCheck: check };
+  };
+
+  const changeExpert = async ({ projectId, actorId, freelancerId, reason, system = false } = {}) => {
     const reasonText = clean(reason);
     if (reasonText.length < REASON_MIN) throw new AppError("Please write why the expert is changed (a few words).", 400);
     if (reasonText.length > REASON_MAX) throw new AppError(`The reason can be at most ${REASON_MAX} characters.`, 400);
-    const { actor, project, role } = await access(projectId, actorId);
+    const { actor, project, role } = system === true ? await systemAccess(projectId) : await access(projectId, actorId);
     if (upper(project.status) === "COMPLETED") throw new AppError("This project is completed, so the expert can no longer be changed.", 400);
     const current = currentProposal(project);
     if (!current?.freelancerId) throw new AppError("This project has no expert yet. Hire one the usual way.", 400);
@@ -360,16 +433,18 @@ export const createExpertChangeService = ({
         where: { projectId: project.id, status: "ACCEPTED" },
         data: {
           status: "REPLACED",
-          rejectionReason: `Reassigned by the Catalance team to another expert. Reason: ${reasonText}`.slice(0, 2000),
-          rejectionReasonKey: resolvesApproval ? "project_manager_reassignment_admin_approved" : "project_manager_reassignment",
+          // round 5 (P3): the AI PM on the client's request has its own key, never counted as a project manager's change.
+          rejectionReason: (role === "SYSTEM" ? `Changed by the Catalance AI project manager on the client's request. Reason: ${reasonText}` : `Reassigned by the Catalance team to another expert. Reason: ${reasonText}`).slice(0, 2000),
+          rejectionReasonKey: role === "SYSTEM" ? AI_PM_CLIENT_REQUEST_KEY : resolvesApproval ? "project_manager_reassignment_admin_approved" : "project_manager_reassignment",
         },
       });
+      const changedBy = role === "SYSTEM" ? "the Catalance AI project manager on the client's request" : "the Catalance team";
       created = await tx.proposal.create({
         data: {
           projectId: project.id,
           freelancerId: freelancer.id,
           amount,
-          coverLetter: subadmin ? "Subadmin assignment: the expert was changed by the Catalance team." : "The expert was changed by the Catalance team.",
+          coverLetter: subadmin ? `Subadmin assignment: the expert was changed by ${changedBy}.` : `The expert was changed by ${changedBy}.`,
           status: "ACCEPTED",
         },
       });
@@ -407,6 +482,9 @@ export const createExpertChangeService = ({
       );
     }
 
+    // round 5 (P3): money after a change on the client's request (fixed rules above).
+    const payoutCheck = role === "SYSTEM" ? await safely("previous expert's pending payout requests", () => settlePreviousPayouts({ project, previousId: previous.id, at })) : null;
+
     if (typeof prisma.engagementAdminAuditLog?.create === "function") {
       await safely("activity record", () =>
         prisma.engagementAdminAuditLog.create({
@@ -424,6 +502,7 @@ export const createExpertChangeService = ({
               amount,
               byRole: role,
               money,
+              ...(payoutCheck ? { payoutCheck } : {}),
               chat: { moved: Boolean(chat?.moved), conversationId: chat?.conversationId || null },
             },
             reason: `Expert changed by ${actor.fullName || role} (${role}). Reason: ${reasonText}`.slice(0, 2000),
@@ -474,6 +553,7 @@ export const createExpertChangeService = ({
       freelancer: { id: freelancer.id, fullName: freelancer.fullName },
       proposalId: created?.id || null,
       money,
+      ...(payoutCheck ? { payoutCheck } : {}), // round 5 (P3)
       chat: { moved: Boolean(chat?.moved), conversationId: chat?.conversationId || null },
       message: `${freelancer.fullName} now works on this project and has joined the project chat.`,
     };

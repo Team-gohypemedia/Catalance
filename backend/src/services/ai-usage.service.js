@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { prisma, prismaInitError } from "../lib/prisma.js";
 import { getCurrentRequest } from "../lib/request-context.js";
+import { getAiContext } from "../lib/ai-usage-context.js";
 import { currentAiCostSettings, resolveCallCost } from "../modules/admin-ops/ai-cost/ai-cost.js";
 
 const DEFAULT_INR_EXCHANGE_RATE = 85;
@@ -58,10 +59,19 @@ const getBodySessionId = (req) => {
   return normalizeText(req?.query?.sessionId, 191);
 };
 
+/** A page address without its query string and fragment (they can hold sign-in tokens). */
+export const stripQueryString = (value) => {
+  const text = String(value || "").trim();
+  if (!text) return null;
+  return text.split(/[?#]/)[0] || null;
+};
+
 export const buildAiUsageContext = (overrides = {}) => {
   const activeRequest = overrides.req || getCurrentRequest();
+  const ambient = getAiContext();
   const resolvedUserId =
     normalizeText(overrides.userId, 191) ||
+    normalizeText(ambient.userId, 191) ||
     normalizeText(activeRequest?.user?.id, 191) ||
     normalizeText(activeRequest?.user?.sub, 191);
   const pagePath =
@@ -90,26 +100,31 @@ export const buildAiUsageContext = (overrides = {}) => {
     buildGuestIdentifier(activeRequest) ||
     null;
 
+  const visitorType =
+    normalizeText(overrides.visitorType, 32)?.toLowerCase() ||
+    (resolvedUserId
+      ? "authenticated"
+      : activeRequest || guestSessionId || guestIdentifier
+      ? "guest"
+      : "system");
+  // A background call has no visitor: a webhook's address must not be kept as a "guest".
+  const background = visitorType === "system";
+
   return {
     userId: resolvedUserId,
-    projectId: normalizeText(overrides.projectId, 191) || null,
-    pagePath,
-    pageUrl,
-    requestPath,
+    projectId: normalizeText(overrides.projectId, 191) || normalizeText(ambient.projectId, 191) || null,
+    pagePath: stripQueryString(pagePath),
+    pageUrl: stripQueryString(pageUrl),
+    requestPath: stripQueryString(requestPath),
     routeKey:
       normalizeText(overrides.routeKey, 191) ||
       normalizeText(activeRequest?.route?.path, 191) ||
       null,
     featureKey,
-    guestSessionId,
-    guestIdentifier,
-    visitorType:
-      normalizeText(overrides.visitorType, 32) ||
-      (resolvedUserId
-        ? "authenticated"
-        : activeRequest || guestSessionId || guestIdentifier
-        ? "guest"
-        : "system"),
+    guestSessionId: background ? null : guestSessionId,
+    guestIdentifier: background ? null : guestIdentifier,
+    visitorType,
+    isTest: Boolean(overrides.isTest ?? ambient.isTest ?? false),
     metadata: normalizeObject(overrides.metadata),
   };
 };
@@ -129,6 +144,11 @@ export const estimateAiCostInRupees = ({
   return Number((costUsd * exchangeRate).toFixed(6));
 };
 
+let database = null; // tests only
+export const setAiUsageDatabaseForTesting = (db) => {
+  database = db;
+};
+
 export const recordAiUsageEvent = async ({
   context = null,
   provider = "openrouter",
@@ -140,8 +160,10 @@ export const recordAiUsageEvent = async ({
   durationMs = null,
   costInRupees = null,
   metadata = {},
+  isTest = null,
 } = {}) => {
-  if (!prisma || prismaInitError) {
+  const db = database || (prismaInitError ? null : prisma);
+  if (!db) {
     return null;
   }
 
@@ -175,8 +197,8 @@ export const recordAiUsageEvent = async ({
     title: normalizeText(title, 255),
     featureKey: normalizeText(resolvedContext?.featureKey, 191),
     requestPath: normalizeText(resolvedContext?.requestPath, 1024),
-    pagePath: normalizeText(resolvedContext?.pagePath, 1024),
-    pageUrl: normalizeText(resolvedContext?.pageUrl, 2048),
+    pagePath: normalizeText(stripQueryString(resolvedContext?.pagePath), 1024),
+    pageUrl: normalizeText(stripQueryString(resolvedContext?.pageUrl), 2048),
     routeKey: normalizeText(resolvedContext?.routeKey, 191),
     visitorType: normalizeText(resolvedContext?.visitorType, 32) || "guest",
     guestSessionId: normalizeText(resolvedContext?.guestSessionId, 191),
@@ -193,10 +215,33 @@ export const recordAiUsageEvent = async ({
       ...normalizeObject(metadata),
       costSource,
     },
+    isTest: Boolean(isTest ?? resolvedContext?.isTest ?? false),
   };
 
-  return prisma.aIUsage.create({ data: payload });
+  // A project or user that is not in the database (the Test lab's sample project, or one deleted during the
+  // call) must not lose the record: on a foreign key error the call is saved once more without those links.
+  const create = async (data) => {
+    try {
+      return await db.aIUsage.create({ data });
+    } catch (error) {
+      if (!isForeignKeyError(error) || (!data.projectId && !data.userId)) throw error;
+      const unlinked = Object.fromEntries(Object.entries({ projectId: data.projectId, userId: data.userId }).filter(([, value]) => value));
+      return db.aIUsage.create({ data: { ...data, projectId: null, userId: null, metadata: { ...data.metadata, unlinked } } });
+    }
+  };
+
+  try {
+    return await create(payload);
+  } catch (error) {
+    // A server not yet migrated or generated for isTest still records the call.
+    if (isForeignKeyError(error) || !String(error?.message || "").includes("isTest")) throw error;
+    const rest = { ...payload };
+    delete rest.isTest;
+    return create(rest);
+  }
 };
+
+const isForeignKeyError = (error) => error?.code === "P2003" || /Foreign key constraint/i.test(String(error?.message || ""));
 
 export const recordAiUsageEventSafe = async (payload = {}) => {
   try {

@@ -107,7 +107,7 @@ export default function ContentDiff({ diff, services = [], emptyText = "No diffe
         ))}
       </Section>
 
-      <Section icon={MessageSquareText} title="Messages" count={listCount(diff.messages)}>
+      <Section icon={MessageSquareText} title="Messages" count={listCount(diff.messages) + (diff.locks?.length || 0)}>
         {[...diff.messages.added.map((item) => ["added", item]), ...diff.messages.changed.map((item) => ["changed", item]), ...diff.messages.removed.map((item) => ["removed", item])].map(
           ([kind, item]) => (
             <Row key={`${kind}-${item.key}`} kind={kind} title={`${item.label} · ${item.group}`}>
@@ -116,6 +116,11 @@ export default function ContentDiff({ diff, services = [], emptyText = "No diffe
             </Row>
           ),
         )}
+        {(diff.locks || []).map((item) => (
+          <Row key={`lock-${item.key}`} kind="changed" title={`${item.label} · ${item.group}`}>
+            <p className="text-xs text-muted-foreground">{item.locked ? "Locked: sent exactly as written, the AI never rewords it." : "Unlocked: the AI may polish its wording."}</p>
+          </Row>
+        ))}
       </Section>
 
       <Section icon={SlidersHorizontal} title="Rules" count={diff.settings.length}>

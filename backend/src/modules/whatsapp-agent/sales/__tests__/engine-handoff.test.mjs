@@ -434,13 +434,15 @@ test("a Bot Control lead goes through paid → experts → requests → hire lik
   const paidMsg = w.sender.outbox[before];
   assert.match(bodyOf(paidMsg), /Payment received/);
   assert.match(bodyOf(paidMsg), /payment receipt/);
-  assert.deepEqual(buttonIds(paidMsg), ["ws_experts"]);
-  assert.equal((await w.salesFlow.getLead(PHONE)).stage, "paid");
+  // round 5 (P3): the cards + [Let us choose] follow the confirmation by themselves.
+  assert.deepEqual(buttonIds(paidMsg), []);
+  assert.deepEqual(buttonIds(w.sender.outbox.at(-1)), ["ws_choose", "ws_talk"]);
+  assert.equal((await w.salesFlow.getLead(PHONE)).stage, "experts");
 
   let { handled, out } = await w.tap("See experts", "ws_experts");
   assert.equal(handled, true);
   assert.equal(out.length, 4, "3 cards (experts max shown, default 3) + the footer");
-  assert.deepEqual(buttonIds(out[3]), ["ws_top3", "ws_talk"]);
+  assert.deepEqual(buttonIds(out[3]), ["ws_choose", "ws_talk"]);
   const top = w.experts.calls.find((c) => c[0] === "top")[1];
   assert.deepEqual({ projectId: top.projectId, service: top.service, business: top.business }, { projectId: "proj_bc", service: "website", business: "restaurant" });
   assert.equal((await w.salesFlow.getLead(PHONE)).stage, "experts");

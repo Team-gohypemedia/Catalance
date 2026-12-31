@@ -34,14 +34,11 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import AdminAiCostPanel from "./AdminAiCostPanel";
-
-const DEFAULT_FILTERS = {
-  days: "30",
-  visitorType: "ALL",
-  pagePath: "",
-  featureKey: "",
-  userId: "",
-};
+import BreakdownPanel from "./ai-usage/BreakdownPanel";
+import CallDialog from "./ai-usage/CallDialog";
+import TrendChart from "./ai-usage/TrendChart";
+import { formatCount, formatCurrency, formatDateTime, formatDuration, statusBadgeClasses } from "./ai-usage/format";
+import { DEFAULT_AI_USAGE_FILTERS, buildAiUsageQuery, describeAiUsageFilters } from "@/shared/lib/ai-usage-query";
 
 const DEFAULT_RECORDS = {
   usage: [],
@@ -52,77 +49,9 @@ const DEFAULT_RECORDS = {
   window: null,
 };
 
-const normalizeFilterValue = (value) => String(value || "").trim();
-
-const buildUsageQueryString = (filters, { page, limit } = {}) => {
-  const query = new URLSearchParams();
-
-  Object.entries(filters || {}).forEach(([key, rawValue]) => {
-    const value = normalizeFilterValue(rawValue);
-    if (!value || value === "ALL") return;
-    query.set(key, value);
-  });
-
-  if (filters?.days) {
-    query.set("days", normalizeFilterValue(filters.days));
-  }
-
-  if (page) query.set("page", String(page));
-  if (limit) query.set("limit", String(limit));
-
-  return query.toString();
-};
-
-const formatCount = (value) => Number(value || 0).toLocaleString("en-IN");
-
-const formatCurrency = (value) =>
-  `INR ${Number(value || 0).toLocaleString("en-IN", {
-    minimumFractionDigits: value > 0 && value < 1 ? 2 : 0,
-    maximumFractionDigits: 2,
-  })}`;
-
-const formatDateTime = (value) => {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "Unknown";
-
-  return date.toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-};
-
-const getStatusBadgeClasses = (status) => {
-  const normalized = String(status || "").toUpperCase();
-
-  if (normalized.startsWith("2")) {
-    return "border-emerald-200 bg-emerald-50 text-emerald-700";
-  }
-
-  if (normalized.startsWith("4")) {
-    return "border-amber-200 bg-amber-50 text-amber-700";
-  }
-
-  if (normalized.startsWith("5")) {
-    return "border-red-200 bg-red-50 text-red-700";
-  }
-
-  return "border-border bg-muted text-muted-foreground";
-};
-
-const toCsvValue = (value) => {
-  const normalized = String(value ?? "").replace(/"/g, '""');
-  return `"${normalized}"`;
-};
-
-const downloadCsvFile = (rows) => {
-  const csvContent = rows.map((row) => row.map(toCsvValue).join(",")).join("\n");
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+const downloadBlob = (blob) => {
   const blobUrl = window.URL.createObjectURL(blob);
   const link = document.createElement("a");
-
   link.href = blobUrl;
   link.download = `ai-usage-${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(link);
@@ -130,6 +59,27 @@ const downloadCsvFile = (rows) => {
   document.body.removeChild(link);
   window.URL.revokeObjectURL(blobUrl);
 };
+
+const FilterSelect = ({ label, value, onChange, allLabel, options }) => (
+  <div className="space-y-2">
+    <label className="text-sm font-medium">{label}</label>
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger className="w-full" aria-label={label}>
+        <SelectValue placeholder={allLabel} />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="ALL">{allLabel}</SelectItem>
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+        {/* A value picked from a table stays selectable when the list does not have it. */}
+        {value !== "ALL" && !options.some((option) => option.value === value) ? <SelectItem value={value}>{value}</SelectItem> : null}
+      </SelectContent>
+    </Select>
+  </div>
+);
 
 const ListPanel = ({ title, description, items, emptyLabel, renderItem }) => (
   <Card className="border-border/70">
@@ -153,8 +103,8 @@ const ListPanel = ({ title, description, items, emptyLabel, renderItem }) => (
 
 const AdminAiUsage = () => {
   const { authFetch } = useAuth();
-  const [draftFilters, setDraftFilters] = useState(DEFAULT_FILTERS);
-  const [activeFilters, setActiveFilters] = useState(DEFAULT_FILTERS);
+  const [draftFilters, setDraftFilters] = useState(DEFAULT_AI_USAGE_FILTERS);
+  const [activeFilters, setActiveFilters] = useState(DEFAULT_AI_USAGE_FILTERS);
   const [summary, setSummary] = useState(null);
   const [records, setRecords] = useState(DEFAULT_RECORDS);
   const [page, setPage] = useState(1);
@@ -162,6 +112,9 @@ const AdminAiUsage = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [options, setOptions] = useState({ features: [], models: [], projects: [], users: [] });
+  const [openCall, setOpenCall] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const fetchUsageData = useCallback(
     async ({ silent = false, nextFilters = activeFilters, nextPage = page } = {}) => {
@@ -172,8 +125,8 @@ const AdminAiUsage = () => {
       }
 
       try {
-        const summaryQuery = buildUsageQueryString(nextFilters, { limit: 5 });
-        const recordsQuery = buildUsageQueryString(nextFilters, { page: nextPage, limit: 25 });
+        const summaryQuery = buildAiUsageQuery(nextFilters, { limit: 5 });
+        const recordsQuery = buildAiUsageQuery(nextFilters, { page: nextPage, limit: 25 });
 
         const [summaryResponse, recordsResponse] = await Promise.all([
           authFetch(`/admin/ai-usage/summary?${summaryQuery}`),
@@ -214,6 +167,25 @@ const AdminAiUsage = () => {
     void fetchUsageData({ nextFilters: activeFilters, nextPage: page });
   }, [activeFilters, fetchUsageData, page]);
 
+  // The filter lists cover the chosen dates.
+  const { days, from, to } = activeFilters;
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const response = await authFetch(`/admin/ai-usage/options?${buildAiUsageQuery({ days, from, to })}`);
+        const payload = await response.json().catch(() => null);
+        if (!cancelled && response.ok && payload?.data) setOptions(payload.data);
+      } catch (error) {
+        console.error("Failed to load AI usage filter lists:", error);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [authFetch, days, from, to]);
+
   const handleDraftFilterChange = (key, value) => {
     setDraftFilters((current) => ({
       ...current,
@@ -224,65 +196,35 @@ const AdminAiUsage = () => {
   const handleApplyFilters = (event) => {
     event.preventDefault();
     setPage(1);
-    setActiveFilters({
-      days: normalizeFilterValue(draftFilters.days) || DEFAULT_FILTERS.days,
-      visitorType: normalizeFilterValue(draftFilters.visitorType) || DEFAULT_FILTERS.visitorType,
-      pagePath: normalizeFilterValue(draftFilters.pagePath),
-      featureKey: normalizeFilterValue(draftFilters.featureKey),
-      userId: normalizeFilterValue(draftFilters.userId),
-    });
+    setActiveFilters({ ...draftFilters });
   };
 
   const handleResetFilters = () => {
-    setDraftFilters(DEFAULT_FILTERS);
-    setActiveFilters(DEFAULT_FILTERS);
+    setDraftFilters(DEFAULT_AI_USAGE_FILTERS);
+    setActiveFilters(DEFAULT_AI_USAGE_FILTERS);
     setPage(1);
   };
 
+  const handlePickRow = (filter) => {
+    if (!filter) return;
+    const next = { ...activeFilters, ...filter };
+    setDraftFilters(next);
+    setActiveFilters(next);
+    setPage(1);
+    setActiveTab("events");
+  };
+
   const handleRefresh = () => {
+    setReloadKey((value) => value + 1);
     void fetchUsageData({ silent: true, nextFilters: activeFilters, nextPage: page });
   };
 
-  const handleExportCurrentPage = () => {
-    if (!records.usage.length) {
-      toast.error("There is no usage data on the current page to export.");
-      return;
-    }
-
+  const handleExport = async () => {
     setExporting(true);
-
     try {
-      downloadCsvFile([
-        [
-          "Created At",
-          "User",
-          "Email",
-          "Visitor Type",
-          "Page Path",
-          "Feature",
-          "Model",
-          "Status",
-          "Prompt Tokens",
-          "Completion Tokens",
-          "Total Tokens",
-          "Cost (INR)",
-        ],
-        ...records.usage.map((entry) => [
-          formatDateTime(entry.createdAt),
-          entry.user?.fullName || entry.userId || "Guest",
-          entry.user?.email || "",
-          entry.visitorType || "",
-          entry.pagePath || "",
-          entry.featureKey || "",
-          entry.model || "",
-          entry.responseStatus || entry.responseStatusCode || "",
-          entry.promptTokens || 0,
-          entry.completionTokens || 0,
-          entry.totalTokens || 0,
-          entry.costInRupees || 0,
-        ]),
-      ]);
-
+      const response = await authFetch(`/admin/ai-usage/export?${buildAiUsageQuery(activeFilters)}`);
+      if (!response.ok) throw new Error("Failed to export AI usage.");
+      downloadBlob(await response.blob());
       toast.success("AI usage CSV downloaded.");
     } catch (error) {
       console.error("Failed to export AI usage:", error);
@@ -293,27 +235,7 @@ const AdminAiUsage = () => {
   };
 
   const overview = summary?.overview || null;
-  const activeFilterBadges = useMemo(() => {
-    const badges = [`Last ${activeFilters.days} days`];
-
-    if (activeFilters.visitorType !== "ALL") {
-      badges.push(activeFilters.visitorType);
-    }
-
-    if (activeFilters.pagePath) {
-      badges.push(`Page: ${activeFilters.pagePath}`);
-    }
-
-    if (activeFilters.featureKey) {
-      badges.push(`Feature: ${activeFilters.featureKey}`);
-    }
-
-    if (activeFilters.userId) {
-      badges.push(`User: ${activeFilters.userId}`);
-    }
-
-    return badges;
-  }, [activeFilters]);
+  const activeFilterBadges = useMemo(() => describeAiUsageFilters(activeFilters, options), [activeFilters, options]);
 
   const statCards = [
     {
@@ -331,7 +253,7 @@ const AdminAiUsage = () => {
     {
       title: "Estimated Spend",
       value: formatCurrency(overview?.totalCostInRupees),
-      description: "Tracked provider spend",
+      description: "Cost of every tracked call",
       icon: Wallet,
     },
     {
@@ -339,6 +261,30 @@ const AdminAiUsage = () => {
       value: formatCount((overview?.uniqueUsers || 0) + (overview?.uniqueGuestSessions || 0)),
       description: `${formatCount(overview?.uniqueUsers)} users and ${formatCount(overview?.uniqueGuestSessions)} guest sessions`,
       icon: Users,
+    },
+    {
+      title: "Error rate",
+      value: `${overview?.errorRate || 0}%`,
+      description: `${formatCount(overview?.errorCalls)} calls failed`,
+      icon: Bot,
+    },
+    {
+      title: "Average time",
+      value: formatDuration(overview?.avgDurationMs),
+      description: `95% answered within ${formatDuration(overview?.p95DurationMs)}`,
+      icon: RefreshCcw,
+    },
+    {
+      title: "Background calls",
+      value: formatCount(overview?.systemCalls),
+      description: "Jobs and webhooks with no visitor",
+      icon: Sparkles,
+    },
+    {
+      title: "Test calls",
+      value: formatCount(overview?.testCalls),
+      description: "Test lab, simulator, demo and test chats",
+      icon: FileText,
     },
   ];
 
@@ -362,7 +308,7 @@ const AdminAiUsage = () => {
                 <div>
                   <h1 className="text-3xl font-semibold tracking-tight">AI usage command center</h1>
                   <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
-                    Track AI usage by page, feature, logged-in user, and guest session across the platform.
+                    Every AI call on the platform with its tokens and cost, by day, feature, model, project, user and guest.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -379,9 +325,9 @@ const AdminAiUsage = () => {
                   {refreshing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCcw className="mr-2 h-4 w-4" />}
                   Refresh
                 </Button>
-                <Button onClick={handleExportCurrentPage} disabled={exporting || !records.usage.length}>
+                <Button onClick={handleExport} disabled={exporting || !records.total}>
                   {exporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
-                  Export current page
+                  Export CSV
                 </Button>
               </div>
             </div>
@@ -390,14 +336,14 @@ const AdminAiUsage = () => {
           <Card className="border-border/70">
             <CardHeader>
               <CardTitle>Filters</CardTitle>
-              <CardDescription>Slice usage by date range, visitor type, page, feature, or user id.</CardDescription>
+              <CardDescription>The filters apply to every tab except Cost and budget.</CardDescription>
             </CardHeader>
             <CardContent>
-              <form className="grid gap-4 lg:grid-cols-5" onSubmit={handleApplyFilters}>
+              <form className="grid gap-4 md:grid-cols-2 lg:grid-cols-4" onSubmit={handleApplyFilters}>
                 <div className="space-y-2">
                   <label className="text-sm font-medium">Window</label>
-                  <Select value={draftFilters.days} onValueChange={(value) => handleDraftFilterChange("days", value)}>
-                    <SelectTrigger className="w-full">
+                  <Select value={draftFilters.days} onValueChange={(value) => setDraftFilters((current) => ({ ...current, days: value, from: "", to: "" }))}>
+                    <SelectTrigger className="w-full" aria-label="Window">
                       <SelectValue placeholder="Select days" />
                     </SelectTrigger>
                     <SelectContent>
@@ -405,55 +351,53 @@ const AdminAiUsage = () => {
                       <SelectItem value="30">Last 30 days</SelectItem>
                       <SelectItem value="90">Last 90 days</SelectItem>
                       <SelectItem value="180">Last 180 days</SelectItem>
+                      <SelectItem value="365">Last 365 days</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
-
                 <div className="space-y-2">
-                  <label className="text-sm font-medium">Visitor type</label>
-                  <Select
-                    value={draftFilters.visitorType}
-                    onValueChange={(value) => handleDraftFilterChange("visitorType", value)}
-                  >
-                    <SelectTrigger className="w-full">
-                      <SelectValue placeholder="Select visitor type" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="ALL">All visitors</SelectItem>
-                      <SelectItem value="AUTHENTICATED">Authenticated</SelectItem>
-                      <SelectItem value="GUEST">Guest</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <label className="text-sm font-medium" htmlFor="ai-usage-from">From date</label>
+                  <Input id="ai-usage-from" type="date" value={draftFilters.from} max={draftFilters.to || undefined} onChange={(event) => handleDraftFilterChange("from", event.target.value)} />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-medium" htmlFor="ai-usage-to">To date</label>
+                  <Input id="ai-usage-to" type="date" value={draftFilters.to} min={draftFilters.from || undefined} onChange={(event) => handleDraftFilterChange("to", event.target.value)} />
+                </div>
+                <FilterSelect
+                  label="Visitor type"
+                  value={draftFilters.visitorType}
+                  onChange={(value) => handleDraftFilterChange("visitorType", value)}
+                  allLabel="All visitors"
+                  options={[{ value: "authenticated", label: "Signed in" }, { value: "guest", label: "Guest" }, { value: "system", label: "System (background)" }]}
+                />
+                <FilterSelect label="Feature" value={draftFilters.featureKey} onChange={(value) => handleDraftFilterChange("featureKey", value)} allLabel="All features" options={options.features} />
+                <FilterSelect label="Model" value={draftFilters.model} onChange={(value) => handleDraftFilterChange("model", value)} allLabel="All models" options={options.models} />
+                <FilterSelect
+                  label="Status"
+                  value={draftFilters.status}
+                  onChange={(value) => handleDraftFilterChange("status", value)}
+                  allLabel="All statuses"
+                  options={[{ value: "ok", label: "Answered" }, { value: "error", label: "Errors" }]}
+                />
+                <FilterSelect
+                  label="Live or test"
+                  value={draftFilters.mode}
+                  onChange={(value) => handleDraftFilterChange("mode", value)}
+                  allLabel="Live and test"
+                  options={[{ value: "live", label: "Live only" }, { value: "test", label: "Tests only" }]}
+                />
+                <FilterSelect label="Project" value={draftFilters.projectId} onChange={(value) => handleDraftFilterChange("projectId", value)} allLabel="All projects" options={options.projects} />
+                <FilterSelect label="User" value={draftFilters.userId} onChange={(value) => handleDraftFilterChange("userId", value)} allLabel="All users" options={options.users} />
+                <div className="space-y-2">
+                  <label className="text-sm font-medium" htmlFor="ai-usage-guest">Guest session</label>
+                  <Input id="ai-usage-guest" value={draftFilters.guestSessionId} onChange={(event) => handleDraftFilterChange("guestSessionId", event.target.value)} placeholder="Session id" />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-sm font-medium" htmlFor="ai-usage-page">Page path</label>
+                  <Input id="ai-usage-page" value={draftFilters.pagePath} onChange={(event) => handleDraftFilterChange("pagePath", event.target.value)} placeholder="/client/ai-chat" />
                 </div>
 
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Page path</label>
-                  <Input
-                    value={draftFilters.pagePath}
-                    onChange={(event) => handleDraftFilterChange("pagePath", event.target.value)}
-                    placeholder="/client/ai-chat"
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Feature key</label>
-                  <Input
-                    value={draftFilters.featureKey}
-                    onChange={(event) => handleDraftFilterChange("featureKey", event.target.value)}
-                    placeholder="proposal-shortlist"
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">User id</label>
-                  <Input
-                    value={draftFilters.userId}
-                    onChange={(event) => handleDraftFilterChange("userId", event.target.value)}
-                    placeholder="Optional specific user"
-                  />
-                </div>
-
-                <div className="flex flex-wrap gap-2 lg:col-span-5">
+                <div className="flex flex-wrap gap-2 md:col-span-2 lg:col-span-4">
                   <Button type="submit" disabled={loading && !refreshing}>
                     Apply filters
                   </Button>
@@ -468,6 +412,7 @@ const AdminAiUsage = () => {
           <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
             <TabsList>
               <TabsTrigger value="overview">Overview</TabsTrigger>
+              <TabsTrigger value="breakdowns">Breakdowns</TabsTrigger>
               <TabsTrigger value="events">Events</TabsTrigger>
               <TabsTrigger value="cost">Cost and budget</TabsTrigger>
             </TabsList>
@@ -489,6 +434,8 @@ const AdminAiUsage = () => {
                   </Card>
                 ))}
               </div>
+
+              <TrendChart daily={Array.isArray(summary?.daily) ? summary.daily : []} />
 
               <div className="grid gap-6 xl:grid-cols-3">
                 <ListPanel
@@ -524,7 +471,7 @@ const AdminAiUsage = () => {
                     <div key={item.featureKey} className="rounded-2xl border border-border/70 bg-background p-4">
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="truncate text-sm font-medium">{item.featureKey || "Unknown feature"}</div>
+                          <div className="truncate text-sm font-medium">{item.label || item.featureKey || "Unknown feature"}</div>
                           <div className="mt-1 text-xs text-muted-foreground">
                             Last used {formatDateTime(item.lastUsedAt)}
                           </div>
@@ -601,7 +548,7 @@ const AdminAiUsage = () => {
                               <div className="flex flex-wrap gap-2">
                                 <Badge variant="outline">{formatCount(entry.totalTokens)} tokens</Badge>
                                 <Badge variant="outline">{formatCurrency(entry.costInRupees)}</Badge>
-                                <Badge className={getStatusBadgeClasses(entry.responseStatus || entry.responseStatusCode)}>
+                                <Badge className={statusBadgeClasses(entry.responseStatus)}>
                                   {entry.responseStatus || entry.responseStatusCode || "Unknown"}
                                 </Badge>
                               </div>
@@ -615,13 +562,17 @@ const AdminAiUsage = () => {
               </Card>
             </TabsContent>
 
+            <TabsContent value="breakdowns" className="space-y-4">
+              {activeTab === "breakdowns" ? <BreakdownPanel filters={activeFilters} reloadKey={reloadKey} onPick={handlePickRow} /> : null}
+            </TabsContent>
+
             <TabsContent value="events" className="space-y-4">
               <Card className="border-border/70">
                 <CardHeader className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                   <div>
                     <CardTitle>Tracked events</CardTitle>
                     <CardDescription>
-                      Detailed request log for the current filter set.
+                      Every call for the current filters. Select the time of a call to see all of it.
                     </CardDescription>
                   </div>
                   <Badge variant="outline" className="w-fit">
@@ -634,12 +585,14 @@ const AdminAiUsage = () => {
                       <TableHeader>
                         <TableRow>
                           <TableHead>User</TableHead>
+                          <TableHead>Project</TableHead>
                           <TableHead>Page</TableHead>
                           <TableHead>Feature</TableHead>
                           <TableHead>Model</TableHead>
                           <TableHead>Status</TableHead>
                           <TableHead className="text-right">Tokens</TableHead>
                           <TableHead className="text-right">Cost</TableHead>
+                          <TableHead className="text-right">Duration</TableHead>
                           <TableHead className="text-right">Time</TableHead>
                         </TableRow>
                       </TableHeader>
@@ -649,6 +602,8 @@ const AdminAiUsage = () => {
                             <TableRow key={`skeleton-${index}`}>
                               <TableCell><div className="h-4 w-32 animate-pulse rounded bg-muted" /></TableCell>
                               <TableCell><div className="h-4 w-28 animate-pulse rounded bg-muted" /></TableCell>
+                              <TableCell><div className="h-4 w-28 animate-pulse rounded bg-muted" /></TableCell>
+                              <TableCell><div className="h-4 w-16 animate-pulse rounded bg-muted" /></TableCell>
                               <TableCell><div className="h-4 w-24 animate-pulse rounded bg-muted" /></TableCell>
                               <TableCell><div className="h-4 w-20 animate-pulse rounded bg-muted" /></TableCell>
                               <TableCell><div className="h-4 w-16 animate-pulse rounded bg-muted" /></TableCell>
@@ -659,7 +614,7 @@ const AdminAiUsage = () => {
                           ))
                         ) : records.usage.length === 0 ? (
                           <TableRow>
-                            <TableCell colSpan={8} className="h-24 text-center text-muted-foreground">
+                            <TableCell colSpan={10} className="h-24 text-center text-muted-foreground">
                               No AI events match the current filters.
                             </TableCell>
                           </TableRow>
@@ -676,22 +631,30 @@ const AdminAiUsage = () => {
                                   </div>
                                 </div>
                               </TableCell>
+                              <TableCell className="max-w-[220px] truncate">
+                                {entry.project?.title || "-"}
+                              </TableCell>
                               <TableCell className="max-w-[240px] truncate">
                                 {entry.pagePath || entry.pageUrl || "Unknown page"}
                               </TableCell>
                               <TableCell className="max-w-[200px] truncate">
-                                {entry.featureKey || entry.title || "-"}
+                                {options.features.find((item) => item.value === entry.featureKey)?.label || entry.featureKey || entry.title || "-"}
                               </TableCell>
                               <TableCell>{entry.model || "-"}</TableCell>
                               <TableCell>
-                                <Badge className={getStatusBadgeClasses(entry.responseStatus || entry.responseStatusCode)}>
+                                <Badge className={statusBadgeClasses(entry.responseStatus)}>
                                   {entry.responseStatus || entry.responseStatusCode || "Unknown"}
                                 </Badge>
                               </TableCell>
                               <TableCell className="text-right">{formatCount(entry.totalTokens)}</TableCell>
                               <TableCell className="text-right">{formatCurrency(entry.costInRupees)}</TableCell>
                               <TableCell className="text-right text-sm text-muted-foreground">
-                                {formatDateTime(entry.createdAt)}
+                                {formatDuration(entry.durationMs)}
+                              </TableCell>
+                              <TableCell className="text-right text-sm">
+                                <button type="button" className="text-muted-foreground underline underline-offset-2 hover:text-foreground" onClick={() => setOpenCall(entry)}>
+                                  {formatDateTime(entry.createdAt)}
+                                </button>
                               </TableCell>
                             </TableRow>
                           ))
@@ -731,6 +694,7 @@ const AdminAiUsage = () => {
           </Tabs>
         </div>
       </div>
+      <CallDialog call={openCall} onClose={() => setOpenCall(null)} />
     </AdminLayout>
   );
 };

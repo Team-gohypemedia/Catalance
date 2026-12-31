@@ -12,6 +12,7 @@ import { salesKeyFor } from "./pricing-answers.js";
 import { looksLikeRealName } from "./sales/language.js";
 import { resolveServicePaymentPlan } from "../projects/service-plan-lookup.js";
 import { projectPlanForWords } from "../projects/project-payment-plan.js";
+import { cleanSoldTime } from "../projects/sold-time.js"; // round 5 (P4)
 
 export const FALLBACK_SERVICES = Object.freeze([
   { id: "website_uiux", name: "Web Development" },
@@ -357,6 +358,8 @@ export const buildProposalContext = (draft = {}, clientName = "") => {
     businessName: draft.businessName || undefined,
     budget: draft.budget ? String(draft.budget) : undefined,
     timeline: draft.timeline || undefined,
+    // Round 5 (P4): the price row's time sold (projects/sold-time.js), kept as proposalJson.contextSnapshot.soldTime.
+    soldTime: cleanSoldTime(draft.soldTime) || undefined,
     projectSummary: draft.seed || undefined,
     questionnaireAnswers,
     ...(entries.length

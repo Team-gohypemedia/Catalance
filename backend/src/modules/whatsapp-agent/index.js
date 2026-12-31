@@ -26,6 +26,19 @@ export const getAgentSessionStore = async () => (await loadDeps()).store;
 // to load it leaves the agent exactly as it was.
 let aiPmBridgePromise = null;
 
+// round 5 (P3): the engine's answer to a reply to the offer of a new expert → { claimed, reply } or null. Never throws.
+const claimExpertOfferReply = async (input) => {
+  try {
+    const { isExpertOfferReply } = await import("../ai-pm/expert-replacement.js");
+    if (!isExpertOfferReply(input)) return null;
+    const engine = await (await import("../ai-pm/index.js")).getAiPm?.();
+    return typeof engine?.handleExpertOfferReply === "function" ? await engine.handleExpertOfferReply(input) : null;
+  } catch (error) {
+    console.warn("[WhatsApp Agent] the reply to the offer of a new expert failed:", error?.message || error);
+    return null;
+  }
+};
+
 const loadAiPmBridge = async (prisma) => {
   if (String(process.env.AI_PM_ENABLED || "").trim().toLowerCase() !== "true") return null;
   if (!aiPmBridgePromise) {
@@ -40,9 +53,25 @@ const loadAiPmBridge = async (prisma) => {
           const { getIo } = await import("../../lib/socket-manager.js");
           await chatPrivacy.emitToConversation(getIo(), conversationId, message);
         };
-        const bridge = createWhatsappBridge({ prisma, emitChat });
+        // A taken over chat: the manager is told that the person wrote on WhatsApp.
+        const notifyStaff = async (userId, { projectId, conversationId, title, from, text }) => {
+          const { sendNotificationToUser } = await import("../../lib/notification-util.js");
+          await sendNotificationToUser(userId, {
+            type: "chat",
+            title: `${from} wrote on WhatsApp`,
+            message: `${title}: ${text.slice(0, 300)}`,
+            data: { projectId, conversationId, link: `project-manager/ai-pm/${projectId}` },
+          });
+        };
+        const bridge = createWhatsappBridge({ prisma, emitChat, notifyStaff });
         return {
-          claimInbound: (input) => bridge.claimInbound(input),
+          // round 5 (P3): a reply to the AI's offer of a new expert (buttons aipm_xo:..., or the typed words
+          // SWITCH / WAIT / PERSON / ACCEPT / DECLINE) is answered by the engine first; anything else, or no open
+          // offer, goes to the bridge as before.
+          claimInbound: async (input) => {
+            const offer = await claimExpertOfferReply(input);
+            return offer?.claimed ? offer : bridge.claimInbound(input);
+          },
           // Engine trigger: fire-and-forget; the engine module may not exist yet.
           onClaimed: (aiProjectId, result) =>
             import("../ai-pm/index.js")

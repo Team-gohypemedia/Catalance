@@ -9,6 +9,12 @@ import { buildPlan, createPlanStore } from "../plan-builder.js";
 import { createSopLibrary, getDefaultSops } from "../sop-library.js";
 import { atIst } from "../clock.js";
 import { createSandboxPrisma, seedSandboxProject } from "../brain/sandbox-world.js";
+import { everyEventTo } from "../event-handling.js";
+
+// Round 5 (P2): these tests are about the project manager's decisions and buttons, so by default every
+// event of Rules → Who handles each event goes to the manager (the built-in table gives most events to the
+// AI alone; event-handling.test.mjs covers that). `handling: null` keeps the built-in table.
+const withHandling = (brain, mode) => (mode ? { ...(brain || {}), settings: { ...everyEventTo(mode), ...((brain && brain.settings) || {}) } } : brain);
 
 export const quiet = { log() {}, info() {}, warn() {}, error() {}, debug() {} };
 
@@ -41,7 +47,8 @@ const customSopFrom = (sop, { roles = true } = {}) => {
  * → { world, engine, people, captured, setTime, now, brain (settable), start(), aiProjectId, phases(),
  *     tasks(), activeTasks(), escalations(type?), outbox(filter?), chatMessages(), runLogs() }
  */
-export const makeDecisionWorld = async ({ start = at(MON, 9, 55), brain = null, roles = true, composerLlm = null } = {}) => {
+// round 5 (P3): `engineDeps` adds engine deps (for example the fake expert finder and expert change).
+export const makeDecisionWorld = async ({ start = at(MON, 9, 55), brain = null, roles = true, composerLlm = null, handling = "manager", engineDeps = {} } = {}) => {
   let current = new Date(start);
   const now = () => new Date(current);
   const world = createSandboxPrisma({ now });
@@ -94,7 +101,8 @@ export const makeDecisionWorld = async ({ start = at(MON, 9, 55), brain = null, 
     notifyUser: capture.notifyUser,
     emitChat: capture.emitChat,
     debounceMs: 0,
-    getBrain: async () => state.brain,
+    getBrain: async () => withHandling(state.brain, handling),
+    ...engineDeps,
   });
 
   const api = {

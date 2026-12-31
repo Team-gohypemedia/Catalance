@@ -157,16 +157,81 @@ export const allocateByWeight = (weights, slots) => {
 // buildPlan
 // ---------------------------------------------------------------------------------------------
 
-const firstTimeline = (project, serviceKey = null) => {
-  const monthly = MONTHLY_SERVICE_KEYS.has(String(serviceKey || ""));
+// Round 5 (P4): "Same or next day" (a price row's usual time) is one day.
+const SAME_DAY_RE = /\b(?:same|next)[\s-]+(?:working\s+)?day\b/i;
+
+/**
+ * parseTimeline for the plan fit (round 5): also reads "Same or next day" (1 day). The plain parseTimeline
+ * is kept as it was, so a plan built with the setting off is exactly the old one.
+ */
+export const parseSoldTimeline = (value, options = {}) => {
+  const parsed = parseTimeline(value, options);
+  if (parsed) return parsed;
+  if (typeof value === "string" && SAME_DAY_RE.test(value) && !START_PHRASE_RE.test(value)) return { days: 1, min: 1, max: 1, unit: "day", text: value };
+  return null;
+};
+
+/** The fastest time of a parsed range in days ("2 to 3 weeks" → 14, "3 to 7 days" → 3, "3 weeks" → 21). */
+const fastestDays = (parsed) => {
+  const min = Number(parsed?.min);
+  const unitDays = UNIT_DAYS[parsed?.unit] || 1;
+  return Number.isFinite(min) && min > 0 ? Math.max(1, Math.round(min * unitDays)) : parsed?.days || 1;
+};
+
+const projectCandidates = (project) => {
   const proposal = project?.proposalJson && typeof project.proposalJson === "object" ? project.proposalJson : null;
-  const candidates = [
+  return [
     ["timeline", project?.timeline],
     ["duration", project?.duration],
     ["proposal.timeline", proposal?.timeline],
     ["proposal.duration", proposal?.duration],
   ];
-  for (const [source, raw] of candidates) {
+};
+
+/**
+ * Round 5 (P4): AI PM Control → Rules → "Fit the plan to the proposal's time" (plan-fit.js builds `fit`).
+ *   - monthly work (an SOP service sold by the month, a project billed monthly, or a sold price row priced by
+ *     the month) always plans one 30-day cycle, whatever the timeline text says;
+ *   - the sold time (the price row's usual time kept with the proposal) is the plan's length, at the upper end
+ *     of a range ("2 to 3 weeks" → 21 days). A longer timeline the client typed never stretches it; a
+ *     shorter one is used when it is not shorter than the row's fastest time (the lower end of the range);
+ *   - no sold time: the project's own timeline, as before; nothing usable: the service's price row time
+ *     (fit.fallbackTime) instead of the 6-week default.
+ */
+const fittedTimeline = (project, serviceKey, fit) => {
+  const soldText = fit.soldTime && typeof fit.soldTime === "object" ? fit.soldTime.text : fit.soldTime;
+  const soldUnit = fit.soldTime && typeof fit.soldTime === "object" ? String(fit.soldTime.unit || "") : "";
+  const monthly = MONTHLY_SERVICE_KEYS.has(String(serviceKey || "")) || fit.monthly === true || soldUnit === "month";
+  if (monthly) {
+    return { days: MONTHLY_TIMELINE_DAYS, min: 1, max: 1, unit: "month", text: soldText ? String(soldText) : null, source: "monthly" };
+  }
+  let own = null;
+  for (const [source, raw] of projectCandidates(project)) {
+    const parsed = parseSoldTimeline(raw);
+    if (parsed) {
+      own = { ...parsed, source };
+      break;
+    }
+  }
+  const sold = soldText ? parseSoldTimeline(soldText) : null;
+  if (sold) {
+    if (own && own.days < sold.days && own.days >= fastestDays(sold)) return { ...own, soldDays: sold.days, shorter: true };
+    return { ...sold, source: "sold", soldDays: sold.days };
+  }
+  if (own) return own;
+  const fallbackText = fit.fallbackTime && typeof fit.fallbackTime === "object" ? fit.fallbackTime.text : fit.fallbackTime;
+  if (fit.fallbackTime && typeof fit.fallbackTime === "object" && String(fit.fallbackTime.unit || "") === "month") {
+    return { days: MONTHLY_TIMELINE_DAYS, min: 1, max: 1, unit: "month", text: fallbackText ? String(fallbackText) : null, source: "monthly" };
+  }
+  const fallback = fallbackText ? parseSoldTimeline(fallbackText) : null;
+  if (fallback) return { ...fallback, source: "price-row" };
+  return { days: DEFAULT_TIMELINE_DAYS, min: 6, max: 6, unit: "week", text: null, source: "default" };
+};
+
+const firstTimeline = (project, serviceKey = null, fit = null) => {
+  if (fit && fit.on === true) return fittedTimeline(project, serviceKey, fit);
+  const monthly = MONTHLY_SERVICE_KEYS.has(String(serviceKey || ""));
+  for (const [source, raw] of projectCandidates(project)) {
     const parsed = parseTimeline(raw, { monthly });
     if (parsed) return { ...parsed, source };
   }
@@ -243,8 +308,11 @@ export const applyProgressToPlan = (plan, progress = {}) => {
  * joined. Verified steps are not scheduled again (status COMPLETED, no due date; a fully verified phase is
  * APPROVED); the remaining steps share the remaining part of the timeline from the start day. Without
  * progress the result is exactly the plain plan.
+ *
+ * fit (optional, round 5, plan-fit.js): { on, soldTime: { text, unit }, monthly, fallbackTime } → the plan
+ * fits the sold time (see fittedTimeline). Without it, or with on false, the plan is exactly as before.
  */
-export const buildPlan = ({ project = {}, sop, startDate, now, progress = null } = {}) => {
+export const buildPlan = ({ project = {}, sop, startDate, now, progress = null, fit = null } = {}) => {
   const nowDate = typeof now === "function" ? now() : now instanceof Date ? now : new Date();
   const start = startDate ? new Date(startDate) : new Date(nowDate);
   if (Number.isNaN(start.getTime())) throw new Error("buildPlan: invalid startDate");
@@ -266,7 +334,7 @@ export const buildPlan = ({ project = {}, sop, startDate, now, progress = null }
   const anyDone = sopPhases.some((phase) => stepsOf(phase).some(isDoneStep));
 
   const startKey = istDateKey(start);
-  const timeline = firstTimeline(project, sop?.serviceKey);
+  const timeline = firstTimeline(project, sop?.serviceKey, fit);
 
   // Days for the work left: the whole timeline, or its share for the steps still open.
   let planDays = timeline.days;
@@ -318,6 +386,8 @@ export const buildPlan = ({ project = {}, sop, startDate, now, progress = null }
         ...(step.clientLabel ? { clientLabel: String(step.clientLabel) } : {}),
         ...(step.clientAsk ? { clientAsk: String(step.clientAsk) } : {}),
         ...(Number.isInteger(step.inputDueDays) ? { inputDueDays: step.inputDueDays } : {}),
+        // Round 5 (P4): the client provides it, no expert work (task-roles.js withLeadRoles: the client leads it).
+        ...(typeof step.clientProvides === "boolean" ? { clientProvides: step.clientProvides } : {}),
       };
     };
 
@@ -376,7 +446,13 @@ export const buildPlan = ({ project = {}, sop, startDate, now, progress = null }
   return {
     startDate: start,
     endDate: dueAt(endKey),
-    timeline: { source: timeline.source, text: timeline.text, days: timeline.days },
+    timeline: {
+      source: timeline.source,
+      text: timeline.text,
+      days: timeline.days,
+      // Round 5 (P4): only when the plan was fitted to the sold time.
+      ...(fit && fit.on === true ? { fitted: true, ...(timeline.soldDays ? { soldDays: timeline.soldDays } : {}), ...(timeline.shorter ? { shorter: true } : {}) } : {}),
+    },
     sopSource: sop?.source || null,
     serviceKey: sop?.serviceKey || null,
     phases,

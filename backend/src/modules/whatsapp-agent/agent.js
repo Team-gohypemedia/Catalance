@@ -65,6 +65,8 @@ import {
   renderQuestion,
 } from "./question-flow.js";
 import { translateQuestion } from "./question-translate.js";
+import { runWithAiContext, setAiContext } from "../../lib/ai-usage-context.js";
+import { soldTimeFromRow } from "../projects/sold-time.js"; // round 5 (P4)
 import {
   BUDGET_ID,
   DETAILS_ID,
@@ -3120,6 +3122,9 @@ export const createAgent = ({
     // English for the website's proposal page; the chat shows the client's language.
     const plan = quote ? await singlePlanFor(turn, draft, quote, "en") : null;
     if (plan) applyPrice(draft, quote);
+    // Round 5 (P4): the price row's time sold goes with the proposal (projects/sold-time.js; the AI PM plan fits it).
+    if (plan) draft.soldTime = soldTimeFromRow(quote) || undefined;
+    else delete draft.soldTime;
     const flow = await salesFlowFor(turn);
     const payStep = Boolean(plan) && hasPayStep(turn) && activeSalesSteps(flow).includes("payment");
     const rounds = plan ? await changeRounds(turn) : DEFAULT_CHANGE_ROUNDS;
@@ -4872,6 +4877,7 @@ export const createAgent = ({
       }
       takeRetry(turn);
       await identify(turn);
+      setAiContext({ userId: turn.user?.id }); // AI usage
       applyLanguage(turn);
       if (await claimForAiPm(turn)) {
         await saveTurn(turn);
@@ -5001,5 +5007,6 @@ export const createAgent = ({
     }
   };
 
-  return { handleMessage };
+  // AI usage: calls made while handling a message carry its user (set after identify).
+  return { handleMessage: (input) => runWithAiContext({}, () => handleMessage(input)) };
 };

@@ -516,6 +516,8 @@ export default function AdminAiPmControl() {
                     <MessagesTab
                       messages={content.messages}
                       liveMessages={liveContent.messages}
+                      messageLocks={content.messageLocks}
+                      liveMessageLocks={liveContent.messageLocks}
                       setContent={setContent}
                       ctx={ctx}
                       errors={errors}

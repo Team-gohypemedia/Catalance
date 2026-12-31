@@ -42,6 +42,7 @@
 
 import { gstFor, resolveProjectPaymentPlan } from "../project-payment-plan.js";
 import { REFUND_MODE, REFUND_SOURCE, SOURCE_LABELS, baseShareOfPayment, deriveBaseFromTotal, notesOf, paymentKeyOf, rupeesToPaise } from "./refund-math.js";
+import { EXTRA_LINK_BASE } from "../monthly-billing/billing-periods.js"; // round 5 (P5): extra work links
 
 const RAZORPAY_PAYMENT_ID = /^pay_[A-Za-z0-9]{2,40}$/;
 
@@ -331,8 +332,42 @@ export const websiteCheckoutSource = Object.freeze({
   },
 });
 
+// Round 5 (P5): extra work paid with an AI PM link (project_payment_links, installment 2001 to 2999). Its record also
+// sends the expert a "payment" notice, so this adapter goes before the website one: its label and its countedInSpent
+// (the row's notes: the base joins Project.spent only once the plan is fully paid) win.
+const EXTRA_LINK_TOP = EXTRA_LINK_BASE + 1000;
+export const aiPmExtraSource = Object.freeze({
+  source: REFUND_SOURCE.AI_PM_EXTRA,
+  async list({ prisma, razorpay, project, logger }) {
+    if (typeof prisma?.projectPaymentLink?.findMany !== "function") return [];
+    const rows = await prisma.projectPaymentLink.findMany({
+      where: { projectId: String(project.id), status: "PAID", installment: { gt: EXTRA_LINK_BASE, lt: EXTRA_LINK_TOP } },
+      orderBy: { createdAt: "asc" },
+    });
+    return Promise.all(
+      (rows || [])
+        .filter((row) => RAZORPAY_PAYMENT_ID.test(String(row.razorpayPaymentId || "")))
+        .map((row) =>
+          describeRazorpayPayment({
+            razorpay,
+            project,
+            source: REFUND_SOURCE.AI_PM_EXTRA,
+            paymentRef: String(row.razorpayPaymentId),
+            razorpayPaymentId: String(row.razorpayPaymentId),
+            installment: null, // not a part of the plan
+            paidAt: row.paidAt || row.updatedAt,
+            countedInSpent: notesOf(row).countedInSpent === true,
+            amountPaise: rupeesToPaise(row.totalAmount),
+            baseAmount: row.baseAmount,
+            logger,
+          })
+        )
+    );
+  },
+});
+
 /** In priority order (first wins for one Razorpay payment). */
-export const PAYMENT_SOURCES = Object.freeze([whatsappPrepaymentSource, websiteCheckoutSource]);
+export const PAYMENT_SOURCES = Object.freeze([whatsappPrepaymentSource, aiPmExtraSource, websiteCheckoutSource]);
 
 /** All paid payments of a project, oldest first; a failing adapter is logged and skipped (never blocks the others). */
 export const listProjectPayments = async ({ prisma, razorpay, project, sources = PAYMENT_SOURCES, logger = console }) => {

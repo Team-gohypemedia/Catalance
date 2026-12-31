@@ -177,7 +177,10 @@ export const holdingReply = ({ kind, project, rules, brain, language, max } = {}
 export const HELD_TRIED = "Sent the client a short holding reply (a person will reply). The AI did not answer it and promised nothing.";
 const HELD_PREFIX = "Sent the client a short holding reply (a person will reply).";
 /** The decision's "tried so far" says the client already got a holding reply (when `sent` is a real send). */
-export const withHeld = (spec, sent) => (sent && !sent.skipped ? { ...spec, triedSoFar: `${HELD_PREFIX} ${spec.triedSoFar || ""}`.trim() } : spec);
+// Round 5 (lead): needsPerson keeps "Who handles each event" = AI only from closing a client message the AI
+// did not answer (event-handling.js decideHandling: it works as "AI and tell the manager" then).
+export const withHeld = (spec, sent) =>
+  sent && !sent.skipped ? { ...spec, needsPerson: true, triedSoFar: `${HELD_PREFIX} ${spec.triedSoFar || ""}`.trim() } : { ...spec, needsPerson: true };
 
 /** A Refund request decision: the AI never refunds or cancels; a person decides and replies. */
 export const refundEscalation = ({ projectTitle: title, message, held = false }) => ({
@@ -262,21 +265,19 @@ const distinctSummary = (summary, content) => {
  * 300 characters: "Change: <their words>", or "Change: <short AI title>. Client's words: "<their words>""
  * when the AI's summary is really shorter than what they wrote.
  */
+// Round 5 (P1): the AI's own retelling ("Client requests to ...") is never the task: the client's words are.
+const NARRATION_RE = /^\s*(?:the\s+)?client\s+(?:requests?|requested|wants?|wanted|asks?|asked|would\s+like|needs?)\s+(?:(?:to|that|for)\s+)?/i;
 export const changeTaskTitle = ({ summary, content, kind = "ROUND" } = {}) => {
   const prefix = CHANGE_TITLE_PREFIX[kind] || CHANGE_TITLE_PREFIX.ROUND;
-  const source = clean(String(content || "").replace(/^\[via WhatsApp\]\s*/i, "")) || clean(summary) || "client change request";
-  const short = distinctSummary(summary, source) ? stripEnd(safeQuote(summary, 90)) : "";
-  let title;
-  if (!short) title = `${prefix}${quoteWords(source, TITLE_MAX - prefix.length)}`;
-  else {
-    const lead = `${prefix}${short}. Client's words: `;
-    title = `${lead}"${quoteWords(source, Math.max(40, TITLE_MAX - lead.length - 2))}"`;
-  }
+  const own = clean(String(content || "").replace(/^\[via WhatsApp\]\s*/i, ""));
+  // Only when the message has no words (a file alone) the reader's summary stands in, without its narration.
+  const told = clean(String(summary || "").replace(NARRATION_RE, ""));
+  const source = own || (told ? told.charAt(0).toUpperCase() + told.slice(1) : "") || "client change request";
+  const title = `${prefix}${quoteWords(source, TITLE_MAX - prefix.length)}`;
   // The title goes to the expert in every task list: words the safety check stops (a price) would stop
   // the whole list, so such a title points to the client's message instead (the PM sees it in full).
   if (checkOutgoing(title, { role: "FREELANCER" }).ok) return title;
-  const safeShort = short && checkOutgoing(short, { role: "FREELANCER" }).ok ? `${short}. ` : "";
-  return `${prefix}${safeShort}see the client's message in the project chat`;
+  return `${prefix}see the client's message in the project chat`;
 };
 
 /** Same title with another kind's prefix (when the PM switches a change between "new round" and "rework"). */

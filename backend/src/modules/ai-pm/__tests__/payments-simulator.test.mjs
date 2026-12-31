@@ -63,7 +63,8 @@ test("Final handover: every part approved and paid, the handover goes to the cli
   assert.match(handover.body, /^Hi Priya, the work on your website is complete\./);
   assert.match(handover.body, /https:\/\/example\.com\/bloom\/part4-task1/);
   assert.ok(handover.body.includes(SANDBOX_REVIEWS_URL));
-  assert.match(handover.body, /SEO for your new website/);
+  assert.doesNotMatch(handover.body, /SEO for your new website/, "round 5: the offer is off unless Rules switch it on");
+  assert.match(handover.body, /Your logins and access are shared with you in the project chat/);
   assert.ok(last.messages.some((message) => message.kind === "HANDOVER" && message.to === "FREELANCER"));
   assert.ok(last.changes.includes("The project is delivered: the handover went to the client and the AI project manager's work on it is done."), last.changes.join(" | "));
   assert.ok(result.project.phases.every((phase) => phase.status === "APPROVED"));

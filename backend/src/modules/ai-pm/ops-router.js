@@ -17,6 +17,7 @@ import { z } from "zod";
 import { AppError } from "../../utils/app-error.js";
 import { asyncHandler } from "../../utils/async-handler.js";
 import { MESSAGE_MODE, OUTBOX_STATUS, PROJECT_STATUS, RUN_KIND } from "./constants.js";
+import { isWorkingDay, istDateKey } from "./clock.js";
 import { FAILED_STATUSES, listFailedDeliveries, parseLogFilters } from "./delivery-log.js";
 import { loadOpsFlags } from "./ops-alerts.js";
 import { isTestProject, listTestProjectIds, setTestProjects } from "./test-projects.js";
@@ -36,12 +37,16 @@ export const BULK_ACTIONS = Object.freeze({
   RESUME: "resume",
   TEST_ON: "test_on",
   TEST_OFF: "test_off",
+  SET_END_DATE: "set_end_date",
 });
 
 const bulkSchema = z
   .object({
     projectIds: z.array(z.string().trim().regex(ID_PATTERN)).min(1).max(BULK_LIMIT),
     action: z.enum(Object.values(BULK_ACTIONS)),
+    // "set_end_date" only: the new day (YYYY-MM-DD) and whether the clients are told (off by default).
+    endDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    tellClients: z.boolean().optional(),
   })
   .strict();
 
@@ -293,7 +298,14 @@ export const registerAiPmOpsRoutes = (router, h) => {
     requireStaff,
     asyncHandler(async (req, res) => {
       const actor = await loadActor(req);
-      const { projectIds, action } = parseBody(bulkSchema, req.body);
+      const { projectIds, action, endDate, tellClients } = parseBody(bulkSchema, req.body);
+      if (action === BULK_ACTIONS.SET_END_DATE) {
+        if (!endDate) throw new AppError("Please pick the new end date.", 400);
+        const day = new Date(`${endDate}T12:00:00+05:30`);
+        if (Number.isNaN(day.getTime()) || istDateKey(day) !== endDate) throw new AppError("Please pick a valid date.", 400);
+        if (!isWorkingDay(day)) throw new AppError("Please pick a working day (Monday to Saturday).", 400);
+        if (endDate < istDateKey(new Date(now()))) throw new AppError("Please pick today or a later day.", 400);
+      }
       const ids = [...new Set(projectIds)];
       const client = await db();
       const facade = await engine();
@@ -361,6 +373,21 @@ export const registerAiPmOpsRoutes = (router, h) => {
             }
             await facade.setModes(ai.id, { clientMessageMode: mode }, { userId: actor.id });
             result(projectId, { ok: true, clientMessageMode: mode });
+          } else if (action === BULK_ACTIONS.SET_END_DATE) {
+            if (![PROJECT_STATUS.ACTIVE, PROJECT_STATUS.PAUSED].includes(ai.status)) {
+              result(projectId, { ok: true, skipped: "The AI PM's work on this project is over." });
+              continue;
+            }
+            const changed = await facade.setEndDate(ai.id, { date: endDate, tellClient: tellClients === true, userId: actor.id });
+            if (changed?.unchanged) result(projectId, { ok: true, skipped: "Already ends on that day." });
+            else {
+              result(projectId, {
+                ok: true,
+                endDate,
+                ...(changed?.laterPart ? { warning: "A part is still due after this date." } : {}),
+                ...(changed?.clientNotice ? { clientNotice: changed.clientNotice.error ? "The client could not be told." : `The note to the client ${changed.clientNotice.words}.` } : {}),
+              });
+            }
           } else if (action === BULK_ACTIONS.PAUSE) {
             if (ai.status !== PROJECT_STATUS.ACTIVE) {
               result(projectId, { ok: true, skipped: ai.status === PROJECT_STATUS.PAUSED ? "Already paused." : "The AI is not running." });

@@ -15,6 +15,10 @@
 //   POST /starter           { content }                      → { data: { content, changes, skipped } }
 //   POST /simulate          { content? | useLive, steps, serviceKey?, projectTitle?, useAi? }
 //                                                            → { data: SimulationResult }   (simulator.js)
+//     with scenarioId (a ready-made script, "Run all"): the service's own version of that script runs
+//     with the sold time of the service, and the result carries `script` and `checks` (lab-checks.js)
+//   GET  /simulate/last       the last "Run all" summary → { data: summary | null }
+//   PUT  /simulate/last       { startedAt, finishedAt, useAi, source, total, cancelled, results[] }
 //   POST /alerts/test       { settings? }                    → { data: { results, person } }  (WS-A, sends a test alert)
 //
 // check, teach, starter and simulate take the editor's content from the request, so they work on
@@ -29,6 +33,7 @@ import { AI_PM_SETTINGS_FIELDS, AI_PM_SETTINGS_GROUPS, DEFAULT_AI_PM_SETTINGS } 
 import { getAiPmBrainStore } from "./store.js";
 import { teachAiPm } from "./teach.js";
 import { withStarterContent } from "./starter-content.js";
+import { evaluateLabRun, soldTimelineFor } from "./lab-checks.js";
 import { ESCALATION_STATUS, OUTBOX_STATUS, PROJECT_STATUS, isAiPmAutoStartEnabled, isAiPmEnabled } from "../constants.js";
 import { resolveAgentModel, resolveLlmApiKey } from "../../whatsapp-agent/config.js";
 // WS-A: Alert contacts (staff list, "Send test alert") and the AI writing model picker.
@@ -39,13 +44,51 @@ import { aiModelOptions, modelInUse, withModel } from "../model-picker.js";
 const MAX_STEPS = 30;
 const MAX_STEP_TEXT = 1000;
 const SERVICE_KEY_RE = /^[a-z0-9_]{2,60}$/; // same rule as sop-library.js
+const SCENARIO_ID_RE = /^[a-z0-9-]{2,60}$/;
+// The last Test lab "Run all" (one key-value row, no table of its own).
+export const LAB_LAST_RUN_KEY = "ai_pm_lab_last_run";
+const MAX_RUN_ALL_RESULTS = 1000;
+
+/** (rules) → (decision) → "ai" | "ai_tell" | "manager", from Rules "Who handles each event"; else null. */
+const defaultHandling = async (rules) => {
+  try {
+    const { decideHandling } = await import("../event-handling.js");
+    return (escalation) => decideHandling(rules, escalation).handling;
+  } catch {
+    return null;
+  }
+};
+
+/** Only the known fields of a "Run all" summary, cut to size. */
+export const cleanRunAll = (input) => {
+  const body = isMap(input) ? input : {};
+  const text = (value, max = 200) => String(value ?? "").slice(0, max);
+  const results = (Array.isArray(body.results) ? body.results : []).slice(0, MAX_RUN_ALL_RESULTS).filter(isMap).map((row) => ({
+    serviceKey: text(row.serviceKey, 60),
+    serviceName: text(row.serviceName, 120),
+    scenarioId: text(row.scenarioId, 60),
+    title: text(row.title, 120),
+    passed: row.passed === true,
+    failures: (Array.isArray(row.failures) ? row.failures : []).slice(0, 10).map((item) => text(item, 300)),
+  }));
+  return {
+    startedAt: text(body.startedAt, 40),
+    finishedAt: text(body.finishedAt, 40),
+    useAi: body.useAi === true,
+    source: body.source === "live" ? "live" : "draft",
+    total: Math.max(results.length, Math.min(Number(body.total) || 0, 100000)),
+    cancelled: body.cancelled === true,
+    results,
+  };
+};
 
 /** What training can never change (enforced in code: engine.js, composer.js, guard.js, constants.js). */
 export const LOCKED_RULES = Object.freeze([
   "The AI project manager never approves a part of the work itself. The client's approval completes a part, unless Rules say a Catalance project manager must confirm each approval.",
-  "At each payment point it sends the client the Catalance payment link for that part, with the fixed texts in Messages and the amount from the project's payment plan. It never discusses discounts, price changes or refunds: those always go to the Catalance team.",
-  "It never changes the scope, the price, a deadline or the expert.",
+  "At each payment point it sends the client the Catalance payment link for that part, with the fixed texts in Messages and the amount from the project's payment plan. When the client asks, it answers what is paid, what is due next and when, and the amount with GST, from that same plan (Rules, The AI answers payment questions). It never discusses discounts, price changes or refunds: those always go to the Catalance team.",
+  "It never releases a payment, and never changes the scope, the price, a deadline or the expert by itself. It changes the expert or adds paid extra work only after the client taps yes, and only when the team switched that on in Rules (off by default).",
   "It never promises a change of scope, price, deadline or expert.",
+  "Who hears about each event is set in Rules, Who handles each event. Refunds, disputes and requests for a person always reach a Catalance project manager.",
   "Every message it writes passes the safety check before it is sent.",
   "Messages to clients start as drafts that a Catalance project manager sends, unless you change that rule.",
   "Working days (Monday to Saturday) and the time zone (India time) are fixed.",
@@ -71,7 +114,7 @@ const defaultAuth = [
 
 const defaultGetLlm = async () => {
   const { createLlmClient } = await import("../../whatsapp-agent/llm.js");
-  return createLlmClient({ timeoutMs: 45000, featureKey: "ai_pm_test_lab" });
+  return createLlmClient({ timeoutMs: 45000, featureKey: "ai_pm_test_lab", isTest: true });
 };
 
 const defaultGetPrisma = async () => (await import("../../../lib/prisma.js")).prisma;
@@ -244,6 +287,7 @@ export const createAiPmTrainingRouter = ({
   getScenarios = defaultGetScenarios,
   sendAlertTest = defaultSendAlertTest, // WS-A
   auth = defaultAuth,
+  loadHandling = defaultHandling,
   trainingModel = String(process.env.AI_PM_TRAINING_MODEL || "").trim() || null,
   env = process.env,
   logger = console,
@@ -459,10 +503,12 @@ export const createAiPmTrainingRouter = ({
       const llm = body.useAi ? withModel(await llmOrNull(), labModel) : null;
       const useAi = Boolean(body.useAi && llm);
       const prisma = await prismaOrNull();
+      const scenarioId = typeof body.scenarioId === "string" && SCENARIO_ID_RE.test(body.scenarioId) ? body.scenarioId : null;
+      const scripted = scenarioId ? { scenarioId, soldTimeline: soldTimelineFor(serviceKey || "website").timeline } : {};
 
       let result;
       try {
-        result = await simulate({ content, steps, serviceKey, projectTitle, useAi, llm: useAi ? llm : null, prisma, logger });
+        result = await simulate({ content, steps, serviceKey, projectTitle, useAi, llm: useAi ? llm : null, prisma, logger, ...scripted });
       } catch (error) {
         if (error?.simulatorMissing || error?.code === "ERR_MODULE_NOT_FOUND") {
           throw httpError(503, "The Test lab is not available on this server yet.", { code: "SIMULATOR_UNAVAILABLE" });
@@ -486,7 +532,36 @@ export const createAiPmTrainingRouter = ({
       } catch {
         serverModel = "";
       }
-      res.json({ data: { ...data, warnings, ...(useAi ? { model: modelInUse({ aiModel: labModel }, serverModel) } : {}) } });
+      let checks = null;
+      if (scenarioId) {
+        const rules = resolveAiPmSettings(content?.settings);
+        checks = evaluateLabRun(data, { scenarioId, serviceKey: data.project?.serviceKey || serviceKey, rules, handlingOf: await loadHandling(rules) });
+      }
+      res.json({ data: { ...data, warnings, ...(checks ? { checks } : {}), ...(useAi ? { model: modelInUse({ aiModel: labModel }, serverModel) } : {}) } });
+    })
+  );
+
+  const settingTable = async () => {
+    const table = (await prismaOrNull())?.whatsAppBotSetting;
+    if (!table) throw httpError(503, "Run all results cannot be saved on this server.");
+    return table;
+  };
+  router.get(
+    "/simulate/last",
+    asyncRoute(async (_req, res) => {
+      const db = await prismaOrNull();
+      const row = await safely(() => db?.whatsAppBotSetting?.findUnique({ where: { key: LAB_LAST_RUN_KEY } }));
+      res.json({ data: row?.value ?? null });
+    })
+  );
+  router.put(
+    "/simulate/last",
+    asyncRoute(async (req, res) => {
+      const value = cleanRunAll(req.body);
+      const updatedById = userIdOf(req) ? String(userIdOf(req)) : null;
+      const table = await settingTable();
+      await table.upsert({ where: { key: LAB_LAST_RUN_KEY }, create: { key: LAB_LAST_RUN_KEY, value, updatedById }, update: { value, updatedById } });
+      res.json({ data: value });
     })
   );
 

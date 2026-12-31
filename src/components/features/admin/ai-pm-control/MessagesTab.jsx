@@ -6,7 +6,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/shared/lib/utils";
-import { currentText, effectiveMessages, messageErrorsFor, messageProblems } from "./control-utils";
+import { currentText, effectiveMessages, isLocked, messageErrorsFor, messageProblems } from "./control-utils";
 import { EmptyState, SectionHeading } from "./parts";
 import MessageField from "./MessageField";
 
@@ -18,7 +18,7 @@ const ROLE_FILTERS = [
   { value: "CLIENT", label: "To clients" },
 ];
 
-export default function MessagesTab({ messages, liveMessages, setContent, ctx, errors, focusKeys = null, onClearFocus }) {
+export default function MessagesTab({ messages, liveMessages, messageLocks = {}, liveMessageLocks = {}, setContent, ctx, errors, focusKeys = null, onClearFocus }) {
   const { catalog, groups, samples } = ctx;
   const [search, setSearch] = useState("");
   const [onlyReworded, setOnlyReworded] = useState(false);
@@ -32,6 +32,18 @@ export default function MessagesTab({ messages, liveMessages, setContent, ctx, e
         const next = { ...existing.messages };
         delete next[key];
         return { ...existing, messages: next };
+      }),
+    [setContent],
+  );
+
+  // Round 5 (P1): Lock = sent exactly as written, the AI never rewords it. Stored only where it differs from the built-in lock.
+  const onToggleLock = useCallback(
+    (entry, locked) =>
+      setContent((existing) => {
+        const next = { ...(existing.messageLocks || {}) };
+        if (locked === (entry.locked === true)) delete next[entry.key];
+        else next[entry.key] = locked;
+        return { ...existing, messageLocks: next };
       }),
     [setContent],
   );
@@ -163,6 +175,9 @@ export default function MessagesTab({ messages, liveMessages, setContent, ctx, e
                           problems={problemsByKey[entry.key] || []}
                           onSet={onSet}
                           onReset={onReset}
+                          locked={isLocked(entry, messageLocks)}
+                          lockUnpublished={isLocked(entry, messageLocks) !== isLocked(entry, liveMessageLocks)}
+                          onToggleLock={onToggleLock}
                           samples={samples}
                         />
                       ))}

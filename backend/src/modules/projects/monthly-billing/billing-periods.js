@@ -36,10 +36,13 @@ export const OPEN_PERIOD_STATUSES = Object.freeze([S.UPCOMING, S.DUE, S.LINK_SEN
 // Payment links for a month are rows of project_payment_links with installment = PERIOD_LINK_BASE + month
 // (installments of the plan are 1 to 5), installmentKey "month_<n>" and notes.billingPeriodId.
 export const PERIOD_LINK_BASE = 1000;
+// Round 5 (P5): links for extra work the client added (ai-pm/payments/extra-links.js) use 2000 + n, so a month
+// is 1001 to 1999 only.
+export const EXTRA_LINK_BASE = 2000;
 export const periodLinkInstallment = (periodNumber) => PERIOD_LINK_BASE + Math.max(0, Math.trunc(Number(periodNumber) || 0));
 export const periodNumberOfLink = (row) => {
   const installment = Number(row?.installment);
-  return Number.isFinite(installment) && installment > PERIOD_LINK_BASE ? installment - PERIOD_LINK_BASE : null;
+  return Number.isFinite(installment) && installment > PERIOD_LINK_BASE && installment < EXTRA_LINK_BASE ? installment - PERIOD_LINK_BASE : null;
 };
 const notesOf = (row) => (row?.notes && typeof row.notes === "object" && !Array.isArray(row.notes) ? row.notes : {});
 /** True for a payment link of a month (not an installment of the plan). */

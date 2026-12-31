@@ -10,6 +10,16 @@
 // the expert at once and the expert is told. When the expert says they are waiting for the client, the
 // client is asked directly with a date; a person is asked only when it does not come by then.
 //
+// Round 5 (P4): two kinds of steps need the client. A "collection" step IS getting something from the client
+// (SOP clientProvides: "Collect / Request / Gather / Obtain …", "Get … from the client", or ticked in the SOP
+// editor): it goes only to the client (task-roles.js: the client leads it), the expert never gets it and
+// sees "waiting for the client" until it arrives, and it is DONE (COMPLETED) when the client sends it. A work
+// step that needs an input (clientProvides off) waits for the input and then goes back to the expert, as
+// before. One thing is asked for once: a second step that needs the same thing rides on the first request
+// (sameAs) and the reminders follow that one record; a thing the client already sent is never asked again.
+// A running project's collection step the client sent earlier (given back to the expert before round 5) is
+// closed by the next morning run; no date is changed.
+//
 // Round 3: a step the client leads (SOP assignedRole CLIENT, or a part given to the client in
 // src/shared/lib/sop-task-roles.js; see task-roles.js, helpers.leadOf) is asked the same way ("your input on <step>"). When the client says it
 // is sent, that step waits for the project manager to check it in Catalance (CLAIMED_DONE, waitingOn
@@ -18,7 +28,10 @@
 // State lives in the project settings (saved with them at the end of every run):
 //   settings.clientInputs = { [id]: { id, source: "sop"|"lead"|"blocker", taskId, sopTaskKey, label, ask,
 //     status: OPEN|RECEIVED|CLOSED, createdAt, dueAt, firstDueAt, planDueAt, via, askedAt, lastAskedAt,
-//     chases, attempts, escalatedAt, receivedAt, closedWhy } }   (id "t:<taskId>", or "b:<messageId>")
+//     chases, attempts, escalatedAt, receivedAt, closedWhy,
+//     sameAs?, closedTask?, retoldAt? } }   (id "t:<taskId>", or "b:<messageId>"; round 5: sameAs = the request
+//     this one rides on, closedTask = the collection step was done on receipt, retoldAt = the expert was told
+//     the client already sent it)
 //   settings.inputShifts = { [phaseId]: working days the part's dates were moved }
 //
 // createClientInputs(helpers) is called inside createAiPmEngine with the engine's own helpers, so every
@@ -216,6 +229,8 @@ export const createClientInputs = (helpers = {}) => {
             clientLabel: clean(step.clientLabel) || null,
             clientAsk: clean(step.clientAsk) || null,
             inputDueDays: Number.isInteger(days) && days >= 1 && days <= 10 ? days : 2,
+            // Round 5 (P4): a collection step (the client provides it, no expert work): done on receipt.
+            clientProvides: step.needsClientInput === true && step.clientProvides === true,
           });
         }
       }
@@ -228,6 +243,13 @@ export const createClientInputs = (helpers = {}) => {
   };
 
   const metaOf = (ctx, task) => (task?.sopTaskKey && ctx.stepMeta instanceof Map ? ctx.stepMeta.get(String(task.sopTaskKey)) || null : null);
+
+  /**
+   * Round 5 (P4): a collection step: the step IS getting something from the client (SOP clientProvides, e.g.
+   * "Get the logo and photos from the client"). It goes only to the client and is done when the client sends
+   * it; the expert never gets it. A work step that needs an input (clientProvides off) goes back to the expert.
+   */
+  const collects = (ctx, task) => Boolean(task && !task.isChangeRequest && metaOf(ctx, task)?.clientProvides === true && !pmLeads(ctx, task));
 
   /** The name a client reads for a task: the SOP step's client label, else its title. */
   // Without a client label, a step name written for the team ("Agree the sitemap with the client") loses its
@@ -296,13 +318,25 @@ export const createClientInputs = (helpers = {}) => {
     await updateTask(ctx, task, { status, waitingOn: backTo(ctx, task), ...(dueDate ? { dueDate } : {}) }, why);
   };
 
+  /** Round 5 (P4): a collection step the client provided is done (it was never the expert's work). */
+  const completeCollected = async (ctx, task, why) => {
+    if (!task || DONE_STATUSES.includes(task.status)) return;
+    await updateTask(ctx, task, { status: TASK_STATUS.COMPLETED, waitingOn: WAITING_ON.NONE, completedAt: ctx.now }, `${why}: the client's part is done, nothing for the expert to do`);
+  };
+
   /**
-   * The client sent what was asked. A step the expert leads goes back to the expert; a step the client
-   * leads is the client's part done: the project manager checks it and ticks it in Catalance (reported
-   * done, waiting on the project manager), and the AI picks that up from Catalance.
+   * The client sent what was asked. Round 5: a collection step is done (closed). A step the expert leads
+   * goes back to the expert; a step the client leads is the client's part done: the project manager checks
+   * it and ticks it in Catalance (reported done, waiting on the project manager), and the AI picks that up
+   * from Catalance.
    */
   const receivedTask = async (ctx, entry, { dueDate, why }) => {
     const task = taskById(ctx, entry.taskId);
+    if (task && isWaitingTask(task) && collects(ctx, task)) {
+      await completeCollected(ctx, task, why);
+      entry.closedTask = true;
+      return;
+    }
     if (task && isWaitingTask(task) && clientLeads(ctx, task)) {
       await updateTask(ctx, task, { status: TASK_STATUS.CLAIMED_DONE, waitingOn: WAITING_ON.CATALANCE }, `${why}: the project manager checks it in Catalance`);
       return;
@@ -316,40 +350,135 @@ export const createClientInputs = (helpers = {}) => {
     entry.closedAt = ctx.now.toISOString();
     await releaseTask(ctx, entry, { dueDate: entry.planDueAt ? new Date(entry.planDueAt) : null, why: `not waiting for the client any more: ${why}` });
     record(ctx, entry, why);
+    // Round 5: the requests that rode on this one (the same thing for another step) end with it.
+    for (const follower of followersOf(ctx, entry)) await close(ctx, follower, why);
+  };
+
+  // ---------------- one record for one thing (round 5, P4) ----------------
+  // The same thing asked for by two steps (a collection step and a work step that needs it, or two steps
+  // with the same words) is asked ONCE: the second step's request rides on the first one (sameAs) and is
+  // never sent, reminded or reported on its own; it is received or closed with it. A thing the client
+  // already sent is never asked for again.
+  const itemKeyOf = (entry) =>
+    clean(entry?.ask || entry?.label || "")
+      .toLowerCase()
+      .replace(/^(?:the|your)\s+/, "")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  const followersOf = (ctx, entry) => Object.values(entriesOf(ctx)).filter((other) => other && other.sameAs === entry.id && other.status === "OPEN");
+  const leadersOnly = (entries) => entries.filter((entry) => !entry.sameAs);
+
+  /** → "ask" (a new request is needed), "linked" (rides on an open request), "received" (the client sent it). */
+  const linkSameItem = (ctx, entry) => {
+    const key = itemKeyOf(entry);
+    if (!key) return "ask";
+    const other = Object.values(entriesOf(ctx)).find(
+      (item) => item && item.id !== entry.id && !item.sameAs && ["OPEN", "RECEIVED"].includes(item.status) && itemKeyOf(item) === key
+    );
+    if (!other) return "ask";
+    entry.sameAs = other.id;
+    if (other.status === "RECEIVED") {
+      entry.status = "RECEIVED";
+      entry.receivedAt = other.receivedAt || ctx.now.toISOString();
+      record(ctx, entry, `the client already sent it with "${other.label}"`);
+      return "received";
+    }
+    Object.assign(entry, { via: other.via, askedAt: other.askedAt, lastAskedAt: other.lastAskedAt, dueAt: other.dueAt || entry.dueAt, firstDueAt: other.firstDueAt || entry.firstDueAt });
+    record(ctx, entry, `asked once together with "${other.label}"`);
+    return "linked";
+  };
+
+  /** The date a step gets back once the client sent its input: its plan date (moved by the days lost), at least the next working day. */
+  const releaseDue = (ctx, entry) => {
+    const task = taskById(ctx, entry.taskId);
+    const shift = task ? ctx.settings.inputShifts?.[task.phaseId] || 0 : 0;
+    const planned = entry.planDueAt ? addWorkingDays(new Date(entry.planDueAt), shift) : null;
+    return later(planned, addWorkingDays(atIst(ctx.now, DUE_HOUR), 1));
+  };
+
+  /** A riding request follows its leader: asked when it is asked, received or closed when it is. */
+  const followLeaders = async (ctx) => {
+    for (const entry of openEntries(ctx)) {
+      if (!entry.sameAs) continue;
+      const leader = entriesOf(ctx)[entry.sameAs];
+      if (!leader || leader.status === "CLOSED") {
+        await close(ctx, entry, leader ? leader.closedWhy || "the first request was closed" : "the first request is gone");
+        continue;
+      }
+      Object.assign(entry, { via: leader.via, askedAt: leader.askedAt, lastAskedAt: leader.lastAskedAt, dueAt: leader.dueAt, firstDueAt: leader.firstDueAt || entry.firstDueAt });
+      if (leader.status === "RECEIVED") {
+        entry.status = "RECEIVED";
+        entry.receivedAt = leader.receivedAt || ctx.now.toISOString();
+        await receivedTask(ctx, entry, { dueDate: releaseDue(ctx, entry), why: `the client sent ${leader.label}` });
+        record(ctx, entry, `received with "${leader.label}"`);
+      }
+    }
+  };
+
+  /** A new request for a task: held and asked, riding on an open one, or done at once when already sent. */
+  const placeEntry = async (ctx, task, entry, why) => {
+    const link = linkSameItem(ctx, entry);
+    if (link === "received") {
+      if (collects(ctx, task)) {
+        await completeCollected(ctx, task, `the client already sent ${entry.label}`);
+        entry.closedTask = true;
+      }
+      return link;
+    }
+    await holdTask(ctx, task, entry, why);
+    return link;
   };
 
   // ---------------- messages ----------------
   const outboxStatus = (result) => (result?.skipped ? null : result?.outbox?.status || result?.status || null);
   const reached = (status) => status === OUTBOX_STATUS.SENT || status === OUTBOX_STATUS.PARTIAL;
 
-  /** One message to the client for `entries`. kind "request" | "chase" | "blocked". */
-  const askClient = async (ctx, entries, { kind, dueAt, dedupeKey }) => {
+  /**
+   * One message to the client for `entries`. kind "request" | "chase" | "blocked".
+   * Round 5 (P1): in the morning run the ask is one part of the client's single morning message (engine
+   * sendMessage), so what depends on the written message (reached, the key confirmAsked follows) is kept when
+   * that message goes out, and `then(outcome)` runs then. The return is that outcome, or { deferred: true }.
+   */
+  const askClient = async (ctx, entries, { kind, dueAt, dedupeKey, then = null }) => {
     const composed = await compose(
       ctx,
       "inputRequest",
       { project: ctx.project, client: ctx.client, expert: ctx.freelancer, items: itemsOf(entries), dueDate: dueAt, now: ctx.now, kind },
       SENDER_ROLE.CLIENT
     );
+    // The first request (or the first ask for what the expert waits for) is the one confirmAsked follows.
+    const followed = new Set(entries.filter((entry) => kind === "request" || (kind === "blocked" && !entry.askedAt)));
+    for (const entry of entries) {
+      entry.dueAt = iso(dueAt) || entry.dueAt;
+      if (!followed.has(entry)) continue;
+      entry.via = dedupeKey; // the expert's list of the same morning already counts it as asked
+      entry.attempts = (entry.attempts || 0) + 1;
+    }
+    let outcome = null;
+    const settle = async (result, { dedupeKey: usedKey = null } = {}) => {
+      const status = outboxStatus(result);
+      const sentAt = result?.outbox?.sentAt ? new Date(result.outbox.sentAt).toISOString() : ctx.now.toISOString();
+      for (const entry of entries) {
+        if (followed.has(entry)) {
+          if (usedKey) entry.via = usedKey; // the one morning message has its own key
+          if (reached(status)) entry.askedAt = entry.askedAt || sentAt;
+        }
+        if (reached(status) || (kind !== "request" && status)) entry.lastAskedAt = sentAt;
+      }
+      outcome = { result, status, skipped: result?.skipped || (!status ? "not_written" : null) };
+      if (typeof then === "function") await then(outcome);
+    };
     const result = await sendMessage(ctx, {
       kind: kind === "chase" ? OUTBOX_KIND.INPUT_CHASE : OUTBOX_KIND.INPUT_REQUEST,
       toRole: SENDER_ROLE.CLIENT,
       toUserId: ctx.client?.id,
       composed,
       dedupeKey,
+      after: settle,
     });
-    const status = outboxStatus(result);
-    const sentAt = result?.outbox?.sentAt ? new Date(result.outbox.sentAt).toISOString() : ctx.now.toISOString();
-    for (const entry of entries) {
-      entry.dueAt = iso(dueAt) || entry.dueAt;
-      // The first request (or the first ask for what the expert waits for) is the one confirmAsked follows.
-      if (kind === "request" || (kind === "blocked" && !entry.askedAt)) {
-        entry.via = dedupeKey;
-        entry.attempts = (entry.attempts || 0) + 1;
-        if (reached(status)) entry.askedAt = entry.askedAt || sentAt;
-      }
-      if (reached(status) || (kind !== "request" && status)) entry.lastAskedAt = sentAt;
-    }
-    return { result, status, skipped: result?.skipped || (!status ? "not_written" : null) };
+    // A sender that does not run `after` (tests, older callers): the message is written now.
+    if (!outcome && !result?.deferred) await settle(result || {}, { dedupeKey });
+    return outcome || { result, status: null, skipped: null, deferred: true };
   };
 
   /**
@@ -384,7 +513,7 @@ export const createClientInputs = (helpers = {}) => {
   /** Creates the entries for the first part's client-input steps (once per start). */
   const planKickoff = async (ctx, phase) => {
     if (ctx.kickoffInputs) return ctx.kickoffInputs;
-    ctx.kickoffInputs = { entries: [], dueAt: null };
+    ctx.kickoffInputs = { entries: [], held: [], dueAt: null };
     if (!phase) return ctx.kickoffInputs;
     const tasks = tasksOfPhase(ctx, phase).filter(
       (task) => askable(ctx, task) && [TASK_STATUS.TODO, TASK_STATUS.IN_PROGRESS].includes(task.status) && !entriesOf(ctx)[`t:${task.id}`]
@@ -393,13 +522,17 @@ export const createClientInputs = (helpers = {}) => {
     // One date for everything asked in one message: the soonest one.
     const dueAt = inputDueDate(ctx.now, Math.min(...tasks.map((task) => metaOf(ctx, task)?.inputDueDays || 2)));
     const entries = [];
+    const held = []; // round 5: every task held for the client (also the ones riding on another request)
     for (const task of tasks) {
       const entry = entryForTask(ctx, task, metaOf(ctx, task), dueAt);
-      await holdTask(ctx, task, entry, `waiting for the client: ${entry.label}`);
+      const link = await placeEntry(ctx, task, entry, `waiting for the client: ${entry.label}`);
+      if (link === "received") continue;
+      held.push(entry);
+      if (link === "linked") continue;
       record(ctx, entry, "asked in the first message");
       entries.push(entry);
     }
-    ctx.kickoffInputs = { entries, dueAt };
+    ctx.kickoffInputs = { entries, held, dueAt };
     return ctx.kickoffInputs;
   };
 
@@ -416,8 +549,8 @@ export const createClientInputs = (helpers = {}) => {
     const withDue = (list) => (list || []).map((item) => ({ ...item, dueDate: taskById(ctx, item.id)?.dueDate || item.dueDate || null }));
     try {
       if (joining || !phase) return { ...base, firstTasks: withDue(firstTasks) };
-      const { entries, dueAt } = await planKickoff(ctx, phase);
-      const asked = new Set(entries.map((entry) => entry.taskId));
+      const { entries, held = entries, dueAt } = await planKickoff(ctx, phase);
+      const asked = new Set(held.map((entry) => entry.taskId));
       if (role === SENDER_ROLE.FREELANCER) {
         return {
           ...base,
@@ -454,12 +587,23 @@ export const createClientInputs = (helpers = {}) => {
         record(ctx, entry, entry.closedWhy);
       }
     }
+    // Round 5 (P4): a step the client provides that the client already sent (a running project from before round
+    // 5 gave it back to the expert) is done: it was never the expert's work. Work the expert reported on it
+    // (CLAIMED_DONE) stays for a person; no date changes.
+    for (const entry of Object.values(entriesOf(ctx))) {
+      if (!entry || entry.status !== "RECEIVED" || entry.closedTask || !entry.taskId) continue;
+      const task = taskById(ctx, entry.taskId);
+      if (!task || DONE_STATUSES.includes(task.status) || task.status === TASK_STATUS.CLAIMED_DONE || !collects(ctx, task)) continue;
+      await completeCollected(ctx, task, `the client sent ${entry.label} earlier`);
+      entry.closedTask = true;
+      record(ctx, entry, "the step the client provides is done");
+    }
   };
 
   /** Was the first request delivered? (A welcome or request may wait as a draft or in the queue.) */
   const confirmAsked = async (ctx) => {
     const again = [];
-    for (const entry of openEntries(ctx)) {
+    for (const entry of leadersOnly(openEntries(ctx))) {
       if (entry.askedAt) continue;
       if (!entry.via) {
         again.push(entry);
@@ -507,23 +651,27 @@ export const createClientInputs = (helpers = {}) => {
     const created = [];
     for (const { task, meta } of fresh) {
       const entry = entryForTask(ctx, task, meta, dueAt);
-      await holdTask(ctx, task, entry, `waiting for the client: ${entry.label}`);
+      // Round 5: the same thing already asked (or sent) is not asked again.
+      if ((await placeEntry(ctx, task, entry, `waiting for the client: ${entry.label}`)) !== "ask") continue;
       created.push(entry);
     }
     const entries = [...again, ...created];
+    if (!entries.length) return;
     for (const entry of again) {
       if (!entry.dueAt || new Date(entry.dueAt) <= ctx.now) entry.dueAt = iso(dueAt);
       const task = taskById(ctx, entry.taskId);
       if (task && isWaitingTask(task) && new Date(entry.dueAt) > new Date(task.dueDate || 0)) await updateTask(ctx, task, { dueDate: new Date(entry.dueAt) }, "the client gets a new date");
     }
     const due = entries.map((entry) => new Date(entry.dueAt)).sort((a, b) => a - b)[0] || dueAt;
-    const { skipped } = await askClient(ctx, entries, { kind: "request", dueAt: due, dedupeKey: `input:${istDateKey(ctx.now)}:${entries[0].id}` });
-    if (skipped) {
-      for (const entry of entries) await close(ctx, entry, `nobody could be asked (${skipped})`);
-      return;
-    }
-    for (const entry of entries) record(ctx, entry, "asked the client");
-    if (created.length) await tellExpert(ctx, { kind: "asked", entries: created, dueAt: due, dedupeKey: `input-asked:${istDateKey(ctx.now)}:${created[0].id}` });
+    const then = async ({ skipped }) => {
+      if (skipped) {
+        for (const entry of entries) await close(ctx, entry, `nobody could be asked (${skipped})`);
+        return;
+      }
+      for (const entry of entries) record(ctx, entry, "asked the client");
+      if (created.length) await tellExpert(ctx, { kind: "asked", entries: created, dueAt: due, dedupeKey: `input-asked:${istDateKey(ctx.now)}:${created[0].id}` });
+    };
+    await askClient(ctx, entries, { kind: "request", dueAt: due, dedupeKey: `input:${istDateKey(ctx.now)}:${entries[0].id}`, then });
   };
 
   /** Reminders after Rules inputChaseWorkingDays, at most Rules inputMaxChases times. */
@@ -531,24 +679,26 @@ export const createClientInputs = (helpers = {}) => {
     const days = Math.max(1, Number(ctx.rules?.inputChaseWorkingDays) || 1);
     const max = Math.max(0, Number(ctx.rules?.inputMaxChases ?? 2));
     const today = istDateKey(ctx.now);
-    const due = openEntries(ctx).filter(
+    const due = leadersOnly(openEntries(ctx)).filter(
       (entry) => entry.askedAt && entry.lastAskedAt && istDateKey(entry.lastAskedAt) !== today && (entry.chases || 0) < max && workingDayGap(entry.lastAskedAt, ctx.now) >= days
     );
     if (!due.length) return;
     const future = due.map((entry) => toDate(entry.dueAt)).filter((date) => date && date > ctx.now).sort((a, b) => a - b)[0];
     const dueAt = future || inputDueDate(ctx.now, 1);
-    const { skipped } = await askClient(ctx, due, { kind: "chase", dueAt, dedupeKey: `input-chase:${today}:${due[0].id}` });
-    if (skipped) return;
-    for (const entry of due) {
-      entry.chases = (entry.chases || 0) + 1;
-      record(ctx, entry, `reminder ${entry.chases} of ${max}`);
-    }
+    const then = async ({ skipped }) => {
+      if (skipped) return;
+      for (const entry of due) {
+        entry.chases = (entry.chases || 0) + 1;
+        record(ctx, entry, `reminder ${entry.chases} of ${max}`);
+      }
+    };
+    await askClient(ctx, due, { kind: "chase", dueAt, dedupeKey: `input-chase:${today}:${due[0].id}`, then });
   };
 
   /** After the reminders and the date: one decision for the human PM (each thing is reported once). */
   const escalateLate = async (ctx) => {
     const max = Math.max(0, Number(ctx.rules?.inputMaxChases ?? 2));
-    const late = openEntries(ctx).filter(
+    const late = leadersOnly(openEntries(ctx)).filter(
       (entry) => !entry.escalatedAt && entry.askedAt && (entry.chases || 0) >= max && entry.dueAt && new Date(entry.dueAt) <= ctx.now
     );
     if (!late.length) return;
@@ -621,6 +771,7 @@ export const createClientInputs = (helpers = {}) => {
   const runDaily = async (ctx) => {
     try {
       await sync(ctx);
+      await followLeaders(ctx); // round 5: requests riding on another one
       const again = await confirmAsked(ctx);
       const fresh = await newSteps(ctx);
       await requestMissing(ctx, again, fresh);
@@ -646,23 +797,21 @@ export const createClientInputs = (helpers = {}) => {
   /** → the entries marked received ([] when the message sent nothing that was asked for). */
   const onClientMessage = async (ctx, message) => {
     try {
-      const open = openEntries(ctx);
+      // Round 5: only the requests really asked; the ones riding on them follow (followLeaders).
+      const open = leadersOnly(openEntries(ctx));
       if (!open.length || !saysSent(message)) return [];
       const named = open.filter((entry) => matches(entry, message.content));
       // Without a file or a named thing, only a plain "sent them" counts (not "I shared the link with my partner").
       if (!named.length && !message.attachment && !GENERIC_SENT_RE.test(String(message.content || ""))) return [];
       const received = named.length ? named : open;
-      const dueFloor = addWorkingDays(atIst(ctx.now, DUE_HOUR), 1);
       for (const entry of received) {
         entry.status = "RECEIVED";
         entry.receivedAt = ctx.now.toISOString();
         entry.receivedMessageId = message.id || null;
-        const task = taskById(ctx, entry.taskId);
-        const shift = task ? ctx.settings.inputShifts?.[task.phaseId] || 0 : 0;
-        const planned = entry.planDueAt ? addWorkingDays(new Date(entry.planDueAt), shift) : null;
-        await receivedTask(ctx, entry, { dueDate: later(planned, dueFloor), why: `the client sent ${entry.label}` });
+        await receivedTask(ctx, entry, { dueDate: releaseDue(ctx, entry), why: `the client sent ${entry.label}` });
         record(ctx, entry, message.attachment ? "the client sent a file" : "the client says it was sent");
       }
+      await followLeaders(ctx);
       const note = await tellExpert(ctx, { kind: "received", entries: received, dedupeKey: `input-received:${message.id || istDateKey(ctx.now)}` });
       if (note && !note.skipped) await thankClient(ctx, received, { dedupeKey: `input-thanks:${message.id || istDateKey(ctx.now)}` });
       return received;
@@ -699,13 +848,13 @@ export const createClientInputs = (helpers = {}) => {
     const wait = waitOf(ctx, { tag, text });
     if (!wait.waiting) return false;
     try {
-      const open = openEntries(ctx);
+      const open = leadersOnly(openEntries(ctx));
       const target = task && !DONE_STATUSES.includes(task.status) ? task : null;
       const own = target ? entriesOf(ctx)[`t:${target.id}`] : null;
       // Already asked for: the task's own request, else the open requests that name the same things
       // (all of them when the expert names nothing and no task). Otherwise a new request.
       let entries = [];
-      if (own?.status === "OPEN") entries = [own];
+      if (own?.status === "OPEN") entries = [own.sameAs && entriesOf(ctx)[own.sameAs]?.status === "OPEN" ? entriesOf(ctx)[own.sameAs] : own];
       else {
         const named = wait.items.length ? open.filter((item) => wait.items.some((words) => matches(item, words))) : [];
         entries = named.length ? named : !target && !wait.items.length ? open : [];
@@ -713,6 +862,22 @@ export const createClientInputs = (helpers = {}) => {
       const askWords = joinWords(wait.items);
       const today = istDateKey(ctx.now);
       const key = message?.id || today;
+      // Round 5: what the client already sent is never asked for again. The expert is told it was shared (once);
+      // when the expert still says it is missing, a person is asked (the caller raises the blocker).
+      if (!entries.length) {
+        const sent = Object.values(entriesOf(ctx)).filter(
+          (item) => item && item.status === "RECEIVED" && !item.sameAs && (item === own || (wait.items.length && wait.items.some((words) => matches(item, words))))
+        );
+        if (sent.length) {
+          if (sent.some((item) => item.retoldAt)) return false;
+          for (const item of sent) {
+            item.retoldAt = ctx.now.toISOString();
+            record(ctx, item, "the expert asked for it again: told that the client already sent it");
+          }
+          await tellExpert(ctx, { kind: "received", entries: sent, dedupeKey: `input-received-again:${key}` });
+          return true;
+        }
+      }
       if (entries.length) {
         for (const entry of entries) {
           if (entry.source === "blocker" && safeForClient(askWords)) entry.ask = safeForClient(askWords);
@@ -763,7 +928,7 @@ export const createClientInputs = (helpers = {}) => {
   const progressArgs = (ctx) => {
     const open = openEntries(ctx);
     const covered = new Set(open.map((entry) => entry.taskId).filter(Boolean));
-    const waitingFor = itemsOf(open);
+    const waitingFor = itemsOf(leadersOnly(open)); // round 5: one line for one thing
     for (const task of ctx.tasks) {
       if (isWaitingTask(task) && !covered.has(task.id)) waitingFor.push({ ask: nameOf(ctx, task), label: nameOf(ctx, task) });
     }
@@ -776,9 +941,44 @@ export const createClientInputs = (helpers = {}) => {
 
   /** For the expert's morning list: what the client still has to send. */
   const waitingForExpert = (ctx) => {
-    const open = openEntries(ctx).filter((entry) => entry.askedAt || entry.via);
+    const open = leadersOnly(openEntries(ctx)).filter((entry) => entry.askedAt || entry.via);
     return open.length ? { client: ctx.client, items: itemsOf(open) } : null;
   };
 
-  return { loadMeta, nameOf, kickoffArgs, runDaily, onClientMessage, onExpertWaiting, progressArgs, waitingForExpert };
+  // Round 5 (P4): isCollection(ctx, task) → true for a step the client provides (the engine keeps it out of
+  // every expert list).
+  return { loadMeta, nameOf, kickoffArgs, runDaily, onClientMessage, onExpertWaiting, progressArgs, waitingForExpert, isCollection: collects };
+};
+
+// ------------------------------------------------------------------ the expert's project page (round 5, P4)
+
+const WAIT_TASK_DONE = new Set([TASK_STATUS.VERIFIED, TASK_STATUS.APPROVED, TASK_STATUS.COMPLETED, TASK_STATUS.CANCELLED]);
+
+/**
+ * What the expert's project page shows next to the SOP steps (GET /api/ai-pm/expert/projects/:projectId/client-waits).
+ * tasks: the AI PM's task rows; settings: AiPmProject.settings (clientInputs). Pure.
+ *   state "waiting":  the step waits for the client (on hold until the client sends it)
+ *   state "client":   a step the client provides, not asked yet (it is never the expert's work)
+ *   state "received": a step the client provided, done when it arrived
+ * → [{ key, state, label, dueDate }] in plan order (SOP steps only; never money, never a message text).
+ */
+export const clientWaitsForExpert = ({ tasks = [], settings = {} } = {}) => {
+  const entries = settings && typeof settings.clientInputs === "object" && !Array.isArray(settings.clientInputs) ? settings.clientInputs : {};
+  const out = [];
+  const sorted = (Array.isArray(tasks) ? tasks : []).filter(Boolean).slice().sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+  for (const task of sorted) {
+    const key = typeof task.sopTaskKey === "string" ? task.sopTaskKey.trim() : "";
+    if (!key || task.isChangeRequest) continue;
+    const entry = entries[`t:${task.id}`] || null;
+    const leader = entry?.sameAs ? entries[entry.sameAs] || null : null;
+    const label = clean(entry?.label || leader?.label) || withoutClientTail(clean(task.title)) || "Files from the client";
+    if (task.status === TASK_STATUS.BLOCKED && task.waitingOn === WAITING_ON.CLIENT) {
+      out.push({ key, state: "waiting", label, dueDate: iso(entry?.dueAt || leader?.dueAt || task.dueDate) });
+    } else if (task.status === TASK_STATUS.COMPLETED && entry?.status === "RECEIVED" && entry.closedTask) {
+      out.push({ key, state: "received", label, dueDate: null });
+    } else if (!WAIT_TASK_DONE.has(task.status) && task.status !== TASK_STATUS.BLOCKED && task.waitingOn === WAITING_ON.CLIENT) {
+      out.push({ key, state: "client", label, dueDate: null });
+    }
+  }
+  return out;
 };

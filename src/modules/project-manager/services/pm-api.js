@@ -56,11 +56,12 @@ export const pmApi = {
     return request(authFetch, `/pm/projects/${projectId}/messages`);
   },
 
-  sendProjectMessage(authFetch, projectId, content) {
+  // `scope`: "CLIENT", "FREELANCER" or "BOTH" (the server's default).
+  sendProjectMessage(authFetch, projectId, content, scope) {
     return request(authFetch, `/pm/projects/${projectId}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify(scope ? { content, scope } : { content }),
     });
   },
 

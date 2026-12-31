@@ -83,6 +83,7 @@ import FreelancerProjectDetailHeader from "./FreelancerProjectDetailHeader";
 import FreelancerProjectDetailMainColumn from "./FreelancerProjectDetailMainColumn";
 import FreelancerProjectDetailSidebar from "./FreelancerProjectDetailSidebar";
 import { isSameSentText } from "@/shared/lib/contact-mask";
+import { clientWaitsByKey } from "@/shared/lib/client-wait-labels"; // round 5 (P4)
 import ProjectDetailSkeleton from "./ProjectDetailSkeleton";
 import IDEWorkspaceModal from "./IDEWorkspaceModal";
 
@@ -288,6 +289,8 @@ const FreelancerProjectDetailContent = () => {
   // This project's payout parts from /payout-requests/earnings (payable when the client approves a part).
   const [payoutEarnings, setPayoutEarnings] = useState(null);
   const [aiUsage, setAiUsage] = useState(null);
+  // Round 5 (P4): the SOP steps that wait for the client (AI project manager), keyed like task.uniqueKey.
+  const [clientWaits, setClientWaits] = useState(() => new Map());
   const [isAuditingHeader, setIsAuditingHeader] = useState(false);
   const fileInputRef = useRef(null);
 
@@ -925,6 +928,29 @@ const FreelancerProjectDetailContent = () => {
 
     const interval = setInterval(fetchAiUsage, 10000); // refresh usage stats
     return () => clearInterval(interval);
+  }, [project?.id, authFetch]);
+
+  // Round 5 (P4): "Waiting for the client" next to the steps the client must send first. Quietly empty when the
+  // AI project manager does not run on the project or cannot be reached.
+  useEffect(() => {
+    if (!project?.id || !authFetch) return undefined;
+    let cancelled = false;
+    const fetchClientWaits = async () => {
+      try {
+        const res = await authFetch(`/ai-pm/expert/projects/${encodeURIComponent(project.id)}/client-waits`);
+        if (!res.ok || cancelled) return;
+        const payload = await res.json();
+        if (!cancelled) setClientWaits(clientWaitsByKey(payload));
+      } catch {
+        // the page works without it
+      }
+    };
+    fetchClientWaits();
+    const interval = setInterval(fetchClientWaits, 60000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [project?.id, authFetch]);
 
   const handleTriggerAuditHeader = async () => {
@@ -1954,6 +1980,7 @@ const FreelancerProjectDetailContent = () => {
               billingRoadmap={billingRoadmap}
               getPhaseIcon={getPhaseIcon}
               handleTaskClick={handleTaskClick}
+              clientWaits={clientWaits}
             />
             <FreelancerProjectDetailSidebar
               panelClassName={projectPanelClassName}

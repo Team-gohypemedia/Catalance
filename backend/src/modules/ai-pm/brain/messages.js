@@ -7,6 +7,7 @@
 //   hasOverride(overrides, key)                 true when the team reworded this message
 //   validateMessages(input) → { value, errors }
 //   aiPmMessageCatalog()                        the list the admin page shows
+//   isMessageLocked(content, key)               round 5: true when the AI may never reword a message using it
 //
 // Language: the built-in Hindi and Hinglish versions stay in composer.js. A message the team reworded
 // is written in their words; when the person writes Hindi or Hinglish the AI wording step rewrites it
@@ -20,6 +21,7 @@ import { checkOutgoing } from "../guard.js";
 import { withoutRoundCount } from "../change-limit.js"; // round 4 (C2): no round numbers with "No limit"
 import { PAYMENT_MESSAGE_GROUPS, PAYMENT_MESSAGES, PAYMENT_SAMPLE_VARS } from "./messages-payments.js"; // WS-D
 import { BILLING_MESSAGE_GROUPS, BILLING_MESSAGES, BILLING_SAMPLE_VARS } from "./messages-billing.js"; // round 4 (F): monthly services
+import { MONEY_MESSAGE_GROUPS, MONEY_MESSAGES, MONEY_SAMPLE_VARS } from "./messages-money.js"; // round 5 (P5): payment answers, extra work
 
 /** Characters allowed per kind of text. Messages go to the project chat, WhatsApp and email. */
 export const KIND_LIMITS = Object.freeze({
@@ -52,6 +54,8 @@ export const AI_PM_MESSAGE_GROUPS = Object.freeze([
   { id: "labels", title: "How the project is named to the client", description: "Used in client messages, for example \"today's update on your website\"." },
   // WS-B1
   { id: "holding", title: "Replies while a person decides", description: "Sent to the client within minutes when a Catalance person must decide (money, something new, a question the AI cannot answer, a refund). The project manager also gets a decision. Sent even when client messages are drafts." },
+  // round 5 (P2)
+  { id: "person", title: "When someone asks for a person", description: "Sent within minutes when the client or the expert asks to talk to a person (\"call me\", \"manager se baat karni hai\"). The manager set for the project's service gets a decision with a WhatsApp alert (Rules, Who handles each event). Sent even when client messages are drafts." },
   { id: "changes", title: "Changes and rework", description: "Sent when the client asks for a change: the confirmation to the client and the change sent to the expert right away." },
   // WS-C
   { id: "delay", title: "Delays and decisions", description: "Fixed messages sent from a decision: when work is late, when a date moves, when the expert is silent, and reminders a project manager sends to the client." },
@@ -59,6 +63,7 @@ export const AI_PM_MESSAGE_GROUPS = Object.freeze([
   { id: "inputs", title: "Files and access from the client", description: "Asking the client for the logo, photos, page text or access a step needs (SOP steps marked \"Needs the client\"), the reminders, and what the expert is told." },
   ...PAYMENT_MESSAGE_GROUPS, // WS-D
   ...BILLING_MESSAGE_GROUPS, // round 4 (F)
+  ...MONEY_MESSAGE_GROUPS, // round 5 (P5)
 ]);
 
 const m = (key, group, kind, label, text, options = {}) => ({
@@ -73,6 +78,8 @@ const m = (key, group, kind, label, text, options = {}) => ({
   // A fixed text that may name payments or an amount (holding replies, payment link, reminder): checked with
   // allowMoney (guard.js, CONTRACT owner WS-D), which skips only the payment-word and amount rules.
   ...(options.allowMoney ? { allowMoney: true } : {}),
+  // Round 5 (P1): locked by default (never reworded by the AI); the team can unlock it in Messages.
+  ...(options.locked ? { locked: true } : {}),
 });
 
 const HOW_IT_WORKS =
@@ -121,6 +128,22 @@ const CATALOG = [
   m("subject.expert_none", "expert", "subject", "Email subject: no expert in time", "{title}: an update about your expert", { ...C, vars: ["title"] }),
   m("subject.expert_joined", "expert", "subject", "Email subject: the expert has joined", "{title}: your expert has joined", { ...C, vars: ["title"] }),
   m("subject.expert_changed", "expert", "subject", "Email subject: another person now works on it", "{title}: an update about your project", { ...C, vars: ["title"] }),
+  // round 5 (P3): the client chooses the expert after paying, files sent on WhatsApp, the offer of a new expert
+  m("expert.choose_whatsapp", "expert", "line", "Client welcome: choose your expert on WhatsApp", "Your top matched experts for {label} are on WhatsApp now: tap Send request on the ones you like, or tap Let us choose and we'll pick the best expert for you. I'll tell you here as soon as your expert joins.", { ...C, vars: ["label"], hint: `Used instead of "Client welcome: no expert yet" when the client paid on WhatsApp and gets the expert cards there. ${LABEL_HINT}` }),
+  m("expert.choose_web", "expert", "line", "Client welcome: choose your expert on the website", "You can choose the expert for {label} and send requests here: {link}. I'll tell you here as soon as your expert joins.", { ...C, vars: ["label", "link"], hint: `Used instead of "Client welcome: no expert yet" when the client paid on the website and has not sent a request yet. {link} opens the client's proposal page. ${LABEL_HINT}` }),
+  m("expert.whatsapp_files", "expert", "line", "Expert: files the client sent on WhatsApp", "The client also sent {count} files on WhatsApp before you joined. Your Catalance project manager will add them to this chat.", { ...E, vars: ["count"], hint: "Added to the new expert's welcome when the client sent pictures or documents to the Catalance WhatsApp number. The project manager gets a note to add them to the project chat." }),
+  m("expert.offer_client", "expert", "text", "Client: the offer of a new expert", "Hi {name}, {expert} has not replied about {label} since {since}. {candidate} is free now and is a good match for it:\n\n{card}\n\nTap Switch to bring {candidate} in, Keep waiting to stay with {expert}, or Talk to a person. You can also reply SWITCH, WAIT or PERSON. Nothing changes until you choose and {candidate} accepts.", { ...C, vars: ["name", "expert", "candidate", "label", "since", "card"], hint: `Sent on WhatsApp with the buttons Switch, Keep waiting and Talk to a person, only when Rules, Escalations, "The AI offers the client a new expert when the expert is silent" is on. {candidate} is the offered expert's first name, {card} their card (Rules, Starting a project, What an expert card shows), {since} reads like "Tuesday 22 December". ${LABEL_HINT}` }),
+  m("expert.offer_switch_reply", "expert", "line", "Client tapped Switch", "Thanks {name}. I've asked {candidate} to join {label} and I'll tell you here as soon as they accept. Until then {expert} stays on it.", { ...C, vars: ["name", "candidate", "expert", "label"] }),
+  m("expert.offer_wait_reply", "expert", "line", "Client tapped Keep waiting", "Okay {name}, {expert} stays on {label}. Our team keeps following up with them.", { ...C, vars: ["name", "expert", "label"] }),
+  m("expert.offer_stale_client", "expert", "line", "Client chose after the expert replied", "Good news {name}: {expert} has replied, so nothing changes on {label}.", { ...C, vars: ["name", "expert", "label"] }),
+  m("expert.offer_closed", "expert", "line", "Client chose after the offer closed", "This choice is no longer open, {name}. If you need anything, just reply here.", { ...C, vars: ["name"] }),
+  m("expert.offer_failed_client", "expert", "line", "The offered expert could not be reached", "Sorry {name}, I could not reach {candidate} just now. A Catalance project manager will look into it today.", { ...C, vars: ["name", "candidate"] }),
+  m("expert.invite_expert", "expert", "text", "Offered expert: the invite", "Hi {name}, a Catalance client needs an expert to pick up {project} now. The plan and the work already done stay, and you would continue from where it is. The parts not approved yet would be yours, and you see them on the project page once you join.\n\nTap Accept to join or Decline. You can also reply ACCEPT or DECLINE.", { ...E, vars: ["name", "project"], hint: `Sent on WhatsApp with the buttons Accept and Decline after the client tapped Switch. Never names an amount. ${PROJECT_HINT}` }),
+  m("expert.invite_accepted_reply", "expert", "line", "Offered expert tapped Accept", "Welcome aboard {name}. You now work on {project}: the project chat has the brief, the files and the work done so far, and your first tasks follow there.", { ...E, vars: ["name", "project"], hint: PROJECT_HINT }),
+  m("expert.invite_declined_reply", "expert", "line", "Offered expert tapped Decline", "Thanks for letting us know, {name}.", { ...E, vars: ["name"] }),
+  m("expert.invite_closed", "expert", "line", "Offered expert answered after the invite closed", "Thanks {name}. This project no longer needs an expert.", { ...E, vars: ["name"] }),
+  m("subject.expert_offer", "expert", "subject", "Email subject: the offer of a new expert", "{title}: about your expert", { ...C, vars: ["title"] }),
+  m("subject.expert_invite", "expert", "subject", "Email subject: the invite to the offered expert", "{title}: a project for you", { ...E, vars: ["title"] }),
 
   // ------------------------------------------------------------ daily tasks
   m("daily.intro", "daily", "line", "Morning tasks: first line", "Hi {name}, here are today's priority tasks for {project}.", { ...E, vars: ["name", "project"], hint: `${TASKS_AFTER} ${PROJECT_HINT}` }),
@@ -153,8 +176,9 @@ const CATALOG = [
   // ------------------------------------------------------------ asking the client to approve
   m("approval.ready", "approval", "line", "First line", "Hi {name}, {item} for {label} is ready.", { ...C, vars: ["name", "item", "label"], hint: "{item} reads like \"the home page design\"." }),
   m("approval.check", "approval", "line", "What to check", "Please check {check}.", { ...C, vars: ["check"], hint: "Left out when there is nothing specific to check." }),
-  m("approval.look_link", "approval", "line", "Please look (with a link)", "Please look at it here and tell us if it is approved or what you would like changed: {link}", { ...C, vars: ["link"], hint: "Keep {link}." }),
-  m("approval.look", "approval", "line", "Please look (no link)", "Please look at it and tell us if it is approved or what you would like changed.", C),
+  // Round 5 (P1): the request always ends with the fixed reply line (approval.reply), so these only say where to look.
+  m("approval.look_link", "approval", "line", "Please look (with a link)", "Please look at it here: {link}", { ...C, vars: ["link"], hint: "Keep {link}. The fixed reply line (How to reply) follows on the next line." }),
+  m("approval.look", "approval", "line", "Please look (no link)", "Please take a look.", { ...C, hint: "The fixed reply line (How to reply) follows on the next line." }),
   m("approval.next_part", "approval", "label", "Name used when the part has no name", "the next part", C),
 
   // ------------------------------------------------------------ answers
@@ -187,6 +211,11 @@ const CATALOG = [
   m("hold.unknown", "holding", "line", "A question the AI cannot answer", "Let me check with the team and get back to you today.", { ...C, hint: "Also added at the end of an answer when one part of the client's message could not be answered." }),
   m("hold.refund", "holding", "line", "Client asks for a refund or to cancel", "Noted. I've passed this to your Catalance project manager, who will reply to you shortly ({hours}).", { ...C, vars: ["hours"], allowMoney: true, hint: "The AI never refunds or cancels. The project manager gets a Refund request decision." }),
   m("subject.hold", "holding", "subject", "Email subject of a holding reply", "{title}: we got your message", { ...C, vars: ["title"] }),
+
+  // ------------------------------------------------------------ round 5 (P2): when someone asks for a person
+  m("person.client", "person", "line", "Client asks for a person", "Sure. I've asked a Catalance project manager to get in touch with you. They will reply here or call you shortly ({hours}).", { ...C, vars: ["hours"], hint: "{hours} reads like \"Mon to Sat, 9am to 9pm\" (the hours in Rules). The manager gets a decision and a WhatsApp alert." }),
+  m("person.expert", "person", "line", "Expert asks for a person", "Sure. I've asked a Catalance project manager to get in touch with you shortly ({hours}).", { ...E, vars: ["hours"], hint: "{hours} reads like \"Mon to Sat, 9am to 9pm\" (the hours in Rules)." }),
+  m("subject.person", "person", "subject", "Email subject of the reply", "{title}: a project manager will get in touch", { vars: ["title"] }),
 
   // ------------------------------------------------------------ WS-B1: changes and rework
   m("change.confirm", "changes", "text", "Client: change noted", "Noted. Your change was sent to the expert: \"{change}\". I'll share the new version with you when it is ready.", { ...C, vars: ["round", "max", "change"], hint: "{change} is the client's own words, shortened. {round} is the change number, {max} the change rounds included in each part (Rules). With Rules → \"Change rounds included in each part\" on \"No limit\", {round} and {max} are left out of the sent text (with the words around them in brackets)." }),
@@ -241,10 +270,18 @@ const CATALOG = [
   m("progress.on_hold", "inputs", "line", "Daily update: work on hold", "{item} is on hold for now while our team sorts it out.", { ...C, vars: ["item"], hint: "When the expert is stuck on something the client does not need to send. Never says the work is on track." }),
   m("subject.input", "inputs", "subject", "Email subject: please share", "{title}: we need a few things from you", { ...C, vars: ["title"] }),
   m("subject.input_expert", "inputs", "subject", "Email subject: about the client's files", "{title}: files from the client", { ...E, vars: ["title"] }),
+  // ------------------------------------------------------------ round 5 (P1): one approval per part, the reply line, handover logins
+  m("approval.reply", "approval", "line", "How to reply (never reworded)", "Reply APPROVED, or tell us what to change.", { ...C, locked: true, hint: "Ends every approval request. Locked: the AI never rewords a message that uses it, so clients always read the same instruction. A reply with the word approved is read as the approval." }),
+  m("approval.links_intro", "approval", "line", "Before the links of a whole part", "Please look at each piece here:", { ...C, hint: "When a part has more than one link, they follow on the next lines, one numbered line each." }),
+  m("approval.early", "approval", "line", "Client approves before the part is ready", "Noted. You will get one approval for the whole part when it is ready.", { ...C, hint: "With Rules → \"Client approves\" on \"Once for each part\": sent when the client approves while the rest of the part is still being done. Nothing is approved. Sent even when client messages are drafts." }),
+  m("fact.task_finished", "updates", "line", "Fact: a task is finished (checked with its part)", "\"{task}\" is finished. You will check it with the rest of this part.", { ...C, vars: ["task"], hint: "With Rules → \"Client approves\" on \"Once for each part\", used instead of \"ready for your review\"." }),
+  m("handover.logins", "handover", "line", "Client: where the logins are", "Your logins and access are shared with you in the project chat on Catalance. For your safety they are never sent on WhatsApp or email.", { ...C, hint: "Added to the handover message. Never put a password or a login in this text." }),
   // ------------------------------------------------------------ approvals, payment points, handover (WS-D)
   ...PAYMENT_MESSAGES,
   // ------------------------------------------------------------ monthly services (round 4, F)
   ...BILLING_MESSAGES,
+  // ------------------------------------------------------------ round 5 (P5): payment answers, extra work
+  ...MONEY_MESSAGES,
 ];
 
 const BY_KEY = new Map(CATALOG.map((entry) => [entry.key, entry]));
@@ -279,6 +316,9 @@ export const SAMPLE_VARS = Object.freeze({
   client: "Priya",
   ...PAYMENT_SAMPLE_VARS, // WS-D
   ...BILLING_SAMPLE_VARS, // round 4 (F)
+  ...MONEY_SAMPLE_VARS, // round 5 (P5)
+  candidate: "Meera", // round 5 (P3): the offered expert
+  card: "*Meera Shah*\nRating 4.9/5 (14 reviews)\n11 projects done", // round 5 (P3)
 });
 
 export const getMessageEntry = (key) => BY_KEY.get(key) || null;
@@ -301,6 +341,32 @@ const ownMap = (overrides) => (overrides && typeof overrides === "object" && !Ar
 export const hasOverride = (overrides, key) => {
   const own = ownMap(overrides);
   return Object.prototype.hasOwnProperty.call(own, key) && typeof own[key] === "string" && own[key].trim() !== "" && BY_KEY.has(key);
+};
+
+// ------------------------------------------------------------------ round 5 (P1): Lock (never reworded by the AI)
+// content.messageLocks = { [key]: true | false }: only the keys whose lock differs from the catalog's default
+// (entry.locked). A message that uses a locked sentence is sent exactly as written (composer finish()).
+
+/** True when the team (or the catalog's default) locked this sentence. `content`: the training or null. */
+export const isMessageLocked = (content, key) => {
+  const entry = BY_KEY.get(key);
+  if (!entry) return false;
+  const locks = ownMap(content?.messageLocks);
+  if (Object.prototype.hasOwnProperty.call(locks, key) && typeof locks[key] === "boolean") return locks[key];
+  return entry.locked === true;
+};
+
+/** Keeps only known keys whose lock differs from the default. → { value: { key: boolean } } */
+export const validateMessageLocks = (input) => {
+  const value = {};
+  for (const [key, raw] of Object.entries(ownMap(input))) {
+    const entry = BY_KEY.get(key);
+    if (!entry || entry.kind === "subject") continue;
+    const locked = raw === true || raw === "true" ? true : raw === false || raw === "false" ? false : null;
+    if (locked === null || locked === (entry.locked === true)) continue;
+    value[key] = locked;
+  }
+  return { value };
 };
 
 /** t(key, vars): the team's wording when they changed it, otherwise the built-in English text. */

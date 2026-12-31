@@ -57,6 +57,7 @@ import {
   resolveProjectAgencyProposalFlag,
 } from "../../../src/shared/lib/project-proposal-fields.js";
 import { generateFreelancerMatchingJson, generateProjectSopJson } from "../services/ai.service.js";
+import { runWithAiContext } from "../lib/ai-usage-context.js";
 import { archiveCompletedProject } from "../services/completed-projects.service.js";
 import {
   findLeastLoadedActiveProjectManager,
@@ -1693,24 +1694,24 @@ export const updateProject = asyncHandler(async (req, res) => {
     const [refreshedFreelancerMatchingData, regeneratedProjectSop, assignedProjectManager] =
       await Promise.all([
         shouldRefreshFreelancerMatching
-          ? buildProjectFreelancerMatchingData(
+          ? runWithAiContext({ projectId: existing.id }, () => buildProjectFreelancerMatchingData(
             updateContext,
             {
               fallback: existing,
               proposalData: shouldRefreshProposalFields ? sanitizedUpdates : null,
               preserveFallback: true,
             },
-          )
+          ))
           : Promise.resolve(null),
         shouldRefreshProjectSop
-          ? generateProjectSopJson(
+          ? runWithAiContext({ projectId: existing.id }, () => generateProjectSopJson(
             buildProjectSopGenerationContext({
               input: updateContext,
               proposalData: shouldRefreshProposalFields ? sanitizedUpdates : null,
               fallback: existing,
               proposalStructure: resolvedInternalProposalStructure,
             }),
-          )
+          ))
           : Promise.resolve(undefined),
         shouldAssignProjectManager
           ? findBudgetBandProjectManager({

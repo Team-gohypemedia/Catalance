@@ -101,7 +101,7 @@ export const registerDecisionRoutes = (router, helpers) => {
           pmInstruction: true,
           resolvedAt: true,
           createdAt: true,
-          aiProject: { select: { projectId: true, humanPmId: true, status: true, project: { select: { title: true, managerId: true } } } },
+          aiProject: { select: { projectId: true, humanPmId: true, status: true, takeoverById: true, project: { select: { title: true, managerId: true } } } },
         },
       });
       const names = await namesOf(client, (rows || []).map((row) => ownerOf(row.aiProject)));
@@ -118,6 +118,7 @@ export const registerDecisionRoutes = (router, helpers) => {
             projectTitle: aiProject?.project?.title || null,
             ownerId,
             ownerName: ownerId ? names.get(ownerId) || null : null,
+            takenOver: Boolean(aiProject?.takeoverById), // the home panel shows Take over or Hand back
             ageHours: created ? Math.max(0, Math.floor((now - created) / 3600000)) : null,
             actions: catalog?.byType?.[row.type] || catalog?.fallback || ["close"],
           };

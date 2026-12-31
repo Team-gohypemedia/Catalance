@@ -299,8 +299,21 @@ const INTENTIONAL_BY_CASE = {
   "hi:approval:bare": [[/आपका प्रोजेक्ट के लिए/, "आपका ब्रांड के लिए"]],
   "hinglish:approval:bare": [[/aapka project ke liye/, "aapka brand ke liye"]],
 };
+// Round 5 (P1): every approval request ends with the one fixed reply line (approval.reply, locked by default)
+// and the link stands on its own line. A locked line means the AI never rewords the message, so the
+// approval cases with an AI make no AI request any more and keep the template.
+const APPROVAL_R5 = [
+  [/Please look at it here and tell us if it is approved or what you would like changed: (\S+)$/, "Please look at it here: $1\nReply APPROVED, or tell us what to change."],
+  [/Please look at it and tell us if it is approved or what you would like changed\.$/, "Please take a look.\nReply APPROVED, or tell us what to change."],
+  [/इसे यहाँ देखें और बताएं कि यह मंज़ूर है या आप क्या बदलाव चाहते हैं: (\S+)$/, "इसे यहाँ देखें: $1\nमंज़ूर हो तो APPROVED लिखें, या बताएं क्या बदलना है।"],
+  [/इसे देखकर बताएं कि यह मंज़ूर है या आप क्या बदलाव चाहते हैं।$/, "कृपया इसे देख लें।\nमंज़ूर हो तो APPROVED लिखें, या बताएं क्या बदलना है।"],
+  [/Yahan dekhein aur batayein ki ye approved hai ya aap kya change chahte hain: (\S+)$/, "Yahan dekhein: $1\nApprove karne ke liye APPROVED likhein, ya batayein kya change chahiye."],
+  [/Dekh kar batayein ki ye approved hai ya aap kya change chahte hain\.$/, "Please ek baar dekh lein.\nApprove karne ke liye APPROVED likhein, ya batayein kya change chahiye."],
+];
+const isApprovalCase = (id) => /:approval(?::|$)/.test(id);
+const approvalR5 = (text, id) => (isApprovalCase(id) ? APPROVAL_R5.reduce((value, [pattern, to]) => value.replace(pattern, to), text.replace(/^Hello /, "Hi ")) : text);
 const withIntentional = (text, id) =>
-  [...INTENTIONAL, ...(INTENTIONAL_BY_CASE[id] || [])].reduce((value, [pattern, to]) => value.replace(pattern, to), text);
+  approvalR5([...INTENTIONAL, ...(INTENTIONAL_BY_CASE[id] || [])].reduce((value, [pattern, to]) => value.replace(pattern, to), text), id);
 
 const SYSTEM_NAMES = Object.fromEntries(Object.entries(SYSTEM_PROMPTS).map(([name, text]) => [text, name]));
 
@@ -326,24 +339,25 @@ test("no training: every subject, body and LLM request is byte-identical to befo
     for (const testCase of cases) {
       const recorded = SNAPSHOT[testCase.id];
       assert.ok(recorded, testCase.id);
-      const want = recorded.o ? { s: recorded.o.s, b: withIntentional(recorded.o.b, testCase.id), l: recorded.o.l, p: recorded.o.p } : null;
+      const want = recorded.o ? { s: recorded.o.s, b: withIntentional(recorded.o.b, testCase.id), l: recorded.o.l, p: isApprovalCase(testCase.id) ? false : recorded.o.p } : null;
       if (want && want.b !== recorded.o.b && label === "no brain") changed += 1;
       const { out, requests, result } = await runCase(createComposer, testCase, brain);
       const got = out ? { s: out.subject, b: out.body, l: out.language, p: out.polished } : null;
       assert.deepEqual(got, want, `${testCase.id} with ${label}`);
-      assert.deepEqual(compactRequests(requests, out, testCase.llm, SYSTEM_NAMES), recorded.r || [], `${testCase.id}: LLM requests with ${label}`);
+      assert.deepEqual(compactRequests(requests, out, testCase.llm, SYSTEM_NAMES), isApprovalCase(testCase.id) ? [] : recorded.r || [], `${testCase.id}: LLM requests with ${label}`);
       if (!result) continue;
       const { trace } = result;
       assert.deepEqual(trace.overrides, [], `${testCase.id} with ${label}`);
       assert.equal(trace.style, false);
       assert.deepEqual(trace.knowledge, []);
+      if (isApprovalCase(testCase.id)) assert.deepEqual(trace.locked, ["approval.reply"], testCase.id);
       if (testCase.method !== "answer") {
         assert.equal(trace.polish, result.polished ? "ai" : "template");
         if (!result.polished) assert.equal(trace.template, result.body);
       }
     }
   }
-  assert.equal(changed, 22, "only the cases with a change task changed, and the Branding project's name (WS-B2)");
+  assert.equal(changed, 33, "only the cases with a change task changed, the Branding project's name (WS-B2) and the approval requests (round 5)");
 });
 
 // ------------------------------------------------------------------ helpers for the new behaviour
@@ -436,7 +450,7 @@ test("the team's wording: English messages use the reworded sentences, subjects 
   assert.deepEqual([...progress.trace.overrides].sort(), ["label.website", "progress.none"]);
 
   const approval = await composer.approvalRequest({ project: WEB, client: MEERA, item: {}, brain: WORDING });
-  assert.equal(approval.body, "Hi Meera, the next step for your online shop is ready.\nHave a look and tell us what you think.");
+  assert.equal(approval.body, "Hi Meera, the next step for your online shop is ready.\nHave a look and tell us what you think.\nReply APPROVED, or tell us what to change.");
   assert.deepEqual([...approval.trace.overrides].sort(), ["approval.look", "approval.next_part", "label.website"]);
 
   const answer = await composer.answer({ project: WEB, person: MEERA, question: "Which pages?", context: { answer: "Home, menu and contact." }, brain: WORDING });
@@ -470,7 +484,7 @@ test("Hindi and Hinglish: a reworded sentence is sent in the team's words, every
       "जब कोई हिस्सा तैयार होगा, मैं आपसे उसे देखने और मंज़ूर करने या बदलाव बताने को कहूँगा। एक Catalance प्रोजेक्ट मैनेजर भी सब कुछ देखते हैं।"
   );
   const approval = await composer.approvalRequest({ project: PROJECTS.seo, client: MEERA, item: {}, language: "hi", brain: WORDING });
-  assert.equal(approval.body, "नमस्ते Meera, आपका SEO काम के लिए the next step तैयार है।\nHave a look and tell us what you think.");
+  assert.equal(approval.body, "नमस्ते Meera, आपका SEO काम के लिए the next step तैयार है।\nHave a look and tell us what you think.\nमंज़ूर हो तो APPROVED लिखें, या बताएं क्या बदलना है।");
 
   // Nothing reworded in this message: exactly the built-in Hindi.
   const reminder = await composer.reminder({ project: WEB, freelancer: AMAN, openTasks: [{ title: "Add the contact form" }], language: "hi", brain: WORDING });
@@ -646,9 +660,10 @@ test("rejected AI wording is logged at most once per kind and reason per hour, a
   await dropLine.dailyTasks({ project: WEB, freelancer: AMAN, tasks: PLAIN_TASKS });
   assert.equal(logs.log.length, 3, "logged again after an hour");
 
-  const notJson = await createComposer({ llm: llmReplying("not json"), logger, now }).approvalRequest({ project: WEB, client: MEERA, item: { name: "Logo" } });
+  // Round 5 (P1): an approval request ends with a locked line and is never sent to the AI, so a message the AI may word is used here.
+  const notJson = await createComposer({ llm: llmReplying("not json"), logger, now }).askForLink({ project: WEB, freelancer: AMAN, task: { title: "Logo" } });
   assert.equal(notJson.trace.polishRejected, "the AI reply was not valid");
-  assert.match(logs.log.at(-1), /approvalRequest \(the AI reply was not valid\)/);
+  assert.match(logs.log.at(-1), /askForLink \(the AI reply was not valid\)/);
 
   const renamed = await createComposer({ llm: llmReplying((req) => JSON.stringify({ text: templateOf(req).replace("Add the contact form", "Add the form") })), logger, now }).dailyTasks({ project: WEB, freelancer: AMAN, tasks: PLAIN_TASKS });
   assert.equal(renamed.trace.polishRejected, "a task title was reworded: Add the contact form");
@@ -677,7 +692,9 @@ test("every result carries a trace; escalations are never polished", async () =>
     escalation: await composer.escalation({ project: WEB, escalation: { title: "Expert quiet", whatHappened: "No reply", decisionNeeded: "call Aman?" } }),
   };
   for (const [kind, out] of Object.entries(results)) {
-    assert.deepEqual(Object.keys(out.trace).sort(), ["knowledge", "overrides", "polish", "polishRejected", "style", "template"], kind);
+    // Round 5 (P1): a message using a locked text (the approval reply line) also lists the locked keys.
+    const locked = kind === "approvalRequest" ? ["locked"] : [];
+    assert.deepEqual(Object.keys(out.trace).sort(), ["knowledge", ...locked, "overrides", "polish", "polishRejected", "style", "template"], kind);
     assert.equal(out.trace.template, out.body, kind);
     assert.equal(out.trace.polish, "template", kind);
   }

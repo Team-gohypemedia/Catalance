@@ -107,6 +107,16 @@ export const OUTBOX_KIND = Object.freeze({
   PAYMENT_REMINDER: "PAYMENT_REMINDER",
   THANKS: "THANKS",
   HANDOVER: "HANDOVER",
+  // Round 5 (P2): a PM alert addressed to one chosen person (a request for a person goes to the manager
+  // of the project's service first), sent at once and never grouped with the project's other alerts.
+  PERSON_ALERT: "PERSON_ALERT",
+  // Round 5 (P5): fixed texts with amounts filled by code: the answer to a payment question
+  // (money-answers.js) and the quote, link and notes of paid extra work (extras.js).
+  MONEY_ANSWER: "MONEY_ANSWER",
+  EXTRA_WORK: "EXTRA_WORK",
+  // Round 5 (P3): the offer of a new expert when the expert is silent (client card with buttons) and the
+  // invite to the offered expert (expert-replacement.js). Fixed texts, WhatsApp only.
+  EXPERT_OFFER: "EXPERT_OFFER",
 });
 
 export const OUTBOX_STATUS = Object.freeze({
@@ -134,6 +144,7 @@ export const ESCALATION_TYPE = Object.freeze({
   PAYMENT_OVERDUE: "PAYMENT_OVERDUE", // WS-D: the client has not paid after the last reminder
   OTHER: "OTHER",
   EXPERT_TAKEOVER: "EXPERT_TAKEOVER", // WS-C: expert silent 72 hours: the human PM takes over or replaces the expert
+  PERSON_REQUEST: "PERSON_REQUEST", // round 5 (P2): the client or the expert asks for a person (person-request.js)
 });
 
 export const ESCALATION_STATUS = Object.freeze({ OPEN: "OPEN", APPROVED: "APPROVED", REJECTED: "REJECTED", RESOLVED: "RESOLVED" });

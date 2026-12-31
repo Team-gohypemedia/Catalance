@@ -10,6 +10,7 @@ import { ALL_SERVICES, BUSINESSES, GST_RATE, INSTALLMENTS } from "./constants.js
 import { getAnswer, paymentPlanLine } from "./answers.js";
 import { salesBuiltIn } from "./bot-texts.js";
 import { defaultPaymentPlanFor, paymentPartLabel, validatePaymentPlan } from "../../projects/service-payment-plan.js";
+import { soldTimeFromRow } from "../../projects/sold-time.js"; // round 5 (P4)
 
 const DEFAULT_ROUNDS = 0; // round 4: 0 = "No limit" on change rounds (the AI PM default)
 
@@ -245,6 +246,9 @@ export const buildProposal = ({
     serviceName: [...new Set(services.map((s) => s.platformName).filter(Boolean))].join(", ") || serviceTitle,
     budget: price || undefined,
     timeline: clean(time, 60) || undefined,
+    // Round 5 (P4): the price row's time of the option sold, kept with the proposal (projects/sold-time.js);
+    // the AI project manager fits the plan to it. Two services in one proposal keep only their timeline.
+    soldTime: (chosenOption === "combo" ? null : soldTimeFromRow(chosenOption === "smaller" && options?.smaller?.time ? options.smaller : options)) || undefined,
     businessName: clean(brief.businessName, 120) || undefined,
     features: included.slice(0, 20),
   };

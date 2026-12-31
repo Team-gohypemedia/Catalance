@@ -81,15 +81,40 @@ test("does not claim without a recent WhatsApp task/approval message", async () 
   assert.equal((await bridge.claimInbound({ phone: "919000000000", text: "hi" })).claimed, false); // unknown person
 });
 
-test("paused or taken-over projects do not claim", async () => {
+test("a paused project does not claim", async () => {
   const { prisma, bridge } = setup();
   const { aiProject, freelancer } = seedProject(prisma);
   prisma.tables.aiPmOutbox.push(sentRow(aiProject, freelancer));
   prisma.tables.aiPmProject[0].status = "PAUSED";
   assert.equal((await bridge.claimInbound({ phone: digits(freelancer.phone), text: "done" })).claimed, false);
-  prisma.tables.aiPmProject[0].status = "ACTIVE";
-  prisma.tables.aiPmProject[0].takeoverById = "pm_1";
-  assert.equal((await bridge.claimInbound({ phone: digits(freelancer.phone), text: "done" })).claimed, false);
+});
+
+test("taken over: the client's WhatsApp reply goes to the project chat for the manager, never to the bot", async () => {
+  const prisma = createFakePrisma({ clock: () => NOW });
+  const told = [];
+  const bridge = createWhatsappBridge({ prisma, now: () => NOW, logger: quietLogger, notifyStaff: async (id, info) => told.push({ id, info }) });
+  const { aiProject, client, project } = seedProject(prisma);
+  Object.assign(prisma.tables.aiPmProject[0], { takeoverById: "pm_1", takeoverAt: new Date(NOW.getTime() - 72 * HOUR) });
+  const phone = digits(client.phoneNumber);
+
+  // No AI message was sent recently: a typed message is still claimed.
+  const result = await bridge.claimInbound({ phone, text: "Can we talk about the home page?" });
+  assert.equal(result.claimed, true);
+  assert.equal(result.aiProjectId, aiProject.id);
+  assert.equal(result.reply, null, "a person answers, not the bot");
+  assert.equal(prisma.tables.chatMessage[0].content, `${VIA_WHATSAPP_PREFIX}Can we talk about the home page?`);
+  assert.equal(prisma.tables.chatMessage[0].senderRole, "CLIENT");
+  assert.equal(told[0].id, "pm_1");
+  assert.equal(told[0].info.projectId, project.id);
+
+  // Also while paused. A tap on another bot's button is still that bot's.
+  prisma.tables.aiPmProject[0].status = "PAUSED";
+  assert.equal((await bridge.claimInbound({ phone, text: "Are you there?" })).claimed, true);
+  assert.equal((await bridge.claimInbound({ phone, text: "Pay now", buttonId: "sales_pay" })).claimed, false);
+
+  // Handed back: as before (nothing sent recently, so not claimed).
+  Object.assign(prisma.tables.aiPmProject[0], { status: "ACTIVE", takeoverById: null, takeoverAt: null });
+  assert.equal((await bridge.claimInbound({ phone, text: "hello" })).claimed, false);
 });
 
 test("an aipm_ button is claimed even without a recent message", async () => {

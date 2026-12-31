@@ -22,9 +22,10 @@ import { resolveAiPmSettings } from "./brain/settings.js";
 import { isTestProject, listTestProjectIds } from "./test-projects.js";
 import { createAiPmOps, withOps } from "./ops-alerts.js";
 import { withLiveModel } from "./model-picker.js";
-import { getRealInstallmentLinkService, getReviewsUrl } from "./payments/real-service.js"; // WS-D
+import { getPriceTable, getRealInstallmentLinkService, getReviewsUrl } from "./payments/real-service.js"; // WS-D (round 5 P5: getPriceTable)
 import { registerAiPmPaymentHook } from "./payments/payment-hook.js"; // WS-D
 import { resolveFrontendUrl } from "../whatsapp-agent/config.js";
+import { expertOfferInteractive } from "./expert-replacement.js"; // round 5 (P3)
 
 export { isAiPmEnabled };
 export { createAiPmEngine };
@@ -60,6 +61,13 @@ const buildDeps = () => {
   const notifyUser = async (userId, { type = "ai_pm", title = "Catalance", message = "", data = {} } = {}) => {
     if (!userId) return null;
     try {
+      // A project manager's own words while the AI may not write (taken over, paused): the person also
+      // gets them on WhatsApp and email, like any message a manager types in the project chat.
+      if (data?.fromPerson) {
+        const { sendNotificationToUser } = await import("../../lib/notification-util.js");
+        await sendNotificationToUser(userId, { type, title, message, data });
+        return null;
+      }
       const row = await prisma.notification.create({
         data: { userId, type, title: String(title).slice(0, 300), message: String(message || ""), data: { ...(data || {}), inAppOnly: true } },
       });
@@ -128,8 +136,30 @@ const buildDeps = () => {
       // their client or expert.
       getRules: liveRules,
       isTestProject: (projectId) => isTestProject({ prisma, projectId }),
+      interactiveFor: expertOfferInteractive, // round 5 (P3): the buttons of the offer of a new expert
     }),
     notifyUser,
+    // Round 5 (P3): the offer of a new expert when the expert is silent (Rules switch, off by default): the next
+    // matched expert (the WhatsApp Sales Bot's matching) and the change on the client's request (system actor).
+    frontendUrl: resolveFrontendUrl(),
+    findExpertCandidates: async ({ projectId, excludeIds = [], limit = 3 }) => {
+      const { createExpertFinder } = await import("../whatsapp-agent/sales/experts.js");
+      return createExpertFinder({ prisma, frontendUrl: resolveFrontendUrl(), logger }).top({ projectId, excludeIds, limit, source: "ai_pm_offer" });
+    },
+    changeExpertForClient: async ({ projectId, freelancerId, reason }) => {
+      const [{ createExpertChangeService }, { sendNotificationToUser }, { syncFreelancerOpenToWorkStatus }] = await Promise.all([
+        import("../projects/project-expert-change.js"),
+        import("../../lib/notification-util.js"),
+        import("../../lib/freelancer-open-to-work.js"),
+      ]);
+      const service = createExpertChangeService({
+        prisma,
+        notifyUser: sendNotificationToUser,
+        syncOpenToWork: (id) => (id ? syncFreelancerOpenToWorkStatus(id) : null),
+        onExpertChanged: null, // the engine welcomes the new expert itself (expert-replacement.js)
+      });
+      return service.changeExpert({ projectId, freelancerId, reason, system: true });
+    },
     // WS-A: test projects are never started by "Start the AI on all" or auto-start.
     listTestProjectIds: () => listTestProjectIds({ prisma }),
     emitChat, // WS-C: a project manager's reply posted in the project chat shows up at once
@@ -141,6 +171,10 @@ const buildDeps = () => {
     projectPageUrl: (projectId) => `${resolveFrontendUrl()}/client/project/${encodeURIComponent(String(projectId || ""))}`,
     // Round 4 (C2): the PM dashboard page of the project, added to every escalation alert.
     pmPageUrl: (projectId) => (projectId ? `${resolveFrontendUrl()}/project-manager/projects/${encodeURIComponent(String(projectId))}` : null),
+    // Round 5 (P5): the client's Payments page (paid parts, open links, "Download invoice") and the price table
+    // (WhatsApp Sales Bot → Price table) for paid extra work.
+    paymentsPageUrl: () => `${resolveFrontendUrl()}/client/payments`,
+    getPriceTable,
   };
 };
 
@@ -164,6 +198,7 @@ export const getAiPm = () => {
       getRules: liveRules,
       pauseProject: (aiProjectId) => engine.pause(aiProjectId, { userId: null }),
       getTestProjectIds: () => listTestProjectIds({ prisma }),
+      notifyUser: deps.notifyUser, // round 5 (P2): the in-app notice of "AI and tell the manager"
       now: deps.now,
       logger: deps.logger,
     });

@@ -204,3 +204,13 @@ test("an empty message without a file is still refused", async () => {
   assert.equal(res.statusCode, 400);
   assert.equal(state.messages.length, 0);
 });
+
+test("the manager's typed reply reaches the client whole (WhatsApp), and is marked as a person's message", async () => {
+  const state = makeWorld();
+  const words = `We looked at your note. ${"The new layout keeps your colours and photos. ".repeat(6)}`.trim();
+  const res = await send({ content: words, scope: "CLIENT" });
+  assert.equal(res.statusCode, 201, JSON.stringify(res.body));
+  assert.deepEqual(state.notes.map((note) => note.userId), ["client1"]);
+  assert.equal(state.notes[0].payload.message, `Project Manager: ${words}`);
+  assert.equal(state.notes[0].payload.data.fromPerson, true);
+});

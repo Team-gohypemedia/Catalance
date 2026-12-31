@@ -159,12 +159,16 @@ whatsappAgentRouter.post("/simulate", async (req, res, next) => {
     if (phone.length < 10) return res.status(400).json({ message: "phone (with country code) is required" });
     const { buildWhatsappAgent } = await import("./index.js");
     const { agent, sender, store } = await buildWhatsappAgent({ dryRun: true, useLlm: req.body?.useLlm !== false });
-    const result = await agent.handleMessage({
-      phone,
-      text: req.body?.text || "",
-      buttonId: req.body?.buttonId || null,
-      senderName: req.body?.senderName || null,
-    });
+    const { runWithAiContext } = await import("../../lib/ai-usage-context.js");
+    // Simulator calls are counted as tests in AI Usage.
+    const result = await runWithAiContext({ isTest: true }, () =>
+      agent.handleMessage({
+        phone,
+        text: req.body?.text || "",
+        buttonId: req.body?.buttonId || null,
+        senderName: req.body?.senderName || null,
+      }),
+    );
     const session = await store.load(phone);
     return res.json({
       data: {

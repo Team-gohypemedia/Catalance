@@ -336,3 +336,63 @@ test("48 h rule without a paid prepayment: no refund promise to the lead, team a
   assert.equal(w.calls.refunds.length, 0);
   assert.match(w.calls.alertTeam[0].details, /No paid WhatsApp prepayment/);
 });
+
+// round 5 (P3): AI PM Control → Rules → "The AI sends the requests itself when the client has not chosen
+// after" (12 hours by default, 0 = only when the client taps).
+const autoChooseWorld = ({ clockAt = "2026-12-24T12:00:00", hours = undefined, takenOver = () => false, proposals = [] } = {}) => {
+  const w = makeWorld({ clockAt, proposals });
+  const chosen = [];
+  const scheduler = createSalesScheduler({
+    prisma: w.prisma,
+    leadStore: w.store,
+    settings: null,
+    sendToLead: async () => ({ sent: true, via: "session" }),
+    experts: { top: async () => [], sendRequests: async () => ({ sent: [], skipped: [] }) },
+    handoff: { alertTeam: async () => {} },
+    payments: { latestForProject: async () => null, requestRefund: async () => null, recheck: async () => ({ status: "CREATED" }) },
+    autoChoose: async (lead) => (chosen.push(lead.id), { done: true, count: 3 }),
+    isTakenOver: async (phone) => takenOver(phone),
+    getAiPmBrain: async () => ({ settings: hours === undefined ? {} : { autoChooseHours: hours } }),
+    now: w.clock.now,
+    random: () => 0.5,
+    logger: { error() {}, warn() {} },
+  });
+  return { ...w, chosen, scheduler };
+};
+const offeredLead = (store, offeredAtIso, patch = {}) =>
+  seed(store, { stage: "experts", projectId: `proj_ac_${phoneSeq + 1}`, brief: { services: ["website"], expertIds: ["fl_1", "fl_2", "fl_3"], autoChoose: { offeredAt: IST(offeredAtIso).toISOString() } }, ...patch });
+
+test("the AI's choice: due leads only (12 hours by default), not when already done, never in quiet hours", async () => {
+  const w = autoChooseWorld();
+  const due = await offeredLead(w.store, "2026-12-23T23:30:00"); // 12.5 hours ago
+  const early = await offeredLead(w.store, "2026-12-24T06:00:00"); // 6 hours ago
+  const done = await offeredLead(w.store, "2026-12-23T20:00:00");
+  await w.store.update(done.id, { brief: { ...done.brief, autoChoose: { ...done.brief.autoChoose, doneAt: IST("2026-12-24T09:00:00").toISOString(), how: "client_tap" } } });
+  assert.equal((await w.scheduler.tick()).autoChoose, 1);
+  assert.deepEqual(w.chosen, [due.id]);
+  assert.ok(!w.chosen.includes(early.id));
+
+  const quiet = autoChooseWorld({ clockAt: "2026-12-24T22:30:00" });
+  await offeredLead(quiet.store, "2026-12-24T06:00:00");
+  assert.equal((await quiet.scheduler.tick()).autoChoose, 0, "never between 9pm and 9am");
+  assert.equal(quiet.chosen.length, 0);
+});
+
+test("the AI's choice: 0 hours waits for the tap; taken-over chats, STOP, requests sent or an expert accepting are skipped", async () => {
+  const off = autoChooseWorld({ hours: 0 });
+  await offeredLead(off.store, "2026-12-22T12:00:00");
+  assert.equal((await off.scheduler.tick()).autoChoose, 0);
+
+  const w = autoChooseWorld({ takenOver: (phone) => phone.endsWith("9999") });
+  const taken = await offeredLead(w.store, "2026-12-23T12:00:00");
+  w.store._leads.get(taken.id).phone = "919800009999";
+  const stopped = await offeredLead(w.store, "2026-12-23T12:00:00");
+  await w.store.update(stopped.id, { brief: { ...stopped.brief, optOut: { at: IST("2026-12-23T13:00:00").toISOString() } } });
+  const chose = await offeredLead(w.store, "2026-12-23T12:00:00");
+  await w.store.update(chose.id, { brief: { ...chose.brief, sentIds: ["fl_2"] } });
+  const accepting = await offeredLead(w.store, "2026-12-23T12:00:00");
+  const ok = await offeredLead(w.store, "2026-12-23T12:00:00");
+  w.prisma.proposal.count = async ({ where }) => (where.projectId === accepting.projectId ? 1 : 0); // an expert's quote
+  assert.equal((await w.scheduler.tick()).autoChoose, 1);
+  assert.deepEqual(w.chosen, [ok.id]);
+});

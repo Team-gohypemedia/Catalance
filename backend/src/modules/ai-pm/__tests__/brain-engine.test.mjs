@@ -460,7 +460,8 @@ const phaseScenario = async (w) => {
 };
 
 test("progress facts and task notes: exactly the built-in English without training", async () => {
-  const { monday, tuesday, wednesday } = await factScenario(makeWorld());
+  // Round 5 (P1): the task-by-task approvals of this story need Rules → Client approves "Each task".
+  const { monday, tuesday, wednesday } = await factScenario(makeWorld({ getBrain: brainWith({ clientApproves: "per_task" }).getBrain }));
   // Round 3: Step 4 is past its due date, so the client is never told "work is going on" that day.
   assert.deepEqual(monday.moved, ['Our team is checking the work on "Onboarding (Business website)" today and will update you soon.']);
   assert.deepEqual(monday.reasons, [
@@ -470,8 +471,9 @@ test("progress facts and task notes: exactly the built-in English without traini
     ["Step 3 for Business website", null],
   ]);
   // WS-B1: the change is confirmed to the client right away (CHANGE_CONFIRM), so the update does not
-  // repeat it; the task keeps the client's own words.
-  assert.deepEqual(tuesday.moved, ['"Step 1 for Business website" is ready for your review.']);
+  // repeat it; the task keeps the client's own words. Round 5 (P1): the change is open on the whole part,
+  // so Step 1 is not "ready for your review" any more (the update is built from the state now).
+  assert.deepEqual(tuesday.moved, ['Our team is checking the work on "Onboarding (Business website)" today and will update you soon.']);
   assert.deepEqual(tuesday.reasons, [
     ["Change: Please make the logo bigger", "change asked by the client"],
     ["Step 2 for Business website", "please share the link to the work"],
@@ -485,11 +487,11 @@ test("progress facts and task notes: exactly the built-in English without traini
 });
 
 test("progress facts and task notes: the team's wording from the training", async () => {
-  const { getBrain } = brainWith({}, FACT_OVERRIDES);
+  const { getBrain } = brainWith({ clientApproves: "per_task" }, FACT_OVERRIDES);
   const { monday, tuesday, wednesday } = await factScenario(makeWorld({ getBrain }));
   assert.deepEqual(monday.moved, ["Checking Onboarding (Business website) today."]); // Round 3: Step 4 is late
   assert.deepEqual(monday.reasons[0], ["Step 4 for Business website", "late, do first"]);
-  assert.deepEqual(tuesday.moved, ["Ready to check: Step 1 for Business website."]); // WS-B1: the change is confirmed on its own
+  assert.deepEqual(tuesday.moved, ["Checking Onboarding (Business website) today."]); // WS-B1 + round 5: the open change holds Step 1
   assert.deepEqual(
     tuesday.reasons.map(([, reason]) => reason),
     ["client asked", "send the link", "from yesterday", "from yesterday"]

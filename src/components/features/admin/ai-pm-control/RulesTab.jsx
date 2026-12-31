@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { BellRing, BrainCircuit, CalendarClock, Lock, MessagesSquare, RotateCcw, Siren, SlidersHorizontal } from "lucide-react";
+import { BellRing, BrainCircuit, CalendarClock, Lock, MessagesSquare, RotateCcw, Siren, SlidersHorizontal, UserCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -18,7 +18,7 @@ import DayTimeline from "./DayTimeline";
 import SettingControl from "./SettingControl";
 import AlertContactsTools from "./AlertContactsTools"; // WS-A
 
-const GROUP_ICONS = { schedule: CalendarClock, messages: MessagesSquare, ai: BrainCircuit, escalations: Siren, alerts: BellRing };
+const GROUP_ICONS = { schedule: CalendarClock, messages: MessagesSquare, ai: BrainCircuit, escalations: Siren, who: UserCheck, alerts: BellRing };
 
 export default function RulesTab({ settings, liveSettings, setContent, ctx, errors }) {
   const { fields, settingsGroups, defaults } = ctx;

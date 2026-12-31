@@ -24,6 +24,7 @@ import { atIst, istDateKey, isWorkingHours } from "./clock.js";
 import { checkOutgoing } from "./guard.js";
 import { listTestProjectIds } from "./test-projects.js";
 import { phoneOf, plainRowReasons } from "./contacts.js";
+import { HANDLING, createEventGate, decideHandling, eventKeyForType, handledByAiData } from "./event-handling.js"; // round 5 (P2)
 
 export const OPS_ESCALATION_TYPE = Object.freeze({
   DRAFTS_WAITING: "DRAFTS_WAITING",
@@ -104,8 +105,10 @@ const groupBy = (rows, key) => {
  * @param {(aiProjectId: string) => Promise<any>} [deps.pauseProject]  engine.pause (run-logged, locked)
  * @param {() => Promise<string[]>} [deps.getTestProjectIds]
  */
-export const createAiPmOps = ({ prisma, messenger = null, getRules = null, pauseProject = null, getTestProjectIds = null, now = () => new Date(), logger = console } = {}) => {
+export const createAiPmOps = ({ prisma, messenger = null, getRules = null, pauseProject = null, getTestProjectIds = null, notifyUser = null, now = () => new Date(), logger = console } = {}) => {
   const clock = () => new Date(now());
+  // Round 5 (P2): the in-app notice of "AI and tell the manager" (Rules → Who handles each event).
+  const eventGate = createEventGate({ prisma, notifyUser, logger });
 
   const readRules = async () => {
     try {
@@ -147,10 +150,18 @@ export const createAiPmOps = ({ prisma, messenger = null, getRules = null, pause
     return (aiProjects || []).map((row) => ({ ...row, project: byId.get(row.projectId) || null }));
   };
 
-  /** A new decision (once per dedupeKey) with, when `alert`, a PM alert. → { row, created } */
-  const raiseDecision = async (aiProject, spec, { alert = true } = {}) => {
+  /**
+   * A new decision (once per dedupeKey) with, when `alert`, a PM alert. → { row, created, handling }
+   * Round 5 (P2): Rules → Who handles each event: "ai" writes the row closed (handled by the AI, no alert),
+   * "ai_tell" keeps it open with one in-app notice (no WhatsApp, no email), "manager" as before.
+   * `rules`: the resolved Rules when the caller has them (read here otherwise).
+   */
+  const raiseDecision = async (aiProject, spec, { alert = true, rules = null } = {}) => {
     const existing = await prisma.aiPmEscalation.findFirst({ where: { aiProjectId: aiProject.id, dedupeKey: spec.dedupeKey } });
     if (existing) return { row: existing, created: false };
+    const inTable = Boolean(eventKeyForType(spec.type, { dedupeKey: spec.dedupeKey, eventKey: spec.eventKey }));
+    const liveRules = rules || (inTable ? await readRules() : null);
+    const gate = decideHandling(liveRules, spec);
     let row;
     try {
       row = await prisma.aiPmEscalation.create({
@@ -163,6 +174,7 @@ export const createAiPmOps = ({ prisma, messenger = null, getRules = null, pause
           decisionNeeded: spec.decisionNeeded,
           dedupeKey: spec.dedupeKey,
           status: ESCALATION_STATUS.OPEN,
+          ...(gate.handling === HANDLING.AI ? handledByAiData(clock(), gate) : {}),
         },
       });
     } catch (error) {
@@ -171,6 +183,19 @@ export const createAiPmOps = ({ prisma, messenger = null, getRules = null, pause
     }
     const at = clock().toISOString();
     const messages = [];
+    const handled = gate.eventKey ? { event: gate.eventKey, handling: gate.handling } : {};
+    if (gate.handling !== HANDLING.MANAGER) {
+      if (gate.handling === HANDLING.AI_TELL) {
+        const told = await eventGate.tellManager({ aiProject, project: aiProject.project || null, rules: liveRules, row });
+        messages.push({ at, kind: "INFO_NOTICE", toRole: "PM", toUserId: told.userId, inApp: true, ...(told.notified ? {} : { skipped: "no_in_app_notice" }) });
+      }
+      await runLog(aiProject.id, {
+        trigger: `ops:${spec.type.toLowerCase()}`,
+        escalations: [{ at, id: row.id, type: spec.type, title: spec.title, dedupeKey: spec.dedupeKey, ...handled }],
+        messages,
+      });
+      return { row, created: true, handling: gate.handling };
+    }
     if (alert && messenger && typeof messenger.enqueue === "function") {
       const title = aiProject.project?.title || "a project";
       let subject = `[Catalance AI PM] ${spec.title}`;
@@ -467,7 +492,7 @@ export const createAiPmOps = ({ prisma, messenger = null, getRules = null, pause
           whatHappened: `The planned end date was ${dateText(end)}. The AI is still running the project.`,
           triedSoFar: "The AI keeps sending the daily tasks and updates as usual.",
           decisionNeeded: "Agree a new date with the client and move the last part's due date, mark the work delivered, or pause the AI.",
-        });
+        }, { rules }); // round 5 (P2): Who handles each event → "Project is past its end date"
         if (result.created) raised += 1;
       } catch (error) {
         logger.warn?.(`[AI PM] ops: past-due check failed for ${aiProject.id}:`, error?.message || error);

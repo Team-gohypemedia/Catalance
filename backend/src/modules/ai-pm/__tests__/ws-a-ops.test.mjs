@@ -181,7 +181,8 @@ test("ops sweep: a PM alert that reached nobody → ALERT_FAILED decision, no me
 });
 
 test("ops daily: past due once a day while none is open, respects the Rules switch, closes when the date moves", async () => {
-  const { prisma, ops, state, enqueued } = world();
+  // Round 5 (P2): "The manager" for this event (the built-in table: AI only, event-handling.test.mjs).
+  const { prisma, ops, state, enqueued } = world({ rules: { ...RULES, handlePastEndDate: "manager" } });
   const first = await ops.daily();
   assert.deepEqual(first.pastDue, { raised: 1, closed: 0 });
   const decision = prisma.tables.aiPmEscalation.find((row) => row.type === OPS_ESCALATION_TYPE.PROJECT_PAST_DUE);

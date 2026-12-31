@@ -15,9 +15,13 @@
 //   checkWaitingForExpert(ctx)  (engine runStateEscalations, waiting mode only) after Rules noExpertRefundHours
 //       (48 by default) with no expert: the fixed client text expert.none_48h and a REFUND_REQUEST decision for
 //       the project manager. The refund itself is done by people.
-//   addWaitingLine(ctx, composed)  the "we are confirming your expert" line added to the client welcome.
+//   addWaitingLine(ctx, composed)  async: the line added to the client welcome while no expert is hired. Round 5
+//       (P3): how the client chooses (WhatsApp cards and "Let us choose", or the website link); "we are confirming
+//       your expert" once requests went out. attachExpert also tells the expert (and the PM) about files the client
+//       sent on WhatsApp before the hire.
 //
-// The AI never decides money, refunds or the expert: people do; the texts here are fixed (AI PM Control →
+// The AI never decides money or refunds, and changes the expert only after the client says yes and only when the
+// team switched that on (round 5, expert-replacement.js); the texts here are fixed (AI PM Control →
 // Messages → Waiting for the expert and expert changes).
 
 import { CHANNEL, COMPLETED_TASK_STATUSES, ESCALATION_STATUS, OUTBOX_KIND, PHASE_STATUS, PROJECT_STATUS, RUN_KIND, SENDER_ROLE, TASK_STATUS } from "./constants.js";
@@ -144,11 +148,64 @@ export const createExpertFlow = (core = {}) => {
     return { tried: results.length, waiting: pendingStarts.size, results };
   };
 
-  /** The client welcome while no expert is hired: the kickoff plus "we are confirming your expert". */
-  const addWaitingLine = (ctx, composed) => {
+  // round 5 (P3): the client chooses the expert now (WhatsApp: the top cards and "Let us choose"; website: the
+  // proposal page), so the welcome says how instead of "we are confirming the right expert". Once requests
+  // went out (WhatsApp lead past the cards, or invites open on the website) the old line stays. Never throws.
+  const siteUrl = String(core.frontendUrl || "https://catalance.in").replace(/\/+$/, "");
+  const CHOSEN_STAGES = new Set(["sent", "accepted", "hired"]);
+  const chooseLineKey = async (projectId) => {
+    try {
+      const lead = typeof prisma.whatsAppLead?.findFirst === "function" ? await prisma.whatsAppLead.findFirst({ where: { projectId }, select: { stage: true } }) : null;
+      if (lead) return CHOSEN_STAGES.has(String(lead.stage || "")) ? null : "expert.choose_whatsapp";
+      if (typeof prisma.proposal?.count !== "function") return null;
+      const invited = await prisma.proposal.count({ where: { projectId, status: { in: ["PENDING", "QUOTED"] } } });
+      return invited ? null : "expert.choose_web";
+    } catch (error) {
+      logger.warn?.(`[AI PM] could not tell how the client of ${projectId} chooses the expert:`, error?.message || error);
+      return null;
+    }
+  };
+
+  /** The client welcome while no expert is hired: the kickoff plus how the expert is chosen (round 5). */
+  const addWaitingLine = async (ctx, composed) => {
     if (!composed?.body) return composed;
-    const line = ctx.t("expert.waiting_client", { label: ctx.t(clientLabelKey(ctx.project)) });
+    const label = ctx.t(clientLabelKey(ctx.project));
+    const projectId = ctx.aiProject?.projectId || ctx.project?.id;
+    const key = projectId ? await chooseLineKey(projectId) : null;
+    const link = `${siteUrl}/client/proposal?projectId=${encodeURIComponent(String(projectId || ""))}&action=view`;
+    const line = (key && ctx.t(key, { label, link })) || ctx.t("expert.waiting_client", { label });
     return line ? { ...composed, body: `${composed.body}\n\n${line}` } : composed;
+  };
+
+  // round 5 (P3): pictures and documents the client sent to the Catalance WhatsApp number before the hire are
+  // stored only as Meta media ids (never in the project chat), so the new expert is told and the project
+  // manager gets a note to add them. → the count. Never throws.
+  const MEDIA_TYPES = ["image", "document", "video", "audio", "sticker"];
+  const whatsappFilesOf = async (projectId, clientId) => {
+    try {
+      if (typeof prisma.whatsAppMessage?.count !== "function" || typeof prisma.whatsAppLead?.findFirst !== "function") return 0;
+      const lead = await prisma.whatsAppLead.findFirst({ where: { projectId }, select: { phone: true, createdAt: true } });
+      let phone = String(lead?.phone || "").replace(/\D/g, "");
+      if (!phone && clientId) {
+        const client = await prisma.user.findUnique({ where: { id: clientId }, select: { phoneNumber: true, phone: true } });
+        phone = String(client?.phoneNumber || client?.phone || "").replace(/\D/g, "");
+      }
+      const last10 = phone.slice(-10);
+      if (last10.length !== 10) return 0;
+      return Number(
+        await prisma.whatsAppMessage.count({
+          where: {
+            fromPhone: { in: [...new Set([phone, `91${last10}`, last10])] },
+            direction: "INBOUND",
+            messageType: { in: MEDIA_TYPES },
+            ...(lead?.createdAt ? { createdAt: { gte: new Date(lead.createdAt) } } : {}),
+          },
+        })
+      ) || 0;
+    } catch (error) {
+      logger.warn?.(`[AI PM] could not count the WhatsApp files of ${projectId}:`, error?.message || error);
+      return 0;
+    }
   };
 
   // ---------------- 48 hours with no expert ----------------
@@ -217,7 +274,9 @@ export const createExpertFlow = (core = {}) => {
   const sendExpertWelcome = async (ctx, { change }) => {
     const first = ctx.phases.find((phase) => phase.status !== PHASE_STATUS.APPROVED) || null;
     const doneTasks = ctx.tasks.filter((task) => COMPLETED_TASK_STATUSES.includes(task.status));
-    const openTasks = first ? tasksOfPhase(ctx, first).filter((task) => !COMPLETED_TASK_STATUSES.includes(task.status)) : [];
+    // Round 5 (P4): never a step the client provides (or another role's step) as the expert's first task.
+    const isExpertTask = typeof core.forExpert === "function" ? core.forExpert : () => true;
+    const openTasks = first ? tasksOfPhase(ctx, first).filter((task) => !COMPLETED_TASK_STATUSES.includes(task.status) && isExpertTask(ctx, task)) : [];
     const firstTasks = openTasks.slice(0, ctx.rules.maxDailyTasks).map((task) => ({ id: task.id, title: task.title }));
     const joining = Boolean(change && (doneTasks.length || (first && ctx.phases.indexOf(first) > 0)));
     const files = await listSharedFiles({ prisma, projectId: ctx.aiProject.projectId, logger });
@@ -244,14 +303,30 @@ export const createExpertFlow = (core = {}) => {
       subject: ctx.t("subject.kickoff", { title: ctx.project.title }),
       body: ctx.t("kickoff.expert.intro", { name: firstNameOf(ctx.freelancer), project: theProjectName(ctx.project) }),
     };
-    ctx.run.read.expertWelcome = { joining, files: files.length, briefLines: briefLines.length, done: doneTasks.length };
-    return sendMessage(ctx, {
+    // round 5 (P3): files the client sent on WhatsApp before the hire.
+    const whatsappFiles = await whatsappFilesOf(ctx.aiProject.projectId, ctx.aiProject.clientId);
+    const filesLine = whatsappFiles > 0 ? ctx.t("expert.whatsapp_files", { count: String(whatsappFiles) }) : "";
+    ctx.run.read.expertWelcome = { joining, files: files.length, briefLines: briefLines.length, done: doneTasks.length, whatsappFiles };
+    const sent = await sendMessage(ctx, {
       kind: OUTBOX_KIND.KICKOFF,
       toRole: SENDER_ROLE.FREELANCER,
       toUserId: ctx.freelancer?.id,
-      composed: block ? { ...base, body: `${base.body}\n\n${block}` } : base,
+      composed: { ...base, body: [base.body, block, filesLine].filter(Boolean).join("\n\n") },
       dedupeKey: `kickoff:freelancer:${ctx.freelancer?.id || "none"}`,
     });
+    if (whatsappFiles > 0) {
+      await sendMessage(ctx, {
+        kind: OUTBOX_KIND.NOTE,
+        toRole: "PM",
+        toUserId: ctx.aiProject.humanPmId,
+        composed: {
+          subject: `[Catalance AI PM] Files from WhatsApp for ${ctx.project.title || "a project"}`,
+          body: `The client of "${ctx.project.title || "this project"}" sent ${whatsappFiles} pictures or documents to the Catalance WhatsApp number before ${firstNameOf(ctx.freelancer)} joined. They are not in the project chat yet. Please add them to the project chat (or ask the client to share them there), so the expert has everything.`,
+        },
+        dedupeKey: `whatsapp-files:${ctx.freelancer?.id || "none"}`,
+      });
+    }
+    return sent;
   };
 
   const sendClientNote = async (ctx, { change }) => {

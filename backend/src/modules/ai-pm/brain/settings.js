@@ -31,12 +31,15 @@ import {
 import { checkEmailList, checkPhoneList, checkUserId } from "../contacts.js";
 import { aiModelOptions } from "../model-picker.js";
 import { NO_CHANGE_LIMIT } from "../change-limit.js";
+import { eventHandlingFields } from "../event-handling.js"; // round 5 (P2): Who handles each event
 
 export const AI_PM_SETTINGS_GROUPS = Object.freeze([
   { id: "schedule", title: "Working hours and daily rhythm", description: "When the AI sends the morning tasks and the reminder, and the hours messages may go out (India time, Monday to Saturday)." },
   { id: "messages", title: "Messages and language", description: "How and where the AI writes to clients and experts." },
   { id: "ai", title: "How the AI thinks", description: "How much the AI decides on its own and when it asks a person instead." },
-  { id: "escalations", title: "When to call a person", description: "When the AI stops and asks the Catalance project manager to step in." },
+  { id: "escalations", title: "When to call a person", description: "When each event happens. Whether a person hears about it is set in Who handles each event, just below." },
+  // round 5 (P2)
+  { id: "who", title: "Who handles each event", description: "For each event: \"AI only\" (the AI handles it alone, nobody is alerted), \"AI and tell the manager\" (the AI handles it, and the manager sees it in the dashboard and gets a notice in the app, no WhatsApp) or \"The manager\" (a decision with a WhatsApp and email alert, as before). Applies to every project, running ones too. Decisions that are already open stay open." },
   // WS-A
   { id: "alerts", title: "Alert contacts", description: "Who gets the AI's alerts and decisions on WhatsApp and email. Each project's own project manager always comes first." },
   // WS-E
@@ -54,6 +57,17 @@ const CHANNELS = Object.freeze([
   { value: "WHATSAPP", label: "WhatsApp" },
   { value: "EMAIL", label: "Email" },
 ]);
+
+// round 5 (P3): what an expert card shows on WhatsApp (the name is always shown).
+export const EXPERT_CARD_FIELD_OPTIONS = Object.freeze([
+  { value: "PHOTO", label: "Photo" },
+  { value: "HEADLINE", label: "Headline" },
+  { value: "RATING", label: "Rating and reviews" },
+  { value: "PROJECTS", label: "Projects done" },
+  { value: "PAST_WORK", label: "Past work links" },
+  { value: "DELIVERY", label: "Delivery time" },
+]);
+export const EXPERT_CARD_FIELDS = Object.freeze(EXPERT_CARD_FIELD_OPTIONS.map((option) => option.value));
 
 const f = (key, group, type, label, help, extra = {}) => ({ key, group, type, label, help, ...extra });
 
@@ -121,6 +135,24 @@ export const AI_PM_SETTINGS_FIELDS = Object.freeze([
   // ------------------------------------------------------------ payments (WS-D)
   f("pmConfirmsApproval", "payments", "boolean", "Project manager confirms each approval", "Off: the client's approval completes the part in Catalance at once and the next payment becomes due. On: a Catalance project manager must press Confirm first (Decisions).", { default: false }),
   f("paymentReminderDays", "payments", "integer", "Payment reminders before a person is told (days)", "After the payment link, the client gets one reminder each working morning, up to this many. Then the project manager gets a \"Payment not made\" decision.", { default: 5, min: 1, max: 14 }),
+  // round 5 (P1): one approval per part, one morning message, the handover offer
+  f("clientApproves", "payments", "choice", "Client approves", "\"Once for each part\": when every task of a part is checked, the client gets one message with all its links and one approval that completes the whole part (and sends the payment link or the handover when one is due). An approval before the part is ready gets a short reply and changes nothing. \"Each task\": the client is asked to approve every task as soon as it is checked. Applies to running projects too.", { default: "per_phase", options: [{ value: "per_phase", label: "Once for each part" }, { value: "per_task", label: "Each task" }] }),
+  f("morningIncludes", "messages", "channels", "What the morning message includes", "The client gets one message each working morning with the ticked parts, built from where the project stands at that moment. The payment part always comes first and is never shortened or reworded, and it goes out even when client messages wait for a person's check (then the work update stays a draft on its own). Anything not ticked goes as its own message, as before.", { default: ["INPUTS", "PAYMENT", "PROGRESS"], options: [{ value: "INPUTS", label: "Files needed" }, { value: "PAYMENT", label: "Payment due" }, { value: "PROGRESS", label: "Work update" }], minOneMessage: "Keep at least one part in the morning message." }),
+  f("handoverOffer", "payments", "boolean", "Offer another service at handover", "When on, the handover message ends with one offer for the next service (Messages → Handover). When off, the handover has the final links, the short guide, where the logins are, and the review link only.", { default: false }),
+  // round 5 (P2): Who handles each event, one choice per event (event-handling.js; keys handleExpertQuiet, ...)
+  ...eventHandlingFields("who"),
+  // round 5 (P3): the expert cards after the first payment, "Let us choose", and the AI's offer of a new expert
+  f("expertCardFields", "start", "channels", "What an expert card shows", "The expert cards the client gets on WhatsApp right after the first payment, and the card of a new expert the AI offers. The name is always shown. How many cards: Admin, Expert rules, Matching rules, How many experts to show.", { default: [...EXPERT_CARD_FIELDS], options: EXPERT_CARD_FIELD_OPTIONS, minOneMessage: "Keep at least one detail on the card." }),
+  f("autoChooseHours", "start", "integer", "The AI sends the requests itself when the client has not chosen after (hours)", "Right after the first payment the client gets the top expert cards and a \"Let us choose\" button. When they tap it, or have sent no request after these hours, the AI sends the requests to the best matches itself. Never between 9pm and 9am, and never when the team has taken the chat over, the client sent STOP or an expert is already hired. The button texts are in Bot Control, Messages, Experts after payment.", { default: 12, min: 0, max: 48, zeroLabel: "Only when the client taps" }),
+  f("aiOffersNewExpert", "escalations", "boolean", "The AI offers the client a new expert when the expert is silent", "Off by default. When on, after the hours below the AI shows the client one matched expert with three buttons: Switch, Keep waiting, Talk to a person. Nothing changes until the client taps Switch and that expert accepts. Then the new expert joins the same project chat with the brief and the files, and gets only the share of the parts not approved yet. Money already paid out is never touched. Only silences that start after this is switched on count. While it is off, or the client has not said yes, the takeover decision stays open for the project manager with an in-app notice, even when Who handles each event says AI only.", { default: false }),
+  f("newExpertOfferHours", "escalations", "integer", "Offer a new expert after (hours of silence)", "Counted from the first task message the expert did not answer, Sundays not counted.", { default: 72, min: 24, max: 240 }),
+  f("newExpertAcceptHours", "escalations", "integer", "The client and the new expert must answer within (hours)", "When the client has not tapped a button, or no new expert has accepted, within these hours, the offer ends and the takeover decision stays open for the project manager.", { default: 24, min: 4, max: 72 }),
+  // round 5 (P5): payment questions answered from the project's plan, and paid extra work from the price table
+  f("moneyAnswers", "payments", "boolean", "The AI answers payment questions", "When on, the AI answers what is paid, what is due next and when, the amount with GST, the open payment link and where to download invoices, with fixed texts (Messages, Payment answers) filled from the project's own payment plan. It goes out even when client messages wait for a person's check, like the payment reminders. The AI never answers a discount, a refund or cancelling: those follow Who handles each event (Money question the AI cannot answer, Client asks for a refund or to cancel). When off, every payment question goes there as before.", { default: true }),
+  f("extrasEnabled", "payments", "boolean", "The AI prices extra work", "Off by default. When on and a client asks for work outside the plan, the AI matches it to a row of the price table (Bot Control, Price table) and quotes that row's Recommended price plus 18% GST. A client who asks for a smaller or a bigger version gets the row's Basic or Premium price. Nothing changes until the client replies YES and pays the link: then the tasks are added and the expert is told. When no row fits, a person decides.", { default: false }),
+  f("extrasQuoteDays", "payments", "integer", "A quote for extra work is valid for (days)", "After this many days without a YES, the quote ends and the client must ask again.", { default: 7, min: 1, max: 30 }),
+  // round 5 (P4): the plan fits the time we sold (plan-fit.js, plan-builder.js fittedTimeline)
+  f("planFitSoldTime", "start", "boolean", "Fit the plan to the proposal's time", "When on, the due dates of a new plan are spread over the time the client was sold: the upper end of the price table row (a website within 3 weeks, a logo within 7 days). A longer timeline from the client does not stretch the plan; a shorter one shortens it when the row's fastest time allows. Monthly services always run in cycles of 30 days. When nothing was sold with a time, the plan uses the time of the service's price table row. Running projects are never re-dated. When off, a new plan follows the proposal's timeline as before.", { default: true }),
 ]);
 
 const BY_KEY = new Map(AI_PM_SETTINGS_FIELDS.map((field) => [field.key, field]));

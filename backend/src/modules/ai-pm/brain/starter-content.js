@@ -40,6 +40,7 @@ export const buildStarterContent = (settings = resolveAiPmSettings({})) => {
   const rounds = limited ? plural(settings.maxRevisionRounds, "round", "rounds") : "";
   const whatsappToo = Array.isArray(settings.expertChannels) && settings.expertChannels.includes("WHATSAPP");
   const pmConfirms = settings.pmConfirmsApproval === true; // WS-D: Rules "Project manager confirms each approval"
+  const perPhase = settings.clientApproves !== "per_task"; // round 5 (P1): Rules "Client approves" (once for each part by default)
 
   // Sources: constants.js (WORKING_DAYS, hours), settings.js (daily list order, reminder), engine.js
   // handleStatusReply (link check, ask for the link, approval request), handleBlocker (task blocked +
@@ -70,9 +71,11 @@ export const buildStarterContent = (settings = resolveAiPmSettings({})) => {
     {
       question: "Expert: what happens after I share the link?",
       answer:
-        "I open the link and check the work against the task. When the work is there, I ask the client to look at it and approve it. " +
+        (perPhase
+          ? "I open the link and check the work against the task. When the work is there, the task is finished. When every task of the part is finished, I ask the client to approve the whole part once. "
+          : "I open the link and check the work against the task. When the work is there, I ask the client to look at it and approve it. ") +
         "If the link does not show the work, I ask you again. If the link does not open, a Catalance project manager looks at it. " +
-        "A task counts as done only after its link is checked and the client approves it.",
+        (perPhase ? "A task counts as done only after its link is checked and the client approves its part." : "A task counts as done only after its link is checked and the client approves it."),
     },
     {
       question: "Expert: what should I do when something stops me?",
@@ -111,8 +114,11 @@ export const buildStarterContent = (settings = resolveAiPmSettings({})) => {
     {
       question: "Client: how do I approve the work?",
       answer:
-        "When a part of the work is ready, I send you a message with a link to look at it. If you are happy with it, " +
-        'reply "approved" in the project chat or press Approve on your project page in Catalance. ' +
+        (perPhase
+          ? "When a whole part of the work is ready, I send you one message with the links to each piece. If you are happy with it, " +
+            'reply "APPROVED" in the project chat or press Approve on your project page in Catalance. One approval covers the whole part. '
+          : "When a part of the work is ready, I send you a message with a link to look at it. If you are happy with it, " +
+            'reply "approved" in the project chat or press Approve on your project page in Catalance. ') +
         `If something should be different, tell us what to change. ${pmConfirms ? "A Catalance project manager then confirms each approved part." : "Your approval completes that part of the work."}`,
     },
     {
@@ -163,7 +169,9 @@ export const buildStarterContent = (settings = resolveAiPmSettings({})) => {
         [
           "Tasks and checks:",
           "- The expert replies for each task: done, partly done or not done (with the reason), and shares the link to the work.",
-          "- A task counts as done only after I open its link and see the work, and the client approves it. Without a link, the task stays open.",
+          perPhase
+            ? "- A task counts as done only after I open its link and see the work, and the client approves its part. Without a link, the task stays open. The client approves once for each part, never task by task."
+            : "- A task counts as done only after I open its link and see the work, and the client approves it. Without a link, the task stays open.",
           `- When a part of the work is ready, I ask the client to look at it and approve it in Catalance. ${pmConfirms ? "A Catalance project manager then confirms it." : "The client's approval completes that part in Catalance."}`,
           "- When something stops the expert, the task is marked as blocked and a Catalance project manager is told at once.",
         ].join("\n"),

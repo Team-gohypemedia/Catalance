@@ -1,5 +1,6 @@
 import { prisma } from "../lib/prisma.js";
 import { env } from "../config/env.js";
+import { getAiContext, runWithAiContext } from "../lib/ai-usage-context.js";
 
 const GRAPH_VERSION = String(env.WHATSAPP_GRAPH_VERSION || "v25.0").trim().replace(/^\/+|\/+$/g, "");
 const PHONE_NUMBER_ID = String(env.WHATSAPP_PHONE_NUMBER_ID || "").trim();
@@ -163,6 +164,22 @@ User Message: "${userMessage}"
 Recent Conversation History: ${JSON.stringify(conversationHistory)}
 `;
 
+  // AI usage (Admin → AI Usage, feature whatsapp_support_bot): every call, answered or not.
+  let call = null;
+  const recordCall = (fields) => {
+    if (!call) return;
+    const { model, startedAt } = call;
+    call = null;
+    const userId = getAiContext().userId || null;
+    void import("./ai-usage.service.js")
+      .then(({ buildAiUsageContext, recordAiUsageEventSafe }) => {
+        const context = buildAiUsageContext({ featureKey: "whatsapp_support_bot", userId, visitorType: userId ? "authenticated" : "system" });
+        Object.assign(context, { userId, pagePath: null, pageUrl: null, guestSessionId: null, guestIdentifier: null });
+        return recordAiUsageEventSafe({ context, model, title: "Catalance WhatsApp Support Bot", durationMs: Date.now() - startedAt, ...fields });
+      })
+      .catch(() => null);
+  };
+
   try {
     const openRouterApiKey = env.OPENROUTER_API_KEY || env.OPENAI_API_KEY;
     // Fallback to valid models if model in env is invalid (e.g. gpt-5.1)
@@ -175,6 +192,7 @@ Recent Conversation History: ${JSON.stringify(conversationHistory)}
       return "Thank you for contacting Catalance. How can we assist you with your project today?";
     }
 
+    call = { model: modelToUse, startedAt: Date.now() };
     const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -188,30 +206,26 @@ Recent Conversation History: ${JSON.stringify(conversationHistory)}
           { role: "user", content: prompt }
         ],
         max_tokens: 300,
-        temperature: 0.7
+        temperature: 0.7,
+        usage: { include: true }
       })
     });
 
     const data = await res.json().catch(() => null);
-    // Round 4 (E2): this call is counted in Admin → AI Usage (feature whatsapp_support_bot).
-    if (data?.usage) {
-      void import("./ai-usage.service.js")
-        .then(({ buildAiUsageContext, recordAiUsageEventSafe }) =>
-          recordAiUsageEventSafe({
-            context: buildAiUsageContext({ featureKey: "whatsapp_support_bot", visitorType: "system" }),
-            model: data.model || modelToUse,
-            usage: data.usage,
-            responseStatusCode: res.status,
-          })
-        )
-        .catch(() => null);
-    }
+    recordCall({
+      ...(data?.model ? { model: data.model } : {}),
+      usage: data?.usage || null,
+      responseStatus: res.ok === false || data?.error ? "error" : "success",
+      responseStatusCode: res.status,
+      ...(data?.error?.message ? { metadata: { errorMessage: String(data.error.message).slice(0, 300) } } : {}),
+    });
     const aiText = data?.choices?.[0]?.message?.content?.trim();
     if (aiText) return aiText;
 
     console.warn("[WhatsApp Bot] OpenRouter API warning payload:", data);
     return "Thank you for reaching out to Catalance. How can we help with your project today?";
   } catch (err) {
+    recordCall({ responseStatus: "error", metadata: { errorMessage: String(err?.message || err).slice(0, 300) } });
     console.error("[WhatsApp Bot] AI generation error:", err);
     return "Thank you for reaching out to Catalance. How can we help with your project today?";
   }
@@ -409,8 +423,14 @@ export const processIncomingWhatsappBotMessage = async ({ fromPhone, userText, b
     text: m.body
   }));
 
-  // Try AI model response first
-  let aiReply = await generateAiChatbotResponse(userText || buttonId || "Hi", history);
+  // Try AI model response first. AI usage: record it against the account of this number, if there is one.
+  const phoneTail = String(fromPhone || "").replace(/\D/g, "").slice(-10);
+  const account = phoneTail.length === 10
+    ? await prisma.user?.findFirst({ where: { phoneNumber: { endsWith: phoneTail } }, select: { id: true } }).catch(() => null)
+    : null;
+  let aiReply = await runWithAiContext({ userId: account?.id }, () =>
+    generateAiChatbotResponse(userText || buttonId || "Hi", history),
+  );
 
   // If AI is empty or failed, fallback to team reach out message
   if (!aiReply || aiReply.includes("Thank you for contacting Catalance")) {

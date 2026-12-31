@@ -54,7 +54,7 @@ const lower = (value) => clean(value).toLowerCase();
 
 // ---------------------------------------------------------------- content
 
-export const emptyContent = () => ({ instructions: "", faqs: [], notes: [], services: {}, messages: {}, settings: {} });
+export const emptyContent = () => ({ instructions: "", faqs: [], notes: [], services: {}, messages: {}, messageLocks: {}, settings: {} });
 
 const textMap = (value) =>
   Object.fromEntries(
@@ -62,6 +62,9 @@ const textMap = (value) =>
       .filter(([, text]) => typeof text === "string" || typeof text === "number")
       .map(([key, text]) => [key, String(text)]),
   );
+
+/** Round 5 (P1): Messages → Lock: { key: true | false } (only booleans). */
+const lockMap = (value) => Object.fromEntries(Object.entries(isMap(value) ? value : {}).filter(([, locked]) => typeof locked === "boolean"));
 
 /** The editor's shape: every list and map present, ids valid and unique (the server keeps them). */
 export const normalizeContent = (content) => {
@@ -83,6 +86,7 @@ export const normalizeContent = (content) => {
       .map((note) => ({ id: idFor(note.id, "note"), title: String(note.title ?? ""), text: String(note.text ?? "") })),
     services: textMap(source.services),
     messages: textMap(source.messages),
+    messageLocks: lockMap(source.messageLocks),
     settings: isMap(source.settings) ? JSON.parse(JSON.stringify(source.settings)) : {},
   };
 };
@@ -123,6 +127,19 @@ export const effectiveMessages = (messages, catalog = []) => {
     if (!has(messages, entry.key)) continue;
     const text = cleanMessage(messages[entry.key]);
     if (text && text !== entry.text) kept[entry.key] = text;
+  }
+  return kept;
+};
+
+/** Round 5 (P1): is the message locked (sent exactly as written, never reworded by the AI)? */
+export const isLocked = (entry, locks) => (has(locks, entry?.key) && typeof locks[entry.key] === "boolean" ? locks[entry.key] : entry?.locked === true);
+
+/** The locks the server would keep: { key: true | false }, only where they differ from the built-in lock. */
+export const effectiveLocks = (locks, catalog = []) => {
+  const kept = {};
+  for (const entry of catalog) {
+    if (entry.kind === "subject" || !has(locks, entry.key) || typeof locks[entry.key] !== "boolean") continue;
+    if (locks[entry.key] !== (entry.locked === true)) kept[entry.key] = locks[entry.key];
   }
   return kept;
 };
@@ -271,6 +288,7 @@ export const comparableContent = (content, { catalog = [], fields = [], defaults
       .map(([key, text]) => [key, clean(text)])
       .sort(byKey),
     m: Object.entries(effectiveMessages(content?.messages, catalog)).sort(byKey),
+    l: Object.entries(effectiveLocks(content?.messageLocks, catalog)).sort(byKey),
     r: fields.length ? comparableSettings(content?.settings, fields, defaults) : Object.entries(content?.settings || {}).sort(byKey),
   });
 
@@ -340,13 +358,22 @@ export const diffContent = (beforeRaw, afterRaw, { catalog = [], groups = [], fi
     else messages.changed.push(item);
   }
 
+  // Round 5 (P1): messages locked or unlocked.
+  const locks = [];
+  for (const entry of catalog) {
+    if (entry.kind === "subject") continue;
+    const was = isLocked(entry, before.messageLocks);
+    const now = isLocked(entry, after.messageLocks);
+    if (was !== now) locks.push({ key: entry.key, label: entry.label, group: groupTitle(entry.group), locked: now });
+  }
+
   const settings = fields
     .filter((field) => !sameValue(settingValue(before.settings, field, defaults), settingValue(after.settings, field, defaults)))
     .map((field) => ({ field, before: settingValue(before.settings, field, defaults), after: settingValue(after.settings, field, defaults) }));
 
   const count = (section) => section.added.length + section.removed.length + section.changed.length;
-  const total = (instructions ? 1 : 0) + count(faqs) + count(notes) + count(services) + count(messages) + settings.length;
-  return { instructions, faqs, notes, services, messages, settings, total };
+  const total = (instructions ? 1 : 0) + count(faqs) + count(notes) + count(services) + count(messages) + locks.length + settings.length;
+  return { instructions, faqs, notes, services, messages, locks, settings, total };
 };
 
 /** Short phrases for a diff, e.g. ["Style changed", "2 FAQs added", "1 rule changed"]. */
@@ -365,6 +392,7 @@ export const diffPhrases = (diff) => {
   if (diff.messages.added.length) phrases.push(`${plural(diff.messages.added.length, "message")} reworded`);
   if (diff.messages.changed.length) phrases.push(`${plural(diff.messages.changed.length, "rewording")} changed`);
   if (diff.messages.removed.length) phrases.push(`${plural(diff.messages.removed.length, "message")} back to built-in`);
+  if (diff.locks?.length) phrases.push(`${plural(diff.locks.length, "message lock")} changed`);
   if (diff.settings.length) phrases.push(`${plural(diff.settings.length, "rule")} changed`);
   return phrases;
 };

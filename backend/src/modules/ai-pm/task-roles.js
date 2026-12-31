@@ -3,6 +3,8 @@
 //
 //   the SOP task's own `assignedRole` (SopEditorDialog: CLIENT | FREELANCER | PROJECT_MANAGER), else the
 //   default for its phase from src/shared/lib/sop-task-roles.js (today: the expert, for every phase).
+//   Round 5 (P4), inside the AI PM: a step the client provides (AI PM SOP step clientProvides, e.g. "Get the
+//   logo and photos from the client") is the client's unless the SOP gives it to the project manager.
 //
 // The SOP is Project.customSop, else the service template from the project title (getSopFromTitle), with
 // task keys "<phase>-<id>" (the same keys as Project.completedTasks / verifiedTasks and AiPmTask.sopTaskKey).
@@ -65,19 +67,28 @@ export const leadRolesFromSop = (sop) => {
 export const leadRolesForProject = (project) => leadRolesFromSop(projectSop(project));
 
 /**
+ * Round 5 (P4): a "collection" step (the client provides it, no expert work: SOP step clientProvides, see
+ * sop-library.js stepClientFields and client-wording.js isCollectionTitle) is the client's, unless the SOP
+ * gives it to the project manager. Inside the AI PM only (the step meta comes from the AI PM SOP library), so
+ * the expert never gets it as a task and the task sync keeps it waiting on the client.
+ */
+const collectionRole = (role, clientProvides) => (clientProvides === true && role !== LEAD_ROLE.PM ? LEAD_ROLE.CLIENT : role);
+
+/**
  * The lead role of an AiPmTask (or a plan task): a client change is always the expert's work; an SOP task
  * takes the role of its key (a key the SOP no longer has uses the phase rule on the key's phase); a task
  * without an SOP key (added by the project manager) has no role here -> null (its waitingOn decides).
+ * meta (optional, round 5): Map(sopTaskKey -> { clientProvides }) from client-inputs.js loadMeta.
  */
-export const leadRoleOfTask = (task, roles = null) => {
+export const leadRoleOfTask = (task, roles = null, meta = null) => {
   if (!task) return null;
   if (task.isChangeRequest) return LEAD_ROLE.EXPERT;
   const key = typeof task.sopTaskKey === "string" ? task.sopTaskKey.trim() : "";
   if (!key) return null;
   const known = roles instanceof Map ? roles.get(key) : null;
-  if (known) return known;
   const dash = key.indexOf("-");
-  return phaseLeadRole(dash > 0 ? key.slice(0, dash) : "");
+  const role = known || phaseLeadRole(dash > 0 ? key.slice(0, dash) : "");
+  return collectionRole(role, meta instanceof Map ? meta.get(key)?.clientProvides : undefined);
 };
 
 /** Lead role -> the AiPmTask.waitingOn value (EXPERT -> FREELANCER, CLIENT -> CLIENT, PM -> CATALANCE). */
@@ -89,20 +100,23 @@ export const roleOfWaitingOn = (waitingOn) =>
   waitingOn === WAITING_ON.CLIENT ? LEAD_ROLE.CLIENT : waitingOn === WAITING_ON.CATALANCE ? LEAD_ROLE.PM : waitingOn === WAITING_ON.NONE ? "NONE" : LEAD_ROLE.EXPERT;
 
 /** Is this task the expert's to do? SOP tasks by their role; tasks without a role by their waitingOn. */
-export const isExpertLead = (task, roles = null) => {
-  const role = leadRoleOfTask(task, roles);
+export const isExpertLead = (task, roles = null, meta = null) => {
+  const role = leadRoleOfTask(task, roles, meta);
   if (role) return role === LEAD_ROLE.EXPERT;
   return (task?.waitingOn || WAITING_ON.FREELANCER) === WAITING_ON.FREELANCER;
 };
 
 /** Is this task the client's to do? */
-export const isClientLead = (task, roles = null) => {
-  const role = leadRoleOfTask(task, roles);
+export const isClientLead = (task, roles = null, meta = null) => {
+  const role = leadRoleOfTask(task, roles, meta);
   if (role) return role === LEAD_ROLE.CLIENT;
   return task?.waitingOn === WAITING_ON.CLIENT;
 };
 
-/** A built plan with each task's lead role (`leadRole`), for the plan store to save as waitingOn. Pure. */
+/**
+ * A built plan with each task's lead role (`leadRole`), for the plan store to save as waitingOn. Pure.
+ * Round 5 (P4): a plan task the client provides (clientProvides, from the SOP) starts waiting on the client.
+ */
 export const withLeadRoles = (plan, roles = null) => {
   if (!plan || !Array.isArray(plan.phases)) return plan;
   return {
@@ -110,7 +124,8 @@ export const withLeadRoles = (plan, roles = null) => {
     phases: plan.phases.map((phase) => ({
       ...phase,
       tasks: (phase.tasks || []).map((task) => {
-        const leadRole = leadRoleOfTask(task, roles);
+        const base = leadRoleOfTask(task, roles);
+        const leadRole = base && !task.isChangeRequest ? collectionRole(base, task.clientProvides) : base;
         return leadRole ? { ...task, leadRole } : task;
       }),
     })),

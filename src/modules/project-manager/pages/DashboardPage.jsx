@@ -16,6 +16,7 @@ import { HomeCounts } from "@/modules/project-manager/components/home/HomeCounts
 import { HomeFilters } from "@/modules/project-manager/components/home/HomeFilters";
 import { HomeProjectList } from "@/modules/project-manager/components/home/HomeProjectList";
 import { HomeMeetingsStrip } from "@/modules/project-manager/components/home/HomeMeetingsStrip";
+import { AiPmDecisionsPanel } from "@/modules/project-manager/components/home/AiPmDecisionsPanel";
 import { HomeFallbackList } from "@/modules/project-manager/components/home/HomeFallbackList";
 import { ProjectSidePanel } from "@/modules/project-manager/components/home/ProjectSidePanel";
 import { SafePmWhatsAppPrompt } from "@/modules/project-manager/components/home/SafeParts";
@@ -160,6 +161,8 @@ const DashboardPage = () => {
                 </p>
               ) : null}
             </div>
+
+            <AiPmDecisionsPanel authFetch={authFetch} onChanged={refreshList} />
 
             <div className="space-y-4">
               <HomeFilters

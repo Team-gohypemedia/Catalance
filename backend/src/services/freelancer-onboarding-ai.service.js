@@ -602,6 +602,7 @@ const requestResumeAutofillCompletion = async ({
       model: DEFAULT_MODEL,
       temperature: 0.1,
       max_tokens: maxTokens,
+      usage: { include: true },
       messages: [
         {
           role: "system",
@@ -617,7 +618,16 @@ const requestResumeAutofillCompletion = async ({
         },
       ],
     }),
-  }).catch((error) => {
+  }).catch(async (error) => {
+    await recordAiUsageEventSafe({
+      context: trackingContext,
+      provider: "openrouter",
+      model: DEFAULT_MODEL,
+      title,
+      responseStatus: "error",
+      durationMs: Date.now() - startedAt,
+      metadata: { errorMessage: error?.message || "Network request failed" },
+    });
     throw new AppError("OpenRouter network error during resume autofill.", 502, {
       cause: error?.message || "Network request failed",
     });
@@ -637,18 +647,6 @@ const requestResumeAutofillCompletion = async ({
         errorMessage: normalizeText(data?.error?.message || data?.message),
       },
     });
-    console.error(
-      "[ResumeAutofill][AI Error Response]",
-      JSON.stringify(
-        {
-          title,
-          providerStatus: response.status,
-          data,
-        },
-        null,
-        2,
-      ),
-    );
     throw new AppError(
       normalizeText(data?.error?.message || data?.message) || "OpenRouter request failed.",
       502,
@@ -668,33 +666,9 @@ const requestResumeAutofillCompletion = async ({
     durationMs: Date.now() - startedAt,
   });
   if (!parsed) {
-    console.error(
-      "[ResumeAutofill][AI Invalid JSON]",
-      JSON.stringify(
-        {
-          title,
-          model: DEFAULT_MODEL,
-          content,
-        },
-        null,
-        2,
-      ),
-    );
     throw new AppError("Resume autofill returned an invalid AI response.", 502);
   }
 
-  console.log(
-    "[ResumeAutofill][AI Raw Response]",
-    JSON.stringify(
-      {
-        model: DEFAULT_MODEL,
-        content,
-        parsed,
-      },
-      null,
-      2,
-    ),
-  );
 
   return parsed;
 };
@@ -855,23 +829,6 @@ export const generateResumeAutofill = async ({
     suggestedServices: normalizeSuggestedServiceResponse(detailPayload, serviceCatalog),
   };
 
-  console.log(
-    "[ResumeAutofill][Normalized Fields]",
-    JSON.stringify(
-      {
-        basicProfileFields: normalizedResult.basicProfileFields.map((entry) => ({
-          fieldId: entry.fieldId,
-          value: entry.value,
-          confidence: entry.confidence,
-          reason: entry.reason,
-        })),
-        discoveredServices,
-        suggestedServices: normalizedResult.suggestedServices,
-      },
-      null,
-      2,
-    ),
-  );
 
   return normalizedResult;
 };

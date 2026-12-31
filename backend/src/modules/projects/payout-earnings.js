@@ -15,6 +15,7 @@ import {
   presentPayoutPlanForFreelancer,
   resolveProjectPayoutPlan,
 } from "./project-payout-plan.js";
+import { EXTRA_LINK_BASE } from "./monthly-billing/billing-periods.js"; // round 5 (P5): extra work links
 
 const upper = (value) => String(value || "").trim().toUpperCase();
 const ACTIVE = new Set(ACTIVE_PAYOUT_REQUEST_STATUSES);
@@ -153,7 +154,26 @@ export const loadFreelancerEarnings = async ({ prisma, freelancerId } = {}) => {
         monthsByProject.has(proposal.projectId) ? { ...proposal, project: { ...proposal.project, billingPeriods: monthsByProject.get(proposal.projectId) } } : proposal,
       )
     : withReplacement;
-  return summarizeFreelancerEarnings({ freelancerId, proposals: withMonths, payoutRequests, payments });
+  // Round 5 (P5): paid extra work added through the AI PM (payment links 2001 to 2999): the expert's share of each
+  // becomes payable once the client approves the extra part. Without the table or extras nothing changes.
+  let extrasByProject = new Map();
+  if (projectIds.length && typeof prisma.projectPaymentLink?.findMany === "function") {
+    try {
+      const rows = await prisma.projectPaymentLink.findMany({
+        where: { projectId: { in: projectIds }, status: "PAID", installment: { gt: EXTRA_LINK_BASE, lt: EXTRA_LINK_BASE + 1000 } },
+        select: { projectId: true, installment: true, label: true, status: true, baseAmount: true, paidAt: true, notes: true },
+      });
+      extrasByProject = (rows || []).reduce((map, row) => map.set(row.projectId, [...(map.get(row.projectId) || []), row]), new Map());
+    } catch (error) {
+      console.warn("[payouts] extra work payments not read:", error?.message || error);
+    }
+  }
+  const withExtras = extrasByProject.size
+    ? withMonths.map((proposal) =>
+        extrasByProject.has(proposal.projectId) ? { ...proposal, project: { ...proposal.project, extraWork: extrasByProject.get(proposal.projectId) } } : proposal,
+      )
+    : withMonths;
+  return summarizeFreelancerEarnings({ freelancerId, proposals: withExtras, payoutRequests, payments });
 };
 
 /** Whether a new request for `amount` on `projectId` fits what is payable now. */

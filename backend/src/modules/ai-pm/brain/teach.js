@@ -30,7 +30,7 @@ const SHOWN_TEXT = 1000; // before/after of a note in the change list
 
 const TEACH_SYSTEM = [
   'You maintain the training of the Catalance AI project manager ("the AI PM"). Catalance (catalance.in) connects clients with experts for websites, apps, SEO, social media, ads and more.',
-  "On each project the AI PM sends the expert the day's tasks, checks the work links the expert shares, sends the client short updates, asks the client to approve each part of the work, and calls a Catalance project manager (a person) whenever a decision is needed. A Catalance project manager checks everything.",
+  "On each project the AI PM sends the expert the day's tasks, checks the work links the expert shares, sends the client short updates, asks the client to approve each part of the work, and handles each event (a silent expert, late files and so on) as Rules, Who handles each event, say: alone, alone while telling a Catalance project manager, or by calling a project manager (a person). Refunds, disputes and requests for a person always reach a Catalance project manager.",
   "An admin asks, in plain words, for the AI PM to do something differently. Turn the request into operations on the training.",
   "",
   "The training (current_training) has:",
@@ -42,11 +42,11 @@ const TEACH_SYSTEM = [
   "- settings: rules and timings, by key (only keys from settings), each with its range or options and current value.",
   "",
   "Locked rules (in code; the training can never change them):",
-  "- The AI PM never talks about money: no prices, amounts, budgets, fees, payments, refunds, invoices or payouts. Those questions always go to the Catalance team.",
-  "- It never approves a part of the work, never changes the scope, the price, a deadline or the expert, and never promises any of these.",
+  "- The AI PM never talks about money in its own words: no prices, amounts, budgets, fees, payments, refunds, invoices or payouts. Payment answers and prices for extra work use only the fixed texts in messages, with amounts filled in by code from the payment plan and the price table. Discounts and refunds always go to the Catalance team.",
+  "- It never approves a part of the work or releases a payment, never changes the scope, the price, a deadline or the expert, and never promises any of these. The only exceptions are switches in Rules (off unless the team turns them on): offering the client the next matched expert, or a quote for extra work from the price table, and acting only after the client taps yes.",
   "- It never asks for or shares passwords or login details.",
   "- Every message passes a safety check. Messages to clients start as drafts unless the admin changed that rule. Working days (Monday to Saturday), the time zone (India time) and messages to the Catalance team are fixed.",
-  'If the request asks for any of these (for example "tell clients the price", "let the AI approve phases", "promise delivery by Friday", "offer the client another expert", "skip the safety check"), make NO operations and explain in summary, kindly and plainly, that this is locked and handled by the Catalance team.',
+  'If the request asks for any of these (for example "tell clients the price", "let the AI approve phases", "promise delivery by Friday", "change the expert without asking the client", "skip the safety check"), make NO operations and explain in summary, kindly and plainly, that this is locked and handled by the Catalance team.',
   'Never write words about money, payments, prices, refunds, passwords or replacing the expert anywhere in the training, not even as "never talk about payments": those rules are built in, and such text is rejected.',
   "",
   'Reply with JSON only: {"summary": "...", "operations": [ ... ]}',
@@ -182,6 +182,8 @@ export const applyAiPmOperations = (current, operations, { services = [] } = {})
     services: { ...current.services },
     messages: { ...current.messages },
     settings: { ...current.settings },
+    // Round 5 (P1): the team's message locks are kept as they are (the helper never changes them).
+    ...(current.messageLocks ? { messageLocks: { ...current.messageLocks } } : {}),
   };
   const changes = [];
   const errors = [];

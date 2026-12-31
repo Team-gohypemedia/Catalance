@@ -8,14 +8,16 @@
 //     services: { [serviceKey]: "" },           extra guidance for one kind of project (website, SEO...)
 //     messages: { [key]: "" },                  the admin's wording of the fixed messages (catalog in messages.js)
 //     settings: { ... },                        rules and timings, only what differs from the defaults (settings.js)
+//     messageLocks: { [key]: true|false },      round 5: Lock per message, only what differs from the default (optional)
 //   }
 //
-// Training never changes the locked rules (code only): the AI never approves a phase, releases a
-// payment, changes scope, price, deadline or the expert, and never promises any of them.
+// Training never changes the locked rules (code only): the AI never approves a phase or releases a
+// payment. It changes the expert or adds paid extra work only after the client says yes, and only when the
+// team switched that on (round 5). It never changes scope, price or a deadline by itself, and never promises them.
 
 import crypto from "crypto";
 import { checkOutgoing } from "../guard.js";
-import { validateMessages } from "./messages.js";
+import { validateMessageLocks, validateMessages } from "./messages.js";
 import { validateAiPmSettings } from "./settings.js";
 
 export const LIMITS = Object.freeze({
@@ -120,10 +122,12 @@ export const validateContent = (input) => {
   errors.push(...messages.errors);
   const settings = validateAiPmSettings(source.settings);
   errors.push(...settings.errors);
+  // Round 5 (P1): Lock per message (Messages tab). Kept only when some lock differs from the default.
+  const locks = validateMessageLocks(source.messageLocks).value;
 
   return {
     ok: errors.length === 0,
-    value: { instructions, faqs, notes, services, messages: messages.value, settings: settings.stored },
+    value: { instructions, faqs, notes, services, messages: messages.value, settings: settings.stored, ...(Object.keys(locks).length ? { messageLocks: locks } : {}) },
     errors,
   };
 };

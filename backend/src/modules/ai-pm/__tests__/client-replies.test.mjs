@@ -67,7 +67,8 @@ test("Rules and kinds: 2 change rounds by default, the WS-B1 fields, the new out
   for (const kind of ["HOLDING", "CHANGE_CONFIRM", "INPUT_REQUEST", "INPUT_CHASE", "PAYMENT_REQUEST", "PAYMENT_REMINDER", "HANDOVER", "THANKS", "DELAY_NOTICE"]) {
     assert.ok(FIXED_TEXT_KINDS.has(kind), kind);
   }
-  assert.deepEqual([...MONEY_OK_KINDS].sort(), ["HANDOVER", "HOLDING", "PAYMENT_REMINDER", "PAYMENT_REQUEST", "PM_REPLY"]); // PM_REPLY: a person wrote it (WS-C)
+  // PM_REPLY: a person wrote it (WS-C). Round 5 (P5): MONEY_ANSWER and EXTRA_WORK are fixed texts with amounts from code.
+  assert.deepEqual([...MONEY_OK_KINDS].sort(), ["EXTRA_WORK", "HANDOVER", "HOLDING", "MONEY_ANSWER", "PAYMENT_REMINDER", "PAYMENT_REQUEST", "PM_REPLY"]);
 });
 
 test("Messages: the hold.* and change.* texts are in the catalog, pass the safety check and have no dashes", () => {
@@ -179,10 +180,12 @@ test("change confirmation and the expert's change: the client's words in quotes,
 
 test("change task titles keep the client's exact words (redacted, at most 300 characters)", () => {
   assert.equal(changeTaskTitle({ summary: "Make the logo bigger", content: "Please make the logo bigger" }), "Change: Please make the logo bigger");
+  // Round 5 (P1): the client's own words only, never the AI's summary in front of them.
   assert.equal(
     changeTaskTitle({ summary: "Sitemap order", content: "Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story." }),
-    'Change: Sitemap order. Client\'s words: "Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story"'
+    "Change: Please change the sitemap: put the Gallery before the Menu page and rename About to Our Story"
   );
+  assert.equal(changeTaskTitle({ summary: "Client requests to make the logo bigger", content: "" }), "Change: Make the logo bigger", "a summary stands in only without words, never as narration");
   assert.equal(changeTaskTitle({ content: "[via WhatsApp] bigger logo please", kind: "REWORK" }), "Fix to match the client's feedback: bigger logo please");
   assert.match(changeTaskTitle({ content: "one more round please", kind: "EXTRA" }), /^Extra change \(approved by Catalance\): one more round please$/);
   assert.ok(!/25,000/.test(changeTaskTitle({ content: "Add the ₹25,000 package to the pricing page" })));
@@ -320,7 +323,7 @@ test("the same feedback is counted; decisions say a holding reply was sent; refu
   assert.equal(countSameFeedback(settings, { phaseId: "ph1", content: "Colours are too dark" }), 1);
   assert.equal(countSameFeedback(settings, { phaseId: "ph2", content: "The sitemap is missing the Gallery page" }), 1, "per part");
   const spec = { type: "MONEY", triedSoFar: "The AI did not answer." };
-  assert.equal(withHeld(spec, { skipped: "paused" }), spec);
+  assert.deepEqual(withHeld(spec, { skipped: "paused" }), { ...spec, needsPerson: true }, "no holding reply: same text, still needs a person");
   assert.equal(withHeld(spec, { status: "SENT" }).triedSoFar, "Sent the client a short holding reply (a person will reply). The AI did not answer.");
   const refund = refundEscalation({ projectTitle: "Site", message: { id: "m9", content: "Refund my ₹20,000 now" }, held: true });
   assert.equal(refund.type, "REFUND_REQUEST");
@@ -459,7 +462,8 @@ test("Test lab: money gets the holding reply once an hour; a refund is a Refund 
     { actor: "client", text: "And can I get a discount if I refer a friend?" },
     { actor: "client", text: "I want a refund, please cancel the project" },
   ];
-  const result = await runAiPmSimulation({ steps });
+  // Round 5 (P5): with Rules "The AI answers payment questions" off, every money message goes to a person as before.
+  const result = await runAiPmSimulation({ content: { settings: { moneyAnswers: false } }, steps });
   const [first, second, refund] = result.steps.slice(2);
   assert.deepEqual(toClient(first).map((message) => message.kind), ["HOLDING"]);
   assert.deepEqual(toClient(second), [], "the same holding reply is not sent twice within the hour");
@@ -468,9 +472,18 @@ test("Test lab: money gets the holding reply once an hour; a refund is a Refund 
   assert.match(toClient(refund)[0].body, /^Noted\. I've passed this to your Catalance project manager/);
   assert.match(refund.escalations.find((escalation) => escalation.type === "REFUND_REQUEST").triedSoFar, /holding reply/);
 
-  const off = await runAiPmSimulation({ content: { settings: { holdingReplies: false } }, steps: steps.slice(0, 3) });
+  const off = await runAiPmSimulation({ content: { settings: { holdingReplies: false, moneyAnswers: false } }, steps: steps.slice(0, 3) });
   assert.deepEqual(toClient(lastStep(off)), []);
   assert.ok(lastStep(off).escalations.some((escalation) => escalation.type === "MONEY"));
+
+  // On (the default): the payment question is answered from the plan, the discount gets the holding reply.
+  const on = await runAiPmSimulation({ steps });
+  const [answered, discount, refundOn] = on.steps.slice(2);
+  assert.deepEqual(toClient(answered).map((message) => message.kind), ["MONEY_ANSWER"]);
+  assert.ok(!answered.escalations.some((escalation) => escalation.type === "MONEY"), "nothing for a person: the plan answered it");
+  assert.deepEqual(toClient(discount).map((message) => message.kind), ["HOLDING"]);
+  assert.ok(discount.escalations.some((escalation) => escalation.type === "MONEY"));
+  assert.ok(refundOn.escalations.some((escalation) => escalation.type === "REFUND_REQUEST"), "a refund always goes to a person");
 });
 
 test("Test lab: a question the AI cannot answer and an unclear request get 'let me check', and one decision", async () => {
@@ -556,9 +569,14 @@ test("Test lab: rework uses no change round; the same feedback a 3rd time goes t
 });
 
 test("Test lab: a fact of a chat event (a button approval) reaches the next daily update", async () => {
-  const result = await runAiPmSimulation({ steps: scenario("expert-finishes-task").steps });
+  const result = await runAiPmSimulation({ content: { settings: { clientApproves: "per_task" } }, steps: scenario("expert-finishes-task").steps });
   const update = lastStep(result).messages.find((message) => message.kind === "PROGRESS");
   assert.match(update.body, /"Review client proposal and define website sitemap" is approved and done\./);
+  // Round 5 (P1): once for each part (the default): the next update says the task is finished, nothing to approve yet.
+  const perPart = await runAiPmSimulation({ steps: scenario("expert-finishes-task").steps });
+  const next = lastStep(perPart).messages.find((message) => message.kind === "PROGRESS");
+  assert.match(next.body, /"Review client proposal and define website sitemap" is finished\. You will check it with the rest of this part\./);
+  assert.doesNotMatch(next.body, /ready for your review|approved and done/);
 });
 
 test("Test lab: past the included rounds, the client hears a person checks it and nothing asks for approval meanwhile", async () => {

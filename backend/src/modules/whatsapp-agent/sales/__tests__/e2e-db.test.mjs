@@ -638,14 +638,17 @@ test("WhatsApp sales flow end to end on a real throwaway Postgres (SPEC page 14)
   });
 
   // ================================================================ 10. paying
-  await t.test("10. paying: callback + poll → PAID once, paid message + [See experts], spent stays 0", async () => {
+  await t.test("10. paying: callback + poll → PAID once, paid message, then expert cards + [Let us choose], spent stays 0", async () => {
     const paymentId = "pay_e2e_A";
     razorpay.pay(prepaymentA.paymentLinkId, { paymentId, email: "ravi.payer@e2e.invalid" });
     const t0 = Date.now();
     const [confirmed] = await Promise.all([payments.confirmFromCallback(callbackQuery({ prepayment: prepaymentA, paymentId })), payments.pollOpen({ limit: 20 })]);
-    const paidMsg = await waitFor(() => outTo(PHONES.A).find((e) => buttonIds(e).includes("ws_experts")));
+    // round 5 (P3): the paid text, then the expert cards ([Send request]) and the footer [Let us choose] [Talk to a human].
+    const paidMsg = await waitFor(() => outTo(PHONES.A).find((e) => buttonIds(e).includes("ws_choose")));
     const ms = Date.now() - t0;
-    assert.ok(paidMsg, "paid message arrived");
+    assert.ok(paidMsg, "expert cards footer arrived");
+    assert.deepEqual(buttonIds(paidMsg), ["ws_choose", "ws_talk"]);
+    assert.ok(outTo(PHONES.A).some((e) => buttonIds(e).some((id) => id.startsWith("ws_req:"))), "expert cards right after the payment");
     assert.equal(confirmed.ok, true);
     const row = await prisma.whatsAppPrepayment.findUnique({ where: { id: prepaymentA.id } });
     assert.equal(row.status, "PAID");
@@ -653,18 +656,19 @@ test("WhatsApp sales flow end to end on a real throwaway Postgres (SPEC page 14)
     await payments.confirmFromCallback(callbackQuery({ prepayment: prepaymentA, paymentId }));
     await payments.pollOpen({ limit: 20 });
     await new Promise((r) => setTimeout(r, 300));
-    const paidMsgs = outTo(PHONES.A).filter((e) => buttonIds(e).includes("ws_experts") && /Payment received/i.test(bodyOf(e)));
+    const paidMsgs = outTo(PHONES.A).filter((e) => /Payment received/i.test(bodyOf(e) || ""));
     assert.equal(paidMsgs.length, 1, "exactly one paid message");
     assert.match(bodyOf(paidMsgs[0]), /Payment received, thank you Ravi!/);
+    assert.equal(outTo(PHONES.A).filter((e) => buttonIds(e).includes("ws_choose")).length, 1, "the cards go out once");
     assert.ok(ms < 10000, `confirmed in ${ms} ms`);
     const project = await prisma.project.findUnique({ where: { id: projectA.id } });
     assert.equal(project.spent, 0, "the prepayment never touches spent before the hire");
-    assert.equal((await lead(PHONES.A)).stage, "paid");
+    assert.equal((await lead(PHONES.A)).stage, "experts", "cards shown right after the payment");
     const receipt = receipts.find((m) => m.to === "ravi.payer@e2e.invalid");
     assert.ok(receipt, "receipt email (fake) to the payer");
     const purchase = metaCalls.filter((c) => c.body?.data?.[0]?.event_name === "Purchase");
     assert.equal(purchase.length, 1);
-    record(10, "PASS", `PAID once (callback + poll + repeat), paid message in ${ms} ms with [See experts], spent 0, receipt email (fake), Meta Purchase once`);
+    record(10, "PASS", `PAID once (callback + poll + repeat), paid message + expert cards + [Let us choose] in ${ms} ms, spent 0, receipt email (fake), Meta Purchase once`);
   });
 
   // ================================================================ 11. experts
@@ -691,7 +695,7 @@ test("WhatsApp sales flow end to end on a real throwaway Postgres (SPEC page 14)
     if (vikram) assert.equal(headerImage(vikram), null, "placeholder avatar never shown");
     const unrated = cards.filter((c) => !["ws_req:e2e_fl_1", "ws_req:e2e_fl_2"].includes(buttonIds(c)[0]));
     assert.ok(unrated.every((c) => /\bNew\b/.test(bodyOf(c))), "no reviews → New");
-    assert.deepEqual(buttonIds(out.at(-1)), ["ws_top3", "ws_talk"]);
+    assert.deepEqual(buttonIds(out.at(-1)), ["ws_choose", "ws_talk"]); // round 5 (P3): [Let us choose]; the old [Send to top 3] still works
 
     const top = await say(PHONES.A, "", "ws_top3");
     const proposals = await prisma.proposal.findMany({ where: { projectId: projectA.id }, orderBy: { createdAt: "asc" } });
@@ -851,7 +855,7 @@ test("WhatsApp sales flow end to end on a real throwaway Postgres (SPEC page 14)
     const pp = await prisma.whatsAppPrepayment.findFirst({ where: { projectId: e2.projectId } });
     razorpay.pay(pp.paymentLinkId, { paymentId: "pay_e2e_E", email: "priya@e2e.invalid" });
     await payments.confirmFromCallback(callbackQuery({ prepayment: pp, paymentId: "pay_e2e_E" }));
-    assert.ok(await waitFor(async () => (await lead(PHONES.E)).stage === "paid"), "E paid");
+    assert.ok(await waitFor(async () => ["paid", "experts"].includes((await lead(PHONES.E)).stage)), "E paid");
     await say(PHONES.E, "", "ws_experts");
     await say(PHONES.E, "", "ws_top3");
     const e3 = await lead(PHONES.E);

@@ -1259,6 +1259,7 @@ model AIUsage {
   totalTokens      Int      @default(0)
   costInRupees     Float    @default(0.0)
   metadata         Json     @default("{}")
+  isTest           Boolean  @default(false) // Test lab, simulator, demo and admin test chats
   createdAt        DateTime @default(now())
 
   @@index([userId])
@@ -1269,6 +1270,10 @@ model AIUsage {
   @@index([guestIdentifier])
   @@index([visitorType, createdAt])
   @@index([createdAt])
+  @@index([featureKey, createdAt])
+  @@index([projectId, createdAt])
+  @@index([userId, createdAt])
+  @@index([model, createdAt])
 }
 
 model ProjectAudit {

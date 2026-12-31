@@ -11,6 +11,7 @@ import {
   listCompletedProjectsForMatching,
 } from "./completed-projects.service.js";
 import { generateProposalMatchInsights } from "./ai.service.js";
+import { runWithAiContext, setAiContext } from "../lib/ai-usage-context.js";
 import { SERVICE_ALIAS_MAP } from "../lib/service-aliases.js";
 
 const DEFAULT_MATCH_LIMIT = 20;
@@ -3083,7 +3084,11 @@ export const matchFreelancersForProposalPayload = async (
   };
 };
 
-export const matchFreelancersForProposal = async (
+// AI usage: the match insights of a saved proposal are recorded against its project.
+export const matchFreelancersForProposal = (proposalId, options) =>
+  runWithAiContext({}, () => rankForSavedProposal(proposalId, options));
+
+const rankForSavedProposal = async (
   proposalId,
   {
     limit = DEFAULT_MATCH_LIMIT,
@@ -3095,6 +3100,7 @@ export const matchFreelancersForProposal = async (
   } = {},
 ) => {
   const resolvedSource = await resolveProposalMatchingSource(proposalId);
+  setAiContext({ projectId: resolvedSource.sourceProjectId });
   const targetProfile = await buildMatchingProfile({
     ...resolvedSource.source,
     ...overrides,

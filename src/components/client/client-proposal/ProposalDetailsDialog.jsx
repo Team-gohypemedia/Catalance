@@ -502,6 +502,7 @@ const ProposalDetailsDialog = ({
         </div>
 
         <ProposalAIChatSidebar 
+          projectId={activeProposal?.syncedProjectId || activeProposal?.projectId || null}
           open={isAIChatOpen} 
           onClose={() => setIsAIChatOpen(false)} 
           editableProposalDraft={editableProposalDraft} 

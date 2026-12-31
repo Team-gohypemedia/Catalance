@@ -6,7 +6,10 @@
 //   - AI projects (the AI PM runs them and AI_PM_ENABLED is on): an AI decision through ops-alerts.js
 //     raiseDecision (types CLIENT_SILENT / FREELANCER_SILENT, which already exist with their own buttons:
 //     remind the client, or chase / replace the expert), which also alerts the PM. Nothing is raised when the
-//     AI already has an open silence decision for that party (one alert, not two).
+//     AI already has an open silence decision for that party (one alert, not two). Round 5 (P2): AI PM
+//     Control → Rules → Who handles each event decides whether a person hears about it ("Expert has not
+//     replied to the day's tasks" / "Client has not replied about the work", AI only by default: the row is
+//     written as handled by the AI and nobody is alerted; see ai-pm/event-handling.js).
 //   - Other projects: a notification to the PM through notification-util.js (to the admins, the lead PMs,
 //     when the project has no PM), deduped on Notification.data.dedupeKey.
 

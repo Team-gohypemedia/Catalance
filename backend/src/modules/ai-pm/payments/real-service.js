@@ -25,6 +25,12 @@ export const getReviewsUrl = async () => String((await salesSetting("links"))?.r
 
 const getLegalName = async () => String((await salesSetting("company"))?.legalName || "").trim();
 
+/** Round 5 (P5): the price table (Admin → WhatsApp Sales Bot → Price table), { gstRate, rows } or null. */
+export const getPriceTable = async () => {
+  const table = await salesSetting("price_table");
+  return Array.isArray(table?.rows) ? table : null;
+};
+
 /** Admins get an in-app notification (and the usual email/WhatsApp copy) about a payment a person must check. */
 const alertTeam = async ({ projectId = null, linkId = null, subject, details }) => {
   const { sendNotificationToUser } = await import("../../../lib/notification-util.js");
@@ -56,6 +62,21 @@ const notifyAiPmPeriodPaid = async ({ projectId }) => {
     .catch((error) => console.warn("[billing] AI PM run after a month's payment failed:", error?.message || error));
 };
 
+// Round 5 (P5): after extra work is paid the AI PM adds its tasks and tells the client and the expert.
+// Fire-and-forget: the payment never waits for the AI PM.
+const notifyAiPmExtraPaid = async ({ projectId }) => {
+  const { isAiPmEnabled } = await import("../constants.js");
+  if (!isAiPmEnabled()) return;
+  void Promise.resolve()
+    .then(async () => {
+      const aiProject = await prisma.aiPmProject.findUnique({ where: { projectId: String(projectId) }, select: { id: true } });
+      if (!aiProject) return;
+      const ai = (await import("../index.js")).getAiPm();
+      await ai.runExtras?.(aiProject.id, { trigger: "extra_paid" });
+    })
+    .catch((error) => console.warn("[AI PM] AI PM run after an extra work payment failed:", error?.message || error));
+};
+
 export const getRealInstallmentLinkService = () => {
   if (singleton) return singleton;
   // Meta "Purchase" tracking and the AI PM payment hook run for link payments too (both register once).
@@ -71,6 +92,11 @@ export const getRealInstallmentLinkService = () => {
     recordPeriodPayment: async (args) => {
       const { recordProjectPeriodPayment } = await import("../../projects/monthly-billing/billing-service.js");
       return recordProjectPeriodPayment({ prisma, ...args, deps: { onPeriodPaid: notifyAiPmPeriodPaid } });
+    },
+    // Round 5 (P5): a paid extra work link (the client said yes to a price from the price table).
+    recordExtraPayment: async (args) => {
+      const { recordProjectExtraPayment } = await import("./extra-links.js");
+      return recordProjectExtraPayment({ prisma, ...args, deps: { onExtraPaid: notifyAiPmExtraPaid } });
     },
     alertTeam,
     getLegalName,

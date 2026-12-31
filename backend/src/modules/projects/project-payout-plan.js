@@ -28,7 +28,7 @@ import {
   resolveProjectPaymentPlan,
 } from "./project-payment-plan.js";
 import { resolveFreelancerPayFromClientPrice } from "./project-pricing.js";
-import { PERIOD_LINK_BASE } from "./monthly-billing/billing-periods.js"; // round 4 (F)
+import { EXTRA_LINK_BASE, PERIOD_LINK_BASE } from "./monthly-billing/billing-periods.js"; // round 4 (F), round 5 (P5): extra work
 
 export const ACTIVE_PAYOUT_REQUEST_STATUSES = Object.freeze(["PENDING", "APPROVED", "PAID"]);
 const ACTIVE_REQUEST_SET = new Set(ACTIVE_PAYOUT_REQUEST_STATUSES);
@@ -243,8 +243,48 @@ export const resolveProjectPayoutPlan = (project, options = {}) => {
   parts.push(...monthParts);
   const monthsShare = monthParts.reduce((sum, part) => sum + part.amount, 0);
   const monthsClient = monthParts.reduce((sum, part) => sum + part.clientAmount, 0);
-  const totalShare = freelancerTotalShare + monthsShare;
-  const baseValue = plan.totalAmount + monthsClient;
+
+  // Round 5 (P5): paid extra work the client added through the AI PM (project_payment_links rows with installment
+  // 2001 to 2999, options.extraWork or project.extraWork). Each pays the expert their share of it (notes.expertShare:
+  // the commission rule when it was paid) once the client approved the extra part (notes.workCheckedAt). Projects
+  // without extra work have none, so nothing below changes for them.
+  const extraRows = Array.isArray(options?.extraWork) ? options.extraWork : Array.isArray(project?.extraWork) ? project.extraWork : [];
+  const extraNotes = (row) => (row?.notes && typeof row.notes === "object" && !Array.isArray(row.notes) ? row.notes : {});
+  const extraParts = extraRows
+    .filter((row) => upper(row?.status) === "PAID" && Number(row?.installment) > EXTRA_LINK_BASE && Number(row?.installment) < EXTRA_LINK_BASE + 1000 && extraNotes(row).recordState === "recorded")
+    .sort((left, right) => Number(left.installment) - Number(right.installment))
+    .map((row) => {
+      const notes = extraNotes(row);
+      const number = Number(row.installment) - EXTRA_LINK_BASE;
+      const work = String(row.label || "").replace(/^\s*extra:\s*/i, "").trim() || `extra work ${number}`;
+      const checkedAt = validDate(notes.workCheckedAt) || (isCompletedProject ? validDate(row.paidAt) : null);
+      const isApproved = Boolean(checkedAt) && inWindow(checkedAt);
+      const clientAmount = normalizeProjectAmount(row.baseAmount);
+      return {
+        sequence: Number(row.installment),
+        key: `extra_${number}`,
+        label: `Extra ${number}`,
+        planLabel: `Extra: ${work}`,
+        percentage: null,
+        dueAfterCompletedPhases: null,
+        approvalPhase: null,
+        approvalPhaseName: `the extra work ${work}`,
+        clientAmount,
+        amount: notes.expertShare !== null && notes.expertShare !== undefined ? normalizeProjectAmount(notes.expertShare) : shareOf(clientAmount),
+        isApproved,
+        approvedAt: isApproved ? checkedAt : null,
+        isOtherExpertsPart: until ? !isApproved : Boolean(checkedAt) && !isApproved,
+        isPaidByClient: true,
+        isEarned: isApproved,
+        isExtra: true,
+        extraNumber: number,
+      };
+    });
+  parts.push(...extraParts);
+  const extrasShare = extraParts.reduce((sum, part) => sum + part.amount, 0);
+  const extrasClient = extraParts.reduce((sum, part) => sum + part.clientAmount, 0);
+  const totalShare = freelancerTotalShare + monthsShare + extrasShare;
+  const baseValue = plan.totalAmount + monthsClient + extrasClient;
 
   // What was already asked for / paid out on this project, oldest first.
   const entries = [];
@@ -302,7 +342,7 @@ export const resolveProjectPayoutPlan = (project, options = {}) => {
   const committedAmount = entries.reduce((sum, entry) => sum + entry.amount, 0);
   const paidOutAmount = entries.filter((entry) => entry.paid).reduce((sum, entry) => sum + entry.amount, 0);
   const availableAmount = Math.max(0, earnedAmount - committedAmount);
-  const clientPaidAmount = (bypassed ? plan.totalAmount : Math.min(normalizeProjectAmount(project?.spent || 0), plan.totalAmount)) + monthsClient;
+  const clientPaidAmount = (bypassed ? plan.totalAmount : Math.min(normalizeProjectAmount(project?.spent || 0), plan.totalAmount)) + monthsClient + extrasClient;
 
   return {
     projectId: project?.id || null,

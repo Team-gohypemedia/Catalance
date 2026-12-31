@@ -24,6 +24,8 @@ import { fillPlaceholders, hasOverride } from "../brain/messages.js";
 import { PAYMENT_LOCAL_TEXTS, serviceKindOf } from "../brain/messages-payments.js";
 import { gstFor, resolveProjectPaymentPlan } from "../../projects/project-payment-plan.js";
 import { buildPhaseOrderMap, getPhaseOrder } from "../../../../../src/shared/lib/project-verification-gates.js";
+// Round 5 (P5): a paid extra part has its own payment, so the plan's installments never hold or wait for it.
+import { isExtraPhase } from "./extra-links.js";
 
 const MAX_MANUAL_LOG = 20;
 const SENT_STATUSES = [OUTBOX_STATUS.SENT, OUTBOX_STATUS.PARTIAL];
@@ -74,6 +76,7 @@ export const createPaymentPoints = (api) => {
     sendDailyTasks,
     markVerified,
     phaseReadySpec,
+    onExtraApproved = null, // round 5 (P5): extras.js afterApproved (thanks, the payout note)
   } = api;
 
   // WS-F1: a refund that lowered Project.spent (a payment refunded in full) makes the plan look unpaid again.
@@ -178,13 +181,16 @@ export const createPaymentPoints = (api) => {
 
   const subject = (ctx, key) => ctx.t(key, { title: ctx.project?.title || "Your project" });
 
-  const toClient = (ctx, { kind, key, vars, subjectKey, dedupeKey }) =>
+  // Round 5 (P1): `after(result)` runs once the message is written; in the morning run the payment text is
+  // one part of the client's single morning message, so the counters are kept when that message goes out.
+  const toClient = (ctx, { kind, key, vars, subjectKey, dedupeKey, after = null }) =>
     sendMessage(ctx, {
       kind,
       toRole: SENDER_ROLE.CLIENT,
       toUserId: ctx.client?.id,
       composed: { subject: subject(ctx, subjectKey), body: textFor(ctx, key, vars, SENDER_ROLE.CLIENT) },
       dedupeKey,
+      ...(after ? { after } : {}),
     });
 
   const toExpert = (ctx, { key, vars, dedupeKey, kind = OUTBOX_KIND.NOTE }) =>
@@ -248,7 +254,7 @@ export const createPaymentPoints = (api) => {
 
   /** The first part waiting behind this installment (what starts when it is paid), or null (the handover). */
   const partAfter = (ctx, plan, installment) =>
-    ctx.phases.find((phase) => phase.status !== PHASE_STATUS.APPROVED && phaseOrderOf(ctx, plan, phase) > Number(installment.dueAfterCompletedPhases)) || null;
+    ctx.phases.find((phase) => !isExtraPhase(phase) && phase.status !== PHASE_STATUS.APPROVED && phaseOrderOf(ctx, plan, phase) > Number(installment.dueAfterCompletedPhases)) || null;
 
   const requestPayment = async (ctx, plan, installment, { key, approvedPhase = null, dedupeKey = null, createdById = null, manual = false } = {}) => {
     const state = stateOf(ctx);
@@ -259,43 +265,56 @@ export const createPaymentPoints = (api) => {
       phase: approvedPhase ? quoted(approvedPhase.name) : "",
       next: nextWords(ctx, partAfter(ctx, plan, installment)),
     };
+    const at = ctx.now.toISOString();
+    // Kept once the message is written (now, or when the morning message goes out): the state is read again
+    // then, because other payment steps of the same run replace it in the meantime (stateOf).
+    let entry = null;
+    const settle = async (result) => {
+      const fresh = stateOf(ctx);
+      const row = outboxRowOf(result);
+      entry = {
+        at,
+        key,
+        outboxId: row?.id || null,
+        status: statusOf(result),
+        linkId: link.linkId,
+        url: link.url,
+        ...(link.fallback ? { fallback: link.fallback } : {}),
+        ...(result?.skipped ? { skipped: result.skipped } : {}),
+        sentAt: wasSent(result) ? (row?.sentAt ? new Date(row.sentAt).toISOString() : at) : null,
+      };
+      if (fresh.requests[seq]?.pending) delete fresh.requests[seq];
+      if (manual) {
+        fresh.manual = [...fresh.manual, { at, sequence: installment.sequence, by: createdById, outboxId: entry.outboxId, status: entry.status }].slice(-MAX_MANUAL_LOG);
+        // A person's send starts the reminder clock again when the first request never reached the client.
+        if (!fresh.requests[seq] || !fresh.requests[seq].sentAt) fresh.requests[seq] = entry;
+      } else if (!result?.skipped || result?.skipped === "blocked") {
+        fresh.requests[seq] = entry;
+      }
+      if (entry.sentAt) await markLinkSent(link.linkId, entry.sentAt);
+      logChange(ctx, {
+        entity: "payment",
+        installment: installment.sequence,
+        action: manual ? "link_sent_by_staff" : "payment_link_sent",
+        status: entry.status,
+        ...(entry.skipped ? { skipped: entry.skipped } : {}),
+        ...(link.fallback ? { fallback: link.fallback } : {}),
+      });
+    };
     const result = await toClient(ctx, {
       kind: OUTBOX_KIND.PAYMENT_REQUEST,
       key,
       vars,
       subjectKey: "subject.payment",
       dedupeKey: dedupeKey || `pay:request:${seq}`,
+      after: settle,
     });
-    const at = ctx.now.toISOString();
-    const row = outboxRowOf(result);
-    const entry = {
-      at,
-      key,
-      outboxId: row?.id || null,
-      status: statusOf(result),
-      linkId: link.linkId,
-      url: link.url,
-      ...(link.fallback ? { fallback: link.fallback } : {}),
-      ...(result?.skipped ? { skipped: result.skipped } : {}),
-      sentAt: wasSent(result) ? (row?.sentAt ? new Date(row.sentAt).toISOString() : at) : null,
-    };
-    if (manual) {
-      state.manual = [...state.manual, { at, sequence: installment.sequence, by: createdById, outboxId: entry.outboxId, status: entry.status }].slice(-MAX_MANUAL_LOG);
-      // A person's send starts the reminder clock again when the first request never reached the client.
-      if (!state.requests[seq] || !state.requests[seq].sentAt) state.requests[seq] = entry;
-    } else if (!result?.skipped || result?.skipped === "blocked") {
-      state.requests[seq] = entry;
+    if (!entry && !result?.deferred) await settle(result || {}); // a sender that does not run `after`
+    // In the morning message: the link is on its way (the daily update may say the part waits for it).
+    if (result?.deferred && !state.requests[seq] && !manual) {
+      stateOf(ctx).requests[seq] = { at, key, pending: true, outboxId: null, status: null, linkId: link.linkId, url: link.url, sentAt: null };
     }
-    if (entry.sentAt) await markLinkSent(link.linkId, entry.sentAt);
-    logChange(ctx, {
-      entity: "payment",
-      installment: installment.sequence,
-      action: manual ? "link_sent_by_staff" : "payment_link_sent",
-      status: entry.status,
-      ...(entry.skipped ? { skipped: entry.skipped } : {}),
-      ...(link.fallback ? { fallback: link.fallback } : {}),
-    });
-    return { result, link, entry };
+    return { result, link, entry: entry || { at, key, status: null, linkId: link.linkId, url: link.url, sentAt: null, pending: true } };
   };
 
   /** The request may be a draft or queued: it counts as sent (reminder clock) once the outbox row is sent. */
@@ -380,6 +399,12 @@ export const createPaymentPoints = (api) => {
   const allPartsDone = (ctx) =>
     ctx.phases.length > 0 && ctx.phases.every((phase) => phase.status === PHASE_STATUS.APPROVED && phase.paymentStepStatus === PAYMENT_STEP.CONFIRMED);
 
+  /** Round 5 (P5): every part of the plan itself (not the paid extra parts) is approved and confirmed. */
+  const corePartsDone = (ctx) => {
+    const core = ctx.phases.filter((phase) => !isExtraPhase(phase));
+    return core.length > 0 && core.every((phase) => phase.status === PHASE_STATUS.APPROVED && phase.paymentStepStatus === PAYMENT_STEP.CONFIRMED);
+  };
+
   const isPaidInFull = (plan) => !plan || Boolean(plan.isFullyPaid) || Boolean(plan.isSubadminBypassed);
 
   const handoverLinks = (ctx) => {
@@ -414,8 +439,10 @@ export const createPaymentPoints = (api) => {
       textFor(ctx, "handover.intro", { name, label: clientLabel(ctx) }, SENDER_ROLE.CLIENT),
       links.length ? ctx.t("handover.files", { links: links.join("\n") }) : ctx.t("handover.files_none"),
       ctx.t("handover.guide"),
+      ctx.t("handover.logins"), // round 5 (P1): where the logins are, never a password
       /^https?:\/\//i.test(reviewsUrl) ? ctx.t("handover.review", { link: reviewsUrl }) : "",
-      ctx.t("handover.offer", { offer: ctx.t(`offer.${kind}`) }),
+      // Round 5 (P1): Rules → "Offer another service at handover" (off unless switched on).
+      ctx.rules?.handoverOffer === true ? ctx.t("handover.offer", { offer: ctx.t(`offer.${kind}`) }) : "",
     ].filter(Boolean);
     // Round 4 (F): a monthly project hands over each month's work once (month 2 on: its own key).
     const month = Number(ctx.settings?.billing?.month) || 0;
@@ -462,7 +489,23 @@ export const createPaymentPoints = (api) => {
   };
 
   // ---------------- after the client approves a part ----------------
+  /**
+   * Round 5 (P5): the client approved a paid extra part. It was paid before it started, so nothing is confirmed in
+   * Catalance and no installment is asked; the handover follows when it was the last open part.
+   */
+  const afterExtraApproval = async (ctx, phase) => {
+    await updatePhase(ctx, phase, { paymentStepStatus: PAYMENT_STEP.CONFIRMED }, "the client approved paid extra work (paid before it started)");
+    if (typeof onExtraApproved === "function") await onExtraApproved(ctx, phase);
+    const { plan } = await loadMoney(ctx);
+    if (allPartsDone(ctx) && isPaidInFull(plan)) {
+      await sendHandover(ctx);
+      return { extra: true, handover: true };
+    }
+    return { extra: true };
+  };
+
   const afterApproval = async (ctx, phase) => {
+    if (isExtraPhase(phase)) return afterExtraApproval(ctx, phase); // round 5 (P5)
     const pmConfirms = ctx.rules?.pmConfirmsApproval === true;
     if (pmConfirms) {
       await raiseEscalation(ctx, phaseReadySpec({ projectTitle: ctx.project.title, phase }));
@@ -494,7 +537,7 @@ export const createPaymentPoints = (api) => {
       return { next: next.id, waiting: false };
     }
 
-    const later = ctx.phases.some((item) => item.order > phase.order && item.status !== PHASE_STATUS.APPROVED);
+    const later = ctx.phases.some((item) => item.order > phase.order && item.status !== PHASE_STATUS.APPROVED && !isExtraPhase(item)); // round 5 (P5): not the extra parts
     if (later) {
       await toClient(ctx, { kind: OUTBOX_KIND.THANKS, key: "thanks.soon", vars: { name, phase: quoted(phase.name) }, subjectKey: "subject.thanks", dedupeKey: `thanks:${phase.id}` });
       return { next: null };
@@ -505,7 +548,7 @@ export const createPaymentPoints = (api) => {
       return { handover: true };
     }
     const due = refunded ? null : askableInstallment(plan);
-    if (due && allPartsDone(ctx)) {
+    if (due && corePartsDone(ctx)) { // round 5 (P5): a running extra part does not delay the final payment
       await requestPayment(ctx, plan, due, { key: "pay.request_final", approvedPhase: phase });
       return { finalPayment: due.sequence };
     }
@@ -524,7 +567,7 @@ export const createPaymentPoints = (api) => {
   const releaseParts = async (ctx, plan) => {
     const state = stateOf(ctx);
     for (const phase of ctx.phases) {
-      if (phase.status !== PHASE_STATUS.AWAITING_PAYMENT) continue;
+      if (phase.status !== PHASE_STATUS.AWAITING_PAYMENT || isExtraPhase(phase)) continue;
       if (unpaidInstallmentBefore(plan, phaseOrderOf(ctx, plan, phase))) continue;
       const held = state.held[phase.id] || null;
       await startPart(ctx, phase, held?.sequence ? `the client paid installment ${held.sequence}` : "nothing is waiting for payment any more");
@@ -540,7 +583,7 @@ export const createPaymentPoints = (api) => {
     if (!due) return [];
     const held = [];
     for (const phase of ctx.phases) {
-      if (phase.status !== PHASE_STATUS.IN_PROGRESS) continue;
+      if (phase.status !== PHASE_STATUS.IN_PROGRESS || isExtraPhase(phase)) continue; // round 5 (P5): paid extra parts never wait
       if (phaseOrderOf(ctx, plan, phase) <= Number(due.dueAfterCompletedPhases)) continue;
       await holdPart(ctx, phase, due, `waits for the client's payment (installment ${due.sequence} is due)`);
       held.push(phase);
@@ -589,17 +632,27 @@ export const createPaymentPoints = (api) => {
     const link = await linkFor(ctx, due);
     const vars = { ...moneyVars(ctx, due, link.url), next: nextWords(ctx, partAfter(ctx, plan, due)) };
     const number = list.length + 1;
+    // Counted once the message is written (in the morning run: when the one morning message goes out).
+    let counted = false;
+    const count = async (result) => {
+      counted = true;
+      if (result?.skipped && result.skipped !== "blocked") return;
+      const fresh = stateOf(ctx);
+      const current = Array.isArray(fresh.reminders[seq]) ? [...fresh.reminders[seq]] : [];
+      if (current.some((item) => item.dateKey === today)) return;
+      current.push({ at: ctx.now.toISOString(), dateKey: today, number, outboxId: outboxRowOf(result)?.id || null, status: statusOf(result) });
+      fresh.reminders[seq] = current;
+      logChange(ctx, { entity: "payment", installment: due.sequence, action: "reminder", number, status: statusOf(result) });
+    };
     const result = await toClient(ctx, {
       kind: OUTBOX_KIND.PAYMENT_REMINDER,
       key: "pay.reminder",
       vars,
       subjectKey: "subject.payment_reminder",
       dedupeKey: `pay:remind:${seq}:${number}`,
+      after: count,
     });
-    if (result?.skipped && result.skipped !== "blocked") return result;
-    list.push({ at: ctx.now.toISOString(), dateKey: today, number, outboxId: outboxRowOf(result)?.id || null, status: statusOf(result) });
-    state.reminders[seq] = list;
-    logChange(ctx, { entity: "payment", installment: due.sequence, action: "reminder", number, status: statusOf(result) });
+    if (!counted && !result?.deferred) await count(result || {}); // a sender that does not run `after`
     return result;
   };
 

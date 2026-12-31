@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import dns from "node:dns";
 
 import { runAiPmSimulation, SIMULATION_SCENARIOS, SIMULATION_LIMITS, listSimulationServices } from "../brain/simulator.js";
+import { everyEventTo } from "../event-handling.js";
 import { createSandboxPrisma } from "../brain/sandbox-world.js";
 import { createComposer } from "../composer.js";
 
@@ -15,6 +16,8 @@ import { createComposer } from "../composer.js";
 
 const scenario = (id) => SIMULATION_SCENARIOS.find((item) => item.id === id);
 const lastStep = (result) => result.steps[result.steps.length - 1];
+// Round 5 (P2): tests of the manager's alerts run with every event set to "The manager" (Rules → Who handles each event).
+const MANAGER = { settings: everyEventTo("manager") };
 const allMessages = (result) => result.steps.flatMap((step) => step.messages);
 const NOT_READ_WARNING = /does not read the training yet/;
 
@@ -296,23 +299,34 @@ test("a team-reworded daily intro (content.messages) appears in the morning mess
   if (daily.trace?.overrides) assert.ok(daily.trace.overrides.includes("daily.intro"));
 });
 
-// WS-B1: the client now always gets the fixed holding reply (never an AI answer about money).
-test("a money question goes to a person as MONEY, and the client gets only the holding reply", async () => {
+// WS-B1: the client always gets the fixed holding reply for what the AI does not answer. Round 5 (P5): with Rules
+// "The AI answers payment questions" (on by default) the payment part is answered from the plan with fixed texts;
+// the discount still goes to a person. With the rule off, the whole message goes to a person as before.
+test("a money question: the payment part is answered from the plan, the discount goes to a person as MONEY", async () => {
   for (const useAi of [false, true]) {
-    const result = await runAiPmSimulation({ steps: scenario("client-money").steps, useAi, llm: useAi ? createFakeLlm() : null });
+    const result = await runAiPmSimulation({ content: MANAGER, steps: scenario("client-money").steps, useAi, llm: useAi ? createFakeLlm() : null });
     const step = lastStep(result);
     assert.deepEqual(step.reads.map((read) => read.type), ["MONEY"]);
-    assert.ok(step.escalations.some((escalation) => escalation.type === "MONEY"), `useAi=${useAi}`);
+    const decision = step.escalations.find((escalation) => escalation.type === "MONEY");
+    assert.ok(decision, `useAi=${useAi}`);
     const toClient = step.messages.filter((message) => message.to === "CLIENT");
-    assert.deepEqual(toClient.map((message) => message.kind), ["HOLDING"], "only the holding reply goes to the client");
-    assert.match(toClient[0].body, /^Good question\. Our team will reply about payments shortly \(Mon to Sat, 9am to 9pm\)\.$/);
-    assert.equal(toClient[0].status, "SENT", "sent even though client messages are drafts in the Test lab");
+    assert.deepEqual(toClient.map((message) => message.kind), ["MONEY_ANSWER", "HOLDING"], "the plan's answer, then the holding reply for the discount");
+    assert.match(toClient[0].body, /The next payment, ₹[\d,]+ \+ ₹[\d,]+ GST = ₹[\d,]+, is due/);
+    assert.equal(toClient[0].status, "SENT", "a fixed payment text: sent even though client messages are drafts in the Test lab");
+    assert.ok(!/discount/i.test(toClient[0].body), "the discount is never answered");
+    assert.match(toClient[1].body, /^Good question\. Our team will reply about payments shortly \(Mon to Sat, 9am to 9pm\)\.$/);
+    assert.equal(toClient[1].status, "SENT", "sent even though client messages are drafts in the Test lab");
     assert.ok(!allMessages(result).some((message) => message.kind === "ANSWER"));
     const alert = step.messages.find((message) => message.kind === "ESCALATION");
     assert.equal(alert.to, "PM");
     // Round 3: alerts to the PM are grouped per project, so the alert waits 2 minutes in the queue.
     assert.equal(alert.status, "QUEUED");
   }
+  // Rules "The AI answers payment questions" off: only the holding reply, as before round 5.
+  const off = await runAiPmSimulation({ content: { settings: { ...MANAGER.settings, moneyAnswers: false } }, steps: scenario("client-money").steps });
+  const offStep = lastStep(off);
+  assert.deepEqual(offStep.messages.filter((message) => message.to === "CLIENT").map((message) => message.kind), ["HOLDING"]);
+  assert.ok(offStep.escalations.some((escalation) => escalation.type === "MONEY"));
 });
 
 test("an FAQ in the training answers a matching client question", async (t) => {
@@ -357,8 +371,11 @@ test("the project details answer a question when the AI is on; with it off the q
   if (!step.messages.some((message) => message.kind === "ANSWER")) assert.ok(step.escalations.some((escalation) => escalation.type === "UNCLEAR"));
 });
 
+// Round 5 (P1): the client approving task by task is Rules → Client approves "Each task" (the default is once for each part).
+const PER_TASK = { settings: { clientApproves: "per_task" } };
+
 test("expert finishes a task: link checked, client asked, Approve completes it", async () => {
-  const result = await runAiPmSimulation({ steps: scenario("expert-finishes-task").steps });
+  const result = await runAiPmSimulation({ content: PER_TASK, steps: scenario("expert-finishes-task").steps });
   const [, daily, done, approve, nextDay] = result.steps;
   assert.equal(daily.at, "Tue 10:00");
   assert.equal(done.at, "Tue 10:10");
@@ -376,6 +393,21 @@ test("expert finishes a task: link checked, client asked, Approve completes it",
   assert.ok(!/sitemap/i.test(list), "a finished task is not sent again");
   const task = result.project.phases[0].tasks.find((item) => /sitemap/.test(item.title));
   assert.equal(task.status, "COMPLETED");
+});
+
+test("round 5: once for each part (the default): a finished task is not put to the client, Approve waits for the whole part", async () => {
+  const result = await runAiPmSimulation({ steps: scenario("expert-finishes-task").steps });
+  const [, , done, approve, nextDay] = result.steps;
+  assert.ok(done.changes.some((change) => /sitemap” is now done \(link checked\)/.test(change)), done.changes.join(" | "));
+  assert.equal(done.messages.filter((message) => message.kind === "APPROVAL_REQUEST").length, 0, "no approval request for one task");
+  assert.equal(approve.problem, undefined);
+  assert.ok(approve.changes.some((change) => /approves once for the whole part/.test(change)), approve.changes.join(" | "));
+  assert.ok(!approve.changes.some((change) => /approved by the client and complete/.test(change)));
+  const list = nextDay.messages.find((message) => message.kind === "DAILY_TASKS").body;
+  assert.ok(!/sitemap/i.test(list), "a finished task is not sent again");
+  const task = result.project.phases[0].tasks.find((item) => /sitemap/.test(item.title));
+  assert.equal(task.status, "VERIFIED", "finished and checked, completed with its part");
+  assert.ok(!result.warnings.some((warning) => /did not go through/.test(warning)), result.warnings.join(" | "));
 });
 
 // WS-B2 (intended change): the website's first part has steps that need the client (access, logo and
@@ -511,7 +543,7 @@ test("client asks for changes: a change task in the client's words, change round
 // WS-C: reminder at 15:00, alert the same evening (19:00), firm reminder after 48 hours, takeover and a
 // note to the client after 72 hours (was: reminder at 17:00, alert a working day later).
 test("silent expert: reminder at 15:00, alert the same evening, firm reminder, then takeover", async () => {
-  const result = await runAiPmSimulation({ steps: scenario("silent-expert").steps });
+  const result = await runAiPmSimulation({ content: MANAGER, steps: scenario("silent-expert").steps });
   assert.deepEqual(result.steps.map((step) => step.at), ["Mon 10:00", "Tue 10:00", "Tue 15:00", "Tue 19:00", "Wed 10:00", "Thu 10:00", "Fri 10:00"]);
   assert.match(result.steps[3].label, /Evening check \(19:00\)/);
   assert.ok(result.steps[2].messages.some((message) => message.kind === "REMINDER" && message.to === "FREELANCER"));
@@ -586,6 +618,7 @@ test("the real prisma is only read: DB SOPs win, nothing is ever written", async
   const db = makeReadOnlyPrisma({ sops: [TEAM_WEBSITE_SOP] });
   const result = await runAiPmSimulation({
     prisma: db.prisma,
+    content: PER_TASK,
     steps: [{ action: "start" }, { action: "daily" }, { actor: "expert", text: "Home page design is done, here is the link https://example.com/home" }, { action: "approve" }],
   });
   assert.equal(result.project.serviceName, "Website (team version)");

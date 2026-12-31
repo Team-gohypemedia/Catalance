@@ -109,6 +109,9 @@ import {
   deleteAdminTool,
 } from "../controllers/adminMarketplaceFilters.controller.js";
 import {
+  exportAiUsage,
+  getAiUsageBreakdown,
+  getAiUsageOptions,
   getAiUsageRecords,
   getAiUsageSummary,
 } from "../controllers/adminAiUsage.controller.js";
@@ -125,6 +128,9 @@ router.use((req, res, next) => {
 
 router.get("/stats", getDashboardStats);
 router.get("/ai-usage/summary", getAiUsageSummary);
+router.get("/ai-usage/breakdown", getAiUsageBreakdown);
+router.get("/ai-usage/options", getAiUsageOptions);
+router.get("/ai-usage/export", exportAiUsage);
 router.get("/ai-usage", getAiUsageRecords);
 router.get("/contact-inquiries", getContactInquiries);
 router.get(
