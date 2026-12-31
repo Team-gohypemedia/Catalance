@@ -13,9 +13,16 @@ import { keepCommissionSnapshot, withCommissionSnapshot } from "../modules/proje
 import { currentCommissionPercent } from "../modules/projects/commission-setting.js";
 import {
   QUOTE_PRICING_PLAN_VERSION,
+  isProjectPaidOrActivated,
   presentProjectPricingForViewer,
   resolveFreelancerPayFromClientPrice,
 } from "../modules/projects/project-pricing.js";
+import {
+  PROJECT_STATUS as AI_PM_STATUS,
+  RUN_KIND as AI_PM_RUN_KIND,
+  isAiPmEnabled,
+} from "../modules/ai-pm/constants.js";
+import { announcePmProjectUpdate } from "./pm.module.controller.js";
 import {
   CLIENT_CREATABLE_PROJECT_STATUSES,
   buildDraftProjectDedupWhere,
@@ -1307,6 +1314,29 @@ export const listProjects = asyncHandler(async (req, res) => {
   }
 });
 
+const PROJECT_READ_ANY_ROLES = new Set(["ADMIN", "SUBADMIN"]);
+
+/**
+ * May this user read the project (GET /projects/:id)? `project` carries ownerId, managerId and all its
+ * proposals; `user` the viewer's role and extra roles.
+ * Callers in src/ (checked): the client's project page, notepad, staging and audit pages and the
+ * payment helper (owner); the expert's notepad on their project page (accepted expert); Admin and
+ * Subadmin screens; the AI PM and the PM portal use their own /ai-pm and /pm routes.
+ */
+export const canViewProject = (project, { userId, user } = {}) => {
+  if (!project || !userId) return false;
+  const viewerId = String(userId);
+  const roles = [user?.role, ...(Array.isArray(user?.roles) ? user.roles : [])].map((role) =>
+    String(role || "").trim().toUpperCase()
+  );
+  if (roles.some((role) => PROJECT_READ_ANY_ROLES.has(role))) return true;
+  if (String(project.ownerId || "") === viewerId) return true;
+  if (String(project.managerId || "") === viewerId) return true;
+  return (Array.isArray(project.proposals) ? project.proposals : []).some(
+    (proposal) => String(proposal?.freelancerId || "") === viewerId
+  );
+};
+
 export const getProject = asyncHandler(async (req, res) => {
   const userId = req.user?.sub;
   const { id } = req.params;
@@ -1317,11 +1347,15 @@ export const getProject = asyncHandler(async (req, res) => {
 
   const userRolePromise = prisma.user.findUnique({
     where: { id: userId },
-    select: { role: true },
+    select: { role: true, roles: true },
   });
   let project = await getProjectForResponse(id);
+  const user = await userRolePromise;
 
-  if (!project) {
+  // Who may read a project: its client (owner), any expert with a proposal on it (any status, so
+  // invites and pending quotes still open), its manager, and Admin / Subadmin. Everyone else gets the
+  // same 404 as a missing project, so an id never confirms that a project exists.
+  if (!project || !canViewProject(project, { userId, user })) {
     throw new AppError("Project not found", 404);
   }
 
@@ -1336,12 +1370,6 @@ export const getProject = asyncHandler(async (req, res) => {
       ...project,
       manager: null,
     };
-  }
-
-  const user = await userRolePromise;
-
-  if (user?.role === "PROJECT_MANAGER" && project.managerId !== userId) {
-    throw new AppError("Access denied. You are not assigned to this project.", 403);
   }
 
   const hydratedProject = presentProjectPricingForViewer(hydrateProjectForResponse(project), {
@@ -2842,8 +2870,30 @@ export const getKanbanTasks = asyncHandler(async (req, res) => {
   const { id } = req.params;
   if (!userId) throw new AppError("Authentication required", 401);
 
-  // Basic access check (anyone who can view the project can view tasks for now, or restrict to participants)
-  // For safety, let's keep it simple: if you can view the project, you can view tasks.
+  // Only the project's people see its tasks: the client (owner), the accepted expert, the project's
+  // manager, and Admin/Subadmin (the same people updateProject and listProjects let in).
+  const [viewer, project] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { role: true } }),
+    prisma.project.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        ownerId: true,
+        managerId: true,
+        proposals: { where: { status: "ACCEPTED" }, select: { freelancerId: true } },
+      },
+    }),
+  ]);
+  if (!project) throw new AppError("Project not found", 404);
+  const viewerRole = String(viewer?.role || "").toUpperCase();
+  const canSeeTasks =
+    viewerRole === "ADMIN" ||
+    viewerRole === "SUBADMIN" ||
+    String(project.ownerId || "") === String(userId) ||
+    String(project.managerId || "") === String(userId) ||
+    (project.proposals || []).some((proposal) => String(proposal.freelancerId || "") === String(userId));
+  if (!canSeeTasks) throw new AppError("Access denied. You are not part of this project.", 403);
+
   const tasks = await prisma.projectTask.findMany({
     where: { projectId: id },
     orderBy: { createdAt: "asc" }
@@ -2938,7 +2988,11 @@ export const releaseEscrow = asyncHandler(async (req, res) => {
   const userId = req.user?.sub;
   const { id } = req.params;
   if (!userId) throw new AppError("Authentication required", 401);
-  await requirePmOrAdmin(userId, id);
+  // Admin only: it marks a payment as paid (with a fixed 50% fee below) and no screen calls it.
+  const actor = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+  if (String(actor?.role || "").toUpperCase() !== "ADMIN") {
+    throw new AppError("Access denied. Only an admin can release escrow.", 403);
+  }
 
   const project = await prisma.project.findUnique({
     where: { id },
@@ -3023,35 +3077,292 @@ export const releaseEscrow = asyncHandler(async (req, res) => {
   });
 });
 
-// --- Freelancer Reassignment Flow ---
+// --- Pause / resume the whole project (Admin or the project's PM) ---
+// POST /projects/:id/pause { reason? } and POST /projects/:id/resume { reason? } → { data, message, aiPm, notified }.
+// The status before the pause is kept in the project's audit trail (EngagementAdminAuditLog, action
+// PROJECT_PAUSED, oldValue.status: the same table as manual payments, refunds and expert changes), and
+// resume puts it back. Without that record: IN_PROGRESS when paid (or staff-activated), AWAITING_PAYMENT
+// when an expert is hired but nothing is paid, else OPEN (project-lifecycle.js: only a payment makes a
+// project IN_PROGRESS).
+// A running AI PM (AiPmProject ACTIVE) is paused with the project, through the AI PM engine like
+// AI PM Control's Pause (or, when the engine is off, the same status change and MANUAL run-log entry).
+// Resume restarts it only when this pause paused it and nobody paused or resumed it by hand since.
+
+const PROJECT_PAUSE_REASON_MAX = 300;
+const PROJECT_PAUSED_AUDIT_ACTION = "PROJECT_PAUSED";
+const PROJECT_RESUMED_AUDIT_ACTION = "PROJECT_RESUMED";
+const RESUMABLE_PROJECT_STATUSES = new Set(["DRAFT", "OPEN", "AWAITING_PAYMENT", "IN_PROGRESS"]);
+
+const readPauseReason = (body) => {
+  const raw = body?.reason;
+  if (raw === undefined || raw === null) return "";
+  if (typeof raw !== "string") throw new AppError("The reason must be text.", 400);
+  const reason = raw.replace(/\s+/g, " ").trim();
+  if (reason.length > PROJECT_PAUSE_REASON_MAX) {
+    throw new AppError(`The reason can be at most ${PROJECT_PAUSE_REASON_MAX} characters.`, 400);
+  }
+  return reason;
+};
+
+const asSentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
+const toValidDate = (value) => {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+/** The status a paused project goes back to when no pause record says what it was. */
+export const derivePausedProjectResumeStatus = (project = {}) => {
+  if (isProjectPaidOrActivated(project)) return "IN_PROGRESS";
+  const hired = (Array.isArray(project?.proposals) ? project.proposals : []).some(
+    (proposal) => String(proposal?.status || "").toUpperCase() === "ACCEPTED"
+  );
+  return hired ? "AWAITING_PAYMENT" : "OPEN";
+};
+
+const writeProjectAuditEntry = async (data) => {
+  if (typeof prisma.engagementAdminAuditLog?.create !== "function") return null;
+  try {
+    return await prisma.engagementAdminAuditLog.create({ data });
+  } catch (error) {
+    console.warn(`[Projects] Could not record ${data?.action} for ${data?.entityId}:`, error?.message || error);
+    return null;
+  }
+};
+
+/** The PROJECT_PAUSED entry of the current pause (null when the latest pause/resume entry is a resume). */
+const findCurrentPauseRecord = async (projectId) => {
+  if (typeof prisma.engagementAdminAuditLog?.findFirst !== "function") return null;
+  try {
+    const latest = await prisma.engagementAdminAuditLog.findFirst({
+      where: {
+        entityType: "PROJECT",
+        entityId: String(projectId),
+        action: { in: [PROJECT_PAUSED_AUDIT_ACTION, PROJECT_RESUMED_AUDIT_ACTION] },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    return latest?.action === PROJECT_PAUSED_AUDIT_ACTION ? latest : null;
+  } catch (error) {
+    console.warn("[Projects] Could not read the pause record:", error?.message || error);
+    return null;
+  }
+};
+
+/**
+ * Pauses or resumes an AI PM project. Through the AI PM engine when it runs on this server (its lock and
+ * run log, as AI PM Control's Pause / Resume); otherwise the same status change and MANUAL run-log entry
+ * as the engine's manualChange. true when this call changed the status.
+ */
+const changeAiPmStatus = async ({ aiProjectId, action, userId }) => {
+  const from = action === "pause" ? AI_PM_STATUS.ACTIVE : AI_PM_STATUS.PAUSED;
+  const to = action === "pause" ? AI_PM_STATUS.PAUSED : AI_PM_STATUS.ACTIVE;
+  if (isAiPmEnabled()) {
+    try {
+      const { getAiPm } = await import("../modules/ai-pm/index.js");
+      const engine = getAiPm();
+      if (typeof engine?.[action] === "function") {
+        await engine[action](aiProjectId, { userId });
+        return true;
+      }
+    } catch (error) {
+      if (Number(error?.statusCode) === 400) return false; // no longer ACTIVE / PAUSED
+      console.warn(`[Projects] AI PM ${action} through the engine failed; saving it directly:`, error?.message || error);
+    }
+  }
+  const now = new Date();
+  const result = await prisma.aiPmProject.updateMany({ where: { id: aiProjectId, status: from }, data: { status: to } });
+  if (Number(result?.count) !== 1) return false;
+  await prisma.aiPmRunLog
+    .create({
+      data: {
+        aiProjectId,
+        kind: AI_PM_RUN_KIND.MANUAL,
+        trigger: `${action}${userId ? `:${userId}` : ""}`,
+        startedAt: now,
+        finishedAt: now,
+        changes: [
+          { at: now.toISOString(), entity: "project", id: aiProjectId, action, by: userId || null, set: { status: to }, via: `project_${action}` },
+        ],
+      },
+    })
+    .catch((error) => console.warn("[Projects] AI PM run log not written:", error?.message || error));
+  return true;
+};
+
+const pauseAiPmWithProject = async ({ projectId, userId }) => {
+  const none = { present: false, aiProjectId: null, paused: false, status: null, previousStatus: null, pausedAt: null };
+  if (typeof prisma.aiPmProject?.findUnique !== "function") return none;
+  try {
+    const aiProject = await prisma.aiPmProject.findUnique({ where: { projectId }, select: { id: true, status: true } });
+    if (!aiProject) return none;
+    const base = { ...none, present: true, aiProjectId: aiProject.id, status: aiProject.status, previousStatus: aiProject.status };
+    if (aiProject.status !== AI_PM_STATUS.ACTIVE) return base;
+    const paused = await changeAiPmStatus({ aiProjectId: aiProject.id, action: "pause", userId });
+    return paused ? { ...base, paused: true, status: AI_PM_STATUS.PAUSED, pausedAt: new Date().toISOString() } : base;
+  } catch (error) {
+    console.warn("[Projects] Could not pause the AI project manager:", error?.message || error);
+    return none;
+  }
+};
+
+const resumeAiPmAfterProjectPause = async ({ projectId, userId, pauseRecord }) => {
+  const result = { present: false, aiProjectId: null, resumed: false, status: null, reason: null };
+  if (typeof prisma.aiPmProject?.findUnique !== "function") return result;
+  try {
+    const aiProject = await prisma.aiPmProject.findUnique({ where: { projectId }, select: { id: true, status: true } });
+    if (!aiProject) return result;
+    Object.assign(result, { present: true, aiProjectId: aiProject.id, status: aiProject.status });
+    const marker = pauseRecord?.newValue && typeof pauseRecord.newValue === "object" ? pauseRecord.newValue : {};
+    if (!marker.aiPmPaused || String(marker.aiProjectId || "") !== String(aiProject.id)) {
+      return { ...result, reason: "not_paused_by_project" };
+    }
+    if (aiProject.status !== AI_PM_STATUS.PAUSED) return { ...result, reason: "not_paused" };
+    const since = toValidDate(marker.aiPmPausedAt) || toValidDate(pauseRecord?.createdAt);
+    if (since && typeof prisma.aiPmRunLog?.findFirst === "function") {
+      const byHand = await prisma.aiPmRunLog.findFirst({
+        where: {
+          aiProjectId: aiProject.id,
+          kind: AI_PM_RUN_KIND.MANUAL,
+          startedAt: { gt: since },
+          OR: [{ trigger: { startsWith: "pause" } }, { trigger: { startsWith: "resume" } }],
+        },
+        select: { id: true },
+      });
+      if (byHand) return { ...result, reason: "changed_by_hand" };
+    }
+    const resumed = await changeAiPmStatus({ aiProjectId: aiProject.id, action: "resume", userId });
+    return resumed ? { ...result, resumed: true, status: AI_PM_STATUS.ACTIVE } : { ...result, reason: "not_paused" };
+  } catch (error) {
+    console.warn("[Projects] Could not resume the AI project manager:", error?.message || error);
+    return { ...result, reason: "error" };
+  }
+};
+
+const loadProjectForPause = (id) =>
+  prisma.project.findUnique({
+    where: { id },
+    include: {
+      proposals: {
+        where: { status: "ACCEPTED" },
+        select: { freelancerId: true, status: true, coverLetter: true },
+      },
+    },
+  });
 
 export const pauseProject = asyncHandler(async (req, res) => {
   const userId = req.user?.sub;
   const { id } = req.params;
   if (!userId) throw new AppError("Authentication required", 401);
   await requirePmOrAdmin(userId, id);
+  const reason = readPauseReason(req.body);
 
-  const project = await prisma.project.findUnique({
-    where: { id },
-    include: {
-      proposals: {
-        where: { status: "ACCEPTED" },
-        select: { freelancerId: true },
-      },
-    },
-  });
+  const project = await loadProjectForPause(id);
+  if (!project) throw new AppError("Project not found", 404);
+  const previousStatus = String(project.status || "").toUpperCase();
+  if (previousStatus === "PAUSED") throw new AppError("This project is already paused.", 400);
+  if (previousStatus === "COMPLETED") throw new AppError("This project is completed, so it can't be paused.", 400);
 
-  const updated = await prisma.project.update({
-    where: { id },
-    data: { status: "PAUSED" }
-  });
+  const changed = await prisma.project.updateMany({ where: { id, status: project.status }, data: { status: "PAUSED" } });
+  if (Number(changed?.count) !== 1) {
+    throw new AppError("The project's status changed just now. Refresh and try again.", 409);
+  }
+  const updated = await prisma.project.findUnique({ where: { id } });
 
-  const pausedFreelancerId = project?.proposals?.[0]?.freelancerId;
+  const pausedFreelancerId = project.proposals?.[0]?.freelancerId;
   if (pausedFreelancerId) {
     await syncFreelancerOpenToWorkStatus(pausedFreelancerId).catch(() => null);
   }
 
-  res.json({ data: updated, message: "Project has been paused." });
+  const aiPm = await pauseAiPmWithProject({ projectId: id, userId });
+  await writeProjectAuditEntry({
+    adminId: userId,
+    targetUserId: project.ownerId || null,
+    action: PROJECT_PAUSED_AUDIT_ACTION,
+    entityType: "PROJECT",
+    entityId: id,
+    oldValue: { status: previousStatus, aiPmStatus: aiPm.previousStatus },
+    newValue: { status: "PAUSED", aiPmPaused: aiPm.paused, aiProjectId: aiPm.aiProjectId, aiPmPausedAt: aiPm.pausedAt },
+    reason: reason ? `Paused. Reason: ${reason}` : "Paused.",
+  });
+
+  const notified = await announcePmProjectUpdate({
+    projectId: id,
+    actorId: userId,
+    title: "Project paused",
+    text: reason
+      ? `This project is paused for now. Reason: ${asSentence(reason)} We'll let you know when it continues.`
+      : "This project is paused for now. We'll let you know when it continues.",
+  });
+
+  res.json({
+    data: updated,
+    message: aiPm.paused ? "Project has been paused. The AI project manager is paused too." : "Project has been paused.",
+    aiPm: { present: aiPm.present, paused: aiPm.paused, status: aiPm.status },
+    notified,
+  });
+});
+
+export const resumeProject = asyncHandler(async (req, res) => {
+  const userId = req.user?.sub;
+  const { id } = req.params;
+  if (!userId) throw new AppError("Authentication required", 401);
+  await requirePmOrAdmin(userId, id);
+  const reason = readPauseReason(req.body);
+
+  const project = await loadProjectForPause(id);
+  if (!project) throw new AppError("Project not found", 404);
+  if (String(project.status || "").toUpperCase() !== "PAUSED") {
+    throw new AppError("This project is not paused, so there is nothing to resume.", 400);
+  }
+
+  const pauseRecord = await findCurrentPauseRecord(id);
+  const recordedStatus = String(pauseRecord?.oldValue?.status || "").toUpperCase();
+  const statusSource = RESUMABLE_PROJECT_STATUSES.has(recordedStatus) ? "recorded" : "derived";
+  const nextStatus = statusSource === "recorded" ? recordedStatus : derivePausedProjectResumeStatus(project);
+
+  const changed = await prisma.project.updateMany({ where: { id, status: "PAUSED" }, data: { status: nextStatus } });
+  if (Number(changed?.count) !== 1) {
+    throw new AppError("The project's status changed just now. Refresh and try again.", 409);
+  }
+  const updated = await prisma.project.findUnique({ where: { id } });
+
+  const resumedFreelancerId = project.proposals?.[0]?.freelancerId;
+  if (resumedFreelancerId) {
+    await syncFreelancerOpenToWorkStatus(resumedFreelancerId).catch(() => null);
+  }
+
+  const aiPm = await resumeAiPmAfterProjectPause({ projectId: id, userId, pauseRecord });
+  await writeProjectAuditEntry({
+    adminId: userId,
+    targetUserId: project.ownerId || null,
+    action: PROJECT_RESUMED_AUDIT_ACTION,
+    entityType: "PROJECT",
+    entityId: id,
+    oldValue: { status: "PAUSED" },
+    newValue: { status: nextStatus, statusSource, aiPmResumed: aiPm.resumed, aiProjectId: aiPm.aiProjectId },
+    reason: reason ? `Resumed. Reason: ${reason}` : "Resumed.",
+  });
+
+  const notified = await announcePmProjectUpdate({
+    projectId: id,
+    actorId: userId,
+    title: "Project moving again",
+    text: reason ? `This project is moving again. ${asSentence(reason)}` : "This project is moving again.",
+  });
+
+  const aiPmNote = aiPm.resumed
+    ? " The AI project manager is running again."
+    : aiPm.present && aiPm.status === AI_PM_STATUS.PAUSED
+      ? " The AI project manager stays paused: resume it in AI PM Control."
+      : "";
+  res.json({
+    data: updated,
+    message: `Project has been resumed.${aiPmNote}`,
+    status: { from: "PAUSED", to: nextStatus, source: statusSource },
+    aiPm: { present: aiPm.present, resumed: aiPm.resumed, status: aiPm.status },
+    notified,
+  });
 });
 
 export const removeFreelancer = asyncHandler(async (req, res) => {

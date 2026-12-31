@@ -14,7 +14,8 @@ import { Switch } from "@/components/ui/switch";
  * Small block on the PM project page: start the AI project manager (only when a freelancer is hired)
  * or open it when it already runs. Shows nothing when the AI PM API is not available.
  */
-export const AiPmStartCard = ({ projectId, hasFreelancer }) => {
+// buttonVariant: the Start button's look (the project page shows it as an outline button).
+export const AiPmStartCard = ({ projectId, hasFreelancer, buttonVariant = "default" }) => {
   const { authFetch } = useAuth();
   const navigate = useNavigate();
   const [clientAuto, setClientAuto] = useState(false);
@@ -80,7 +81,7 @@ export const AiPmStartCard = ({ projectId, hasFreelancer }) => {
           <div>
             <p className="text-sm font-semibold text-foreground">Let the AI run daily follow-ups</p>
             <p className="max-w-xl text-xs text-muted-foreground">
-              It makes a plan from the SOP, sends the freelancer daily tasks, checks work links and updates the client.
+              It makes a plan from the work plan, sends the expert daily tasks, checks work links and updates the client.
               You stay in charge: it asks you before anything big.
             </p>
           </div>
@@ -90,7 +91,7 @@ export const AiPmStartCard = ({ projectId, hasFreelancer }) => {
             <Switch checked={clientAuto} onCheckedChange={setClientAuto} aria-label="Send client messages automatically" />
             {clientAuto ? "Client messages go out automatically" : "Client messages wait for your check"}
           </label>
-          <Button className="h-9 rounded-full px-4 text-xs font-semibold" onClick={start} disabled={starting}>
+          <Button variant={buttonVariant} className="h-9 rounded-full px-4 text-xs font-semibold" onClick={start} disabled={starting}>
             <Bot className="mr-1.5 h-3.5 w-3.5" />
             {starting ? "Starting..." : "Start AI project manager"}
           </Button>

@@ -8,26 +8,41 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
+import { formatRupees } from "@/modules/project-manager/lib/pm-plain";
+import { taskStatusLabel } from "@/modules/project-manager/lib/pm-project-view";
 
 const phaseStatusStyles = {
-  Completed: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  Approved: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  "Pending Approval": "border-blue-200 bg-blue-50 text-blue-700",
-  Locked: "border-slate-200 bg-slate-100 text-slate-700",
+  Completed: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  Approved: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  Paid: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  "Pending Approval": "border-amber-200 bg-amber-50 text-amber-900",
+  Pending: "border-sky-200 bg-sky-50 text-sky-800",
+  Locked: "border-border bg-muted text-muted-foreground",
 };
 
 const taskStatusStyles = {
-  VERIFIED: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  COMPLETED: "border-amber-200 bg-amber-50 text-amber-700",
-  PENDING: "border-primary/20 bg-primary/10 text-primary",
+  VERIFIED: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  COMPLETED: "border-amber-200 bg-amber-50 text-amber-900",
+  PENDING: "border-border bg-muted text-muted-foreground",
 };
 
 const getStatusClass = (status, type = "phase") => {
   if (type === "task") {
-    return taskStatusStyles[status] || "border-slate-200 bg-slate-100 text-slate-600";
+    return taskStatusStyles[status] || "border-border bg-muted text-muted-foreground";
   }
 
-  return phaseStatusStyles[status] || "border-slate-200 bg-slate-100 text-slate-600";
+  return phaseStatusStyles[status] || "border-border bg-muted text-muted-foreground";
+};
+
+// The status words the server sends (buildMilestonesForProject), in plain words.
+const phaseStatusLabel = (status, previousPhase) => {
+  if (status === "Completed") return "Done";
+  if (status === "Approved") return "Approved";
+  if (status === "Paid") return "Paid";
+  if (status === "Pending Approval") return "Waiting for your check";
+  if (status === "Pending") return "In progress";
+  if (status === "Locked") return previousPhase ? `Starts after part ${previousPhase}` : "Not started";
+  return status || "Not started";
 };
 
 export const PhaseAccordionItem = ({
@@ -37,181 +52,159 @@ export const PhaseAccordionItem = ({
   onHoldTask,
   onApproveTask,
   approvingTaskKey = null,
+  previousPhase = null,
 }) => {
   const totalTasks = Number(milestone.totalTasks || milestone.tasks?.length || 0);
   const verifiedCount = Number(milestone.verifiedCount || 0);
   const pendingCount = Math.max(totalTasks - verifiedCount, 0);
   const isLocked = milestone.status === "Locked";
+  const statusText = phaseStatusLabel(milestone.status, previousPhase);
+  const tasks = Array.isArray(milestone.tasks) ? milestone.tasks : [];
 
   return (
     <AccordionItem
+      id={`part-${milestone.phase}`}
       value={value}
-      className="overflow-hidden rounded-xl border border-slate-200 bg-white transition-colors data-[state=open]:border-blue-300 data-[state=open]:bg-blue-50/50 data-[state=open]:shadow-sm"
+      className="scroll-mt-24 overflow-hidden rounded-2xl border border-border/70 bg-card transition-colors last:border-b data-[state=open]:border-foreground/20 data-[state=open]:shadow-xs"
     >
-      <AccordionTrigger className="px-4 py-3 hover:bg-blue-50/60 hover:no-underline">
-        <div className="flex w-full flex-col gap-2 text-left">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+      <AccordionTrigger className="px-4 py-3 hover:bg-muted/40 hover:no-underline">
+        <div className="flex w-full min-w-0 flex-col gap-2 text-left">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-600">
-                Phase {milestone.phase}
-              </p>
-              <h4 className="mt-0.5 text-sm font-semibold text-slate-900">
-                {milestone.title}
-              </h4>
+              <p className="text-xs font-medium text-muted-foreground">Part {milestone.phase}</p>
+              <h4 className="mt-0.5 text-sm font-semibold text-foreground break-words">{milestone.title}</h4>
             </div>
             <Badge
               variant="outline"
-              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] ${getStatusClass(milestone.status)}`}
+              className={`rounded-full border px-2 py-0.5 text-xs font-medium ${getStatusClass(milestone.status)}`}
             >
               {isLocked ? (
                 <span className="inline-flex items-center gap-1">
-                  <Lock className="h-3 w-3" /> {milestone.status}
+                  <Lock className="h-3 w-3" aria-hidden="true" /> {statusText}
                 </span>
               ) : (
-                milestone.status
+                statusText
               )}
             </Badge>
           </div>
 
-          <div className="flex flex-wrap gap-2 text-[11px]">
-            <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-600">
-              Escrow: INR {Number(milestone.amount || 0).toLocaleString("en-IN")}
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            <span>Worth {formatRupees(milestone.amount || 0)}</span>
+            <span>
+              {verifiedCount} of {totalTasks} tasks checked
             </span>
-            <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
-              Verified: {verifiedCount}
-            </span>
-            <span className="rounded-full bg-primary/10 px-2.5 py-1 font-medium text-primary">
-              Pending: {pendingCount}
-            </span>
+            {pendingCount > 0 ? <span>{pendingCount} to do</span> : null}
           </div>
         </div>
       </AccordionTrigger>
 
       <AccordionContent className="px-4 pb-4">
-        <div className="grid gap-2 border-t border-slate-200 pt-3 text-xs md:grid-cols-3">
-          {verifiedCount === totalTasks && totalTasks > 0 ? (
-            <div className="rounded-lg border border-emerald-100 bg-emerald-50/80 p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-emerald-700">
-                Verified By
-              </p>
-              <p className="mt-1 text-sm font-medium text-slate-900">{milestone.verifierName}</p>
-              <p className="mt-1 text-[11px] text-slate-700">
-                {verifiedCount}/{totalTasks} tasks verified
-              </p>
-            </div>
-          ) : (
-            <div className="rounded-lg border border-primary/20 bg-primary/10/80 p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-primary">
-                Pending Verification
-              </p>
-              <p className="mt-1 text-sm font-medium text-slate-900">{milestone.verifierName}</p>
-              <p className="mt-1 text-[11px] text-slate-700">
-                {verifiedCount}/{totalTasks} tasks verified
-              </p>
-            </div>
-          )}
-
-          <div className="rounded-lg border border-primary/20 bg-primary/10/80 p-3">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-primary">
-              Stuck On
+        <div className="grid gap-2 border-t border-border/60 pt-3 text-xs md:grid-cols-3">
+          <div className="rounded-xl border border-border/60 bg-muted/30 p-3">
+            <p className="text-xs font-medium text-muted-foreground">
+              {verifiedCount === totalTasks && totalTasks > 0 ? "Checked by" : "Waiting for a check by"}
             </p>
-            <p className="mt-1 text-sm font-medium text-slate-900 break-words">
-              {milestone.stuckOn}
-            </p>
-            <p className="mt-1 text-[11px] leading-relaxed text-slate-700 break-words">
-              {milestone.stuckNote}
+            <p className="mt-1 text-sm font-medium text-foreground break-words">{milestone.verifierName}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {verifiedCount} of {totalTasks} tasks checked
             </p>
           </div>
 
-          <div className="rounded-lg border border-slate-200 bg-slate-100/90 p-3">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-slate-700">
-              Phase Status
-            </p>
+          <div className="rounded-xl border border-border/60 bg-muted/30 p-3">
+            <p className="text-xs font-medium text-muted-foreground">Blocked by</p>
+            <p className="mt-1 text-sm font-medium text-foreground break-words">{milestone.stuckOn}</p>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground break-words">{milestone.stuckNote}</p>
+          </div>
+
+          <div className="rounded-xl border border-border/60 bg-muted/30 p-3">
+            <p className="text-xs font-medium text-muted-foreground">Status</p>
             <Badge
               variant="outline"
-              className={`mt-2 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] ${getStatusClass(milestone.status)}`}
+              className={`mt-1.5 inline-flex rounded-full border px-2 py-0.5 text-xs font-medium ${getStatusClass(milestone.status)}`}
             >
-              {milestone.status}
+              {statusText}
             </Badge>
-            <p className="mt-2 text-[11px] text-slate-700">
-              Total tasks mapped: {totalTasks}
+            <p className="mt-2 text-xs text-muted-foreground">
+              {totalTasks} {totalTasks === 1 ? "task" : "tasks"} in this part
             </p>
           </div>
         </div>
 
+        {String(milestone.validationNotes || "").trim() ? (
+          <div className="mt-2 rounded-xl border border-border/60 bg-muted/30 p-3">
+            <p className="text-xs font-medium text-muted-foreground">Notes on this part</p>
+            <p className="mt-1 whitespace-pre-line text-sm text-foreground break-words">{String(milestone.validationNotes).trim()}</p>
+          </div>
+        ) : null}
+
         <div className="mt-3 space-y-2">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-slate-700">
-            Task Breakdown
-          </p>
-          {milestone.tasks.length > 0 ? (
-            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-              <div className="hidden grid-cols-[minmax(0,1fr)_160px_130px_90px] gap-3 border-b border-slate-100 bg-slate-100/80 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-700 sm:grid">
+          <p className="text-xs font-medium text-muted-foreground">Tasks</p>
+          {tasks.length > 0 ? (
+            <div className="overflow-hidden rounded-xl border border-border/60 bg-card">
+              <div className="hidden grid-cols-[minmax(0,1fr)_150px_170px_150px] gap-3 border-b border-border/60 bg-muted/40 px-3 py-2 text-xs font-medium text-muted-foreground sm:grid">
                 <span>Task</span>
-                <span>Owner</span>
+                <span>Who</span>
                 <span>Status</span>
                 <span>Action</span>
               </div>
-              {milestone.tasks.map((task) => (
+              {tasks.map((task) => (
                 <div
                   key={task.id}
-                  className="grid gap-2 border-t border-slate-100 px-3 py-2 first:border-t-0 transition-colors hover:bg-blue-50/30 sm:grid-cols-[minmax(0,1fr)_160px_130px_90px] sm:items-center sm:gap-3"
+                  className="grid gap-2 border-t border-border/60 px-3 py-2.5 first:border-t-0 sm:grid-cols-[minmax(0,1fr)_150px_170px_150px] sm:items-center sm:gap-3"
                 >
-                  <p className="text-sm font-medium text-slate-900 break-words">{task.title}</p>
-                  <p className="text-[11px] text-slate-700">{task.leadName}</p>
+                  <p className="text-sm font-medium text-foreground break-words">
+                    {task.title}
+                    {task.isHeld ? <span className="ml-2 text-xs font-normal text-amber-800">(on hold)</span> : null}
+                  </p>
+                  <p className="text-xs text-muted-foreground break-words">{task.leadName}</p>
                   <div>
-                    {task.status !== "PENDING" ? (
-                      <Badge
-                        variant="outline"
-                        className={`inline-flex w-fit rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] ${getStatusClass(task.status, "task")}`}
-                      >
-                        {task.status === "COMPLETED" ? "PENDING REVIEW" : task.status}
-                      </Badge>
-                    ) : (
-                      <span className="text-slate-300 ml-4">-</span>
-                    )}
+                    <Badge
+                      variant="outline"
+                      className={`inline-flex w-fit rounded-full border px-2 py-0.5 text-xs font-medium ${getStatusClass(task.status, "task")}`}
+                    >
+                      {taskStatusLabel(task.status)}
+                    </Badge>
                   </div>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1.5">
                     {task.status === "COMPLETED" && !task.isHeld && onApproveTask ? (
                       <Button
                         variant="outline"
-                        size="sm"
+                        size="xs"
                         disabled={Boolean(approvingTaskKey)}
                         onClick={() => onApproveTask(task.originalTaskId || task.id, milestone.phase)}
-                        className="h-6 px-2 text-[10px] font-semibold uppercase tracking-wider border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                        aria-label={`Approve task: ${task.title}`}
+                        className="rounded-full"
                       >
-                        {approvingTaskKey === task.id ? "Approving" : "Approve"}
+                        {approvingTaskKey === task.id ? "Approving..." : "Approve"}
                       </Button>
                     ) : null}
                     <Button
-                      variant="outline"
-                      size="sm"
+                      variant="ghost"
+                      size="xs"
                       onClick={() => onHoldTask(task.originalTaskId || task.id, milestone.phase, !task.isHeld)}
-                      className={`h-6 px-2 text-[10px] font-semibold uppercase tracking-wider ${
-                        task.isHeld
-                          ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                      }`}
+                      aria-label={`${task.isHeld ? "End hold on" : "Hold"} task: ${task.title}`}
+                      className="rounded-full border border-border/70"
                     >
-                      {task.isHeld ? "UNHOLD" : "HOLD"}
+                      {task.isHeld ? "End hold" : "Hold"}
                     </Button>
                   </div>
                 </div>
               ))}
             </div>
           ) : (
-            <p className="rounded-xl border border-dashed border-slate-200 bg-white px-3 py-3 text-sm text-slate-700">
-              No mapped tasks found for this phase.
+            <p className="rounded-xl border border-dashed border-border/70 bg-card px-3 py-3 text-sm text-muted-foreground">
+              No tasks in this part yet.
             </p>
           )}
         </div>
 
         {milestone.eligibleForApproval ? (
-          <div className="mt-4 flex justify-end border-t border-slate-200 pt-4">
-            <Button
-              onClick={() => onApproveMilestone(milestone.phase)}
-              className="h-9 rounded-xl bg-blue-600 px-4 text-[11px] font-semibold uppercase tracking-[0.08em] text-white hover:bg-blue-700"
-            >
-              Approve Payout
+          <div className="mt-4 flex flex-col gap-2 border-t border-border/60 pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs text-muted-foreground">
+              When the work of this part is right, approve it. The expert&apos;s payout for it can then go out.
+            </p>
+            <Button onClick={() => onApproveMilestone(milestone.phase)} className="h-9 rounded-full px-4 text-sm">
+              Approve part {milestone.phase}
             </Button>
           </div>
         ) : null}
@@ -245,8 +238,8 @@ PhaseAccordionItem.propTypes = {
   onHoldTask: PropTypes.func,
   onApproveTask: PropTypes.func,
   approvingTaskKey: PropTypes.string,
+  previousPhase: PropTypes.oneOfType([PropTypes.number, PropTypes.string]),
   value: PropTypes.string.isRequired,
 };
 
 export default PhaseAccordionItem;
-

@@ -19,6 +19,8 @@ import {
   getPmProjectDetails,
   getPmProjectMessages,
   sendPmProjectMessage,
+  listPmConversations,
+  listPmUsers,
   getPmProjectMilestones,
   listPmMeetings,
   detectPmMeetingConflicts,
@@ -39,6 +41,9 @@ import {
   holdPmProjectSop,
   holdPmProjectTask,
   approvePmProjectTask,
+  editPmProject,
+  previewPmProjectEdit,
+  exportPmReport,
 } from "../controllers/pm.module.controller.js";
 
 const pmRouter = Router();
@@ -53,11 +58,16 @@ pmRouter.get("/projects/:id/details", getPmProjectDetails);
 pmRouter.get("/projects/:id/messages", getPmProjectMessages);
 pmRouter.post("/projects/:id/messages", sendPmProjectMessage);
 pmRouter.get("/projects/:id/milestones", getPmProjectMilestones);
+pmRouter.get("/conversations", listPmConversations);
+pmRouter.get("/users", listPmUsers);
 pmRouter.put("/projects/:id/sop", updatePmProjectSop);
 pmRouter.post("/projects/:id/approve-sop", approvePmProjectSop);
 pmRouter.post("/projects/:id/hold-sop", holdPmProjectSop);
 pmRouter.post("/projects/:id/tasks/hold", holdPmProjectTask);
 pmRouter.post("/projects/:id/tasks/approve", approvePmProjectTask);
+// Edit title, description, timeline and price; the preview shows a new price's effect, saving nothing.
+pmRouter.get("/projects/:id/edit-preview", previewPmProjectEdit);
+pmRouter.patch("/projects/:id/edit", editPmProject);
 
 pmRouter.get("/meetings", listPmMeetings);
 pmRouter.post("/meetings/conflicts", detectPmMeetingConflicts);
@@ -85,6 +95,8 @@ pmRouter.post("/escalate", submitEscalation);
 
 pmRouter.get("/reports", listPmReports);
 pmRouter.post("/reports", createPmReport);
+// CSV download (before /reports/:id, which would take "export" as an id).
+pmRouter.get("/reports/export", exportPmReport);
 pmRouter.get("/reports/:id", getPmReportDetails);
 
 pmRouter.get("/reviews/:freelancerId", getInternalReviews);

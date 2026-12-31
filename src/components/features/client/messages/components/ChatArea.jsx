@@ -36,6 +36,7 @@ import MessageSquare from "lucide-react/dist/esm/icons/message-square";
 import ExternalLink from "lucide-react/dist/esm/icons/external-link";
 import CalendarIcon from "lucide-react/dist/esm/icons/calendar";
 import { cn } from "@/shared/lib/utils";
+import { isUsableMeetingLink } from "@/shared/lib/pm-workspace";
 import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 import {
   CHAT_EMOJIS,
@@ -66,6 +67,8 @@ const PREVIEWABLE_IMAGE_EXTENSIONS = new Set([
   "svg",
 ]);
 
+// PM messages carry a "[SCOPE:CLIENT|FREELANCER|BOTH]" tag for who may see them; never show the tag itself.
+const visibleMessageText = (content) => String(content || "").replace(/^\[SCOPE:\w+\]\s*/i, "").trim();
 const getFileExtension = (value = "") => {
   const match = String(value).toLowerCase().match(/\.([a-z0-9]+)(?:[?#].*)?$/);
   return match?.[1] || "";
@@ -728,10 +731,10 @@ const ChatArea = React.memo(function ChatArea({
                               : "rounded-bl-none border border-border bg-muted dark:border-white/[0.06] dark:bg-[#1d1d1d]",
                           )}>
                             {renderAttachmentBlock(message, ownsMessage)}
-                            {message.content ? (
+                            {visibleMessageText(message.content) ? (
                               <div className={cn(
                                 "flex items-end gap-2 px-1 pb-0 pt-1.5",
-                                message.content ? "justify-between" : "justify-end",
+                                visibleMessageText(message.content) ? "justify-between" : "justify-end",
                               )}>
                                 <p
                                   className={cn(
@@ -740,7 +743,7 @@ const ChatArea = React.memo(function ChatArea({
                                   )}
                                   style={{ overflowWrap: "break-word", wordBreak: "break-word" }}
                                 >
-                                  {message.content}
+                                  {visibleMessageText(message.content).replace(/^\[System\]/i, "[Project Manager]")}
                                 </p>
                                 {renderStatus(message, ownsMessage, "inline")}
                               </div>
@@ -772,7 +775,9 @@ const ChatArea = React.memo(function ChatArea({
                                     const titleMatch = text.match(/"([^"]+)"/);
                                     const title = titleMatch ? titleMatch[1] : "Project Sync";
                                     const linkMatch = text.match(/https?:\/\/[^\s]+/);
-                                    const link = linkMatch ? linkMatch[0].replace(/[.,;)]+$/, "") : "https://meet.google.com/new";
+                                    const linkCandidate = linkMatch ? linkMatch[0].replace(/[.,;)]+$/, "") : "";
+                                    // Join button only for a real http(s) room link (not the old made-up ones).
+                                    const link = isUsableMeetingLink(linkCandidate) ? linkCandidate : null;
                                     const timeMatch = text.match(/scheduled for ([^\n.]+)/i);
                                     let timeStr = timeMatch ? timeMatch[1].replace(/\.?\s*Join Meeting.*$/i, "").trim() : "";
 
@@ -799,17 +804,19 @@ const ChatArea = React.memo(function ChatArea({
                                             📅 {timeStr}
                                           </p>
                                         )}
-                                        <div className="pt-1">
-                                          <a
-                                            href={link}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="inline-flex items-center justify-center gap-1.5 h-8 px-4 rounded-full bg-white text-primary text-xs font-bold shadow-xs hover:bg-white/90 transition-colors"
-                                          >
-                                            <span>Join Meeting</span>
-                                            <ExternalLink className="h-3.5 w-3.5" />
-                                          </a>
-                                        </div>
+                                        {link ? (
+                                          <div className="pt-1">
+                                            <a
+                                              href={link}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="inline-flex items-center justify-center gap-1.5 h-8 px-4 rounded-full bg-white text-primary text-xs font-bold shadow-xs hover:bg-white/90 transition-colors"
+                                            >
+                                              <span>Join Meeting</span>
+                                              <ExternalLink className="h-3.5 w-3.5" />
+                                            </a>
+                                          </div>
+                                        ) : null}
                                       </div>
                                     );
                                   }

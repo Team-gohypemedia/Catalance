@@ -5,9 +5,38 @@ import { getSopFromTitle } from "../../../src/shared/data/sopTemplates.js";
 import { markFreelancerVerifiedAfterProjectCompletion } from "../lib/freelancer-verification.js";
 import { syncFreelancerOpenToWorkStatus } from "../lib/freelancer-open-to-work.js";
 import { archiveCompletedProject } from "../services/completed-projects.service.js";
+import { resolveProjectPaymentPlan } from "../modules/projects/project-payment-plan.js";
 
 const PM_ROLE = "PROJECT_MANAGER";
+const ADMIN_ROLE = "ADMIN";
 const getUserId = (req) => req.user?.id || req.user?.sub || null;
+
+/** True when the account (a User row with role / roles) is an admin. */
+export const isAdminAccount = (account) => {
+    if (!account) return false;
+    const roles = [account.role, ...(Array.isArray(account.roles) ? account.roles : [])]
+        .map((entry) => String(entry || "").toUpperCase());
+    return roles.includes(ADMIN_ROLE);
+};
+
+const loadIsAdmin = async (db, userId) => {
+    if (!userId) return false;
+    const account = await db.user.findUnique({
+        where: { id: userId },
+        select: { role: true, roles: true }
+    });
+    return isAdminAccount(account);
+};
+
+/**
+ * The assigned Project Manager can manage the project; an admin can manage any project.
+ * The role is read from the database (not the token), and only when the user is not the assigned PM.
+ */
+export const canManageProject = async ({ db = prisma, project, userId }) => {
+    if (!project || !userId) return false;
+    if (project.managerId && String(project.managerId) === String(userId)) return true;
+    return loadIsAdmin(db, userId);
+};
 
 const toTaskKeySet = (value) => {
     if (Array.isArray(value)) {
@@ -55,7 +84,7 @@ const countCompletedLifecyclePhases = (project = {}) => {
     return [phase1Done, approved.has(2), approved.has(3), approved.has(4)].filter(Boolean).length;
 };
 
-const mapAssignedProjectStatus = (project = {}) => {
+export const mapAssignedProjectStatus = (project = {}) => {
     const hasIssue = Array.isArray(project?.disputes)
         ? project.disputes.some((item) => String(item?.status || "").toUpperCase() !== "RESOLVED")
         : false;
@@ -63,6 +92,8 @@ const mapAssignedProjectStatus = (project = {}) => {
     if (hasIssue) return "Issue Raised";
 
     const rawStatus = String(project?.status || "").toUpperCase();
+    if (rawStatus === "COMPLETED") return "Completed";
+    if (rawStatus === "PAUSED") return "Paused";
     if (rawStatus === "DRAFT") return "Proposal";
 
     const completedPhases = countCompletedLifecyclePhases(project);
@@ -245,7 +276,7 @@ export const createMilestoneApproval = asyncHandler(async (req, res) => {
         }
     });
 
-    if (!project || String(project.managerId) !== String(userId)) {
+    if (!project || !(await canManageProject({ project, userId }))) {
         throw new AppError("Access denied or project not found.", 403);
     }
 
@@ -322,16 +353,16 @@ export const submitEscalation = asyncHandler(async (req, res) => {
     if (!project) {
         throw new AppError("Project not found.", 404);
     }
-    if (String(project.managerId || "") !== String(userId)) {
-        throw new AppError("Only assigned Project Manager can escalate this project.", 403);
+    if (!(await canManageProject({ project, userId }))) {
+        throw new AppError("Only the assigned Project Manager or an admin can escalate this project.", 403);
     }
 
     const escalated = await prisma.adminEscalation.create({
         data: {
             projectId,
             raisedById: userId,
-            reason: reason || "General Escalation",
-            description,
+            reason: String(reason).trim() || "General Escalation",
+            description: String(description).trim(),
             status: "OPEN"
         }
     });
@@ -339,10 +370,34 @@ export const submitEscalation = asyncHandler(async (req, res) => {
     res.json({ data: escalated, message: "Escalated to admin." });
 });
 
-export const getInternalReviews = asyncHandler(async (req, res) => {
-    const { freelancerId } = req.params;
-    const reviews = await prisma.internalFreelancerReview.findMany({
-        where: { freelancerId },
+/**
+ * Internal reviews of an expert. An admin sees all of them. A Project Manager sees all of them only
+ * when the expert has a proposal (invited, hired or replaced) on a project this PM manages;
+ * otherwise only the reviews this PM wrote.
+ */
+export const createGetInternalReviews = ({ db = prisma } = {}) => asyncHandler(async (req, res) => {
+    const userId = getUserId(req);
+    if (!userId) {
+        throw new AppError("Authentication required", 401);
+    }
+    const freelancerId = String(req.params?.freelancerId || "").trim();
+    if (!freelancerId) {
+        throw new AppError("freelancerId is required.", 400);
+    }
+
+    let where = { freelancerId };
+    if (!(await loadIsAdmin(db, userId))) {
+        const sharedProposal = await db.proposal.findFirst({
+            where: { freelancerId, project: { managerId: userId } },
+            select: { id: true }
+        });
+        if (!sharedProposal) {
+            where = { freelancerId, managerId: userId };
+        }
+    }
+
+    const reviews = await db.internalFreelancerReview.findMany({
+        where,
         include: { manager: { select: { fullName: true } }, project: { select: { title: true } } },
         orderBy: { createdAt: "desc" }
     });
@@ -354,6 +409,8 @@ export const getInternalReviews = asyncHandler(async (req, res) => {
         }))
     });
 });
+
+export const getInternalReviews = createGetInternalReviews();
 
 export const submitInternalReview = asyncHandler(async (req, res) => {
     const userId = getUserId(req);
@@ -378,8 +435,8 @@ export const submitInternalReview = asyncHandler(async (req, res) => {
             where: { id: projectId },
             select: { id: true, managerId: true }
         });
-        if (!project || String(project.managerId || "") !== String(userId)) {
-            throw new AppError("Only assigned Project Manager can review for this project.", 403);
+        if (!project || !(await canManageProject({ project, userId }))) {
+            throw new AppError("Only the assigned Project Manager or an admin can review for this project.", 403);
         }
     }
 
@@ -406,105 +463,202 @@ export const submitInternalReview = asyncHandler(async (req, res) => {
 
 export const createInternalReview = submitInternalReview;
 
-export const verifyProjectClosure = asyncHandler(async (req, res) => {
+// Closure checklist, in the order the PM page shows it. The page sends these keys (pm-api.js finalizeHandover).
+export const CLOSURE_CHECKLIST = Object.freeze([
+    Object.freeze({ key: "handoverConfirmed", label: "Handover done" }),
+    Object.freeze({ key: "deliverablesConfirmed", label: "Deliverables approved" }),
+    Object.freeze({ key: "finalFilesDelivered", label: "Final files delivered" }),
+    Object.freeze({ key: "receiptConfirmed", label: "Client confirmed receipt" }),
+    Object.freeze({ key: "noIssuesConfirmed", label: "No open issues" })
+]);
+
+const OPEN_EXPERT_PAYMENT_STATUSES = ["PENDING", "PROCESSING"];
+const OPEN_PAYOUT_REQUEST_STATUSES = ["PENDING", "APPROVED"];
+const OPEN_REFUND_STATUSES = ["CREATING", "PENDING"];
+
+const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+
+/**
+ * What stops the project from being closed: open disputes and unfinished money (docs/project-manager-module.md
+ * section 5). Returns plain sentences; an empty list means the project can be closed.
+ */
+export const findClosureBlockers = async ({ db, project, resolvePaymentPlan = resolveProjectPaymentPlan, logger = console }) => {
+    const projectId = project.id;
+    // Refunds live in a newer table (migration 20261230151000): without it there are none to wait for.
+    const countRefunds = (where) => (db.projectRefund?.count ? db.projectRefund.count({ where }) : Promise.resolve(0));
+    const [openDisputes, openExpertPayments, failedPayouts, openPayoutRequests, runningRefunds, processedRefunds] = await Promise.all([
+        db.dispute.count({ where: { projectId, status: { not: "RESOLVED" } } }),
+        db.payment.count({ where: { projectId, status: { in: OPEN_EXPERT_PAYMENT_STATUSES } } }),
+        db.payment.findMany({ where: { projectId, status: { in: ["FAILED", "COMPLETED"] } }, select: { status: true, payoutKey: true, payoutSequence: true } }),
+        db.payoutRequest.count({ where: { projectId, status: { in: OPEN_PAYOUT_REQUEST_STATUSES } } }),
+        countRefunds({ projectId, status: { in: OPEN_REFUND_STATUSES } }),
+        countRefunds({ projectId, status: "PROCESSED" })
+    ]);
+    // A failed payout counts only while no later payout for the same part was completed.
+    const payoutKeyOf = (row) => row.payoutKey || (row.payoutSequence != null ? `seq:${row.payoutSequence}` : null);
+    const completedKeys = new Set((failedPayouts || []).filter((row) => row.status === "COMPLETED").map(payoutKeyOf).filter(Boolean));
+    const unresolvedFailed = (failedPayouts || []).filter((row) => row.status === "FAILED" && !(payoutKeyOf(row) && completedKeys.has(payoutKeyOf(row)))).length;
+
+    const blockers = [];
+    if (openDisputes > 0) {
+        blockers.push(`${plural(openDisputes, "dispute is", "disputes are")} still open. Resolve them first.`);
+    }
+    if (openExpertPayments > 0) {
+        blockers.push(`${plural(openExpertPayments, "payment to the expert is", "payments to the expert are")} not finished (pending or processing).`);
+    }
+    if (unresolvedFailed > 0) {
+        blockers.push(`${plural(unresolvedFailed, "payment to the expert has", "payments to the expert have")} failed and not been paid again.`);
+    }
+    if (openPayoutRequests > 0) {
+        blockers.push(`${plural(openPayoutRequests, "payout request from the expert is", "payout requests from the expert are")} still waiting for the admin.`);
+    }
+    if (runningRefunds > 0) {
+        blockers.push(`${plural(runningRefunds, "refund to the client is", "refunds to the client are")} still running.`);
+    }
+
+    // The client must have paid in full (the AI PM hands over on the same rule). A processed refund lowers
+    // what the client has paid, so after one the plan cannot tell what is still owed: that check is skipped.
+    if (processedRefunds === 0) {
+        try {
+            const plan = resolvePaymentPlan(project);
+            if (plan && !plan.isFullyPaid && !plan.isSubadminBypassed && Number(plan.remainingAmount) > 0) {
+                blockers.push(
+                    `The client still has INR ${Number(plan.remainingAmount).toLocaleString("en-IN")} (before GST) to pay.`
+                );
+            }
+        } catch (planError) {
+            logger.warn?.(`[Closure] Could not read the payment plan of project ${projectId}: ${planError?.message || planError}`);
+        }
+    }
+
+    return blockers;
+};
+
+/** Freelancer side effects of a completed project. They never fail the closure; problems are logged. */
+const runFreelancerCompletionEffects = async ({ freelancerId, projectId, markVerified, syncOpenToWork, logger }) => {
+    if (!freelancerId) return;
+    try {
+        const verified = await markVerified(freelancerId);
+        if (verified) {
+            logger.log?.(`[Verification] Marked freelancer ${freelancerId} as verified after PM closed project ${projectId}.`);
+        }
+    } catch (verificationError) {
+        logger.error?.(`[Verification] Failed to mark freelancer ${freelancerId} as verified after PM closed project ${projectId}:`, verificationError);
+    }
+    try {
+        await syncOpenToWork(freelancerId);
+    } catch (syncError) {
+        logger.error?.(`[Closure] Failed to update open-to-work for freelancer ${freelancerId} after project ${projectId}:`, syncError);
+    }
+};
+
+/**
+ * POST /pm/projects/:id/finalize-handover (and /closure-verify). Saves the checklist; when every item is
+ * confirmed and nothing blocks closure, marks the project COMPLETED. Answers
+ * { data: project, completed, missing: [keys], message, warnings? }; a blocked closure is a 400 whose
+ * details.blockers lists the reasons. The assigned PM or an admin may call it.
+ */
+export const createVerifyProjectClosure = ({
+    db = prisma,
+    archiveProject = archiveCompletedProject,
+    markVerified = markFreelancerVerifiedAfterProjectCompletion,
+    syncOpenToWork = syncFreelancerOpenToWorkStatus,
+    resolvePaymentPlan = resolveProjectPaymentPlan,
+    logger = console,
+    now = () => new Date()
+} = {}) => asyncHandler(async (req, res) => {
     const userId = getUserId(req);
-    const { id: projectId } = req.params;
-    const {
-        handoverConfirmed,
-        deliverablesConfirmed,
-        finalFilesDelivered,
-        receiptConfirmed,
-        noIssuesConfirmed
-    } = req.body;
+    const projectId = req.params?.id;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
 
     if (!userId) {
         throw new AppError("Authentication required", 401);
     }
 
-    const projectRecord = await prisma.project.findUnique({
+    const project = await db.project.findUnique({
         where: { id: projectId },
-        select: { id: true, managerId: true }
+        include: {
+            proposals: {
+                where: { status: "ACCEPTED" },
+                orderBy: { createdAt: "desc" }
+            }
+        }
     });
-    if (!projectRecord) {
+    if (!project) {
         throw new AppError("Project not found.", 404);
     }
-    if (String(projectRecord.managerId || "") !== String(userId)) {
-        throw new AppError("Only assigned Project Manager can finalize project closure.", 403);
+    if (!(await canManageProject({ db, project, userId }))) {
+        throw new AppError("Only the assigned Project Manager or an admin can finalize project closure.", 403);
     }
 
-    const isFullyVerified = Boolean(
-        handoverConfirmed &&
-        deliverablesConfirmed &&
-        finalFilesDelivered &&
-        receiptConfirmed &&
-        noIssuesConfirmed
+    const acceptedProposal = Array.isArray(project.proposals) ? project.proposals[0] || null : null;
+    const freelancerId = acceptedProposal?.freelancerId || null;
+
+    if (String(project.status || "").toUpperCase() === "COMPLETED") {
+        // Closing again only re-runs the freelancer updates (an earlier closure could stop before them).
+        await runFreelancerCompletionEffects({ freelancerId, projectId, markVerified, syncOpenToWork, logger });
+        res.json({
+            data: project,
+            completed: true,
+            alreadyCompleted: true,
+            missing: [],
+            message: "This project is already completed."
+        });
+        return;
+    }
+
+    const checks = Object.fromEntries(
+        CLOSURE_CHECKLIST.map(({ key }) => [key, body[key] === true || body[key] === "true"])
     );
+    const missing = CLOSURE_CHECKLIST.filter(({ key }) => !checks[key]);
 
-    // If attempting to fully close
-    if (isFullyVerified) {
-        const unresolvedDisputes = await prisma.dispute.count({
-            where: { projectId, status: { not: "RESOLVED" } }
-        });
-        if (unresolvedDisputes > 0) {
-            throw new AppError("Cannot complete project: There are unresolved disputes.", 400);
-        }
-
-        const pendingPayments = await prisma.payment.count({
-            where: { projectId, status: { notIn: ["COMPLETED", "REFUNDED"] } }
-        });
-        if (pendingPayments > 0) {
-            throw new AppError("Cannot complete project: There are pending payout issues.", 400);
+    if (missing.length === 0) {
+        const blockers = await findClosureBlockers({ db, project, resolvePaymentPlan, logger });
+        if (blockers.length > 0) {
+            throw new AppError(`The project cannot be closed yet. ${blockers.join(" ")}`, 400, { blockers });
         }
     }
 
-    const project = await prisma.project.update({
+    const closedAt = now();
+    const updated = await db.project.update({
         where: { id: projectId },
         data: {
-            closureHandoverConfirmed: Boolean(handoverConfirmed),
-            closureDeliverablesConfirmed: Boolean(deliverablesConfirmed && finalFilesDelivered),
-            closureReceiptConfirmed: Boolean(receiptConfirmed),
-            closureNoIssuesConfirmed: Boolean(noIssuesConfirmed),
+            closureHandoverConfirmed: checks.handoverConfirmed,
+            closureDeliverablesConfirmed: checks.deliverablesConfirmed && checks.finalFilesDelivered,
+            closureReceiptConfirmed: checks.receiptConfirmed,
+            closureNoIssuesConfirmed: checks.noIssuesConfirmed,
             closureVerifiedById: userId,
-            closureVerifiedAt: new Date()
+            closureVerifiedAt: closedAt,
+            ...(missing.length === 0 ? { status: "COMPLETED" } : {})
         }
     });
 
-    // Verify if fully closed
-    let responseProject = project;
-
-    if (project.closureHandoverConfirmed && project.closureDeliverablesConfirmed && project.closureReceiptConfirmed && project.closureNoIssuesConfirmed) {
-        responseProject = await prisma.project.update({
-            where: { id: projectId },
-            data: { status: "COMPLETED" }
+    if (missing.length > 0) {
+        res.json({
+            data: updated,
+            completed: false,
+            missing: missing.map(({ key }) => key),
+            message: `Checklist saved. Still missing: ${missing.map(({ label }) => label).join(", ")}.`
         });
-
-        await archiveCompletedProject({
-            projectId,
-            completedAt: responseProject?.updatedAt || new Date(),
-        });
-
-        if (acceptedProposal?.freelancerId) {
-            await syncFreelancerOpenToWorkStatus(acceptedProposal.freelancerId).catch(() => null);
-        }
-
-                if (acceptedProposal?.freelancerId) {
-                    try {
-                        const verified = await markFreelancerVerifiedAfterProjectCompletion(
-                            acceptedProposal.freelancerId
-                        );
-                        if (verified) {
-                            console.log(
-                                `[Verification] Marked freelancer ${acceptedProposal.freelancerId} as verified after PM closed project ${projectId}.`
-                            );
-                        }
-                    } catch (verificationError) {
-                        console.error(
-                            `[Verification] Failed to mark freelancer ${acceptedProposal.freelancerId} as verified after PM closed project ${projectId}:`,
-                            verificationError
-                        );
-                    }
-                }
+        return;
     }
 
-    res.json({ data: responseProject, message: "Closure verification updated." });
+    const warnings = [];
+    try {
+        await archiveProject({ projectId, completedAt: updated?.updatedAt || closedAt });
+    } catch (archiveError) {
+        logger.error?.(`[Closure] Failed to archive completed project ${projectId}:`, archiveError);
+        warnings.push("The project is completed, but saving it to the completed projects history failed. Ask an admin to check it.");
+    }
+    await runFreelancerCompletionEffects({ freelancerId, projectId, markVerified, syncOpenToWork, logger });
+
+    res.json({
+        data: updated,
+        completed: true,
+        missing: [],
+        message: "Project closed and marked as completed.",
+        ...(warnings.length ? { warnings } : {})
+    });
 });
+
+export const verifyProjectClosure = createVerifyProjectClosure();

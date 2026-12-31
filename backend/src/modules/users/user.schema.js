@@ -22,6 +22,29 @@ export const listUsersSchema = z.object({
   })
 });
 
+// Same rule as normalizeUsernameInput in src/components/features/freelancer/onboarding/utils.js
+// (the onboarding screens): lowercase, letters and numbers only, at most 20 characters.
+export const normalizeUsernameCandidate = (value = "") =>
+  String(value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .slice(0, 20);
+
+// GET /users/username-available?username=...
+export const usernameAvailabilitySchema = z.object({
+  query: z.object({
+    username: z
+      .string()
+      .trim()
+      .min(3)
+      .max(40)
+      .transform(normalizeUsernameCandidate)
+      .refine((value) => value.length >= 3, {
+        message: "Username must have at least 3 letters or numbers"
+      })
+  })
+});
+
 export const loginSchema = z.object({
   body: z
     .object({

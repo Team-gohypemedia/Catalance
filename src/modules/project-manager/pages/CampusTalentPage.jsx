@@ -39,7 +39,7 @@ const initialsOf = (name = "") =>
 const formatAvailability = (availability = {}) => {
   const parts = [];
   const hours = Number(availability.hoursPerWeek || 0);
-  if (hours > 0) parts.push(`${hours} hrs/week`);
+  if (hours > 0) parts.push(`${hours} hours a week`);
   const days = Array.isArray(availability.days) ? availability.days.filter(Boolean) : [];
   if (days.length) parts.push(days.join(", "));
   return parts.join(" · ");
@@ -75,17 +75,23 @@ const TalentCard = ({ person, onViewProfile }) => {
         <div className="flex flex-wrap gap-2">
           {person.verifications.map((verification) => {
             const href = campusSkillVerifyUrl(verification);
+            const skillName = verification.skill?.name || "Skill";
             return (
               <a
                 key={verification.verifyCode || `${verification.skill?.slug}-${verification.level}`}
                 href={href || undefined}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                aria-label={
+                  href
+                    ? `${skillName}, ${campusLevelLabel(verification.level)}: check the certificate (opens in a new tab)`
+                    : undefined
+                }
+                className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-emerald-300"
               >
                 <BadgeCheck className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">
-                  {verification.skill?.name || "Skill"} · {campusLevelLabel(verification.level)}
+                  {skillName} · {campusLevelLabel(verification.level)}
                 </span>
               </a>
             );
@@ -103,8 +109,14 @@ const TalentCard = ({ person, onViewProfile }) => {
         ) : null}
 
         <div className="mt-auto flex justify-end">
-          <Button type="button" variant="outline" size="sm" onClick={() => onViewProfile(person)}>
-            View profile
+          <Button
+            type="button"
+            variant="outline"
+            className="h-10 rounded-lg text-sm font-semibold"
+            onClick={() => onViewProfile(person)}
+            aria-label={`See ${person.fullName || "this person"}'s profile`}
+          >
+            See profile
           </Button>
         </div>
       </CardContent>
@@ -166,18 +178,24 @@ const CampusTalentPage = () => {
   };
 
   const campusToolsLink = (
-    <Button asChild className="h-10 rounded-lg">
+    <Button asChild className="h-10 rounded-xl px-4 text-sm font-semibold">
       <Link to={campusBridgeHref(CAMPUS_PM_TOOLS_PATH)}>
-        <ExternalLink className="mr-2 h-4 w-4" />
-        Open Campus PM tools
+        <ExternalLink className="h-4 w-4" aria-hidden="true" />
+        Make an offer in Campus
       </Link>
+    </Button>
+  );
+
+  const findExpertsButton = (
+    <Button asChild variant="outline" className="h-10 rounded-lg text-sm font-semibold">
+      <Link to="/project-manager/marketplace">Go to Find experts</Link>
     </Button>
   );
 
   let body;
   if (resource.loading && !resource.data) {
     body = (
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
         <Loader size="sm" />
         Loading Campus talent...
       </div>
@@ -185,19 +203,23 @@ const CampusTalentPage = () => {
   } else if (isForbidden) {
     body = (
       <StateMessage
-        title="No access"
-        body="Only project managers and admins can view Campus talent."
+        title="Only project managers and admins can see Campus talent."
+        action={findExpertsButton}
       />
     );
   } else if (resource.error) {
     body = (
       <StateMessage
-        title="Could not load Campus talent"
-        body="Please try again."
+        title="Could not load Campus talent."
         action={
-          <Button type="button" variant="outline" onClick={() => resource.refresh().catch(() => null)}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            Retry
+          <Button
+            type="button"
+            variant="outline"
+            className="h-10 rounded-lg text-sm font-semibold"
+            onClick={() => resource.refresh().catch(() => null)}
+          >
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+            Try again
           </Button>
         }
       />
@@ -205,24 +227,24 @@ const CampusTalentPage = () => {
   } else if (resource.data && !resource.data.available) {
     body = (
       <StateMessage
-        title="Campus is not connected"
-        body="Campus data is not available in this environment yet."
+        title="Campus is not connected here yet, so there is no one to show."
+        action={findExpertsButton}
       />
     );
   } else if (!talent.length) {
     body = (
       <StateMessage
-        title={hasFilters ? "No match" : "No verified talent yet"}
-        body={
+        title={
           hasFilters
-            ? "No one open to projects has this skill and level. Try another filter."
-            : "People appear here once they are verified on Campus and open to projects."
+            ? "No one open to projects has this skill and level."
+            : "No one is verified yet. People show here once Campus verifies a skill and they say they are open to projects."
         }
         action={
           hasFilters ? (
             <Button
               type="button"
               variant="outline"
+              className="h-10 rounded-lg text-sm font-semibold"
               onClick={() => {
                 setSkill("");
                 setLevel("");
@@ -230,7 +252,9 @@ const CampusTalentPage = () => {
             >
               Clear filters
             </Button>
-          ) : null
+          ) : (
+            findExpertsButton
+          )
         }
       />
     );
@@ -246,14 +270,14 @@ const CampusTalentPage = () => {
 
   return (
     <PmShell
-      title="Campus Talent"
-      subtitle="Verified on Catalance Campus and open to projects. Verification does not guarantee work."
+      title="Campus talent"
+      subtitle="People with a skill verified on Catalance Campus who are open to projects. A verified skill is not a promise of work."
       actions={campusToolsLink}
     >
       <Card>
         <CardContent className="grid gap-3 p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
           <label className="space-y-1">
-            <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Skill</span>
+            <span className="text-xs font-semibold text-muted-foreground">Skill</span>
             <select
               value={skill}
               onChange={(event) => setSkill(event.target.value)}
@@ -268,7 +292,7 @@ const CampusTalentPage = () => {
             </select>
           </label>
           <label className="space-y-1">
-            <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Level</span>
+            <span className="text-xs font-semibold text-muted-foreground">Level</span>
             <select
               value={level}
               onChange={(event) => setLevel(event.target.value)}
@@ -282,8 +306,8 @@ const CampusTalentPage = () => {
               ))}
             </select>
           </label>
-          <p className="text-xs text-muted-foreground sm:pb-3">
-            {resource.loading ? "Updating..." : `${talent.length} ${talent.length === 1 ? "person" : "people"}`}
+          <p className="text-sm text-muted-foreground sm:pb-2.5" aria-live="polite">
+            {resource.loading ? "Updating..." : `${talent.length} ${talent.length === 1 ? "person" : "people"} found`}
           </p>
         </CardContent>
       </Card>

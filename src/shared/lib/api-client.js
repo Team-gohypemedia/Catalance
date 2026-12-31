@@ -84,7 +84,18 @@ export const SOCKET_OPTIONS = {
   withCredentials: true,
   path: inferredSocketPath,
   reconnectionAttempts: 3,
-  reconnectionDelay: 1000
+  reconnectionDelay: 1000,
+  // The server takes the socket's user from this login token only (backend/src/lib/socket-identity.js).
+  // A function, so every connect and reconnect sends the token saved at that moment.
+  auth: (cb) => {
+    let token = null;
+    try {
+      token = getSession()?.accessToken || null;
+    } catch {
+      token = null;
+    }
+    cb({ token });
+  }
 };
 
 const defaultHeaders = {
@@ -1000,11 +1011,16 @@ export const sendChatMessage = (payload = {}) => {
   });
 };
 
-export const listFreelancers = (params = {}) => {
-  const query = new URLSearchParams({ role: "FREELANCER", ...params }).toString();
-  return request(`/users?${query}`, {
+// Is this freelancer username free? The server answers only { available } (no user data).
+export const checkUsername = async (username) => {
+  const query = new URLSearchParams({ username: String(username || "") }).toString();
+  const payload = await request(`/users/username-available?${query}`, {
     method: "GET"
   });
+  if (typeof payload?.available !== "boolean") {
+    throw new Error("Could not check the username. Please try again.");
+  }
+  return { available: payload.available };
 };
 
 const isLikelyPersistedProposalIdentifier = (value = "") => {

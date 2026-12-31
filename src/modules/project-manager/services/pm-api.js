@@ -8,20 +8,31 @@ const asQuery = (params = {}) => {
   return query ? `?${query}` : "";
 };
 
-const readJson = async (response) => {
+const readPayload = async (response) => {
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
-    const error = new Error(payload?.message || "Request failed");
+    const error = new Error(payload?.message || payload?.error || "Request failed");
     error.status = response.status;
     error.payload = payload;
     throw error;
   }
+  return payload;
+};
+
+const readJson = async (response) => {
+  const payload = await readPayload(response);
   return payload?.data ?? payload ?? null;
 };
 
 const request = async (authFetch, path, options = {}) => {
   const response = await authFetch(path, options);
   return readJson(response);
+};
+
+// Same as request, but resolves with the whole JSON body ({ data, message, ... }).
+const requestPayload = async (authFetch, path, options = {}) => {
+  const response = await authFetch(path, options);
+  return (await readPayload(response)) || {};
 };
 
 export const pmApi = {
@@ -117,8 +128,10 @@ export const pmApi = {
     });
   },
 
+  // Resolves with { data: project, completed, alreadyCompleted?, missing: [keys], message, warnings? }.
+  // A blocked closure rejects (400) with the reasons in error.message and error.payload.details.blockers.
   finalizeHandover(authFetch, projectId, checklist) {
-    return request(authFetch, `/pm/projects/${projectId}/finalize-handover`, {
+    return requestPayload(authFetch, `/pm/projects/${projectId}/finalize-handover`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -158,12 +171,20 @@ export const pmApi = {
     });
   },
 
-  createMeeting(authFetch, payload) {
-    return request(authFetch, "/pm/meetings", {
+  // Resolves with the meeting. When the server says who was told about it, that is added as
+  // meeting.notified ({ client, freelancer, email: { client, freelancer }, chatMessage }).
+  // A slot conflict rejects with status 409 and error.payload = { error, conflicts, suggestedSlots }.
+  async createMeeting(authFetch, payload) {
+    const body = await requestPayload(authFetch, "/pm/meetings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    const meeting = body?.data ?? null;
+    if (body?.notified && typeof body.notified === "object") {
+      return { ...(meeting || {}), notified: body.notified };
+    }
+    return meeting;
   },
 
   rescheduleMeeting(authFetch, meetingId, payload) {
@@ -248,5 +269,53 @@ export const pmApi = {
 
   getNotifications(authFetch) {
     return request(authFetch, "/pm/notifications");
+  },
+
+  // The raw project (GET /projects/:id: its manager, an admin or a subadmin may read it). Gives what
+  // the details call does not: the status enum (PAUSED, COMPLETED...), timeline, spent,
+  // closureVerifiedAt, disputes ({ id, status }), manager and the computed paymentPlan.
+  getProjectRecord(authFetch, projectId) {
+    return request(authFetch, `/projects/${encodeURIComponent(projectId)}`);
+  },
+
+  // Resolves with { data: project, message, aiPm: { present, paused, status }, notified }.
+  // 400 already paused / completed, 403, 409 when the status changed meanwhile.
+  pauseProject(authFetch, projectId, { reason = "" } = {}) {
+    const text = String(reason || "").trim();
+    return requestPayload(authFetch, `/projects/${encodeURIComponent(projectId)}/pause`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(text ? { reason: text } : {}),
+    });
+  },
+
+  // Resolves with { data, message, status: { from, to, source }, aiPm: { present, resumed, status }, notified }.
+  resumeProject(authFetch, projectId, { reason = "" } = {}) {
+    const text = String(reason || "").trim();
+    return requestPayload(authFetch, `/projects/${encodeURIComponent(projectId)}/resume`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(text ? { reason: text } : {}),
+    });
+  },
+
+  // payload: { title?, description?, timeline?, budget?, reason? } (reason is required with a budget).
+  // Resolves with { data, changes: [{ field, from, to }], paymentPlan, cancelledLinks, expertShare, message }.
+  editProject(authFetch, projectId, payload) {
+    return requestPayload(authFetch, `/pm/projects/${encodeURIComponent(projectId)}/edit`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    });
+  },
+
+  // What a new price would do, saving nothing. Resolves with { data, preview: true, changes,
+  // paymentPlan, paymentPlanBefore, cancelledLinks (status WILL_CANCEL) | null, linksUnknown?,
+  // expertShare, message }.
+  previewProjectEdit(authFetch, projectId, budget) {
+    return requestPayload(
+      authFetch,
+      `/pm/projects/${encodeURIComponent(projectId)}/edit-preview${asQuery({ budget })}`
+    );
   },
 };

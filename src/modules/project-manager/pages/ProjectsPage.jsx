@@ -1,29 +1,29 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import Filter from "lucide-react/dist/esm/icons/filter";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import Search from "lucide-react/dist/esm/icons/search";
 import ChevronDown from "lucide-react/dist/esm/icons/chevron-down";
-import Check from "lucide-react/dist/esm/icons/check";
 import X from "lucide-react/dist/esm/icons/x";
 import LayoutGrid from "lucide-react/dist/esm/icons/layout-grid";
 import List from "lucide-react/dist/esm/icons/list";
 import ArrowRight from "lucide-react/dist/esm/icons/arrow-right";
+import ArrowLeft from "lucide-react/dist/esm/icons/arrow-left";
+import History from "lucide-react/dist/esm/icons/history";
+import CircleCheckBig from "lucide-react/dist/esm/icons/circle-check-big";
+import FolderOpen from "lucide-react/dist/esm/icons/folder-open";
 
 import { useAuth } from "@/shared/context/AuthContext";
 import { PmShell } from "@/modules/project-manager/components/PmShell";
+import { StatusBadge } from "@/modules/project-manager/components/StatusBadge";
 import { pmApi } from "@/modules/project-manager/services/pm-api";
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Input } from "@/components/ui/input";
+import { filterProjectRows, matchesSyncFilter } from "@/shared/lib/pm-workspace";
+import { formatRupees, timeAgo } from "@/modules/project-manager/lib/pm-plain";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { cn } from "@/shared/lib/utils";
+
+const NO_EXPERT = "Unassigned";
 
 const toTaskKeySet = (value) => {
   if (Array.isArray(value)) {
@@ -57,6 +57,8 @@ const hasPhaseOneProgress = (project) => {
   return approvedPhases.has(2) || approvedPhases.has(3) || approvedPhases.has(4);
 };
 
+// The same words as the server's mapAssignedProjectStatus (pm.controller.js), used when a row
+// comes without displayStatus.
 const deriveProjectStatus = (project) => {
   const hasIssue = Array.isArray(project?.disputes)
     ? project.disputes.some((item) => String(item.status || "").toUpperCase() !== "RESOLVED")
@@ -64,6 +66,12 @@ const deriveProjectStatus = (project) => {
   if (hasIssue) return "Issue Raised";
 
   if (project?.displayStatus) return project.displayStatus;
+
+  const rawStatus = String(project?.status || "").toUpperCase();
+  if (rawStatus === "COMPLETED") return "Completed";
+  if (rawStatus === "PAUSED") return "Paused";
+  if (rawStatus === "CANCELLED") return "Cancelled";
+  if (rawStatus === "DRAFT") return "Proposal";
 
   const approvedPhases = new Set(
     (Array.isArray(project?.milestoneApprovals) ? project.milestoneApprovals : [])
@@ -77,29 +85,44 @@ const deriveProjectStatus = (project) => {
     approvedPhases.has(4),
   ].filter(Boolean).length;
 
-  const rawStatus = String(project?.status || "").toUpperCase();
-  if (rawStatus === "DRAFT") return "Proposal";
   if (completedPhases >= 4) return "Completed";
   if (rawStatus === "IN_PROGRESS" || completedPhases > 0) return "In Progress";
   return "Started";
 };
 
-const ACTIVE_PROJECT_STATUSES = new Set(["Started", "In Progress"]);
+const RUNNING_STATUSES = new Set(["Started", "In Progress"]);
+const PAST_STATUSES = new Set(["Completed", "Cancelled"]);
 
-const normalizeStatusFilter = (value) => {
-  const allowed = new Set(["ALL", "Started", "In Progress", "Completed", "Issue Raised", "Proposal"]);
-  return allowed.has(value) ? value : "ALL";
-};
+// Filter values stay the server's display strings, so old links (?status=Completed) keep working.
+const STATUS_OPTIONS = [
+  { value: "ALL", label: "All statuses" },
+  { value: "Started", label: "Getting started" },
+  { value: "In Progress", label: "Work in progress" },
+  { value: "Paused", label: "Paused" },
+  { value: "Issue Raised", label: "Issue raised" },
+  { value: "Completed", label: "Finished" },
+  { value: "Proposal", label: "Draft" },
+];
 
-const normalizeAssignmentFilter = (value) => {
-  const allowed = new Set(["ALL", "ASSIGNED", "UNASSIGNED"]);
-  return allowed.has(value) ? value : "ALL";
-};
+const EXPERT_OPTIONS = [
+  { value: "ALL", label: "Any expert" },
+  { value: "ASSIGNED", label: "Has an expert" },
+  { value: "UNASSIGNED", label: "No expert yet" },
+];
 
-const normalizeSyncFilter = (value) => {
-  const allowed = new Set(["ALL", "LAST_7_DAYS", "LAST_30_DAYS"]);
-  return allowed.has(value) ? value : "ALL";
-};
+const UPDATE_OPTIONS = [
+  { value: "ALL", label: "Any time" },
+  { value: "LAST_7_DAYS", label: "In the last 7 days" },
+  { value: "LAST_30_DAYS", label: "In the last 30 days" },
+];
+
+const TABS = [
+  { key: "ACTIVE", label: "Running" },
+  { key: "ISSUES", label: "Needs attention" },
+  { key: "ALL", label: "All" },
+];
+
+const pick = (options, value) => (options.some((option) => option.value === value) ? value : "ALL");
 
 const normalizePresetFilter = (value) => {
   const normalized = String(value || "").trim().toUpperCase();
@@ -125,257 +148,128 @@ const mapProjectRow = (project) => {
   return {
     id: project.id,
     title: project.title,
-    clientName: project?.owner?.fullName || "Unknown Client",
-    freelancerName: freelancer?.fullName || "Unassigned",
+    clientName: project?.owner?.fullName || "Not known",
+    freelancerName: freelancer?.fullName || NO_EXPERT,
     status: deriveProjectStatus(project),
     budget: Number(project?.budget || 0),
     updatedAt: project?.updatedAt || project?.createdAt,
   };
 };
 
-const getInitials = (value = "") => {
-  const parts = String(value)
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (parts.length === 0) return "?";
-  if (parts.length === 1) return parts[0].slice(0, 1).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-};
+const hasExpert = (row) => row.freelancerName !== NO_EXPERT;
 
-const statusFilterLabels = {
-  ALL: "All Status",
-  Started: "Started",
-  "In Progress": "In Progress",
-  Completed: "Completed",
-  "Issue Raised": "Issue Raised",
-  Proposal: "Proposal",
-};
-
-const assignmentFilterLabels = {
-  ALL: "All Assignment",
-  ASSIGNED: "Assigned Freelancer",
-  UNASSIGNED: "Unassigned Freelancer",
-};
-
-const syncFilterLabels = {
-  ALL: "Any Sync Date",
-  LAST_7_DAYS: "Synced in 7 days",
-  LAST_30_DAYS: "Synced in 30 days",
-};
-
-const ProjectCardGridItem = ({ row, onOpen }) => {
-  const isLive = row.status === "In Progress" || row.status === "Started";
-  const isIssue = row.status === "Issue Raised";
-  const isCompleted = row.status === "Completed";
-
-  const statusToneClass = isCompleted
-    ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-    : isIssue
-    ? "border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400"
-    : isLive
-    ? "border-primary/25 bg-primary/10 text-primary"
-    : "border-border bg-muted text-muted-foreground";
-
-  return (
-    <article className="group flex w-full flex-col justify-between rounded-[28px] border border-border bg-card p-5 sm:p-6 transition-all duration-200 hover:-translate-y-1 hover:border-primary/30 hover:shadow-lg">
-      <div>
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-[9px] font-bold uppercase tracking-[0.14em] text-muted-foreground/80">
-            Workspace
-          </span>
-          <span
-            className={cn(
-              "inline-flex h-6.5 items-center gap-1.5 shrink-0 rounded-full border px-2.5 text-[9px] font-bold uppercase tracking-[0.12em]",
-              statusToneClass
-            )}
-          >
-            {isLive && <span className="size-1.5 shrink-0 rounded-full bg-primary animate-pulse" />}
-            {isIssue && <span className="size-1.5 shrink-0 rounded-full bg-rose-500 animate-pulse" />}
-            {row.status}
-          </span>
-        </div>
-
-        <h3
-          className="mt-3 text-lg font-semibold tracking-[-0.03em] text-foreground truncate group-hover:text-primary transition-colors"
-          title={row.title}
-        >
-          {row.title}
-        </h3>
-
-        <div className="mt-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <Avatar className="size-7.5 shrink-0 border border-border">
-              <AvatarFallback className="bg-primary/10 text-primary text-[9px] font-bold">
-                {getInitials(row.clientName)}
-              </AvatarFallback>
-            </Avatar>
-            <div className="min-w-0 flex-1">
-              <span className="block text-[9px] font-bold uppercase tracking-[0.12em] text-muted-foreground/80 leading-none">
-                Client
-              </span>
-              <p className="text-xs font-semibold text-foreground truncate leading-tight mt-0.5" title={row.clientName}>
-                {row.clientName}
-              </p>
-            </div>
-          </div>
-
-          <div className="h-6 w-px bg-border/60 shrink-0" />
-
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <Avatar className="size-7.5 shrink-0 border border-border">
-              <AvatarFallback className="bg-muted text-muted-foreground text-[9px] font-bold">
-                {getInitials(row.freelancerName)}
-              </AvatarFallback>
-            </Avatar>
-            <div className="min-w-0 flex-1">
-              <span className="block text-[9px] font-bold uppercase tracking-[0.12em] text-muted-foreground/80 leading-none">
-                Freelancer
-              </span>
-              <p className="text-xs font-semibold text-foreground truncate leading-tight mt-0.5" title={row.freelancerName}>
-                {row.freelancerName}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-4 border-t border-border/60" />
-
-        <div className="mt-4 grid grid-cols-2 gap-3">
-          <div className="rounded-2xl border border-border/60 bg-muted/30 p-3">
-            <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-muted-foreground/80">
-              Budget
-            </p>
-            <p className="mt-1 text-sm font-semibold text-foreground truncate">
-              INR {row.budget.toLocaleString("en-IN")}
-            </p>
-          </div>
-          <div className="rounded-2xl border border-border/60 bg-muted/30 p-3">
-            <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-muted-foreground/80">
-              Last Sync
-            </p>
-            <p className="mt-1 text-xs font-medium text-foreground truncate">
-              {row.updatedAt ? new Date(row.updatedAt).toLocaleDateString() : "Pending"}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <button
+const ProjectGridCard = ({ row, onOpen }) => (
+  <article
+    onClick={() => onOpen(row.id)}
+    className="group flex w-full cursor-pointer flex-col justify-between gap-5 rounded-3xl border border-border bg-card p-5 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md sm:p-6"
+  >
+    <div className="space-y-3">
+      <StatusBadge status={row.status} />
+      <h3 className="truncate text-lg font-semibold text-foreground transition-colors group-hover:text-primary" title={row.title}>
+        {row.title}
+      </h3>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-sm">
+        <dt className="text-muted-foreground">Client</dt>
+        <dd className="truncate font-medium text-foreground">{row.clientName}</dd>
+        <dt className="text-muted-foreground">Expert</dt>
+        <dd className={cn("truncate font-medium", hasExpert(row) ? "text-foreground" : "text-amber-700 dark:text-amber-400")}>
+          {hasExpert(row) ? row.freelancerName : "No expert yet"}
+        </dd>
+        <dt className="text-muted-foreground">Price</dt>
+        <dd className="truncate font-medium text-foreground">{formatRupees(row.budget)}</dd>
+      </dl>
+    </div>
+    <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-4">
+      <p className="truncate text-xs text-muted-foreground">Last update {timeAgo(row.updatedAt) || "not known"}</p>
+      <Button
         type="button"
-        onClick={() => onOpen(row.id)}
-        className="mt-6 flex w-full items-center justify-center gap-2 rounded-full bg-primary px-4 py-3 text-xs sm:text-sm font-semibold text-primary-foreground hover:bg-primary/90 transition-colors shadow-xs cursor-pointer"
+        variant="outline"
+        size="sm"
+        className="shrink-0 rounded-full"
+        aria-label={`Open ${row.title}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpen(row.id);
+        }}
       >
-        <span>Open Project</span>
-        <ArrowRight className="size-4" />
-      </button>
-    </article>
-  );
-};
+        Open
+        <ArrowRight className="size-3.5" aria-hidden="true" />
+      </Button>
+    </div>
+  </article>
+);
 
-const ProjectCardListItem = ({ row, onOpen }) => {
-  const isLive = row.status === "In Progress" || row.status === "Started";
-  const isIssue = row.status === "Issue Raised";
-  const isCompleted = row.status === "Completed";
-
-  const statusToneClass = isCompleted
-    ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-    : isIssue
-    ? "border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400"
-    : isLive
-    ? "border-primary/25 bg-primary/10 text-primary"
-    : "border-border bg-muted text-muted-foreground";
-
-  return (
-    <div className="group flex flex-col md:flex-row md:items-center justify-between gap-5 p-5 sm:p-6 rounded-[28px] border border-border bg-card transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md">
-      <div className="flex items-center gap-4 min-w-0">
-        <Avatar className="size-12 shrink-0 border border-border">
-          <AvatarFallback className="bg-primary/10 text-primary font-bold text-sm">
-            {getInitials(row.title)}
-          </AvatarFallback>
-        </Avatar>
-        <div className="min-w-0 space-y-1">
-          <h3
-            className="text-base font-semibold text-foreground truncate group-hover:text-primary transition-colors"
-            title={row.title}
-          >
-            {row.title}
-          </h3>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>Client: <strong className="font-semibold text-foreground">{row.clientName}</strong></span>
-            <span>•</span>
-            <span>Freelancer: <strong className="font-semibold text-foreground">{row.freelancerName}</strong></span>
-          </div>
-        </div>
+const ProjectListRow = ({ row, onOpen }) => (
+  <li className="flex flex-col gap-3 px-5 py-4 md:flex-row md:items-center md:justify-between">
+    <div className="min-w-0 space-y-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="truncate text-sm font-semibold text-foreground" title={row.title}>{row.title}</p>
+        <StatusBadge status={row.status} />
       </div>
-
-      <div className="flex flex-wrap items-center justify-between md:justify-end gap-6 sm:gap-8 border-t md:border-t-0 border-border/60 pt-4 md:pt-0">
-        <div className="space-y-1">
-          <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-muted-foreground/80">
-            Status
-          </p>
-          <span
-            className={cn(
-              "inline-flex h-6.5 items-center gap-1.5 rounded-full border px-2.5 text-[9px] font-bold uppercase tracking-[0.12em]",
-              statusToneClass
-            )}
-          >
-            {isLive && <span className="size-1.5 shrink-0 rounded-full bg-primary animate-pulse" />}
-            {isIssue && <span className="size-1.5 shrink-0 rounded-full bg-rose-500 animate-pulse" />}
-            {row.status}
-          </span>
-        </div>
-
-        <div className="space-y-1">
-          <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-muted-foreground/80">
-            Budget
-          </p>
-          <p className="text-sm font-semibold text-foreground">
-            INR {row.budget.toLocaleString("en-IN")}
-          </p>
-        </div>
-
-        <div className="space-y-1">
-          <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-muted-foreground/80">
-            Last Sync
-          </p>
-          <p className="text-xs font-medium text-muted-foreground">
-            {row.updatedAt ? new Date(row.updatedAt).toLocaleDateString() : "Pending"}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => onOpen(row.id)}
-          className="flex items-center justify-center gap-2 rounded-full bg-primary px-5 py-2.5 text-xs sm:text-sm font-semibold text-primary-foreground hover:bg-primary/90 transition-colors shadow-xs shrink-0 cursor-pointer"
-        >
-          <span>Open Project</span>
-          <ArrowRight className="size-4" />
-        </button>
-      </div>
+      <p className="text-xs text-muted-foreground">
+        Client: <span className="text-foreground">{row.clientName}</span> ·{" "}
+        {hasExpert(row) ? (
+          <>Expert: <span className="text-foreground">{row.freelancerName}</span></>
+        ) : (
+          <span className="text-amber-700 dark:text-amber-400">No expert yet</span>
+        )}{" "}
+        · Price <span className="text-foreground">{formatRupees(row.budget)}</span> · Last update{" "}
+        {timeAgo(row.updatedAt) || "not known"}
+      </p>
     </div>
-  );
-};
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="shrink-0 self-start rounded-full md:self-auto"
+      aria-label={`Open ${row.title}`}
+      onClick={() => onOpen(row.id)}
+    >
+      Open
+    </Button>
+  </li>
+);
 
-const ProjectCardSkeletonItem = () => (
-  <div className="rounded-[28px] border border-border bg-card p-5 sm:p-6 space-y-4">
-    <div className="flex items-center justify-between">
-      <Skeleton className="h-4 w-20 rounded-full" />
-      <Skeleton className="h-6 w-24 rounded-full" />
+const ProjectSkeleton = () => (
+  <div className="space-y-4 rounded-3xl border border-border bg-card p-5 sm:p-6">
+    <Skeleton className="h-6 w-28 rounded-full" />
+    <Skeleton className="h-6 w-3/4 rounded-md" />
+    <Skeleton className="h-16 w-full rounded-xl" />
+    <Skeleton className="h-9 w-full rounded-full" />
+  </div>
+);
+
+const FilterSelect = ({ id, label, value, options, onChange }) => (
+  <div className="flex min-w-0 flex-col gap-1">
+    <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
+      {label}
+    </label>
+    <div className="relative">
+      <select
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="h-10 w-full min-w-40 cursor-pointer appearance-none rounded-full border border-border bg-card pl-4 pr-9 text-sm text-foreground outline-none transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
     </div>
-    <Skeleton className="h-6 w-3/4 rounded-md mt-2" />
-    <div className="flex items-center gap-3 mt-4">
-      <Skeleton className="size-9 rounded-full shrink-0" />
-      <div className="space-y-1.5 flex-1">
-        <Skeleton className="h-3.5 w-32 rounded-md" />
-        <Skeleton className="h-3 w-24 rounded-md" />
-      </div>
+  </div>
+);
+
+const EmptyState = ({ icon: Icon, title, text, action }) => (
+  <div className="my-2 flex flex-col items-center rounded-3xl border border-border bg-card px-6 py-12 text-center">
+    <div className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+      <Icon className="size-6" aria-hidden="true" />
     </div>
-    <div className="grid grid-cols-2 gap-3 mt-4">
-      <Skeleton className="h-16 rounded-2xl" />
-    <Skeleton className="h-16 rounded-2xl" />
-    </div>
-    <Skeleton className="h-11 w-full rounded-full mt-6" />
+    <h2 className="mt-4 text-lg font-semibold text-foreground">{title}</h2>
+    {text ? <p className="mt-1 max-w-md text-sm text-muted-foreground">{text}</p> : null}
+    {action ? <div className="mt-5">{action}</div> : null}
   </div>
 );
 
@@ -386,9 +280,11 @@ const ProjectsPage = () => {
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [assignmentFilter, setAssignmentFilter] = useState("ALL");
   const [presetFilter, setPresetFilter] = useState("ALL");
+  const [syncFilter, setSyncFilter] = useState("ALL");
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get("q") || "");
   const [viewMode, setViewMode] = useState("grid");
 
-  const { data, loading } = useAsyncResource(
+  const { data, loading, error, refresh } = useAsyncResource(
     () => pmApi.getProjects(authFetch),
     [authFetch]
   );
@@ -399,238 +295,354 @@ const ProjectsPage = () => {
   );
 
   useEffect(() => {
-    setStatusFilter(normalizeStatusFilter(searchParams.get("status")));
-    setAssignmentFilter(normalizeAssignmentFilter(searchParams.get("assignment")));
+    setStatusFilter(pick(STATUS_OPTIONS, searchParams.get("status")));
+    setAssignmentFilter(pick(EXPERT_OPTIONS, searchParams.get("assignment")));
     setPresetFilter(normalizePresetFilter(searchParams.get("preset")));
+    setSyncFilter(pick(UPDATE_OPTIONS, searchParams.get("sync")));
   }, [searchParams]);
 
+  // Past projects: the history link (?status=Completed) on the All tab. It lists finished and
+  // cancelled projects; the Expert and Last update filters still narrow it.
+  const isPastProjectsView = statusFilter === "Completed" && presetFilter === "ALL";
+
+  // GET /pm/projects returns every project of this PM, so search and filters run here.
   const filteredRows = useMemo(
     () =>
-      rows.filter((row) => {
-        if (presetFilter === "ACTIVE" && !ACTIVE_PROJECT_STATUSES.has(row.status)) return false;
+      filterProjectRows(rows, searchQuery).filter((row) => {
+        if (presetFilter === "ACTIVE" && !RUNNING_STATUSES.has(row.status)) return false;
         if (presetFilter === "ISSUES" && row.status !== "Issue Raised") return false;
-        if (statusFilter !== "ALL" && row.status !== statusFilter) return false;
+        if (isPastProjectsView) {
+          if (!PAST_STATUSES.has(row.status)) return false;
+        } else if (statusFilter !== "ALL" && row.status !== statusFilter) {
+          return false;
+        }
 
-        if (assignmentFilter === "ASSIGNED" && row.freelancerName === "Unassigned") return false;
-        if (assignmentFilter === "UNASSIGNED" && row.freelancerName !== "Unassigned") return false;
+        if (assignmentFilter === "ASSIGNED" && !hasExpert(row)) return false;
+        if (assignmentFilter === "UNASSIGNED" && hasExpert(row)) return false;
+
+        if (!matchesSyncFilter(row.updatedAt, syncFilter)) return false;
 
         return true;
       }),
-    [rows, presetFilter, statusFilter, assignmentFilter]
+    [rows, searchQuery, presetFilter, statusFilter, assignmentFilter, syncFilter, isPastProjectsView]
   );
 
-  const hasActiveFilters =
-    statusFilter !== "ALL" ||
+  const tabCounts = useMemo(
+    () => ({
+      ACTIVE: rows.filter((row) => RUNNING_STATUSES.has(row.status)).length,
+      ISSUES: rows.filter((row) => row.status === "Issue Raised").length,
+      ALL: rows.length,
+    }),
+    [rows]
+  );
+
+  const hasSearch = searchQuery.trim().length > 0;
+  // Filters on top of the tab (or on top of Past projects, whose status is the view itself).
+  const hasFilters =
+    hasSearch ||
     assignmentFilter !== "ALL" ||
-    presetFilter !== "ALL";
+    syncFilter !== "ALL" ||
+    (!isPastProjectsView && statusFilter !== "ALL");
 
-  const handleResetFilters = useCallback(() => {
-    setStatusFilter("ALL");
+  // Clears the filters and the search but keeps the tab (or Past projects) the PM is on.
+  const handleClearFilters = useCallback(() => {
     setAssignmentFilter("ALL");
-    setPresetFilter("ALL");
-    navigate("/project-manager/projects");
-  }, [navigate]);
-
-  const handleSelectPreset = useCallback((presetKey) => {
-    setPresetFilter(presetKey);
-    setSearchParams((currentParams) => {
-      const nextParams = new URLSearchParams(currentParams);
-      if (presetKey === "ALL") {
-        nextParams.delete("preset");
-      } else {
-        nextParams.set("preset", presetKey.toLowerCase());
-      }
-      return nextParams;
+    setSyncFilter("ALL");
+    setSearchQuery("");
+    if (!isPastProjectsView) setStatusFilter("ALL");
+    setSearchParams(() => {
+      const next = new URLSearchParams();
+      if (presetFilter !== "ALL") next.set("preset", presetFilter.toLowerCase());
+      if (isPastProjectsView) next.set("status", "Completed");
+      return next;
     });
-  }, [setSearchParams]);
+  }, [isPastProjectsView, presetFilter, setSearchParams]);
+
+  const updateParam = useCallback(
+    (key, value) => {
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        if (!value || value === "ALL") next.delete(key);
+        else next.set(key, value);
+        return next;
+      });
+    },
+    [setSearchParams]
+  );
+
+  const handleSelectTab = useCallback(
+    (key) => {
+      setPresetFilter(key);
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        if (key === "ALL") next.delete("preset");
+        else next.set("preset", key.toLowerCase());
+        // Leaving Past projects: the tabs show every status again.
+        if (next.get("status") === "Completed" && key !== "ALL") next.delete("status");
+        return next;
+      });
+    },
+    [setSearchParams]
+  );
 
   const handleOpenProject = useCallback((id) => {
     navigate(`/project-manager/projects/${id}`);
   }, [navigate]);
 
-  const presetOptions = [
-    { key: "ALL", label: "All Projects" },
-    { key: "ACTIVE", label: "Active Projects" },
-    { key: "ISSUES", label: "Issue Queue" },
-  ];
+  const outlineButton = "rounded-full";
+
+  const renderEmpty = () => {
+    if (rows.length === 0) {
+      return (
+        <EmptyState
+          icon={FolderOpen}
+          title="No projects yet"
+          text="When a project is given to you, or you create one, it shows up here."
+          action={
+            <Button asChild variant="outline" className={outlineButton}>
+              <Link to="/project-manager/create-project">Create a project</Link>
+            </Button>
+          }
+        />
+      );
+    }
+    if (hasFilters) {
+      return (
+        <EmptyState
+          icon={Search}
+          title="No projects match these filters"
+          text={hasSearch ? `Nothing matches "${searchQuery.trim()}" with the filters you picked.` : "Try a different status, expert or date."}
+          action={
+            <Button type="button" variant="outline" className={outlineButton} onClick={handleClearFilters}>
+              Clear filters
+            </Button>
+          }
+        />
+      );
+    }
+    if (isPastProjectsView) {
+      return (
+        <EmptyState
+          icon={History}
+          title="No past projects yet"
+          text="A project shows up here once it is finished."
+          action={
+            <Button asChild variant="outline" className={outlineButton}>
+              <Link to="/project-manager/projects?preset=active">See running projects</Link>
+            </Button>
+          }
+        />
+      );
+    }
+    if (presetFilter === "ISSUES") {
+      return (
+        <EmptyState
+          icon={CircleCheckBig}
+          title="No projects need attention. Nice work."
+          text="If a client or expert reports a problem, the project shows up here."
+          action={
+            <Button type="button" variant="outline" className={outlineButton} onClick={() => handleSelectTab("ACTIVE")}>
+              See running projects
+            </Button>
+          }
+        />
+      );
+    }
+    if (presetFilter === "ACTIVE") {
+      return (
+        <EmptyState
+          icon={FolderOpen}
+          title="No projects are running right now"
+          text="Finished, paused and draft projects are under All."
+          action={
+            <Button type="button" variant="outline" className={outlineButton} onClick={() => handleSelectTab("ALL")}>
+              See all projects
+            </Button>
+          }
+        />
+      );
+    }
+    return <EmptyState icon={FolderOpen} title="No projects to show" />;
+  };
 
   return (
     <PmShell
-      title="Project Master List"
-      subtitle="Comprehensive view of all active and historical project workspaces under your management."
+      title={isPastProjectsView ? "Past projects" : "Projects"}
+      subtitle={
+        isPastProjectsView
+          ? "Finished and cancelled projects."
+          : "Every project you manage. Click one to see what to do next."
+      }
     >
-      <section className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="inline-flex h-auto w-full max-w-[28rem] flex-nowrap items-stretch gap-1 rounded-[32px] border border-border bg-card p-1 shadow-xs sm:w-auto sm:max-w-none sm:gap-1.5 sm:p-1.5">
-          {presetOptions.map((option) => {
-            const isActive = presetFilter === option.key;
-            return (
+      <section className="space-y-5" aria-label="Find a project">
+        {isPastProjectsView ? (
+          <Button asChild variant="ghost" size="sm" className="rounded-full">
+            <Link to="/project-manager/projects?preset=active">
+              <ArrowLeft className="size-4" aria-hidden="true" />
+              Back to running projects
+            </Link>
+          </Button>
+        ) : (
+          <div role="tablist" aria-label="Which projects" className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-full border border-border bg-muted/60 p-1">
+            {TABS.map((tab) => {
+              const active = presetFilter === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleSelectTab(tab.key)}
+                  className={cn(
+                    "inline-flex h-9 shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-4 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                    active ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {tab.label}
+                  <span
+                    className={cn(
+                      "inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-xs",
+                      tab.key === "ISSUES" && tabCounts.ISSUES > 0
+                        ? "bg-rose-100 text-rose-800 dark:bg-rose-500/15 dark:text-rose-300"
+                        : "bg-muted text-muted-foreground"
+                    )}
+                  >
+                    {loading && !data ? "–" : tabCounts[tab.key]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] lg:flex lg:flex-1 lg:flex-wrap lg:items-end">
+            <div className="flex min-w-0 flex-col gap-1 lg:w-80">
+              <label htmlFor="project-search" className="text-xs font-medium text-muted-foreground">
+                Search
+              </label>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                <Input
+                  id="project-search"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder="Project, client or expert"
+                  className="h-10 rounded-full border-border bg-card pl-10 pr-10 text-sm"
+                />
+                {hasSearch ? (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-2 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                    aria-label="Clear search"
+                    title="Clear search"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            {!isPastProjectsView ? (
+              <FilterSelect
+                id="project-status-filter"
+                label="Status"
+                value={statusFilter}
+                options={STATUS_OPTIONS}
+                onChange={(value) => updateParam("status", value)}
+              />
+            ) : null}
+            <FilterSelect
+              id="project-expert-filter"
+              label="Expert"
+              value={assignmentFilter}
+              options={EXPERT_OPTIONS}
+              onChange={(value) => updateParam("assignment", value)}
+            />
+            <FilterSelect
+              id="project-update-filter"
+              label="Last update"
+              value={syncFilter}
+              options={UPDATE_OPTIONS}
+              onChange={(value) => updateParam("sync", value)}
+            />
+            {hasFilters ? (
+              <Button type="button" variant="ghost" className="h-10 self-end rounded-full" onClick={handleClearFilters}>
+                <X className="size-4" aria-hidden="true" />
+                Clear filters
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="flex items-center justify-between gap-3 lg:justify-end">
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {loading && !data
+                ? "Loading projects…"
+                : filteredRows.length === rows.length
+                  ? `${rows.length} ${rows.length === 1 ? "project" : "projects"}`
+                  : `Showing ${filteredRows.length} of ${rows.length}`}
+            </p>
+            <div className="flex items-center rounded-full border border-border bg-card p-1" role="group" aria-label="How to show projects">
               <button
-                key={option.key}
                 type="button"
-                onClick={() => handleSelectPreset(option.key)}
+                onClick={() => setViewMode("grid")}
+                aria-label="Card view"
+                aria-pressed={viewMode === "grid"}
+                title="Card view"
                 className={cn(
-                  "h-10 min-w-0 basis-0 flex-1 whitespace-nowrap rounded-full border border-transparent px-3 text-center text-xs font-semibold transition sm:h-11 sm:basis-auto sm:flex-none sm:px-5 sm:text-sm cursor-pointer",
-                  isActive
-                    ? "border-primary/70 bg-primary text-primary-foreground font-semibold"
-                    : "text-muted-foreground hover:text-foreground"
+                  "flex size-8 items-center justify-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                  viewMode === "grid" ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground"
                 )}
               >
-                {option.label}
+                <LayoutGrid className="size-4" aria-hidden="true" />
               </button>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2.5 sm:gap-3 w-full lg:w-auto">
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <button className="flex items-center gap-1.5 sm:gap-2 rounded-full bg-primary px-3 py-2 text-xs sm:text-sm font-semibold text-primary-foreground hover:bg-primary/95 transition-colors cursor-pointer shrink-0">
-                <Filter className="size-3.5 shrink-0" />
-                <span className="max-w-[130px] truncate">
-                  {statusFilterLabels[statusFilter] || "All Status"}
-                </span>
-                <ChevronDown className="size-3.5 opacity-80 shrink-0" />
+              <button
+                type="button"
+                onClick={() => setViewMode("list")}
+                aria-label="List view"
+                aria-pressed={viewMode === "list"}
+                title="List view"
+                className={cn(
+                  "flex size-8 items-center justify-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                  viewMode === "list" ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <List className="size-4" aria-hidden="true" />
               </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52 rounded-2xl border border-border bg-card p-1.5 shadow-md">
-              {Object.entries(statusFilterLabels).map(([key, label]) => (
-                <DropdownMenuItem
-                  key={key}
-                  onClick={() => setStatusFilter(key)}
-                  className={cn(
-                    "cursor-pointer rounded-xl flex items-center justify-between px-3 py-2 text-sm",
-                    statusFilter === key && "bg-muted font-medium"
-                  )}
-                >
-                  <span className="truncate">{label}</span>
-                  {statusFilter === key && <Check className="size-4 opacity-70 shrink-0 ml-2" />}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <button className="flex items-center gap-1.5 sm:gap-2 rounded-full bg-primary px-3 py-2 text-xs sm:text-sm font-semibold text-primary-foreground hover:bg-primary/95 transition-colors cursor-pointer shrink-0">
-                <Filter className="size-3.5 shrink-0" />
-                <span className="max-w-[150px] truncate">
-                  {assignmentFilterLabels[assignmentFilter] || "All Assignment"}
-                </span>
-                <ChevronDown className="size-3.5 opacity-80 shrink-0" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56 rounded-2xl border border-border bg-card p-1.5 shadow-md">
-              {Object.entries(assignmentFilterLabels).map(([key, label]) => (
-                <DropdownMenuItem
-                  key={key}
-                  onClick={() => setAssignmentFilter(key)}
-                  className={cn(
-                    "cursor-pointer rounded-xl flex items-center justify-between px-3 py-2 text-sm",
-                    assignmentFilter === key && "bg-muted font-medium"
-                  )}
-                >
-                  <span className="truncate">{label}</span>
-                  {assignmentFilter === key && <Check className="size-4 opacity-70 shrink-0 ml-2" />}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={handleResetFilters}
-              className="inline-flex items-center justify-center size-9 rounded-full border border-border bg-card text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer shrink-0"
-              title="Reset all filters"
-            >
-              <X className="size-4" />
-            </button>
-          )}
-
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-muted/80 px-3 py-1.5 text-xs font-semibold text-foreground border border-border shrink-0">
-            <span>Total:</span>
-            <Badge className="bg-primary text-primary-foreground text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-              {rows.length}
-            </Badge>
-          </span>
-
-          <div className="flex items-center rounded-full border border-border bg-card p-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setViewMode("grid")}
-              className={cn(
-                "flex size-8 items-center justify-center rounded-full transition-colors cursor-pointer",
-                viewMode === "grid"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-              title="Grid View"
-            >
-              <LayoutGrid className="size-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("list")}
-              className={cn(
-                "flex size-8 items-center justify-center rounded-full transition-colors cursor-pointer",
-                viewMode === "list"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-              title="List View"
-            >
-              <List className="size-4" />
-            </button>
+            </div>
           </div>
         </div>
       </section>
 
-      <section className="mt-8">
-        {loading ? (
-          <div
-            className={cn(
-              viewMode === "grid"
-                ? "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6"
-                : "space-y-4"
-            )}
-          >
+      <section aria-label="Projects">
+        {loading && !data ? (
+          <div className={cn(viewMode === "grid" ? "grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3" : "space-y-3")}>
             {Array.from({ length: 6 }).map((_, index) => (
-              <ProjectCardSkeletonItem key={index} />
+              <ProjectSkeleton key={index} />
             ))}
           </div>
-        ) : filteredRows.length === 0 ? (
-          <div className="rounded-[28px] border border-border bg-card p-12 text-center my-6">
-            <div className="mx-auto flex size-16 items-center justify-center rounded-full bg-muted text-muted-foreground">
-              <Search className="size-7 opacity-70" />
-            </div>
-            <h2 className="mt-6 text-xl font-semibold tracking-[-0.03em] text-foreground">
-              No matching projects found
-            </h2>
-            <p className="mt-2 text-sm text-muted-foreground max-w-md mx-auto">
-              No active or historical projects matched your selected filter criteria. Try resetting your search filters.
-            </p>
-            {hasActiveFilters && (
-              <Button
-                variant="outline"
-                onClick={handleResetFilters}
-                className="mt-6 rounded-full border-border bg-background px-6 py-2.5 text-xs font-semibold text-foreground hover:bg-muted"
-              >
-                Clear All Filters
-              </Button>
-            )}
+        ) : error && !Array.isArray(data) ? (
+          <div className="my-2 rounded-3xl border border-destructive/20 bg-destructive/5 p-10 text-center">
+            <h2 className="text-lg font-semibold text-foreground">Could not load your projects</h2>
+            <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{error?.message || "Please try again."}</p>
+            <Button variant="outline" onClick={() => refresh().catch(() => null)} className="mt-5 rounded-full">
+              Try again
+            </Button>
           </div>
+        ) : filteredRows.length === 0 ? (
+          renderEmpty()
         ) : viewMode === "grid" ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
             {filteredRows.map((row) => (
-              <ProjectCardGridItem key={row.id} row={row} onOpen={handleOpenProject} />
+              <ProjectGridCard key={row.id} row={row} onOpen={handleOpenProject} />
             ))}
           </div>
         ) : (
-          <div className="space-y-4">
+          <ul className="divide-y divide-border/60 overflow-hidden rounded-3xl border border-border bg-card shadow-xs">
             {filteredRows.map((row) => (
-              <ProjectCardListItem key={row.id} row={row} onOpen={handleOpenProject} />
+              <ProjectListRow key={row.id} row={row} onOpen={handleOpenProject} />
             ))}
-          </div>
+          </ul>
         )}
       </section>
     </PmShell>

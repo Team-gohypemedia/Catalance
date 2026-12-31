@@ -7,6 +7,13 @@ import path from "path";
 import { prisma } from "../lib/prisma.js";
 import { buildFreelancerProfileDetailsObject } from "../modules/users/freelancer-profile-details.mapper.js";
 import { FREELANCER_PROFILE_DETAILS_SAFE_SELECT } from "../modules/users/freelancer-profile.select.js";
+import {
+  buildChatFileKey,
+  canDeleteChatAttachment,
+  chatKeyFromAttachmentUrl,
+  isInlineChatFileType,
+} from "../lib/chat-upload-guard.js";
+import { parseProjectIdFromChatService } from "../lib/chat-conversation.js";
 
 const METADATA_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -526,17 +533,22 @@ export const createProjectPreview = asyncHandler(async (req, res) => {
   });
 });
 
-// Upload chat file to R2 (any file type)
+// Upload chat file to R2 (images, PDF, Word, text, ZIP: upload.routes.js checks the type and size).
+// Signed-in users get "chat/<uuid>.<ext>"; guests (public AI chat) get "chat/guest-<uuid>.<ext>".
 export const uploadChatFile = asyncHandler(async (req, res) => {
   if (!req.file) {
     throw new AppError("No file uploaded", 400);
   }
 
   const file = req.file;
-  const fileExt = path.extname(file.originalname);
+  const isGuest = !(req.user?.sub || req.user?.id);
   const safeFileName = file.originalname.replace(/[^a-zA-Z0-9.-]/g, "_");
   const uniqueId = uuidv4();
-  const fileName = `chat/${uniqueId}${fileExt}`;
+  const fileName = buildChatFileKey({
+    audience: isGuest ? "guest" : "member",
+    uniqueId,
+    originalname: file.originalname,
+  });
 
   try {
     const command = new PutObjectCommand({
@@ -544,9 +556,9 @@ export const uploadChatFile = asyncHandler(async (req, res) => {
       Key: fileName,
       Body: file.buffer,
       ContentType: file.mimetype,
-      // Set content disposition for downloadable files
-      ContentDisposition: file.mimetype.startsWith("image/") 
-        ? "inline" 
+      // Common images open in the browser; everything else (SVG included) downloads.
+      ContentDisposition: isInlineChatFileType(file.mimetype)
+        ? "inline"
         : `attachment; filename="${safeFileName}"`,
     });
 
@@ -554,7 +566,7 @@ export const uploadChatFile = asyncHandler(async (req, res) => {
 
     // For chat files, use the chat images endpoint
     const baseUrl = process.env.API_URL || `${req.protocol}://${req.get("host")}`;
-    const publicUrl = `${baseUrl}/api/images/chat/${uniqueId}${fileExt}`;
+    const publicUrl = `${baseUrl}/api/images/${fileName}`;
 
     console.log(`Chat file uploaded: ${fileName}`);
 
@@ -582,6 +594,10 @@ export const deleteChatAttachment = asyncHandler(async (req, res) => {
     throw new AppError("Message ID is required", 400);
   }
 
+  if (!userId) {
+    throw new AppError("Authentication required", 401);
+  }
+
   // Find the message
   const message = await prisma.chatMessage.findUnique({
     where: { id: messageId },
@@ -592,9 +608,20 @@ export const deleteChatAttachment = asyncHandler(async (req, res) => {
     throw new AppError("Message not found", 404);
   }
 
-  // Check if user is the sender of the message
-  if (message.senderId && message.senderId !== userId) {
-    throw new AppError("You can only delete your own attachments", 403);
+  // Only the sender, an admin / sub-admin, or the project manager of this chat's project.
+  const isSender = Boolean(message.senderId) && String(message.senderId) === String(userId);
+  if (!isSender) {
+    const viewer = await prisma.user.findUnique({
+      where: { id: String(userId) },
+      select: { role: true, roles: true, status: true }
+    });
+    const projectId = parseProjectIdFromChatService(message.conversation?.service);
+    const project = projectId
+      ? await prisma.project.findUnique({ where: { id: projectId }, select: { managerId: true } })
+      : null;
+    if (!canDeleteChatAttachment({ message, userId, viewer, projectManagerId: project?.managerId || null })) {
+      throw new AppError("You can only delete your own attachments", 403);
+    }
   }
 
   if (!message.attachment) {
@@ -603,20 +630,15 @@ export const deleteChatAttachment = asyncHandler(async (req, res) => {
 
   const attachment = message.attachment;
 
-  // Delete from R2 if we have the key
-  if (attachment.url) {
+  // Delete from R2 only a file this chat upload wrote (chat/<file>), never another bucket key.
+  const key = chatKeyFromAttachmentUrl(attachment.url);
+  if (key) {
     try {
-      // Extract key from URL: /api/images/chat/uuid.ext -> chat/uuid.ext
-      const urlParts = attachment.url.split("/api/images/");
-      if (urlParts.length > 1) {
-        const key = urlParts[1]; // chat/uuid.ext
-        
-        await s3Client.send(new DeleteObjectCommand({
-          Bucket: BUCKET_NAME,
-          Key: key
-        }));
-        console.log(`Deleted chat attachment from R2: ${key}`);
-      }
+      await s3Client.send(new DeleteObjectCommand({
+        Bucket: BUCKET_NAME,
+        Key: key
+      }));
+      console.log(`Deleted chat attachment from R2: ${key}`);
     } catch (delErr) {
       console.error("Failed to delete from R2:", delErr);
       // Continue to clear from DB even if R2 delete fails

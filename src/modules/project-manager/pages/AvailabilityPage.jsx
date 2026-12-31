@@ -1,606 +1,478 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import AlertCircle from "lucide-react/dist/esm/icons/alert-circle";
-import CalendarIcon from "lucide-react/dist/esm/icons/calendar";
-import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2";
 import ChevronLeft from "lucide-react/dist/esm/icons/chevron-left";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right";
-import Clock from "lucide-react/dist/esm/icons/clock";
 import Loader2 from "lucide-react/dist/esm/icons/loader-2";
-import Save from "lucide-react/dist/esm/icons/save";
+import Plus from "lucide-react/dist/esm/icons/plus";
+import X from "lucide-react/dist/esm/icons/x";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Calendar } from "@/components/ui/calendar";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { useAuth } from "@/shared/context/AuthContext";
 import { cn } from "@/shared/lib/utils";
 import { PmShell } from "@/modules/project-manager/components/PmShell";
 import { pmApi } from "@/modules/project-manager/services/pm-api";
+import {
+  STATUS_DOT_CLASS,
+  formatClock,
+  formatDayKey,
+  formatHourRange,
+  groupSlotsByDay,
+  hoursBetween,
+  nextAvailabilityHours,
+  toSlotDayKey,
+} from "@/modules/project-manager/lib/pm-files-display";
 
-const SLOT_HOURS = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
-const MORNING_HOURS = [9, 10, 11, 12];
-const AFTERNOON_HOURS = [13, 14, 15, 16, 17, 18];
+const FROM_HOURS = Array.from({ length: 24 }, (_, index) => index);
 
-const toDateKey = (value) => {
-  if (typeof value === "string") {
-    const isoDate = value.match(/^\d{4}-\d{2}-\d{2}/);
-    if (isoDate?.[0]) {
-      return isoDate[0];
-    }
-  }
+// Quick picks fill From and To. They match the old presets: 9 AM to 1 PM, 1 PM to 7 PM, 9 AM to 7 PM.
+const QUICK_PICKS = [
+  { label: "Morning", from: 9, to: 13 },
+  { label: "Afternoon", from: 13, to: 19 },
+  { label: "Full day", from: 9, to: 19 },
+];
 
-  const date = value instanceof Date ? value : new Date(value);
-  const year = date.getFullYear();
-  const month = `${date.getMonth() + 1}`.padStart(2, "0");
-  const day = `${date.getDate()}`.padStart(2, "0");
-  return `${year}-${month}-${day}`;
+const FIELD_CLASS =
+  "h-10 w-full rounded-lg border border-border bg-background px-2.5 text-sm font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-60";
+const LABEL_CLASS = "mb-1 block text-xs font-semibold text-muted-foreground";
+
+const monthStartOf = (dayKey) => {
+  const [year, month] = String(dayKey).split("-").map(Number);
+  return new Date(year, month - 1, 1);
 };
 
-const getMonthRange = (date) => {
-  const start = new Date(date.getFullYear(), date.getMonth(), 1);
-  const end = new Date(date.getFullYear(), date.getMonth() + 1, 0);
-  return {
-    startDate: toDateKey(start),
-    endDate: toDateKey(end),
-  };
+// The month around a day, as GET /appointments/availability takes it.
+const getMonthRange = (monthStart) => {
+  const start = new Date(monthStart.getFullYear(), monthStart.getMonth(), 1);
+  const end = new Date(monthStart.getFullYear(), monthStart.getMonth() + 1, 0);
+  return { startDate: toSlotDayKey(start), endDate: toSlotDayKey(end) };
 };
 
-const formatHourLabel = (hour) => {
-  const period = hour >= 12 ? "PM" : "AM";
-  const normalizedHour = hour % 12 || 12;
-  return `${normalizedHour.toString().padStart(2, "0")}:00 ${period}`;
-};
-
-const formatHourRange = (startHour, endHour) =>
-  `${formatHourLabel(startHour)} - ${formatHourLabel(endHour)}`;
+const monthLabel = (monthStart) =>
+  monthStart.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 
 const AvailabilityPage = () => {
   const navigate = useNavigate();
   const { authFetch, user } = useAuth();
-  const [selectedDate, setSelectedDate] = useState(() => new Date());
-  const [monthAvailability, setMonthAvailability] = useState([]);
-  const [selectedHours, setSelectedHours] = useState(() => new Set());
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [refreshSeed, setRefreshSeed] = useState(0);
+  const todayKey = toSlotDayKey(new Date());
+  const [dayKey, setDayKey] = useState(todayKey);
+  const [fromHour, setFromHour] = useState(10);
+  const [toHour, setToHour] = useState(13);
+  const [viewMonth, setViewMonth] = useState(() => monthStartOf(todayKey));
+  const [monthSlots, setMonthSlots] = useState([]);
+  const [loadState, setLoadState] = useState("loading");
+  const [busy, setBusy] = useState("");
+  const [reloadSeed, setReloadSeed] = useState(0);
 
-  const selectedDateKey = useMemo(() => toDateKey(selectedDate), [selectedDate]);
-  const monthRange = useMemo(() => getMonthRange(selectedDate), [selectedDate]);
+  const monthRange = useMemo(() => getMonthRange(viewMonth), [viewMonth]);
+
+  const fetchMonth = useCallback(
+    async (range) => {
+      const data = await pmApi.getManagerAvailability(authFetch, user.id, {
+        startDate: range.startDate,
+        endDate: range.endDate,
+      });
+      return Array.isArray(data) ? data : [];
+    },
+    [authFetch, user?.id]
+  );
 
   useEffect(() => {
     if (!authFetch || !user?.id) {
-      setMonthAvailability([]);
-      setLoading(false);
+      setMonthSlots([]);
+      setLoadState("ready");
+      return undefined;
+    }
+    let active = true;
+    setLoadState("loading");
+    fetchMonth(monthRange)
+      .then((rows) => {
+        if (!active) return;
+        setMonthSlots(rows);
+        setLoadState("ready");
+      })
+      .catch((error) => {
+        if (!active) return;
+        console.error("Failed to load manager availability:", error);
+        setMonthSlots([]);
+        setLoadState("error");
+      });
+    return () => {
+      active = false;
+    };
+  }, [authFetch, fetchMonth, monthRange, reloadSeed, user?.id]);
+
+  const days = useMemo(() => groupSlotsByDay(monthSlots), [monthSlots]);
+  const summary = useMemo(
+    () =>
+      days.reduce(
+        (total, day) => ({
+          days: total.days + 1,
+          open: total.open + day.openHours,
+          booked: total.booked + day.bookedHours,
+        }),
+        { days: 0, open: 0, booked: 0 }
+      ),
+    [days]
+  );
+
+  const toHours = Array.from({ length: 24 - fromHour }, (_, index) => fromHour + 1 + index);
+  const shortDayLabel = formatDayKey(dayKey, { year: false }) || "this day";
+  const formReady = Boolean(dayKey) && dayKey >= todayKey && toHour > fromHour;
+
+  const pickDay = (nextKey) => {
+    if (!nextKey) return;
+    setDayKey(nextKey);
+    // The list follows the day you pick.
+    const nextMonth = monthStartOf(nextKey);
+    if (Number.isFinite(nextMonth.getTime())) {
+      setViewMonth((current) =>
+        current.getFullYear() === nextMonth.getFullYear() && current.getMonth() === nextMonth.getMonth()
+          ? current
+          : nextMonth
+      );
+    }
+  };
+
+  // POST /appointments/availability replaces every open hour of a day, so read the day again
+  // first and send all hours that should stay.
+  const saveDay = async (targetKey, change, successText) => {
+    const freshDay = (await fetchMonth(getMonthRange(monthStartOf(targetKey)))).filter(
+      (slot) => toSlotDayKey(slot?.date) === targetKey
+    );
+    const hours = nextAvailabilityHours(freshDay, change);
+    await pmApi.setManagerAvailability(authFetch, {
+      date: targetKey,
+      slots: hours.map((startHour) => ({
+        startHour,
+        endHour: Math.min(startHour + 1, 24),
+        isEnabled: true,
+      })),
+    });
+    toast.success(successText);
+    setReloadSeed((seed) => seed + 1);
+  };
+
+  const addTime = async (event) => {
+    event.preventDefault();
+    if (busy || !authFetch || !user?.id) return;
+    const hours = hoursBetween(fromHour, toHour);
+    if (!dayKey || hours.length === 0) {
+      toast.error("Pick a day, a start time and a later end time.");
       return;
     }
-
-    let isActive = true;
-
-    const loadAvailability = async () => {
-      setLoading(true);
-
-      try {
-        const data = await pmApi.getManagerAvailability(authFetch, user.id, {
-          startDate: monthRange.startDate,
-          endDate: monthRange.endDate,
-        });
-
-        if (!isActive) return;
-        setMonthAvailability(Array.isArray(data) ? data : []);
-      } catch (error) {
-        if (!isActive) return;
-        console.error("Failed to load manager availability:", error);
-        setMonthAvailability([]);
-        toast.error(error?.message || "Failed to load availability.");
-      } finally {
-        if (isActive) {
-          setLoading(false);
-        }
-      }
-    };
-
-    void loadAvailability();
-
-    return () => {
-      isActive = false;
-    };
-  }, [authFetch, monthRange.endDate, monthRange.startDate, refreshSeed, user?.id]);
-
-  const availabilityByDate = useMemo(() => {
-    const grouped = new Map();
-
-    monthAvailability.forEach((slot) => {
-      const key = toDateKey(slot.date);
-      const current = grouped.get(key) || [];
-      current.push(slot);
-      grouped.set(key, current);
-    });
-
-    return grouped;
-  }, [monthAvailability]);
-
-  const selectedDateSlots = useMemo(() => {
-    const slots = availabilityByDate.get(selectedDateKey) || [];
-    return [...slots].sort((left, right) => left.startHour - right.startHour);
-  }, [availabilityByDate, selectedDateKey]);
-
-  const lockedHours = useMemo(
-    () =>
-      new Set(
-        selectedDateSlots
-          .filter((slot) => Boolean(slot.isBooked))
-          .map((slot) => slot.startHour)
-      ),
-    [selectedDateSlots]
-  );
-
-  const savedHours = useMemo(
-    () => new Set(selectedDateSlots.map((slot) => slot.startHour)),
-    [selectedDateSlots]
-  );
-
-  useEffect(() => {
-    setSelectedHours(new Set(selectedDateSlots.map((slot) => slot.startHour)));
-  }, [selectedDateSlots]);
-
-  const configuredDayCount = useMemo(() => availabilityByDate.size, [availabilityByDate]);
-  const bookedSlotCount = useMemo(
-    () => monthAvailability.filter((slot) => Boolean(slot.isBooked)).length,
-    [monthAvailability]
-  );
-  const openSlotCount = useMemo(
-    () => monthAvailability.filter((slot) => !slot.isBooked).length,
-    [monthAvailability]
-  );
-
-  const hasUnsavedChanges = useMemo(() => {
-    if (selectedHours.size !== savedHours.size) return true;
-    for (const hour of selectedHours) {
-      if (!savedHours.has(hour)) {
-        return true;
-      }
+    if (dayKey < todayKey) {
+      toast.error("Pick today or a later day.");
+      return;
     }
-    return false;
-  }, [savedHours, selectedHours]);
-
-  const availabilitySummary = useMemo(() => {
-    if (selectedDateSlots.length === 0) {
-      return {
-        headline: "No slots configured",
-        detail:
-          "Clients only see hours you save here. No meetings does not automatically make you available.",
-      };
-    }
-
-    const lockedCount = selectedDateSlots.filter((slot) => slot.isBooked).length;
-    if (lockedCount > 0) {
-      return {
-        headline: `${selectedDateSlots.length} slots configured`,
-        detail: `${lockedCount} slot${lockedCount === 1 ? "" : "s"} already booked and locked.`,
-      };
-    }
-
-    return {
-      headline: `${selectedDateSlots.length} slots configured`,
-      detail: "All configured slots are still open for dispute or appointment booking.",
-    };
-  }, [selectedDateSlots]);
-
-  const toggleHour = (hour) => {
-    if (lockedHours.has(hour) || saving) return;
-
-    setSelectedHours((current) => {
-      const next = new Set(current);
-      if (next.has(hour)) {
-        next.delete(hour);
-      } else {
-        next.add(hour);
-      }
-      return next;
-    });
-  };
-
-  const applyPreset = (hours) => {
-    setSelectedHours(() => {
-      const next = new Set(lockedHours);
-      hours.forEach((hour) => next.add(hour));
-      return next;
-    });
-  };
-
-  const clearEditableHours = () => {
-    setSelectedHours(new Set(lockedHours));
-  };
-
-  const handleSaveAvailability = async () => {
-    if (!selectedDateKey) return;
-
-    setSaving(true);
+    setBusy("add");
     try {
-      const slots = Array.from(selectedHours)
-        .sort((left, right) => left - right)
-        .map((startHour) => ({
-          startHour,
-          endHour: Math.min(startHour + 1, 24),
-          isEnabled: true,
-        }));
-
-      await pmApi.setManagerAvailability(authFetch, {
-        date: selectedDateKey,
-        slots,
-      });
-
-      toast.success("Availability updated.");
-      setRefreshSeed((current) => current + 1);
+      await saveDay(dayKey, { add: hours }, `Added ${formatHourRange(fromHour, toHour)} on ${shortDayLabel}.`);
     } catch (error) {
       console.error("Failed to save availability:", error);
-      toast.error(error?.message || "Failed to save availability.");
+      toast.error(error?.message || "Could not save your time. Please try again.");
     } finally {
-      setSaving(false);
+      setBusy("");
     }
   };
 
-  const selectedSlotCount = selectedHours.size;
+  const removeHours = async (targetKey, hours, text) => {
+    if (busy || !authFetch || !user?.id) return;
+    setBusy(`remove-${targetKey}-${hours[0]}`);
+    try {
+      await saveDay(targetKey, { remove: hours }, text);
+    } catch (error) {
+      console.error("Failed to save availability:", error);
+      toast.error(error?.message || "Could not remove this time. Please try again.");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const focusDayInput = () => document.getElementById("pm-availability-day")?.focus();
 
   return (
     <PmShell
-      title="My Availability"
-      subtitle="Set the hours clients can book for disputes and support. If you do not save slots here, the client side will show no availability even when you have no meetings."
+      title="My availability"
+      subtitle="Times when clients and experts can book a call with you."
       actions={
         <Button
           variant="outline"
-          className="rounded-2xl border-slate-200 px-4 py-2 text-xs font-black uppercase tracking-[0.18em] text-slate-700"
+          className="h-10 rounded-xl px-4 text-sm font-semibold"
           onClick={() => navigate("/project-manager/appointments")}
         >
-          Open Meetings
+          Open meetings
         </Button>
       }
     >
-      <div className="grid min-w-0 gap-6 xl:grid-cols-[320px_minmax(0,1fr)]">
-        <div className="min-w-0 space-y-6">
-          <Card className="rounded-[28px] border-slate-100 bg-white shadow-sm">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-xl font-black text-slate-900">
-                Month Coverage
-              </CardTitle>
-              <CardDescription className="text-sm font-medium text-slate-500">
-                Summary for {selectedDate.toLocaleDateString(undefined, { month: "long", year: "numeric" })}.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-3">
-                <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-4">
-                  <p className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">
-                    Configured Days
-                  </p>
-                  <p className="mt-2 text-3xl font-black text-slate-900">
-                    {configuredDayCount}
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-4">
-                  <p className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">
-                    Open Slots
-                  </p>
-                  <p className="mt-2 text-3xl font-black text-slate-900">
-                    {openSlotCount}
-                  </p>
-                </div>
-                <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-4">
-                  <p className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">
-                    Locked Bookings
-                  </p>
-                  <p className="mt-2 text-3xl font-black text-slate-900">
-                    {bookedSlotCount}
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+      <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
+        <Card className="h-fit min-w-0 rounded-2xl border-border bg-card p-4 shadow-xs sm:p-5">
+          <form onSubmit={addTime}>
+            <h2 className="text-lg font-bold text-foreground">Add a free time</h2>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              Pick a day and the hours you are free. Each call takes one hour.
+            </p>
 
-          <Card className="rounded-[28px] border-slate-100 bg-white shadow-sm">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-xl font-black text-slate-900">
-                Quick Presets
-              </CardTitle>
-              <CardDescription className="text-sm font-medium text-slate-500">
-                Apply a common pattern, then fine-tune individual hours.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <Button
-                type="button"
-                variant="outline"
-                className="h-11 w-full justify-start rounded-2xl border-slate-200 text-left font-semibold text-slate-700"
-                onClick={() => applyPreset(SLOT_HOURS)}
-              >
-                Full day: 9 AM to 7 PM
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="h-11 w-full justify-start rounded-2xl border-slate-200 text-left font-semibold text-slate-700"
-                onClick={() => applyPreset(MORNING_HOURS)}
-              >
-                Morning block
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="h-11 w-full justify-start rounded-2xl border-slate-200 text-left font-semibold text-slate-700"
-                onClick={() => applyPreset(AFTERNOON_HOURS)}
-              >
-                Afternoon block
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="h-11 w-full justify-start rounded-2xl border-slate-200 text-left font-semibold text-slate-700"
-                onClick={clearEditableHours}
-              >
-                Clear editable slots
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="min-w-0 space-y-6">
-          <Card className="min-w-0 overflow-hidden rounded-[32px] border-slate-100 bg-white shadow-lg shadow-slate-200/40">
-            <CardHeader className="flex flex-row items-center justify-between gap-4 border-b border-slate-100 pb-6">
+            <div className="mt-4 space-y-3">
               <div>
-                <CardTitle className="text-2xl font-black text-slate-900">
-                  {selectedDate.toLocaleDateString(undefined, {
-                    month: "long",
-                    year: "numeric",
-                  })}
-                </CardTitle>
-                <CardDescription className="mt-2 text-sm font-medium text-slate-500">
-                  Pick a date, then mark the hours when you are available.
-                </CardDescription>
+                <label htmlFor="pm-availability-day" className={LABEL_CLASS}>
+                  Day
+                </label>
+                <Input
+                  id="pm-availability-day"
+                  type="date"
+                  min={todayKey}
+                  value={dayKey}
+                  onChange={(event) => pickDay(event.target.value)}
+                  className="h-10 rounded-lg border-border bg-background text-sm"
+                />
               </div>
-              <div className="flex gap-3">
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="h-12 w-12 rounded-2xl border-slate-100 text-slate-400 hover:bg-slate-50 hover:text-slate-900"
-                  onClick={() =>
-                    setSelectedDate(
-                      (current) =>
-                        new Date(current.getFullYear(), current.getMonth() - 1, 1)
-                    )
-                  }
-                >
-                  <ChevronLeft className="h-5 w-5" />
-                </Button>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  className="h-12 w-12 rounded-2xl border-slate-100 text-slate-400 hover:bg-slate-50 hover:text-slate-900"
-                  onClick={() =>
-                    setSelectedDate(
-                      (current) =>
-                        new Date(current.getFullYear(), current.getMonth() + 1, 1)
-                    )
-                  }
-                >
-                  <ChevronRight className="h-5 w-5" />
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent className="p-6 md:p-8">
-              <Calendar
-                mode="single"
-                month={new Date(
-                  selectedDate.getFullYear(),
-                  selectedDate.getMonth(),
-                  1
-                )}
-                selected={selectedDate}
-                onSelect={(nextDate) => {
-                  if (nextDate) {
-                    setSelectedDate(nextDate);
-                  }
-                }}
-                className="w-full min-w-0"
-                classNames={{
-                  months: "w-full",
-                  month: "w-full space-y-6",
-                  caption: "hidden",
-                  head_row: "mb-3 flex w-full justify-between md:mb-4",
-                  head_cell:
-                    "w-10 text-slate-400 font-black text-[10px] uppercase tracking-[0.2em] sm:w-12 lg:w-14 xl:w-16",
-                  row: "mt-1.5 flex w-full justify-between sm:mt-2 lg:mt-3",
-                  cell: "relative h-12 w-10 p-0 text-center text-sm focus-within:z-20 sm:h-14 sm:w-12 lg:h-16 lg:w-14 xl:h-20 xl:w-16",
-                  day: "flex h-10 w-10 items-center justify-center rounded-2xl border-2 border-transparent p-0 font-black transition-all hover:bg-orange-50 hover:text-slate-900 aria-selected:opacity-100 sm:h-12 sm:w-12 lg:h-14 lg:w-14 xl:h-16 xl:w-16 xl:rounded-[28px]",
-                  day_selected:
-                    "rounded-2xl border-[#D9692A] bg-[#D9692A] text-white shadow-lg hover:bg-[#B85A24] xl:rounded-[28px]",
-                  day_today:
-                    "rounded-2xl border-orange-100 bg-orange-50 text-slate-900 xl:rounded-[28px]",
-                  day_outside: "text-slate-300 opacity-30",
-                }}
-              />
-            </CardContent>
-          </Card>
-
-          <Card className="rounded-[32px] border-slate-100 bg-white shadow-sm">
-            <CardHeader className="border-b border-slate-100 pb-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <CardTitle className="text-2xl font-black text-slate-900">
-                    {selectedDate.toLocaleDateString(undefined, {
-                      weekday: "long",
-                      day: "numeric",
-                      month: "long",
-                    })}
-                  </CardTitle>
-                  <CardDescription className="mt-2 text-sm font-medium text-slate-500">
-                    {availabilitySummary.detail}
-                  </CardDescription>
+                  <label htmlFor="pm-availability-from" className={LABEL_CLASS}>
+                    From (IST)
+                  </label>
+                  <select
+                    id="pm-availability-from"
+                    value={fromHour}
+                    onChange={(event) => {
+                      const next = Number(event.target.value);
+                      setFromHour(next);
+                      if (toHour <= next) setToHour(next + 1);
+                    }}
+                    className={FIELD_CLASS}
+                  >
+                    {FROM_HOURS.map((hour) => (
+                      <option key={hour} value={hour}>
+                        {formatClock(hour)}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <Badge className="rounded-full bg-orange-50 px-3 py-1 text-[11px] font-black uppercase tracking-[0.18em] text-[#D9692A]">
-                  {availabilitySummary.headline}
-                </Badge>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-6 p-6 md:p-8">
-              <div className="flex items-start gap-3 rounded-2xl border border-orange-100 bg-orange-50/70 p-4 text-sm text-slate-700">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#D9692A]" />
-                <p className="font-medium leading-6">
-                  Slots marked as booked are locked because a client appointment or
-                  dispute already uses that hour. Saving will replace only the open
-                  slots for this date.
-                </p>
+                <div>
+                  <label htmlFor="pm-availability-to" className={LABEL_CLASS}>
+                    To (IST)
+                  </label>
+                  <select
+                    id="pm-availability-to"
+                    value={toHour}
+                    onChange={(event) => setToHour(Number(event.target.value))}
+                    className={FIELD_CLASS}
+                  >
+                    {toHours.map((hour) => (
+                      <option key={hour} value={hour}>
+                        {hour === 24 ? "Midnight" : formatClock(hour)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              {loading ? (
-                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  {Array.from({ length: SLOT_HOURS.length }).map((_, index) => (
-                    <div
-                      key={index}
-                      className="h-20 rounded-2xl border border-slate-100 bg-slate-50 animate-pulse"
-                    />
-                  ))}
-                </div>
-              ) : (
-                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  {SLOT_HOURS.map((hour) => {
-                    const isSelected = selectedHours.has(hour);
-                    const isLocked = lockedHours.has(hour);
-
+              <div>
+                <p className={LABEL_CLASS}>Quick picks</p>
+                <div className="flex flex-wrap gap-2">
+                  {QUICK_PICKS.map((pick) => {
+                    const active = pick.from === fromHour && pick.to === toHour;
                     return (
-                      <button
-                        key={hour}
+                      <Button
+                        key={pick.label}
                         type="button"
-                        onClick={() => toggleHour(hour)}
-                        disabled={isLocked || saving}
+                        variant="outline"
+                        aria-pressed={active}
+                        onClick={() => {
+                          setFromHour(pick.from);
+                          setToHour(pick.to);
+                        }}
                         className={cn(
-                          "rounded-2xl border p-4 text-left transition-all",
-                          isLocked
-                            ? "cursor-not-allowed border-orange-200 bg-orange-50 text-slate-700"
-                            : isSelected
-                              ? "border-[#D9692A] bg-[#D9692A] text-white shadow-lg shadow-orange-500/15"
-                              : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
+                          "h-10 rounded-lg px-3 text-sm font-semibold",
+                          active && "border-primary bg-primary/10 text-primary hover:bg-primary/15"
                         )}
                       >
-                        <div className="flex items-center justify-between gap-3">
-                          <span className="text-sm font-black">
-                            {formatHourLabel(hour)}
-                          </span>
-                          {isLocked ? (
-                            <Badge className="bg-white/80 text-[9px] font-black uppercase tracking-[0.16em] text-[#D9692A]">
-                              Locked
-                            </Badge>
-                          ) : isSelected ? (
-                            <CheckCircle2 className="h-4 w-4" />
-                          ) : (
-                            <Clock className="h-4 w-4 text-slate-400" />
-                          )}
-                        </div>
-                        <p
-                          className={cn(
-                            "mt-3 text-xs font-semibold",
-                            isLocked
-                              ? "text-slate-600"
-                              : isSelected
-                                ? "text-white/85"
-                                : "text-slate-500"
-                          )}
-                        >
-                          {isLocked
-                            ? "Booked already"
-                            : isSelected
-                              ? "Available to clients"
-                              : "Not offered"}
-                        </p>
-                      </button>
+                        {pick.label}
+                        <span className="text-xs font-medium text-muted-foreground">
+                          {formatClock(pick.from).replace(":00", "")} to {formatClock(pick.to).replace(":00", "")}
+                        </span>
+                      </Button>
                     );
                   })}
                 </div>
-              )}
+              </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-100 bg-slate-50/70 p-4">
-                <div>
-                  <p className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">
-                    Selected Slots
-                  </p>
-                  <p className="mt-2 text-2xl font-black text-slate-900">
-                    {selectedSlotCount}
-                  </p>
-                </div>
+              <p className="rounded-lg bg-muted/50 p-3 text-sm text-foreground" aria-live="polite">
+                {formReady
+                  ? `Clients and experts can book ${shortDayLabel}, ${formatHourRange(fromHour, toHour)}.`
+                  : "Pick today or a later day."}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Times you add join the times you already have. Booked hours never change here.
+              </p>
+
+              <Button
+                type="submit"
+                className="h-10 w-full rounded-lg text-sm font-semibold"
+                disabled={Boolean(busy) || !formReady}
+              >
+                {busy === "add" ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Plus className="size-4" aria-hidden="true" />
+                )}
+                Add time
+              </Button>
+            </div>
+          </form>
+        </Card>
+
+        <Card className="min-w-0 rounded-2xl border-border bg-card p-4 shadow-xs sm:p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-lg font-bold text-foreground">Your free times in {monthLabel(viewMonth)}</h2>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                {loadState === "ready"
+                  ? summary.days > 0
+                    ? `${summary.days} ${summary.days === 1 ? "day" : "days"}, ${summary.open} open ${
+                        summary.open === 1 ? "hour" : "hours"
+                      }, ${summary.booked} booked.`
+                    : "Nothing saved for this month."
+                  : "All times are in India time (IST)."}
+              </p>
+            </div>
+            <div className="flex shrink-0 gap-1">
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Previous month"
+                className="size-10 rounded-xl"
+                onClick={() => setViewMonth((current) => new Date(current.getFullYear(), current.getMonth() - 1, 1))}
+              >
+                <ChevronLeft className="size-4" />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Next month"
+                className="size-10 rounded-xl"
+                onClick={() => setViewMonth((current) => new Date(current.getFullYear(), current.getMonth() + 1, 1))}
+              >
+                <ChevronRight className="size-4" />
+              </Button>
+            </div>
+          </div>
+
+          <div className="mt-4">
+            {loadState === "loading" ? (
+              <div className="space-y-2">
+                {Array.from({ length: 3 }).map((_, index) => (
+                  <div key={index} className="h-16 animate-pulse rounded-xl border border-border bg-muted/40" />
+                ))}
+              </div>
+            ) : loadState === "error" ? (
+              <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-4 text-center dark:border-rose-500/30 dark:bg-rose-500/10">
+                <p className="text-sm font-semibold text-rose-700 dark:text-rose-300">Could not load your times.</p>
                 <Button
                   type="button"
-                  className="h-12 rounded-2xl bg-[#D9692A] px-5 text-xs font-black uppercase tracking-[0.18em] text-white hover:bg-[#B85A24]"
-                  onClick={handleSaveAvailability}
-                  disabled={saving || loading || !hasUnsavedChanges}
+                  variant="outline"
+                  className="mt-2 h-10 rounded-lg text-sm font-semibold"
+                  onClick={() => setReloadSeed((seed) => seed + 1)}
                 >
-                  {saving ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Save className="h-4 w-4" />
-                  )}
-                  {saving ? "Saving" : "Save Availability"}
+                  Try again
                 </Button>
               </div>
-
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <CalendarIcon className="h-4 w-4 text-slate-400" />
-                  <p className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">
-                    Current Day Schedule
-                  </p>
-                </div>
-
-                {selectedDateSlots.length > 0 ? (
-                  <div className="grid gap-3 md:grid-cols-2">
-                    {selectedDateSlots.map((slot) => (
-                      <div
-                        key={slot.id}
-                        className="flex items-center justify-between rounded-2xl border border-slate-100 bg-white p-4"
-                      >
-                        <div>
-                          <p className="text-sm font-black text-slate-900">
-                            {formatHourRange(slot.startHour, slot.endHour)}
-                          </p>
-                          <p className="mt-1 text-xs font-medium text-slate-500">
-                            {slot.isBooked
-                              ? "Reserved by an existing booking"
-                              : "Open to new bookings"}
-                          </p>
-                        </div>
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            "rounded-full px-3 py-1 text-[10px] font-black uppercase tracking-[0.16em]",
-                            slot.isBooked
-                              ? "border-orange-200 bg-orange-50 text-[#D9692A]"
-                              : "border-emerald-200 bg-emerald-50 text-emerald-700"
-                          )}
-                        >
-                          {slot.isBooked ? "Booked" : "Open"}
-                        </Badge>
+            ) : days.length > 0 ? (
+              <ul className="space-y-3">
+                {days.map((day) => {
+                  const past = day.dayKey < todayKey;
+                  const dayText = formatDayKey(day.dayKey, { year: false });
+                  const openRanges = day.ranges.filter((range) => !range.booked);
+                  const openHours = openRanges.flatMap((range) => range.hours);
+                  return (
+                    <li
+                      key={day.dayKey}
+                      className={cn("rounded-xl border border-border bg-background p-3", past && "opacity-70")}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-sm font-bold text-foreground">
+                          {dayText}
+                          {past ? <span className="ml-2 text-xs font-medium text-muted-foreground">Passed</span> : null}
+                        </p>
+                        {!past && openRanges.length > 1 ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            className="h-10 rounded-lg px-3 text-sm font-semibold text-muted-foreground"
+                            disabled={Boolean(busy)}
+                            onClick={() =>
+                              removeHours(day.dayKey, openHours, `Removed all open times on ${dayText}.`)
+                            }
+                          >
+                            Remove all open times
+                          </Button>
+                        ) : null}
                       </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-6 text-center">
-                    <p className="text-sm font-semibold text-slate-500">
-                      No availability saved for this date.
-                    </p>
-                    <p className="mt-2 text-xs font-medium text-slate-400">
-                      Choose one or more hours above, then save them.
-                    </p>
-                  </div>
-                )}
+                      <ul className="mt-2 flex flex-wrap gap-2">
+                        {day.ranges.map((range) => {
+                          const text = formatHourRange(range.startHour, range.endHour);
+                          const removing = busy === `remove-${day.dayKey}-${range.hours[0]}`;
+                          return (
+                            <li
+                              key={`${range.startHour}-${range.booked}`}
+                              className="flex min-h-10 items-center gap-2 rounded-full border border-border bg-card py-1 pl-3 pr-1 text-sm"
+                            >
+                              <span
+                                className={cn(
+                                  "size-2 shrink-0 rounded-full",
+                                  range.booked ? STATUS_DOT_CLASS.blue : STATUS_DOT_CLASS.green
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span className="font-medium text-foreground">{text}</span>
+                              <span className="text-xs text-muted-foreground">{range.booked ? "Booked" : "Open"}</span>
+                              {!range.booked && !past ? (
+                                <button
+                                  type="button"
+                                  onClick={() => removeHours(day.dayKey, range.hours, `Removed ${text} on ${dayText}.`)}
+                                  disabled={Boolean(busy)}
+                                  aria-label={`Remove ${text} on ${dayText}`}
+                                  className="relative flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors after:absolute after:-inset-1 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                                >
+                                  {removing ? (
+                                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <X className="size-4" aria-hidden="true" />
+                                  )}
+                                </button>
+                              ) : (
+                                <span className="w-2" aria-hidden="true" />
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <div className="rounded-xl border border-dashed border-border p-6 text-center">
+                <p className="text-sm font-semibold text-foreground">
+                  No free times in {monthLabel(viewMonth)} yet. Clients and experts cannot book you until you add some.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="mt-3 h-10 rounded-lg text-sm font-semibold"
+                  onClick={focusDayInput}
+                >
+                  Add a time
+                </Button>
               </div>
-            </CardContent>
-          </Card>
-        </div>
+            )}
+          </div>
+          <p className="mt-4 text-xs text-muted-foreground">
+            Booked hours stay until the call is cancelled or declined on the Meetings page.
+          </p>
+        </Card>
       </div>
     </PmShell>
   );

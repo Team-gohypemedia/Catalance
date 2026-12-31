@@ -2,31 +2,48 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import Search from "lucide-react/dist/esm/icons/search";
-import Filter from "lucide-react/dist/esm/icons/filter";
+import SlidersHorizontal from "lucide-react/dist/esm/icons/sliders-horizontal";
 import Star from "lucide-react/dist/esm/icons/star";
 import MapPin from "lucide-react/dist/esm/icons/map-pin";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right";
-import CheckCircle2 from "lucide-react/dist/esm/icons/check-circle-2";
-import Zap from "lucide-react/dist/esm/icons/zap";
+import BadgeCheck from "lucide-react/dist/esm/icons/badge-check";
 import Award from "lucide-react/dist/esm/icons/award";
 import Loader2 from "lucide-react/dist/esm/icons/loader-2";
+import UserPlus from "lucide-react/dist/esm/icons/user-plus";
 import { useAuth } from "@/shared/context/AuthContext";
 import { PmShell } from "@/modules/project-manager/components/PmShell";
 import { pmApi } from "@/modules/project-manager/services/pm-api";
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
+import { STATUS_DOT_CLASS } from "@/modules/project-manager/lib/pm-files-display";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import FreelancerProfileDialog from "@/components/features/client/dashboard/FreelancerProfileDialog";
+import { cn } from "@/shared/lib/utils";
 
+const SEARCH_DEBOUNCE_MS = 300;
+const ALL_TAB = "All";
+const PAGE_SIZE = 6;
+const VERIFIED_MEANING = "Verified: the Catalance team checked this expert's ID or profile.";
+
+// "All" has no keywords, so it shows every expert (see matchesCategory).
 const CATEGORY_KEYWORDS = {
   Developers: ["developer", "development", "frontend", "backend", "full stack", "react", "node", "web"],
   Designers: ["designer", "design", "ui", "ux", "figma", "branding"],
   "Content Writers": ["content", "writer", "copywriter", "blog", "seo content"],
   Marketing: ["marketing", "growth", "ads", "performance", "social", "campaign"],
   "Video Editors": ["video", "editor", "editing", "motion", "after effects", "premiere"],
+};
+
+const TAB_LABELS = {
+  [ALL_TAB]: "All",
+  Developers: "Developers",
+  Designers: "Designers",
+  "Content Writers": "Writers",
+  Marketing: "Marketing",
+  "Video Editors": "Video editors",
 };
 
 const matchesCategory = (freelancer, category) => {
@@ -38,18 +55,40 @@ const matchesCategory = (freelancer, category) => {
   return keywords.some((keyword) => haystack.includes(keyword));
 };
 
+const isAvailable = (freelancer) =>
+  String(freelancer?.availability || "").toLowerCase().startsWith("available");
+
+// The API says "Freelancer" when an expert has no job title; show our word instead.
+const expertTitle = (title) => {
+  const text = String(title || "").trim();
+  return !text || text.toLowerCase() === "freelancer" ? "Expert" : text;
+};
+
+// "Available - Within 1 week" from the API reads better as "Available: within 1 week".
+const availabilityText = (value) => {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const [head, ...rest] = text.split(" - ");
+  return rest.length ? `${head}: ${rest.join(" - ").toLowerCase()}` : head;
+};
+
+const FILTER_SELECT_CLASS =
+  "h-10 w-full cursor-pointer rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground outline-none transition-all focus:ring-2 focus:ring-primary/20";
+const FILTER_LABEL_CLASS = "mb-1 block text-xs font-semibold text-muted-foreground";
+
 const MarketplacePage = () => {
   const { authFetch } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [search, setSearch] = useState("");
-  const [activeTab, setActiveTab] = useState("Developers");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [activeTab, setActiveTab] = useState(ALL_TAB);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [availabilityFilter, setAvailabilityFilter] = useState("ALL");
   const [ratingFilter, setRatingFilter] = useState("0");
   const [experienceFilter, setExperienceFilter] = useState("0");
   const [sortFilter, setSortFilter] = useState("rating");
-  const [visibleCount, setVisibleCount] = useState(6);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [assigningId, setAssigningId] = useState(null);
   const [loadingProfileId, setLoadingProfileId] = useState(null);
   const [profileDialogOpen, setProfileDialogOpen] = useState(false);
@@ -58,20 +97,38 @@ const MarketplacePage = () => {
   const projectId = searchParams.get("projectId");
   const isReassign = searchParams.get("reassign") === "true";
 
-  const tabs = ["Developers", "Designers", "Content Writers", "Marketing", "Video Editors"];
+  const tabs = [ALL_TAB, "Developers", "Designers", "Content Writers", "Marketing", "Video Editors"];
 
-  const { data, loading } = useAsyncResource(
+  // Search only after the PM stops typing for a moment, not on every key.
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const { data, loading, error, refresh } = useAsyncResource(
     () =>
       pmApi.searchFreelancers(authFetch, {
-        search,
+        search: debouncedSearch,
         availability: availabilityFilter === "ALL" ? undefined : availabilityFilter.toLowerCase(),
         rating: Number(ratingFilter || 0) > 0 ? Number(ratingFilter || 0) : undefined,
         projectExperience:
           Number(experienceFilter || 0) > 0 ? Number(experienceFilter || 0) : undefined,
         sort: sortFilter,
       }),
-    [authFetch, availabilityFilter, experienceFilter, ratingFilter, search, sortFilter]
+    [authFetch, availabilityFilter, debouncedSearch, experienceFilter, ratingFilter, sortFilter]
   );
+
+  // The banner names the project from your own project list.
+  const projectsResource = useAsyncResource(
+    () => (projectId ? pmApi.getProjects(authFetch) : Promise.resolve([])),
+    [authFetch, projectId]
+  );
+  const projectTitle = useMemo(() => {
+    if (!projectId) return "";
+    const rows = Array.isArray(projectsResource.data) ? projectsResource.data : [];
+    const match = rows.find((project) => String(project?.id || "") === String(projectId));
+    return String(match?.title || "").trim();
+  }, [projectId, projectsResource.data]);
 
   const freelancerList = useMemo(() => data?.freelancers || [], [data?.freelancers]);
   const filteredFreelancerList = useMemo(
@@ -85,14 +142,19 @@ const MarketplacePage = () => {
   const pipeline = data?.pipeline || { activeInvites: 0, unreadChats: 0, activeInterviews: 0 };
 
   useEffect(() => {
-    setVisibleCount(6);
-  }, [activeTab, availabilityFilter, experienceFilter, ratingFilter, search, sortFilter]);
+    setVisibleCount(PAGE_SIZE);
+  }, [activeTab, availabilityFilter, debouncedSearch, experienceFilter, ratingFilter, sortFilter]);
+
+  const verifiedCount = useMemo(
+    () => filteredFreelancerList.filter((item) => item?.isVerified === true).length,
+    [filteredFreelancerList]
+  );
+  const resultCountText = `${filteredFreelancerList.length} ${
+    filteredFreelancerList.length === 1 ? "expert" : "experts"
+  } found${verifiedCount > 0 ? `, ${verifiedCount} verified` : ""}`;
 
   const availableCount = useMemo(
-    () =>
-      filteredFreelancerList.filter((item) =>
-        String(item?.availability || "").toLowerCase().startsWith("available")
-      ).length,
+    () => filteredFreelancerList.filter(isAvailable).length,
     [filteredFreelancerList]
   );
   const topSkills = useMemo(() => {
@@ -112,13 +174,36 @@ const MarketplacePage = () => {
       .slice(0, 5);
   }, [filteredFreelancerList]);
 
+  const hasFilters =
+    Boolean(search.trim()) ||
+    activeTab !== ALL_TAB ||
+    availabilityFilter !== "ALL" ||
+    ratingFilter !== "0" ||
+    experienceFilter !== "0";
+
+  const resetFilters = () => {
+    setAvailabilityFilter("ALL");
+    setRatingFilter("0");
+    setExperienceFilter("0");
+    setSortFilter("rating");
+  };
+
+  const resetEverything = () => {
+    setSearch("");
+    setDebouncedSearch("");
+    setActiveTab(ALL_TAB);
+    setAvailabilityFilter("ALL");
+    setRatingFilter("0");
+    setExperienceFilter("0");
+  };
+
   const handleViewFreelancerProfile = useCallback(async (freelancerCard) => {
     if (!freelancerCard?.id) return;
 
     setLoadingProfileId(freelancerCard.id);
     try {
       const detail = await pmApi.getFreelancerDetails(authFetch, freelancerCard.id);
-      const resolvedName = detail?.name || freelancerCard?.name || "Freelancer";
+      const resolvedName = detail?.name || freelancerCard?.name || "Expert";
       const mergedFreelancer = {
         ...freelancerCard,
         ...detail,
@@ -131,404 +216,491 @@ const MarketplacePage = () => {
       setViewingFreelancer(mergedFreelancer);
       setProfileDialogOpen(true);
     } catch (e) {
-      toast.error(e.message || "Unable to load freelancer profile.");
+      toast.error(e.message || "Could not load this expert's profile.");
     } finally {
       setLoadingProfileId(null);
     }
   }, [authFetch]);
 
+  const handlePrimaryAction = async (freelancer) => {
+    if (!projectId) {
+      navigate(`/project-manager/create-project?freelancerId=${encodeURIComponent(freelancer.id)}`);
+      return;
+    }
+    setAssigningId(freelancer.id);
+    try {
+      if (isReassign) {
+        const result = await pmApi.replaceFreelancer(authFetch, projectId, freelancer.id);
+        if (result?.approvalRequired) {
+          toast.success("Sent to admin for approval. The expert changes once admin approves.");
+        } else {
+          toast.success("Expert changed.");
+        }
+      } else {
+        await pmApi.inviteFreelancer(authFetch, freelancer.id, { projectId });
+        toast.success(`Invite sent to ${freelancer.name || "the expert"}.`);
+      }
+      navigate(`/project-manager/projects/${projectId}`);
+    } catch (e) {
+      toast.error(e.message || "That did not work. Please try again.");
+    } finally {
+      setAssigningId(null);
+    }
+  };
+
+  const primaryLabel = projectId
+    ? isReassign
+      ? "Choose as new expert"
+      : "Invite to this project"
+    : "Create a project with this expert";
+  const bannerName = projectTitle || (projectsResource.loading ? "your project" : "this project");
+
   return (
-    <PmShell
-      title="Talent Marketplace"
-      subtitle="Assemble your dream team from our curated pool of elite digital specialists."
-    >
-      <div className="mb-8 space-y-5">
-        {/* Search & Filter Bar */}
-        <div className="flex flex-col md:flex-row items-center gap-3">
-           <div className="relative flex-1 w-full">
-              <Search className="absolute left-4 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-muted-foreground" />
+    <PmShell title="Find experts" subtitle="Approved experts you can invite to a project.">
+      <TooltipProvider delayDuration={150}>
+        {projectId ? (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/30 bg-primary/5 p-4">
+            <div className="flex min-w-0 items-start gap-3">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                <UserPlus className="size-5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <p className="break-words text-base font-bold text-foreground">
+                  {isReassign ? `Choosing a new expert for ${bannerName}` : `Inviting an expert to ${bannerName}`}
+                </p>
+                <p className="text-sm text-muted-foreground">
+                  {isReassign
+                    ? "Pick an expert below. If admin needs to approve the change, we send the request for you."
+                    : "Pick an expert below and press Invite to this project."}
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-10 rounded-xl text-sm font-semibold"
+              onClick={() => navigate(`/project-manager/projects/${projectId}`)}
+            >
+              Back to project
+            </Button>
+          </div>
+        ) : null}
+
+        <div className="mb-6 space-y-4">
+          {/* Search and filters */}
+          <div className="flex flex-col items-stretch gap-3 md:flex-row md:items-center">
+            <div className="relative w-full flex-1">
+              <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
-                placeholder="Search by skill, industry, or expert name..."
+                placeholder="Search by skill, field or name"
+                aria-label="Search experts"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="h-12 rounded-2xl border-border bg-card pl-12 text-sm font-semibold text-foreground shadow-xs focus-visible:ring-2 focus-visible:ring-primary/20 placeholder:text-muted-foreground"
+                className="h-11 rounded-xl border-border bg-card pl-11 text-sm text-foreground shadow-xs placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-primary/20"
               />
-           </div>
-           <Button
-             type="button"
-             variant="outline"
-             onClick={() => setShowAdvancedFilters((current) => !current)}
-             className="h-12 rounded-2xl border-border bg-card px-6 text-xs font-bold text-foreground hover:bg-muted transition-colors"
-           >
-              <Filter className={`mr-2 h-4 w-4 transition-transform duration-300 ${showAdvancedFilters ? 'rotate-180 text-primary' : 'text-muted-foreground'}`} />
-              {showAdvancedFilters ? "Hide Filters" : "Advanced Filters"}
-           </Button>
-        </div>
-
-        {/* Category Tabs */}
-        <div className="flex flex-wrap items-center gap-2">
-           {tabs.map(tab => (
-             <Button
-               key={tab}
-               type="button"
-               onClick={() => setActiveTab(tab)}
-               className={`h-9 rounded-full px-5 text-xs font-bold transition-all ${activeTab === tab ? 'bg-primary text-primary-foreground shadow-xs' : 'border border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'}`}
-             >
-               {tab}
-             </Button>
-           ))}
-        </div>
-
-        {/* Advanced Filters */}
-        {showAdvancedFilters ? (
-          <Card className="rounded-2xl border-border bg-card p-5 shadow-xs animate-in fade-in slide-in-from-top-2 duration-200">
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              <div className="space-y-1.5">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground pl-0.5">
-                  Availability
-                </p>
-                <select
-                  value={availabilityFilter}
-                  onChange={(event) => setAvailabilityFilter(event.target.value)}
-                  className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm font-medium text-foreground outline-none focus:ring-2 focus:ring-primary/20 transition-all cursor-pointer"
-                >
-                  <option value="ALL">All Status</option>
-                  <option value="AVAILABLE">Available Now</option>
-                  <option value="UNAVAILABLE">Currently Busy</option>
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground pl-0.5">
-                  Min Rating
-                </p>
-                <select
-                  value={ratingFilter}
-                  onChange={(event) => setRatingFilter(event.target.value)}
-                  className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm font-medium text-foreground outline-none focus:ring-2 focus:ring-primary/20 transition-all cursor-pointer"
-                >
-                  <option value="0">Any Rating</option>
-                  <option value="3">3.0 & Above</option>
-                  <option value="4">4.0 & Above</option>
-                  <option value="4.5">4.5 & Elite</option>
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground pl-0.5">
-                  Experience
-                </p>
-                <select
-                  value={experienceFilter}
-                  onChange={(event) => setExperienceFilter(event.target.value)}
-                  className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm font-medium text-foreground outline-none focus:ring-2 focus:ring-primary/20 transition-all cursor-pointer"
-                >
-                  <option value="0">Any Experience</option>
-                  <option value="1">1+ Years</option>
-                  <option value="3">3+ Years</option>
-                  <option value="5">5+ Years Veteran</option>
-                </select>
-              </div>
-              <div className="space-y-1.5">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground pl-0.5">
-                  Sort Order
-                </p>
-                <select
-                  value={sortFilter}
-                  onChange={(event) => setSortFilter(event.target.value)}
-                  className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm font-medium text-foreground outline-none focus:ring-2 focus:ring-primary/20 transition-all cursor-pointer"
-                >
-                  <option value="rating">Highest Rated First</option>
-                  <option value="best_match">Best Match Score</option>
-                </select>
-              </div>
             </div>
-            <div className="mt-4 flex justify-end">
-              <Button
+            <Button
+              type="button"
+              variant="outline"
+              aria-expanded={showAdvancedFilters}
+              aria-controls="pm-expert-filters"
+              onClick={() => setShowAdvancedFilters((current) => !current)}
+              className="h-11 rounded-xl border-border bg-card px-5 text-sm font-semibold text-foreground"
+            >
+              <SlidersHorizontal className="size-4 text-muted-foreground" aria-hidden="true" />
+              {showAdvancedFilters ? "Hide filters" : "More filters"}
+            </Button>
+          </div>
+
+          {/* Categories */}
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Show experts by field">
+            {tabs.map((tab) => (
+              <button
+                key={tab}
                 type="button"
-                variant="outline"
-                onClick={() => {
-                  setAvailabilityFilter("ALL");
-                  setRatingFilter("0");
-                  setExperienceFilter("0");
-                  setSortFilter("rating");
-                }}
-                className="h-9 rounded-xl border-border px-5 text-xs font-bold text-muted-foreground hover:text-foreground hover:bg-muted transition-all"
+                aria-pressed={activeTab === tab}
+                onClick={() => setActiveTab(tab)}
+                className={cn(
+                  "h-10 rounded-full border px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  activeTab === tab
+                    ? "border-foreground bg-foreground text-background"
+                    : "border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground"
+                )}
               >
-                Reset Filters
-              </Button>
-            </div>
-          </Card>
-        ) : null}
-      </div>
+                {TAB_LABELS[tab] || tab}
+              </button>
+            ))}
+          </div>
 
-      <div className="grid gap-8 lg:grid-cols-[1fr_340px]">
-        <div className="space-y-4">
-           {/* Results Count Bar */}
-           <div className="flex items-center justify-between px-1">
-              <div className="flex items-center gap-2.5">
-                 <div className="h-2 w-2 rounded-full bg-primary" />
-                 <p className="text-xs font-semibold text-muted-foreground">
-                    {loading ? "Searching talent..." : `${filteredFreelancerList.length} verified experts discovered`}
-                 </p>
-              </div>
-              <span className="text-xs font-bold text-primary bg-primary/10 px-2.5 py-0.5 rounded-full">
-                Available: {availableCount}
-              </span>
-           </div>
-
-           {/* Freelancer Cards */}
-           {loading ? (
-                <div className="grid gap-4">
-                  {Array.from({length: 3}).map((_, i) => (
-                      <Card key={i} className="h-48 rounded-2xl bg-muted/50 animate-pulse border-border/50" />
-                  ))}
+          {showAdvancedFilters ? (
+            <Card id="pm-expert-filters" className="rounded-2xl border-border bg-card p-4 shadow-xs sm:p-5">
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <div>
+                  <label htmlFor="pm-expert-availability" className={FILTER_LABEL_CLASS}>
+                    Can start
+                  </label>
+                  <select
+                    id="pm-expert-availability"
+                    value={availabilityFilter}
+                    onChange={(event) => setAvailabilityFilter(event.target.value)}
+                    className={FILTER_SELECT_CLASS}
+                  >
+                    <option value="ALL">Anyone</option>
+                    <option value="AVAILABLE">Free to start</option>
+                    <option value="UNAVAILABLE">Busy now</option>
+                  </select>
                 </div>
-           ) : filteredFreelancerList.length > 0 ? (
-                <div className="grid gap-4">
-                  {visibleFreelancers.map((f, idx) => (
-                     <Card
-                       key={f.id}
-                       className="group rounded-2xl border-border/70 bg-card shadow-xs hover:shadow-md hover:border-border transition-all duration-300 animate-in fade-in slide-in-from-bottom-2"
-                       style={{ animationDelay: `${idx * 60}ms`, animationFillMode: 'both' }}
-                     >
-                        <div className="p-5">
-                          {/* Top Row: Avatar + Info + Rate */}
-                          <div className="flex items-start gap-4">
-                             {/* Avatar */}
-                             <div className="relative shrink-0">
-                                <Avatar className="h-14 w-14 rounded-xl border border-border shadow-xs">
-                                   <AvatarImage src={f.avatar} />
-                                   <AvatarFallback className="text-lg font-bold bg-muted text-muted-foreground rounded-xl">{String(f?.name || "F")[0]}</AvatarFallback>
-                                </Avatar>
-                                <div className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 border-2 border-card text-white">
-                                   <CheckCircle2 className="h-3 w-3" />
-                                </div>
-                             </div>
+                <div>
+                  <label htmlFor="pm-expert-rating" className={FILTER_LABEL_CLASS}>
+                    Lowest rating
+                  </label>
+                  <select
+                    id="pm-expert-rating"
+                    value={ratingFilter}
+                    onChange={(event) => setRatingFilter(event.target.value)}
+                    className={FILTER_SELECT_CLASS}
+                  >
+                    <option value="0">Any rating</option>
+                    <option value="3">3 stars and up</option>
+                    <option value="4">4 stars and up</option>
+                    <option value="4.5">4.5 stars and up</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="pm-expert-experience" className={FILTER_LABEL_CLASS}>
+                    Experience
+                  </label>
+                  <select
+                    id="pm-expert-experience"
+                    value={experienceFilter}
+                    onChange={(event) => setExperienceFilter(event.target.value)}
+                    className={FILTER_SELECT_CLASS}
+                  >
+                    <option value="0">Any experience</option>
+                    <option value="1">1 year or more</option>
+                    <option value="3">3 years or more</option>
+                    <option value="5">5 years or more</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="pm-expert-sort" className={FILTER_LABEL_CLASS}>
+                    Order
+                  </label>
+                  <select
+                    id="pm-expert-sort"
+                    value={sortFilter}
+                    onChange={(event) => setSortFilter(event.target.value)}
+                    className={FILTER_SELECT_CLASS}
+                  >
+                    <option value="rating">Highest rated first</option>
+                    <option value="best_match">Best match first</option>
+                  </select>
+                </div>
+              </div>
+              <div className="mt-4 flex justify-end">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={resetFilters}
+                  className="h-10 rounded-lg px-4 text-sm font-semibold text-muted-foreground"
+                >
+                  Clear filters
+                </Button>
+              </div>
+            </Card>
+          ) : null}
+        </div>
 
-                             {/* Info */}
-                             <div className="flex-1 min-w-0">
-                                <div className="flex items-center gap-2 mb-0.5">
-                                   <h3 className="text-base font-bold text-foreground truncate leading-tight">{f.name}</h3>
-                                   {f.rating >= 4.8 && (
-                                       <div className="flex items-center gap-1 px-2 py-0.5 bg-amber-50 dark:bg-amber-500/10 text-amber-600 rounded-full border border-amber-200/50 shrink-0">
-                                          <Award className="h-3 w-3" />
-                                          <span className="text-[9px] font-bold uppercase">Elite</span>
-                                       </div>
-                                   )}
-                                </div>
-                                <p className="text-sm font-medium text-muted-foreground truncate mb-2">{f.title}</p>
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                   <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
-                                      <MapPin className="h-3 w-3" />
-                                      <span className="text-[10px] font-bold">{f.location || "Remote"}</span>
-                                   </div>
-                                   <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-primary/10 text-primary">
-                                      <Star className="h-3 w-3 fill-current" />
-                                      <span className="text-[10px] font-bold">{f.rating > 0 ? f.rating.toFixed(1) : 'New'}</span>
-                                      {f.reviewsCount > 0 && <span className="text-[9px] font-medium opacity-70">({f.reviewsCount})</span>}
-                                   </div>
-                                   <div className="px-2 py-0.5 rounded-full bg-accent text-accent-foreground">
-                                      <span className="text-[10px] font-bold">{f.projectExperience} yrs exp</span>
-                                   </div>
-                                </div>
-                             </div>
+        <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="min-w-0 space-y-4">
+            <p className="px-1 text-sm text-muted-foreground" aria-live="polite">
+              {loading ? "Looking for experts..." : error && !data ? "" : resultCountText}
+            </p>
 
-                             {/* Hourly Rate */}
-                             <div className="hidden md:block shrink-0 text-right p-3 rounded-xl bg-muted/50 border border-border/60 min-w-[100px]">
-                                <p className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground mb-1">Hourly Rate</p>
-                                {Number(f.hourlyRate || 0) > 0 ? (
-                                  <div className="flex items-baseline justify-end gap-0.5">
-                                    <span className="text-xs font-bold text-muted-foreground">₹</span>
-                                    <p className="text-xl font-bold text-foreground tracking-tight">
-                                      {Number(f.hourlyRate).toLocaleString("en-IN")}
-                                    </p>
-                                    <span className="text-[10px] font-medium text-muted-foreground">/hr</span>
-                                  </div>
-                                ) : (
-                                  <p className="text-sm font-bold text-muted-foreground">Negotiable</p>
-                                )}
-                             </div>
-                          </div>
+            {loading ? (
+              <div className="grid gap-4">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <Card key={i} className="h-48 animate-pulse rounded-2xl border-border/50 bg-muted/50" />
+                ))}
+              </div>
+            ) : error && !data ? (
+              <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-6 text-center dark:border-rose-500/30 dark:bg-rose-500/10">
+                <p className="text-sm font-semibold text-rose-700 dark:text-rose-300">Could not load experts.</p>
+                <p className="mt-1 text-xs text-muted-foreground">{error?.message || "Please try again."}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="mt-3 h-10 rounded-lg text-sm font-semibold"
+                  onClick={() => refresh().catch(() => null)}
+                >
+                  Try again
+                </Button>
+              </div>
+            ) : filteredFreelancerList.length > 0 ? (
+              <div className="grid gap-4">
+                {visibleFreelancers.map((f) => {
+                  const skills = Array.isArray(f.skills) ? f.skills : [];
+                  const available = isAvailable(f);
+                  const availability = availabilityText(f.availability);
+                  const years = Number(f.projectExperience || 0);
+                  const rate = Number(f.hourlyRate || 0);
+                  const rating = Number(f.rating || 0);
+                  return (
+                    <Card key={f.id} className="min-w-0 rounded-2xl border-border/70 bg-card shadow-xs">
+                      <div className="p-4 sm:p-5">
+                        <div className="flex items-start gap-3 sm:gap-4">
+                          <Avatar className="size-14 shrink-0 rounded-xl border border-border shadow-xs">
+                            <AvatarImage src={f.avatar} alt="" />
+                            <AvatarFallback className="rounded-xl bg-muted text-lg font-bold text-muted-foreground">
+                              {String(f?.name || "E")[0]}
+                            </AvatarFallback>
+                          </Avatar>
 
-                          {/* Bio */}
-                          <p className="text-xs font-medium text-muted-foreground leading-relaxed line-clamp-2 mt-3 max-w-3xl">
-                             {f.bio || "No biography provided. View profile for more details about this expert's experience and portfolio."}
-                          </p>
-
-                          {/* Skills */}
-                          <div className="flex flex-wrap gap-1.5 mt-3">
-                             {(Array.isArray(f.skills) ? f.skills : []).slice(0, 6).map(skill => (
-                               <span key={skill} className="bg-muted border border-border/50 text-foreground text-[10px] font-semibold rounded-full px-2.5 py-0.5 uppercase">{skill}</span>
-                             ))}
-                             {(Array.isArray(f.skills) && f.skills.length > 6) && (
-                               <span className="bg-muted/60 text-muted-foreground text-[10px] font-bold rounded-full px-2.5 py-0.5">+{f.skills.length - 6} more</span>
-                             )}
-                          </div>
-
-                          {/* Actions */}
-                          <div className="flex flex-col sm:flex-row gap-2 mt-4 pt-4 border-t border-border/60">
-                             <Button
-                               className="h-10 flex-1 rounded-xl bg-primary text-primary-foreground text-xs font-bold shadow-xs hover:bg-primary/90 transition-all cursor-pointer"
-                               disabled={assigningId === f.id}
-                               onClick={async () => {
-                                 if (projectId) {
-                                     setAssigningId(f.id);
-                                     try {
-                                         if (isReassign) {
-                                             const result = await pmApi.replaceFreelancer(authFetch, projectId, f.id);
-                                             if (result?.approvalRequired) {
-                                               toast.success("Admin approval request sent for this reassignment");
-                                             } else {
-                                               toast.success("Freelancer reassigned successfully");
-                                             }
-                                         } else {
-                                             await pmApi.inviteFreelancer(authFetch, f.id, { projectId });
-                                             toast.success("Invitation sent successfully");
-                                         }
-                                         navigate(`/project-manager/projects/${projectId}`);
-                                     } catch (e) {
-                                         toast.error(e.message || "Operation failed");
-                                     } finally {
-                                         setAssigningId(null);
-                                     }
-                                 } else {
-                                     navigate(`/project-manager/create-project?freelancerId=${encodeURIComponent(f.id)}`);
-                                 }
-                               }}
-                             >
-                               {assigningId === f.id ? <Loader2 className="h-4 w-4 animate-spin" /> : (projectId ? (isReassign ? "Confirm Reassignment" : "Assign to Project") : "Initiate Booking")}
-                             </Button>
-                             <Button
-                               variant="outline"
-                               className="h-10 flex-1 rounded-xl border-border text-xs font-bold text-foreground hover:bg-muted transition-all flex items-center justify-center gap-2 cursor-pointer"
-                               disabled={loadingProfileId === f.id}
-                               onClick={() => handleViewFreelancerProfile(f)}
-                             >
-                                {loadingProfileId === f.id ? (
-                                  <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                                ) : (
-                                  <>
-                                    View Full Profile
-                                    <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                                  </>
-                                )}
-                             </Button>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <h3 className="min-w-0 break-words text-base font-bold leading-tight text-foreground">
+                                {f.name || "Expert"}
+                              </h3>
+                              {f.isVerified === true ? (
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <button
+                                      type="button"
+                                      aria-label={VERIFIED_MEANING}
+                                      className="inline-flex min-h-8 items-center gap-1 rounded-full bg-emerald-50 px-2 text-xs font-semibold text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-emerald-500/10 dark:text-emerald-300"
+                                    >
+                                      <BadgeCheck className="size-3.5" aria-hidden="true" />
+                                      Verified
+                                    </button>
+                                  </TooltipTrigger>
+                                  <TooltipContent side="top" className="max-w-64">
+                                    {VERIFIED_MEANING}
+                                  </TooltipContent>
+                                </Tooltip>
+                              ) : null}
+                              {rating >= 4.8 ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
+                                  <Award className="size-3.5" aria-hidden="true" />
+                                  Top rated
+                                </span>
+                              ) : null}
+                            </div>
+                            <p className="mt-0.5 break-words text-sm text-muted-foreground">{expertTitle(f.title)}</p>
+                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                              {availability ? (
+                                <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                                  <span
+                                    className={cn(
+                                      "size-2 rounded-full",
+                                      available ? STATUS_DOT_CLASS.green : STATUS_DOT_CLASS.grey
+                                    )}
+                                    aria-hidden="true"
+                                  />
+                                  {availability}
+                                </span>
+                              ) : null}
+                              <span className="inline-flex items-center gap-1">
+                                <Star className="size-3.5 fill-amber-400 text-amber-400" aria-hidden="true" />
+                                {rating > 0
+                                  ? `${rating.toFixed(1)}${f.reviewsCount > 0 ? ` (${f.reviewsCount} ${f.reviewsCount === 1 ? "review" : "reviews"})` : ""}`
+                                  : "No ratings yet"}
+                              </span>
+                              {years > 0 ? <span>{years} {years === 1 ? "year" : "years"} of experience</span> : null}
+                              {f.location ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <MapPin className="size-3.5" aria-hidden="true" />
+                                  {f.location}
+                                </span>
+                              ) : null}
+                              <span className="font-semibold text-foreground">
+                                {rate > 0 ? `₹${rate.toLocaleString("en-IN")} an hour` : "Rate not set"}
+                              </span>
+                            </div>
                           </div>
                         </div>
-                     </Card>
+
+                        <p className="mt-3 line-clamp-2 max-w-3xl text-sm leading-relaxed text-muted-foreground">
+                          {f.bio || "No bio yet. Open the profile to see their work."}
+                        </p>
+
+                        {skills.length > 0 ? (
+                          <ul className="mt-3 flex flex-wrap gap-1.5" aria-label="Skills">
+                            {skills.slice(0, 6).map((skill) => (
+                              <li
+                                key={skill}
+                                className="rounded-full border border-border/60 bg-muted px-2.5 py-0.5 text-xs font-medium text-foreground"
+                              >
+                                {skill}
+                              </li>
+                            ))}
+                            {skills.length > 6 ? (
+                              <li className="rounded-full bg-muted/60 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+                                {skills.length - 6} more
+                              </li>
+                            ) : null}
+                          </ul>
+                        ) : null}
+
+                        <div className="mt-4 flex flex-col gap-2 border-t border-border/60 pt-4 sm:flex-row">
+                          <Button
+                            className="h-10 flex-1 rounded-xl text-sm font-semibold"
+                            disabled={assigningId === f.id}
+                            onClick={() => handlePrimaryAction(f)}
+                          >
+                            {assigningId === f.id ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
+                            {primaryLabel}
+                          </Button>
+                          <Button
+                            variant="outline"
+                            className="h-10 flex-1 rounded-xl text-sm font-semibold"
+                            disabled={loadingProfileId === f.id}
+                            onClick={() => handleViewFreelancerProfile(f)}
+                            aria-label={`See ${f.name || "this expert"}'s profile`}
+                          >
+                            {loadingProfileId === f.id ? (
+                              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <>
+                                See profile
+                                <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center space-y-4 rounded-2xl border-2 border-dashed border-border bg-card px-4 py-12 text-center">
+                <div className="flex size-14 items-center justify-center rounded-2xl bg-muted">
+                  <Search className="size-6 text-muted-foreground" aria-hidden="true" />
+                </div>
+                <p className="max-w-md text-base font-semibold text-foreground">
+                  {hasFilters
+                    ? "No approved experts match this search. Try other words or fewer filters."
+                    : "There are no approved experts yet."}
+                </p>
+                {hasFilters ? (
+                  <Button
+                    variant="outline"
+                    onClick={resetEverything}
+                    className="h-10 rounded-xl px-6 text-sm font-semibold"
+                  >
+                    Clear search and filters
+                  </Button>
+                ) : (
+                  <Button
+                    variant="outline"
+                    onClick={() => navigate("/project-manager/campus-talent")}
+                    className="h-10 rounded-xl px-6 text-sm font-semibold"
+                  >
+                    See campus talent
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {!loading && filteredFreelancerList.length > 0 ? (
+              visibleFreelancers.length < filteredFreelancerList.length ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setVisibleCount((current) => current + PAGE_SIZE)}
+                  className="h-11 w-full rounded-xl text-sm font-semibold text-muted-foreground hover:text-primary"
+                >
+                  Show more experts ({filteredFreelancerList.length - visibleFreelancers.length} left)
+                </Button>
+              ) : (
+                <p className="py-2 text-center text-xs text-muted-foreground">
+                  You have seen all {filteredFreelancerList.length}{" "}
+                  {filteredFreelancerList.length === 1 ? "expert" : "experts"}.
+                </p>
+              )
+            ) : null}
+          </div>
+
+          {/* Side panel */}
+          <div className="min-w-0 space-y-4">
+            <Card className="rounded-2xl border-border bg-card p-5 shadow-xs">
+              <h2 className="text-sm font-bold text-foreground">Your hiring right now</h2>
+              <ul className="mt-3 space-y-2 text-sm">
+                <li className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 px-3 py-2.5">
+                  <span className="flex items-center gap-2 text-foreground">
+                    <span className={cn("size-2 rounded-full", STATUS_DOT_CLASS.amber)} aria-hidden="true" />
+                    Invites waiting for an answer
+                  </span>
+                  <span className="font-bold text-foreground">{pipeline.activeInvites}</span>
+                </li>
+                <li className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 px-3 py-2.5">
+                  <span className="flex items-center gap-2 text-foreground">
+                    <span className={cn("size-2 rounded-full", STATUS_DOT_CLASS.blue)} aria-hidden="true" />
+                    Meetings from today on
+                  </span>
+                  <span className="font-bold text-foreground">{pipeline.activeInterviews}</span>
+                </li>
+                <li className="flex items-center justify-between gap-3 rounded-xl bg-muted/40 px-3 py-2.5">
+                  <span className="flex items-center gap-2 text-foreground">
+                    <span className={cn("size-2 rounded-full", STATUS_DOT_CLASS.blue)} aria-hidden="true" />
+                    Unread messages
+                  </span>
+                  <span className="font-bold text-foreground">{pipeline.unreadChats}</span>
+                </li>
+              </ul>
+              <Button
+                type="button"
+                variant="ghost"
+                className="mt-2 h-10 w-full rounded-lg text-sm font-semibold text-muted-foreground"
+                onClick={() => navigate("/project-manager/messages")}
+              >
+                Open messages
+              </Button>
+            </Card>
+
+            <Card className="rounded-2xl border-border bg-card p-5 shadow-xs">
+              <h2 className="text-sm font-bold text-foreground">In these results</h2>
+              <div className="mt-3 grid grid-cols-2 gap-3">
+                <div className="rounded-xl border border-emerald-200/60 bg-emerald-50/60 p-3 dark:border-emerald-500/20 dark:bg-emerald-500/10">
+                  <p className="text-xl font-bold text-emerald-700 dark:text-emerald-300">{availableCount}</p>
+                  <p className="text-xs font-medium text-emerald-800/80 dark:text-emerald-300/80">Free to start</p>
+                </div>
+                <div className="rounded-xl border border-border bg-muted/30 p-3">
+                  <p className="text-xl font-bold text-foreground">
+                    {Math.max(filteredFreelancerList.length - availableCount, 0)}
+                  </p>
+                  <p className="text-xs font-medium text-muted-foreground">Busy now</p>
+                </div>
+              </div>
+
+              <h3 className="mt-5 text-sm font-bold text-foreground">Common skills</h3>
+              {topSkills.length > 0 ? (
+                <ul className="mt-2 space-y-1.5">
+                  {topSkills.map(([skill, count]) => (
+                    <li
+                      key={skill}
+                      className="flex min-h-10 items-center justify-between gap-2 rounded-xl border border-border/60 px-3 text-sm"
+                    >
+                      <span className="min-w-0 truncate font-medium text-foreground">{skill}</span>
+                      <span className="shrink-0 text-xs font-semibold text-muted-foreground">
+                        {count} {count === 1 ? "expert" : "experts"}
+                      </span>
+                    </li>
                   ))}
-                </div>
-           ) : (
-                <div className="py-16 text-center flex flex-col items-center justify-center space-y-5 rounded-2xl bg-card border-2 border-dashed border-border">
-                    <div className="h-16 w-16 rounded-2xl bg-muted flex items-center justify-center">
-                       <Search className="h-7 w-7 text-muted-foreground" />
-                    </div>
-                    <div className="space-y-2 max-w-md px-4">
-                       <p className="text-lg font-bold text-foreground">No experts found</p>
-                       <p className="text-sm font-medium text-muted-foreground leading-relaxed">We couldn't find any professionals matching your criteria. Try broadening your parameters.</p>
-                    </div>
-                    <Button variant="default" onClick={() => { setSearch(""); setActiveTab("Developers"); setAvailabilityFilter("ALL"); setRatingFilter("0"); setExperienceFilter("0"); }} className="h-10 rounded-xl bg-primary text-primary-foreground px-8 text-xs font-bold shadow-xs cursor-pointer">Reset Discovery</Button>
-                </div>
-           )}
-
-           {/* Load More */}
-           <Button
-             type="button"
-             variant="ghost"
-             disabled={visibleFreelancers.length >= filteredFreelancerList.length}
-             onClick={() => setVisibleCount((current) => current + 6)}
-             className="w-full h-11 rounded-xl text-muted-foreground font-bold text-xs hover:text-primary hover:bg-primary/5 transition-all disabled:opacity-30"
-           >
-             {visibleFreelancers.length >= filteredFreelancerList.length ? "End of results" : "Load more"}
-           </Button>
+                </ul>
+              ) : (
+                <p className="mt-2 text-xs text-muted-foreground">No skills to show for these results.</p>
+              )}
+            </Card>
+          </div>
         </div>
 
-        {/* Sidebar */}
-        <div className="space-y-4">
-           {/* Pipeline Intel */}
-           <Card className="rounded-2xl border-border bg-foreground p-6 text-background overflow-hidden relative">
-              <div className="absolute top-0 right-0 p-4 opacity-5 pointer-events-none">
-                 <Zap className="h-32 w-32" />
-              </div>
-              <div className="relative z-10">
-                 <p className="mb-5 flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-background/60">
-                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-background/10">
-                      <Zap className="h-3 w-3 fill-current" />
-                    </span>
-                    Pipeline Intel
-                 </p>
-                 <div className="space-y-4">
-                    <div>
-                       <h4 className="mb-1.5 text-sm font-bold text-background">Contracting Velocity</h4>
-                       <p className="text-xs font-medium text-background/50 leading-relaxed">
-                         You have <span className="inline-flex items-center justify-center bg-background/10 border border-background/20 text-background font-bold rounded-md px-2 py-0.5 mx-0.5">{pipeline.activeInvites}</span> active proposals awaiting response.
-                       </p>
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                       <div className="rounded-xl border border-background/10 bg-background/5 p-4 text-center">
-                          <p className="text-2xl font-bold text-background">{pipeline.activeInterviews}</p>
-                          <p className="mt-1 text-[9px] font-bold uppercase tracking-wider text-background/50">Interviews</p>
-                       </div>
-                       <div className="rounded-xl border border-background/10 bg-background/5 p-4 text-center">
-                          <p className="text-2xl font-bold text-background">{pipeline.unreadChats}</p>
-                          <p className="mt-1 text-[9px] font-bold uppercase tracking-wider text-background/50">Unread Msg</p>
-                       </div>
-                    </div>
-                 </div>
-              </div>
-           </Card>
-
-           {/* Availability Snapshot */}
-           <Card className="rounded-2xl border-border bg-card p-6 shadow-xs">
-             <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-               Availability Snapshot
-             </p>
-             <div className="mt-4 grid grid-cols-2 gap-3">
-               <div className="rounded-xl border border-emerald-200/50 dark:border-emerald-500/20 bg-emerald-50/50 dark:bg-emerald-500/10 p-4">
-                 <p className="text-xl font-bold text-emerald-600">{availableCount}</p>
-                 <p className="mt-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-600/70">
-                   Available
-                 </p>
-               </div>
-               <div className="rounded-xl border-border bg-muted/30 p-4">
-                 <p className="text-xl font-bold text-foreground">{Math.max(filteredFreelancerList.length - availableCount, 0)}</p>
-                 <p className="mt-0.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                   Busy
-                 </p>
-               </div>
-             </div>
-           </Card>
-
-           {/* Top Skills */}
-           <Card className="rounded-2xl border-border bg-card p-6 shadow-xs">
-             <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-4">
-               Top Skills <span className="font-medium opacity-60">(Current Results)</span>
-             </p>
-             <div className="space-y-2">
-               {topSkills.length > 0 ? (
-                 topSkills.map(([skill, count], index) => (
-                   <div key={skill} className="flex items-center justify-between rounded-xl border border-border/60 bg-muted/20 hover:bg-muted px-3 py-2.5 transition-colors">
-                     <div className="flex items-center gap-2.5">
-                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-muted text-[10px] font-bold text-muted-foreground">{index + 1}</span>
-                        <span className="text-xs font-semibold text-foreground">{skill}</span>
-                     </div>
-                     <Badge className="bg-muted text-[10px] font-bold text-muted-foreground hover:bg-muted rounded-md px-2">{count}</Badge>
-                   </div>
-                 ))
-               ) : (
-                 <div className="py-4 text-center rounded-xl bg-muted/20 border border-dashed border-border">
-                    <p className="text-xs font-bold text-muted-foreground">No skill data</p>
-                 </div>
-               )}
-             </div>
-           </Card>
-        </div>
-      </div>
-
-      <FreelancerProfileDialog
-        open={profileDialogOpen}
-        onOpenChange={setProfileDialogOpen}
-        viewingFreelancer={viewingFreelancer}
-      />
+        <FreelancerProfileDialog
+          open={profileDialogOpen}
+          onOpenChange={setProfileDialogOpen}
+          viewingFreelancer={viewingFreelancer}
+        />
+      </TooltipProvider>
     </PmShell>
   );
 };

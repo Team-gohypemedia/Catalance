@@ -8,6 +8,7 @@ import {
   serializeChatMessage,
 } from "./chat-conversation.js";
 import { createChatContactPrivacy } from "./chat-contact-privacy.js";
+import { CHAT_SIDE, PREVIEW_LOOKBACK, pickLatestVisibleMessage } from "./chat-message-scope.js";
 import { prisma } from "./prisma.js";
 
 // The client's chat list preview: contact details an expert typed stay hidden here too.
@@ -430,9 +431,10 @@ export const getClientChatBootstrapData = async (userId) => {
           createdAt: true,
           updatedAt: true,
           projectTitle: true,
+          // A few recent ones: the preview is the newest one the client may see (no expert-only PM message).
           messages: {
             orderBy: { createdAt: "desc" },
-            take: 1,
+            take: PREVIEW_LOOKBACK,
           },
           _count: {
             select: {
@@ -452,9 +454,10 @@ export const getClientChatBootstrapData = async (userId) => {
   });
 
   const lastMessages = await chatPrivacy.presentMessages(
-    conversations.map((conversation) =>
-      conversation.messages?.[0] ? serializeChatMessage(conversation.messages[0]) : null,
-    ),
+    conversations.map((conversation) => {
+      const latest = pickLatestVisibleMessage(conversation.messages, CHAT_SIDE.CLIENT);
+      return latest ? serializeChatMessage(latest) : null;
+    }),
     { viewerIsStaff: false },
   );
   const normalizedConversations = conversations.map((conversation, index) => ({

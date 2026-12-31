@@ -7,14 +7,49 @@ import { notifyAiPmOfChatMessage } from "./ai-pm-chat-hook.js";
 import {
   ensureProjectChatAccess,
   normalizeChatService,
+  parseProjectIdFromChatService,
   resolveConversationByService,
   resolveProjectChatRecipientIds,
   serializeChatMessage,
 } from "./chat-conversation.js";
 import { createChatContactPrivacy, staffRoomFor } from "./chat-contact-privacy.js";
+import {
+  CHAT_SIDE,
+  filterChatMessagesForSide,
+  partyRoomFor,
+  privateChatScopeOf,
+  resolveChatViewerSide,
+} from "./chat-message-scope.js";
+import { verifyAccessToken } from "./access-token.js";
+import { createSocketChatAccess, createSocketIdentity } from "./socket-identity.js";
 
 // Contact details typed by a client or an expert: hidden copy to them, original to staff sockets.
 const chatPrivacy = createChatContactPrivacy({ prisma });
+
+const chatError = (message, statusCode = 500) => Object.assign(new Error(message), { statusCode });
+
+// Who a socket is: the user of its login token, never the ids the browser sends (lib/socket-identity.js).
+const isRegisteredUserId = async (id) =>
+  Boolean(await prisma.user.findUnique({ where: { id }, select: { id: true } }));
+
+const identityForSocket = (socket) =>
+  createSocketIdentity({
+    handshake: socket.handshake,
+    verifyToken: (token) => verifyAccessToken(token, env.JWT_SECRET),
+    isRegisteredUserId,
+  });
+
+// Member-only ("CHAT:...") chats need a signed-in socket that belongs to the chat; others stay open.
+const assertChatAccess = createSocketChatAccess({
+  ensureProjectChatAccess,
+  parseProjectIdFromChatService,
+  isStaffUserId: (userId) => chatPrivacy.isStaffUserId(userId),
+  errorFactory: chatError,
+});
+
+// Event payloads come from the browser: a missing or non-object one must not throw in a handler.
+const eventPayload = (value) => (value && typeof value === "object" ? value : {});
+const asConversationId = (value) => (typeof value === "string" && value ? value : null);
 
 const normalizeOrigin = (value = "") => value.trim().replace(/\/$/, "");
 const parseOrigins = (value = "") =>
@@ -74,14 +109,24 @@ export const initSocket = (server) => {
   setIo(io);
 
   io.on("connection", (socket) => {
-    const handshakeUserId = socket.handshake?.query?.userId;
-    console.log(`[Socket] 🔌 New connection: ${socket.id}, userId from query: ${handshakeUserId || 'none'}`);
+    const identity = identityForSocket(socket);
+    console.log(
+      `[Socket] 🔌 New connection: ${socket.id} (${
+        identity.isVerified ? "signed in" : identity.sentToken ? "invalid or expired token" : "no token"
+      })`,
+    );
 
-    // Join user's personal notification room automatically based on handshake
-    if (handshakeUserId) {
-      const roomName = `user:${handshakeUserId}`;
-      socket.join(roomName);
-      console.log(`[Socket] User ${handshakeUserId} joined personal room: ${roomName}`);
+    // Personal notification room: the token's user. Without a valid token only a guest id (not an
+    // account) keeps its room, as before; an account id the browser merely claims gets none.
+    if (identity.isVerified) {
+      socket.join(`user:${identity.verifiedUserId}`);
+    } else {
+      identity
+        .resolve()
+        .then((guestId) => {
+          if (guestId && socket.connected) socket.join(`user:${guestId}`);
+        })
+        .catch(() => {});
     }
 
     const joinedConversations = new Set();
@@ -98,11 +143,28 @@ export const initSocket = (server) => {
       });
     };
 
+    // conversationId -> "CLIENT" | "FREELANCER" | "STAFF" | null (lib/chat-message-scope.js)
+    const conversationSides = new Map();
+
+    /** Joins this socket's side room once per conversation; returns the side. */
+    const joinSideRooms = async (conversationId, { userId, project, viewerIsStaff }) => {
+      if (conversationSides.has(conversationId)) return conversationSides.get(conversationId);
+      const side = await resolveChatViewerSide({ userId, project, viewerIsStaff });
+      conversationSides.set(conversationId, side);
+      if (side === CHAT_SIDE.CLIENT || side === CHAT_SIDE.FREELANCER) {
+        socket.join(partyRoomFor(conversationId, side));
+      }
+      return side;
+    };
+
     const leaveConversationRoom = (conversationId) => {
       if (!conversationId) return;
 
       socket.leave(conversationId);
       socket.leave(staffRoomFor(conversationId));
+      socket.leave(partyRoomFor(conversationId, CHAT_SIDE.CLIENT));
+      socket.leave(partyRoomFor(conversationId, CHAT_SIDE.FREELANCER));
+      conversationSides.delete(conversationId);
       staffConversations.delete(conversationId);
       joinedConversations.delete(conversationId);
 
@@ -122,43 +184,65 @@ export const initSocket = (server) => {
       broadcastPresence(conversationId);
     };
 
-    // Join user's personal notification room
-    // SECURITY: Use the userId from socket handshake (set during connection) 
-    // instead of trusting client-provided userId to ensure users only join their own room
+    /**
+     * The conversation an event names (by id, else by service key, created when missing) once the
+     * socket may use it: a member-only key is checked before anything is looked up or created, then
+     * the conversation's own key. → { conversation, chatProject, serviceKey }.
+     */
+    const openConversation = async ({ conversationId, service, projectTitle = null, requesterId }) => {
+      const serviceKey = normalizeChatService(service);
+      if (!conversationId && !serviceKey) {
+        throw chatError("Conversation id or service is required.", 400);
+      }
+      const requestedProject = serviceKey
+        ? await assertChatAccess({ service: serviceKey, identity, requesterId })
+        : null;
+      const conversation = await resolveConversationByService({
+        conversationId,
+        serviceKey,
+        projectTitle,
+        createdById: requesterId,
+        allowCreate: true,
+      });
+      const conversationService = conversation?.service || serviceKey;
+      const chatProject =
+        serviceKey && conversationService === serviceKey
+          ? requestedProject
+          : await assertChatAccess({ service: conversationService, identity, requesterId });
+      return { conversation, chatProject, serviceKey };
+    };
 
-
-    socket.on("chat:join", async ({ conversationId, service, senderId, includeHistory = true, projectTitle = null }) => {
-      console.log(`[Socket] chat:join request:`, { conversationId, service, senderId, socketId: socket.id });
+    socket.on("chat:join", async (payload) => {
+      const { conversationId, service, senderId, includeHistory = true, projectTitle = null } = eventPayload(payload);
+      console.log(`[Socket] chat:join request: ${socket.id}, conversation ${conversationId || "(by service)"}`);
       try {
-        const serviceKey = normalizeChatService(service);
-        const requesterId = handshakeUserId || senderId || null;
-        const conversation = await resolveConversationByService({
+        // senderId from the browser only counts for a socket without a login (a guest id).
+        const requesterId = await identity.resolve(senderId);
+        const { conversation, chatProject } = await openConversation({
           conversationId,
-          serviceKey,
+          service,
           projectTitle,
-          createdById: requesterId,
-          allowCreate: true,
+          requesterId,
         });
 
-        await ensureProjectChatAccess({
-          serviceKey: conversation?.service || serviceKey,
-          userId: requesterId,
-          errorFactory: (message, statusCode = 500) =>
-            Object.assign(new Error(message), { statusCode }),
-        });
-
-        console.log(`[Socket] Joining conversation: ${conversation.id} for service: ${serviceKey}`);
+        console.log(`[Socket] Joining conversation: ${conversation.id}`);
         socket.join(conversation.id);
         const viewerIsStaff = await chatPrivacy.isStaffUserId(requesterId);
         if (viewerIsStaff) {
           socket.join(staffRoomFor(conversation.id));
           staffConversations.add(conversation.id);
         }
+        // Client or expert: their own room, which gets the PM's private messages meant for them.
+        const viewerSide = await joinSideRooms(conversation.id, {
+          userId: requesterId,
+          project: chatProject,
+          viewerIsStaff,
+        });
         socket.emit("chat:joined", { conversationId: conversation.id });
         joinedConversations.add(conversation.id);
 
         // Track presence
-        const userKey = senderId || socket.id;
+        const userKey = requesterId || socket.id;
         const set = conversationPresence.get(conversation.id) || new Set();
         set.add(userKey);
         conversationPresence.set(conversation.id, set);
@@ -175,7 +259,10 @@ export const initSocket = (server) => {
           socket.emit(
             "chat:history",
             await chatPrivacy.presentMessages(
-              history.map((message) => serializeChatMessage(message)),
+              filterChatMessagesForSide(
+                history.map((message) => serializeChatMessage(message)),
+                viewerSide,
+              ),
               { viewerIsStaff },
             ),
           );
@@ -195,19 +282,36 @@ export const initSocket = (server) => {
       }
     });
 
-    socket.on("chat:leave", ({ conversationId }) => {
-      leaveConversationRoom(conversationId);
+    socket.on("chat:leave", (payload) => {
+      const conversationId = asConversationId(eventPayload(payload).conversationId);
+      if (conversationId) leaveConversationRoom(conversationId);
     });
 
-    socket.on("chat:read", async ({ conversationId, userId }) => {
-      if (!conversationId || !userId) return;
+    socket.on("chat:read", async (payload) => {
+      const { userId } = eventPayload(payload);
+      const conversationId = asConversationId(eventPayload(payload).conversationId);
+      if (!conversationId) return;
 
       try {
+        // The reader is this socket's user (or guest id), never the userId the browser sends.
+        const readerId = await identity.resolve(userId);
+        if (!readerId) return;
+
+        if (!socket.rooms.has(conversationId)) {
+          // Not joined on this socket (yet): the same check as chat:join.
+          const conversation = await prisma.chatConversation.findUnique({
+            where: { id: conversationId },
+            select: { id: true, service: true },
+          });
+          if (!conversation) return;
+          await assertChatAccess({ service: conversation.service, identity, requesterId: readerId });
+        }
+
         // Mark messages as read in DB where sender is NOT the current user
         await prisma.chatMessage.updateMany({
           where: {
             conversationId,
-            senderId: { not: userId }, // Mark others' messages as read
+            senderId: { not: readerId }, // Mark others' messages as read
             readAt: null
           },
           data: {
@@ -218,25 +322,27 @@ export const initSocket = (server) => {
         // Broadcast read receipt to the room (so the sender sees blue ticks)
         io.to(conversationId).emit("chat:read_receipt", {
           conversationId,
-          readerId: userId,
+          readerId,
           readAt: new Date().toISOString()
         });
       } catch (error) {
+        if (error?.statusCode) return; // not this socket's chat: nothing to mark
         console.error("Failed to mark messages as read:", error);
       }
     });
 
     socket.on(
       "chat:message",
-      async ({
-        conversationId,
-        content,
-        service,
-        senderId,
-        senderRole,
-        senderName,
-        attachment
-      }) => {
+      async (payload) => {
+        const {
+          conversationId,
+          content,
+          service,
+          senderId,
+          senderRole,
+          senderName,
+          attachment
+        } = eventPayload(payload);
         if (!content && !attachment) {
           socket.emit("chat:error", {
             message: "Message content is required"
@@ -245,20 +351,12 @@ export const initSocket = (server) => {
         }
 
         try {
-          const serviceKey = normalizeChatService(service);
-          const requesterId = handshakeUserId || senderId || null;
-          const conversation = await resolveConversationByService({
+          // The sender is this socket's user (or guest id), never the senderId the browser sends.
+          const requesterId = await identity.resolve(senderId);
+          const { conversation, chatProject, serviceKey } = await openConversation({
             conversationId,
-            serviceKey,
-            createdById: requesterId,
-            allowCreate: true,
-          });
-
-          await ensureProjectChatAccess({
-            serviceKey: conversation?.service || serviceKey,
-            userId: requesterId,
-            errorFactory: (message, statusCode = 500) =>
-              Object.assign(new Error(message), { statusCode }),
+            service,
+            requesterId,
           });
 
           socket.join(conversation.id);
@@ -270,11 +368,16 @@ export const initSocket = (server) => {
             socket.join(staffRoomFor(conversation.id));
             staffConversations.add(conversation.id);
           }
+          await joinSideRooms(conversation.id, {
+            userId: requesterId,
+            project: chatProject,
+            viewerIsStaff: staffConversations.has(conversation.id),
+          });
 
           const userMessage = await prisma.chatMessage.create({
             data: {
               conversationId: conversation.id,
-              senderId: senderId || null,
+              senderId: requesterId || null,
               senderName: senderName || null,
               senderRole: senderRole || null,
               role: "user",
@@ -304,19 +407,22 @@ export const initSocket = (server) => {
 
           // Send notification to the other participant
           const convService = serviceKey || conversation.service || "";
-          console.log(`[Socket] Checking notification for service: ${convService}, senderId: ${senderId}`);
+          console.log(`[Socket] Checking notification for conversation: ${conversation.id}`);
 
           if (convService.startsWith("CHAT:")) {
+            // A private message ("[SCOPE:CLIENT]" / "[SCOPE:FREELANCER]") is announced to its party only.
+            const privateScope = privateChatScopeOf(userMessage);
             let recipientIds = await resolveProjectChatRecipientIds({
               serviceKey: convService,
               senderId: requesterId,
+              scope: privateScope,
             });
 
-            if (!recipientIds.length) {
+            if (!recipientIds.length && !privateScope) {
               recipientIds = buildLegacyRecipientIds(convService, requesterId);
             }
 
-            console.log(`[Socket] Notification recipients: ${recipientIds.join(",")}, sender: ${senderId}`);
+            console.log(`[Socket] Notification recipients: ${recipientIds.length}`);
 
             if (recipientIds.length) {
               // Push and WhatsApp copies of the notification: always with contact details hidden.
@@ -346,7 +452,7 @@ export const initSocket = (server) => {
               );
             }
           } else {
-            console.log(`[Socket] Skipping notification - service doesn't start with CHAT: ${convService}`);
+            console.log("[Socket] Skipping notification - not a CHAT: service");
           }
         } catch (error) {
           console.error("chat:message failed", error);
@@ -366,14 +472,22 @@ export const initSocket = (server) => {
 
     socket.on(
       "chat:typing",
-      ({ conversationId, typing = true, userId, userName }) => {
-        if (!conversationId) return;
-        socket.to(conversationId).emit("chat:typing", {
-          conversationId,
-          typing,
-          userId: userId || socket.id,
-          userName
-        });
+      async (payload) => {
+        const { typing = true, userId, userName } = eventPayload(payload);
+        const conversationId = asConversationId(eventPayload(payload).conversationId);
+        // Only into a conversation this socket has joined (after its access check).
+        if (!conversationId || !socket.rooms.has(conversationId)) return;
+        try {
+          const typerId = await identity.resolve(userId);
+          socket.to(conversationId).emit("chat:typing", {
+            conversationId,
+            typing,
+            userId: typerId || socket.id,
+            userName
+          });
+        } catch {
+          /* ignore */
+        }
       }
     );
 

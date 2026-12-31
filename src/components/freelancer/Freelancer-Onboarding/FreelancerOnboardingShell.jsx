@@ -14,8 +14,8 @@ import Loader from "@/components/common/Loader";
 import { DarkGradientBg } from "@/components/elegant-dark-pattern";
 import {
   API_BASE_URL,
+  checkUsername,
   fetchStatesByCountry,
-  listFreelancers,
   updateProfile,
 } from "@/shared/lib/api-client";
 import {
@@ -1930,26 +1930,13 @@ const FreelancerOnboardingShell = () => {
     setUsernameStatus("checking");
 
     try {
-      const freelancers = await listFreelancers();
+      // The server leaves the signed-in user's own profile out of the check.
+      const { available } = await checkUsername(normalizedUsername);
       if (usernameCheckRequestRef.current !== requestId) {
         return "stale";
       }
 
-      const isTaken =
-        Array.isArray(freelancers) &&
-        freelancers.some((freelancer) => {
-          if (user?.id && (String(freelancer?.id) === String(user.id) || String(freelancer?._id) === String(user.id))) {
-            return false;
-          }
-          const existingUsername = normalizeUsernameInput(
-            freelancer?.profileDetails?.identity?.username ||
-              freelancer?.profileDetails?.username ||
-              freelancer?.username ||
-              "",
-          );
-
-          return existingUsername === normalizedUsername;
-        });
+      const isTaken = !available;
 
       if (isTaken) {
         setUsernameStatus("unavailable");
@@ -1969,7 +1956,7 @@ const FreelancerOnboardingShell = () => {
       setUsernameStatus("idle");
       return "idle";
     }
-  }, [basicProfileFields, basicProfileForm.username, currentUsername, syncUsernameErrorState, user?.id]);
+  }, [basicProfileFields, basicProfileForm.username, currentUsername, syncUsernameErrorState]);
 
   useEffect(() => {
     if (!shouldCheckUsernameAvailability) {

@@ -25,7 +25,9 @@ app.use(helmet({
 
 app.use(cors({
   origin: true,
-  credentials: true
+  credentials: true,
+  // Lets the PM portal read the CSV file name and the cut-off flag on report downloads.
+  exposedHeaders: ["Content-Disposition", "X-Export-Truncated"]
 }));
 
 app.use(morgan("dev"));

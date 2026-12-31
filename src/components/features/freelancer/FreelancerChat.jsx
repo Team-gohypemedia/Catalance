@@ -57,8 +57,11 @@ import { resolveUserDisplayName } from "@/shared/lib/user-display";
 import { toast } from "sonner";
 import { cn } from "@/shared/lib/utils";
 import { isSameSentText } from "@/shared/lib/contact-mask";
+import { isUsableMeetingLink } from "@/shared/lib/pm-workspace";
 import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 
+// PM messages carry a "[SCOPE:CLIENT|FREELANCER|BOTH]" tag for who may see them; never show the tag itself.
+const visibleMessageText = (content) => String(content || "").replace(/^\[SCOPE:\w+\]\s*/i, "").trim();
 const SERVICE_LABEL = "Project Chat";
 const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
 const CHAT_EMOJIS = ["😀", "😂", "😊", "😍", "🔥", "👍", "👏", "🙏", "🎉", "✅", "🤝", "💡"];
@@ -1155,10 +1158,10 @@ const ChatArea = ({
                               <div
                                 className={cn(
                                   "flex items-end gap-2 px-1 pb-0 pt-1.5",
-                                  message.content ? "justify-between" : "justify-end",
+                                  visibleMessageText(message.content) ? "justify-between" : "justify-end",
                                 )}
                               >
-                                {message.content ? (
+                                {visibleMessageText(message.content) ? (
                                   <p
                                     className={cn(
                                       "min-w-0 flex-1 whitespace-pre-wrap text-[0.98rem] leading-7",
@@ -1177,7 +1180,9 @@ const ChatArea = ({
                                         const titleMatch = text.match(/"([^"]+)"/);
                                         const title = titleMatch ? titleMatch[1] : "Project Sync";
                                         const linkMatch = text.match(/https?:\/\/[^\s]+/);
-                                        const link = linkMatch ? linkMatch[0].replace(/[.,;)]+$/, "") : "https://meet.google.com/new";
+                                        const linkCandidate = linkMatch ? linkMatch[0].replace(/[.,;)]+$/, "") : "";
+                                        // Join button only for a real http(s) room link (not the old made-up ones).
+                                        const link = isUsableMeetingLink(linkCandidate) ? linkCandidate : null;
                                         const timeMatch = text.match(/scheduled for ([^\n.]+)/i);
                                         const timeStr = timeMatch ? timeMatch[1].replace(/\.?\s*Join Meeting.*$/i, "").trim() : "";
 
@@ -1197,17 +1202,19 @@ const ChatArea = ({
                                                 📅 {timeStr}
                                               </p>
                                             )}
-                                            <div className="pt-1">
-                                              <a
-                                                href={link}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                className="inline-flex items-center justify-center gap-1.5 h-8 px-4 rounded-full bg-white text-primary text-xs font-bold shadow-xs hover:bg-white/90 transition-colors"
-                                              >
-                                                <span>Join Meeting</span>
-                                                <ExternalLink className="h-3.5 w-3.5" />
-                                              </a>
-                                            </div>
+                                            {link ? (
+                                              <div className="pt-1">
+                                                <a
+                                                  href={link}
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
+                                                  className="inline-flex items-center justify-center gap-1.5 h-8 px-4 rounded-full bg-white text-primary text-xs font-bold shadow-xs hover:bg-white/90 transition-colors"
+                                                >
+                                                  <span>Join Meeting</span>
+                                                  <ExternalLink className="h-3.5 w-3.5" />
+                                                </a>
+                                              </div>
+                                            ) : null}
                                           </div>
                                         );
                                       }
@@ -1222,7 +1229,7 @@ const ChatArea = ({
                             </div>
                           ) : null}
 
-                          {message.content && !imageAttachment ? (
+                          {visibleMessageText(message.content) && !imageAttachment ? (
                             <div
                               className={cn(
                                 "w-fit max-w-full shadow-[0_18px_45px_-38px_rgba(0,0,0,0.8)]",
@@ -1240,7 +1247,7 @@ const ChatArea = ({
                                   }}
                                 >
                                   {(() => {
-                                    const text = String(message.content || "").replace(/^\[System\]/i, "[Project Manager]").trim();
+                                    const text = visibleMessageText(message.content).replace(/^\[System\]/i, "[Project Manager]").trim();
                                     const isMeeting = /meeting/i.test(text) && (text.includes("scheduled") || text.includes("Invitation") || text.includes("Join"));
 
                                     if (isMeeting) {
@@ -1299,7 +1306,7 @@ const ChatArea = ({
                       )}
                     </div>
 
-                    {(deleted || (message.attachment && !message.content && !imageAttachment)) ? (
+                    {(deleted || (message.attachment && !visibleMessageText(message.content) && !imageAttachment)) ? (
                       <div className={cn("mt-1.5 px-1", ownMessage ? "flex justify-end" : "")}>
                         {renderMessageStatus(message, ownMessage)}
                       </div>

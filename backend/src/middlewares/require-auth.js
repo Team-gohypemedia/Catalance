@@ -1,20 +1,16 @@
-import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
+import { readBearerToken, verifyAccessToken } from "../lib/access-token.js";
 import { AppError } from "../utils/app-error.js";
 
 export const requireAuth = (req, _res, next) => {
-  const authHeader = req.headers.authorization || "";
-  const token = authHeader.startsWith("Bearer ")
-    ? authHeader.slice(7).trim()
-    : null;
+  const token = readBearerToken(req.headers.authorization || "");
 
   if (!token) {
     return next(new AppError("Authentication required", 401));
   }
 
   try {
-    const payload = jwt.verify(token, env.JWT_SECRET);
-    const resolvedUserId = payload?.sub || payload?.id || null;
+    const { payload, userId: resolvedUserId } = verifyAccessToken(token, env.JWT_SECRET);
     req.user = {
       ...payload,
       id: resolvedUserId,

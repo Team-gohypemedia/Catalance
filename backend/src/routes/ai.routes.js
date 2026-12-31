@@ -8,11 +8,15 @@ import {
   generateProjectSopJson
 } from "../services/ai.service.js";
 import { optionalAuth } from "../middlewares/optional-auth.js";
+import { requireAuth } from "../middlewares/require-auth.js";
+import { requireStaffAccess } from "../controllers/user.controller.js";
 
 export const aiRouter = Router();
 aiRouter.use(optionalAuth);
 
-aiRouter.post("/chat", async (req, res) => {
+// /chat, /proposal and /sop call the paid AI model, so they need a signed-in user; /sop is a staff
+// tool (the Project Manager's SOP editor). The /services routes only read the catalog and stay open.
+aiRouter.post("/chat", requireAuth, async (req, res) => {
   try {
     const {
       message,
@@ -65,7 +69,7 @@ aiRouter.post("/chat", async (req, res) => {
   }
 });
 
-aiRouter.post("/proposal", async (req, res) => {
+aiRouter.post("/proposal", requireAuth, async (req, res) => {
   try {
     const { proposalContext = {}, chatHistory = [], serviceName } = req.body || {};
     const hasContext =
@@ -101,7 +105,7 @@ aiRouter.post("/proposal", async (req, res) => {
   }
 });
 
-aiRouter.post("/sop", async (req, res) => {
+aiRouter.post("/sop", requireAuth, requireStaffAccess, async (req, res) => {
   try {
     const { projectContext = {}, currentSop = null, instructions = "" } = req.body || {};
     const sop = await generateProjectSopJson(projectContext, currentSop, instructions);

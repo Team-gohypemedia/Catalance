@@ -70,6 +70,7 @@ import {
     generateMicroTasks,
     releaseEscrow,
     pauseProject,
+    resumeProject,
     removeFreelancer,
     reassignFreelancer
 } from "../controllers/project.controller.js";
@@ -81,7 +82,9 @@ projectRouter.post("/:id/tasks/generate", requireAuth, generateMicroTasks);
 
 projectRouter.post("/:id/escrow/release", requireAuth, releaseEscrow);
 
+// Admin or the project's PM: { reason? } (at most 300 characters); the client and the expert are told.
 projectRouter.post("/:id/pause", requireAuth, pauseProject);
+projectRouter.post("/:id/resume", requireAuth, resumeProject);
 projectRouter.post("/:id/remove-freelancer", requireAuth, removeFreelancer);
 projectRouter.post("/:id/reassign-freelancer", requireAuth, reassignFreelancer);
 

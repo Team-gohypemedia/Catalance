@@ -16,6 +16,7 @@
 //   Restore). Read through the training's 30 s cache; when it cannot be read the details stay hidden.
 
 import { maskContactDetails } from "./contact-mask.js";
+import { partyRoomFor, privateChatScopeOf } from "./chat-message-scope.js";
 
 export const CHAT_STAFF_ROLES = Object.freeze(["ADMIN", "SUBADMIN", "PROJECT_MANAGER"]);
 // Same text as modules/ai-pm/constants.js AI_PM_SENDER_NAME (copied so this file needs no AI PM import).
@@ -147,6 +148,20 @@ export const createChatContactPrivacy = ({ prisma = null, isEnabled = isChatCont
   const emitToConversation = async (io, conversationId, message, event = "chat:message") => {
     if (!io || !conversationId || !message) return;
     const [entry] = await prepare([message]);
+    // A private PM message ("[SCOPE:CLIENT]" / "[SCOPE:FREELANCER]"): only that party's sockets and
+    // the staff sockets get it, never the whole room (lib/chat-message-scope.js).
+    const privateScope = privateChatScopeOf(message);
+    if (privateScope) {
+      const forParty = entry?.masked
+        ? presentChatMessageForViewer(message, { masked: entry.masked, viewerIsStaff: false })
+        : message;
+      const forStaff = entry?.masked
+        ? presentChatMessageForViewer(message, { masked: entry.masked, viewerIsStaff: true })
+        : message;
+      io.to(partyRoomFor(conversationId, privateScope)).emit(event, forParty);
+      io.to(staffRoomFor(conversationId)).emit(event, forStaff);
+      return;
+    }
     const room = io.to(conversationId);
     if (!entry?.masked) {
       room.emit(event, message);

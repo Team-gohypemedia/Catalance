@@ -12,6 +12,13 @@ import {
 } from "../controllers/upload.controller.js";
 import { requireAuth } from "../middlewares/require-auth.js";
 import { optionalAuth } from "../middlewares/optional-auth.js";
+import {
+  CHAT_UPLOAD_MAX_BYTES,
+  CHAT_UPLOAD_TYPES_MESSAGE,
+  GUEST_CHAT_UPLOAD_MAX_BYTES,
+  createChatUploadGate,
+  isAllowedChatUploadType,
+} from "../lib/chat-upload-guard.js";
 
 const router = Router();
 
@@ -64,34 +71,32 @@ const serviceMediaUpload = multer({
   }
 });
 
-// Chat file upload - any file type, 25MB limit
+// Chat file upload - images, PDF, Word, text and ZIP; one file per request.
+// Signed-in users: 25MB. Guests (the public AI chat): 10MB, guest-only keys and a per-IP limit
+// (lib/chat-upload-guard.js).
+const chatFileFilter = (req, file, cb) => {
+  if (isAllowedChatUploadType(file.mimetype)) {
+    cb(null, true);
+  } else {
+    cb(new Error(CHAT_UPLOAD_TYPES_MESSAGE), false);
+  }
+};
+
 const chatUpload = multer({
   storage: multer.memoryStorage(),
-  limits: {
-    fileSize: 25 * 1024 * 1024, // 25MB limit
-  },
-  fileFilter: (req, file, cb) => {
-    // Allowed file types: images, PDFs, documents, text, archives
-    const allowedMimes = [
-      "image/",
-      "application/pdf",
-      "application/msword",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      "text/plain",
-      "application/zip",
-      "application/x-zip-compressed",
-    ];
-    
-    const isAllowed = allowedMimes.some(mime => 
-      file.mimetype.startsWith(mime) || file.mimetype === mime
-    );
-    
-    if (isAllowed) {
-      cb(null, true);
-    } else {
-      cb(new Error("File type not allowed. Allowed: images, PDF, Word, text, ZIP"), false);
-    }
-  },
+  limits: { fileSize: CHAT_UPLOAD_MAX_BYTES, files: 1 },
+  fileFilter: chatFileFilter,
+});
+
+const guestChatUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: GUEST_CHAT_UPLOAD_MAX_BYTES, files: 1 },
+  fileFilter: chatFileFilter,
+});
+
+const chatUploadGate = createChatUploadGate({
+  memberUpload: chatUpload.single("file"),
+  guestUpload: guestChatUpload.single("file"),
 });
 
 // Avatar upload endpoint
@@ -123,11 +128,10 @@ router.post(
 // Auto-fetch project metadata and persist preview image to R2
 router.post("/project-preview", requireAuth, createProjectPreview);
 
-// Chat file upload endpoint
-router.post("/chat", optionalAuth, chatUpload.single("file"), uploadChatFile);
+// Chat file upload endpoint: signed in as usual; guests (public AI chat) through the guest lane
+router.post("/chat", optionalAuth, chatUploadGate, uploadChatFile);
 
-// Delete chat attachment endpoint
-// Delete chat attachment endpoint
+// Delete chat attachment endpoint (the sender, or staff: see canDeleteChatAttachment)
 router.delete("/chat/:messageId", requireAuth, deleteChatAttachment);
 
 // Resume upload configuration (PDF, DOC, DOCX) - 5MB limit
@@ -154,9 +158,10 @@ router.post("/resume", requireAuth, resumeUpload.single("file"), uploadResume);
 router.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) {
     if (err.code === "LIMIT_FILE_SIZE") {
+      const maxMb = Math.round(Number(req.uploadMaxBytes || 25 * 1024 * 1024) / (1024 * 1024));
       return res.status(400).json({
         success: false,
-        message: "File size is too large. Maximum allowed size is 25MB."
+        message: `File size is too large. Maximum allowed size is ${maxMb}MB.`
       });
     }
     return res.status(400).json({

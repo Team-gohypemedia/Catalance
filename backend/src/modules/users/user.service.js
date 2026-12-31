@@ -28,6 +28,7 @@ import {
   mergeFreelancerProfileDetailsWithMarketplace
 } from "./freelancer-profile-details.mapper.js";
 import { FREELANCER_PROFILE_WITH_PROFILE_DETAILS_SELECT } from "./freelancer-profile.select.js";
+import { normalizeUsernameCandidate } from "./user.schema.js";
 import {
   buildCanonicalProfileDetails,
   buildFreelancerSkillRows,
@@ -2685,6 +2686,48 @@ export const listUsers = async (filters = {}) => {
   }
 
   return users.map(sanitizeUser);
+};
+
+// GET /users/username-available: is this username free among freelancers? It compares the same values
+// the onboarding screens used to compare on the full user list (profileDetails.identity.username, then
+// profileDetails.username, as sanitizeUser builds them), normalised on both sides, so it ignores case.
+// It returns only true or false: no user data leaves this function.
+export const isFreelancerUsernameAvailable = async (
+  { username, excludeUserId = null } = {},
+  { db = prisma } = {}
+) => {
+  const wanted = normalizeUsernameCandidate(username);
+  if (wanted.length < 3) return false;
+
+  const where = {
+    user: { is: { OR: [{ role: "FREELANCER" }, { roles: { has: "FREELANCER" } }] } },
+    ...(excludeUserId ? { userId: { not: String(excludeUserId) } } : {})
+  };
+
+  // The username column wins whenever it is set (buildFreelancerProfileDetailsObject).
+  const rows = await db.freelancerProfile.findMany({
+    where,
+    select: { userId: true, username: true }
+  });
+  if (
+    rows.some((row) => {
+      const stored = String(row?.username ?? "").trim();
+      return stored && normalizeUsernameCandidate(stored) === wanted;
+    })
+  ) {
+    return false;
+  }
+
+  // Older profiles keep the username only inside serviceDetails.__profileDetails.
+  const legacyRows = await db.freelancerProfile.findMany({
+    where: { ...where, OR: [{ username: null }, { username: "" }] },
+    select: { userId: true, username: true, serviceDetails: true }
+  });
+  return !legacyRows.some((row) => {
+    const details = buildFreelancerProfileDetailsObject(row);
+    const stored = details?.identity?.username || details?.username || "";
+    return normalizeUsernameCandidate(stored) === wanted;
+  });
 };
 
 export const updateUserProfile = async (userId, updates) => {

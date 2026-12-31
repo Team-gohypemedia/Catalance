@@ -24,6 +24,17 @@ const PROJECT_MANAGER_SELECT = {
   role: true
 };
 
+// A Project Manager sees and acts only on a dispute assigned to them or raised on a project they manage.
+export const isDisputeInManagerScope = (dispute, managerId) => {
+  const id = String(managerId || "");
+  if (!id || !dispute) return false;
+  return String(dispute.managerId || "") === id || String(dispute.project?.managerId || "") === id;
+};
+
+export const managerDisputeWhere = (managerId) => ({
+  OR: [{ managerId }, { project: { managerId } }]
+});
+
 export const createDispute = asyncHandler(async (req, res) => {
   const userId = req.user?.sub;
   if (!userId) throw new AppError("Authentication required", 401);
@@ -189,8 +200,8 @@ export const listDisputes = asyncHandler(async (req, res) => {
 
   let where = {};
   if (user.role === "PROJECT_MANAGER") {
-    // Project Managers should only see disputes assigned to them
-    where = { managerId: userId };
+    // Project Managers see disputes assigned to them or raised on projects they manage
+    where = managerDisputeWhere(userId);
   } else if (user.role === "ADMIN") {
     // Admin sees all disputes
     // no where clause
@@ -241,7 +252,9 @@ export const getDispute = asyncHandler(async (req, res) => {
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) throw new AppError("User not found", 401);
 
-  if (user.role !== 'PROJECT_MANAGER' && user.role !== 'ADMIN' && dispute.raisedById !== userId) {
+  const isAdmin = user.role === 'ADMIN';
+  const isScopedManager = user.role === 'PROJECT_MANAGER' && isDisputeInManagerScope(dispute, userId);
+  if (!isAdmin && !isScopedManager && dispute.raisedById !== userId) {
     throw new AppError("Access denied", 403);
   }
 
@@ -284,6 +297,10 @@ export const updateDispute = asyncHandler(async (req, res) => {
     }
   });
   if (!currentDispute) throw new AppError("Dispute not found", 404);
+
+  if (user.role === 'PROJECT_MANAGER' && !isDisputeInManagerScope(currentDispute, userId)) {
+    throw new AppError("Access denied. This dispute is not assigned to you.", 403);
+  }
 
   if (!currentDispute.managerId && user.role === 'PROJECT_MANAGER') {
     data.managerId = userId;
@@ -417,9 +434,11 @@ export const reassignFreelancer = asyncHandler(async (req, res) => {
 
   if (!newFreelancerId) throw new AppError("New freelancer ID is required", 400);
 
+  // Admin only: no screen calls this, and a Project Manager changes the expert through the PM tools
+  // (which ask Admin to approve when needed).
   const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (!user || (user.role !== 'PROJECT_MANAGER' && user.role !== 'ADMIN')) {
-    throw new AppError("Access denied", 403);
+  if (!user || user.role !== 'ADMIN') {
+    throw new AppError("Access denied. Only an admin can reassign the expert on a dispute.", 403);
   }
 
   const dispute = await prisma.dispute.findUnique({

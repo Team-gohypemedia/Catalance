@@ -11,6 +11,11 @@ import {
 import { prisma } from "../lib/prisma.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
 import { createChatContactPrivacy, isStaffRole } from "../lib/chat-contact-privacy.js";
+import {
+  filterChatMessagesForSide,
+  privateChatScopeOf,
+  resolveChatViewerSide,
+} from "../lib/chat-message-scope.js";
 import { asyncHandler } from "../utils/async-handler.js";
 import { AppError } from "../utils/app-error.js";
 
@@ -226,9 +231,15 @@ export const getConversationMessages = asyncHandler(async (req, res) => {
     throw new AppError("Conversation not found", 404);
   }
 
-  await ensureProjectChatAccess({
+  const chatProject = await ensureProjectChatAccess({
     conversationService: conversation.service,
     userId: req.user?.sub,
+  });
+  // The client never gets "[SCOPE:FREELANCER]" messages, the expert never "[SCOPE:CLIENT]" ones.
+  const viewerSide = await resolveChatViewerSide({
+    userId: req.user?.sub,
+    project: chatProject,
+    viewerIsStaff: viewerIsStaff(req),
   });
 
   const messageWhere = isAfterValid
@@ -250,7 +261,10 @@ export const getConversationMessages = asyncHandler(async (req, res) => {
     data: {
       conversation,
       messages: await chatPrivacy.presentMessages(
-        messages.map((message) => serializeChatMessage(message)),
+        filterChatMessagesForSide(
+          messages.map((message) => serializeChatMessage(message)),
+          viewerSide,
+        ),
         { viewerIsStaff: viewerIsStaff(req) },
       ),
     },
@@ -369,12 +383,15 @@ export const addConversationMessage = asyncHandler(async (req, res) => {
   });
 
   if (conversationService.startsWith("CHAT:")) {
+    // A private message ("[SCOPE:CLIENT]" / "[SCOPE:FREELANCER]") is announced to its party only.
+    const privateScope = privateChatScopeOf(userMessage);
     let recipientIds = await resolveProjectChatRecipientIds({
       serviceKey: conversationService,
       senderId: actualSenderId,
+      scope: privateScope,
     });
 
-    if (!recipientIds.length) {
+    if (!recipientIds.length && !privateScope) {
       recipientIds = buildLegacyRecipientIds(
         conversationService,
         actualSenderId,

@@ -16,15 +16,45 @@ import {
   buildFreelancerUnsplashAvatarUrl,
 } from "./profile.controller.js";
 import { getSopFromTitle } from "../../../src/shared/data/sopTemplates.js";
-import { resolveProjectPaymentPlan } from "../modules/projects/project-payment-plan.js";
+import { gstFor, resolveProjectPaymentPlan } from "../modules/projects/project-payment-plan.js";
 import { paymentPlanSnapshotFor } from "../modules/projects/service-plan-lookup.js";
 import { withCommissionSnapshot } from "../modules/projects/commission.js";
 import { currentCommissionPercent } from "../modules/projects/commission-setting.js";
-import { resolveProposalAmountFromClientPrice } from "../modules/projects/project-pricing.js";
+import {
+  resolveProposalAmountFromClientPrice,
+  toClientPrice,
+  toFreelancerQuote,
+  usesQuotePricing,
+} from "../modules/projects/project-pricing.js";
+import { resolveProjectPayoutPlan } from "../modules/projects/project-payout-plan.js";
+import { stripUserSecrets } from "../modules/projects/freelancer-view.js";
+import { atIst, istDateKey, istParts } from "../modules/ai-pm/clock.js";
 import {
   buildPhaseOrderMap,
   isTaskPhaseLockedByPayment,
 } from "../../../src/shared/lib/project-verification-gates.js";
+
+// Test seam: node:test swaps these for fakes (__setPmModuleDepsForTests). The app always uses the real ones.
+const REAL_DEPS = Object.freeze({
+  prisma,
+  sendNotificationToUser,
+  sendEmail,
+  listUsers,
+  currentCommissionPercent,
+  paymentPlanSnapshotFor,
+  syncFreelancerOpenToWorkStatus,
+  // AI PM payment links (project_payment_links): list and cancel open links. Loaded on first use.
+  getInstallmentLinks: async () =>
+    (await import("../modules/ai-pm/payments/real-service.js")).getRealInstallmentLinkService(),
+  now: () => new Date(),
+});
+let deps = REAL_DEPS;
+export const __setPmModuleDepsForTests = (overrides = {}) => {
+  deps = { ...REAL_DEPS, ...overrides };
+};
+export const __resetPmModuleDepsForTests = () => {
+  deps = REAL_DEPS;
+};
 
 const PM_ROLE = "PROJECT_MANAGER";
 const MAX_ACTIVE_PROJECTS = 10;
@@ -40,6 +70,27 @@ const REPORT_CATEGORIES = [
 const REPORT_SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 const MAX_PM_DIRECT_REASSIGNMENTS = 2;
 const PM_REASSIGNMENT_APPROVAL_SOURCE = "PM_FREELANCER_REASSIGNMENT_APPROVAL";
+const MESSAGE_SCOPES = ["CLIENT", "FREELANCER", "BOTH"];
+const MESSAGE_SCOPE_PREFIX = /^\[SCOPE:(\w+)\]\s*/i;
+const PM_USER_PICKER_ROLES = ["CLIENT", "FREELANCER", "PROJECT_MANAGER"];
+// What a client or expert reads for each platform (never "internal"). A meeting may carry its own
+// platformLabel (e.g. "Phone call", "Other"), which wins.
+const MEETING_PLATFORM_LABELS = Object.freeze({
+  ZOOM: "Zoom",
+  GOOGLE_MEET: "Google Meet",
+  INTERNAL: "Call",
+});
+const MAX_PLATFORM_LABEL_LENGTH = 40;
+const IST_TIME_ZONE = "Asia/Kolkata";
+
+// An approved expert: the same rule as Admin → Freelancer onboarding "Approved"
+// (adminFreelancerOnboarding.controller.js resolveSubmissionStatus: onboarding done and account ACTIVE;
+// the approve action sets exactly these). PENDING_APPROVAL experts are not approved yet.
+const APPROVED_EXPERT_WHERE = Object.freeze({
+  OR: [{ role: "FREELANCER" }, { roles: { has: "FREELANCER" } }],
+  status: "ACTIVE",
+  onboardingComplete: true,
+});
 
 const normalizeText = (value) => String(value || "").trim();
 const asObject = (value) =>
@@ -287,17 +338,292 @@ const toIsoOrNull = (value) => {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 };
 
-const startOfDay = (value = new Date()) => {
-  const date = new Date(value);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+// Appointment.date (a @db.Date) with startHour/endHour is an India-time (IST) block of whole hours:
+// the PM's availability slots, the booking screens and the client and expert dashboards all read the
+// hours as IST. So days and hours are worked out in IST here, whatever the server's time zone is.
+
+/** The @db.Date value (UTC midnight) of the IST calendar day of `value`. */
+const startOfDay = (value = new Date()) => new Date(`${istDateKey(value)}T00:00:00.000Z`);
+
+/** The last moment of that day, for `date: { lte }` filters on a @db.Date column. */
+const endOfDay = (value = new Date()) => new Date(startOfDay(value).getTime() + DAY_MS - 1);
+
+/** "YYYY-MM-DD" of a stored @db.Date value (Prisma returns it as UTC midnight). */
+const storedDayKey = (value) => {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
 };
 
-const endOfDay = (value = new Date()) => {
-  const date = new Date(value);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999);
+/**
+ * The whole-hour IST block that holds startsAt..endsAt, as Appointment stores it: the start is
+ * rounded down and the end rounded up (at most 24, the end of that day).
+ * 2027-01-05T04:30Z..05:30Z (10:00-11:00 IST) → { dayKey: "2027-01-05", startHour: 10, endHour: 11 }.
+ */
+export const toIstHourBlock = (startsAt, endsAt) => {
+  const dayKey = istDateKey(startsAt);
+  const dayStart = atIst(dayKey, 0).getTime();
+  const startHour = istParts(startsAt).hour;
+  const endHour = Math.min(
+    24,
+    Math.max(startHour + 1, Math.ceil((endsAt.getTime() - dayStart) / HOUR_MS))
+  );
+  return { date: new Date(`${dayKey}T00:00:00.000Z`), dayKey, startHour, endHour };
+};
+
+/** "10 am", "12 pm" or "12 am" for an IST hour of the day (0-24). */
+const formatIstHour = (hour) => {
+  const value = ((Number(hour) % 24) + 24) % 24;
+  const display = value % 12 === 0 ? 12 : value % 12;
+  return `${display} ${value < 12 ? "am" : "pm"}`;
+};
+
+/**
+ * The stored hour block, for the API response: `rounded` is true when the time picked had minutes
+ * (or did not end on the hour), so screens that read only startHour/endHour show the whole hours.
+ */
+export const describeCalendarBlock = (block, startsAt, endsAt) => {
+  const blockStartsAt = atIst(block.dayKey, block.startHour);
+  const blockEndsAt = atIst(block.dayKey, block.endHour);
+  return {
+    date: block.dayKey,
+    startHour: block.startHour,
+    endHour: block.endHour,
+    startsAt: blockStartsAt.toISOString(),
+    endsAt: blockEndsAt.toISOString(),
+    timeZone: IST_TIME_ZONE,
+    label: `${formatIstHour(block.startHour)} to ${formatIstHour(block.endHour)} IST`,
+    rounded:
+      blockStartsAt.getTime() !== startsAt.getTime() || blockEndsAt.getTime() !== endsAt.getTime(),
+  };
 };
 
 const getRequestUserId = (req) => req.user?.id || req.user?.sub || null;
+
+const clampInteger = (value, fallback, min, max) => {
+  const numeric = Number.parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.min(max, Math.max(min, numeric));
+};
+
+const upperList = (values) =>
+  (Array.isArray(values) ? values : []).map((entry) => normalizeText(entry).toUpperCase()).filter(Boolean);
+
+/** Same rule as APPROVED_EXPERT_WHERE, for a user row already loaded. */
+const isApprovedExpertRecord = (user = {}) =>
+  hasFreelancerRole(user) &&
+  normalizeText(user?.status).toUpperCase() === "ACTIVE" &&
+  user?.onboardingComplete === true;
+
+/** An active admin (primary role or extra role), the same roles requirePm lets in as ADMIN. */
+const isActiveAdminRecord = (user = {}) =>
+  normalizeText(user?.status).toUpperCase() === "ACTIVE" &&
+  [normalizeText(user?.role).toUpperCase(), ...upperList(user?.roles)].includes("ADMIN");
+
+const isActiveAdminUser = async (userId) => {
+  if (!userId) return false;
+  const user = await deps.prisma.user.findUnique({
+    where: { id: String(userId) },
+    select: { role: true, roles: true, status: true },
+  });
+  return isActiveAdminRecord(user);
+};
+
+/**
+ * An optional meeting link: null when none was given, the URL when it is a valid http/https
+ * address, else an AppError 400 (the PM typed something that is not a link).
+ */
+export const parseOptionalMeetingLink = (value) => {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") throw new AppError("meetingLink must be an http or https link.", 400);
+  const raw = value.trim();
+  if (!raw) return null;
+  let url = null;
+  try {
+    url = raw.length <= 2048 ? new URL(raw) : null;
+  } catch {
+    url = null;
+  }
+  if (!url || !["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password) {
+    throw new AppError("meetingLink must be an http or https link.", 400);
+  }
+  return url.href;
+};
+
+/** An optional platform label: trimmed, at most 40 characters; null when none; 400 when not text or too long. */
+export const parseOptionalPlatformLabel = (value) => {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") throw new AppError("platformLabel must be text.", 400);
+  const label = value.replace(/\s+/g, " ").trim();
+  if (!label) return null;
+  if (label.length > MAX_PLATFORM_LABEL_LENGTH) {
+    throw new AppError(`platformLabel can be at most ${MAX_PLATFORM_LABEL_LENGTH} characters.`, 400);
+  }
+  return label;
+};
+
+const resolveMeetingPlatformLabel = (platform, platformLabel = null) =>
+  normalizeText(platformLabel) ||
+  MEETING_PLATFORM_LABELS[normalizeText(platform).toUpperCase()] ||
+  MEETING_PLATFORM_LABELS.INTERNAL;
+
+/** "Mon 5 Jan, 3:00 pm IST" (India time, whatever the server's time zone is). */
+export const formatIstDateTime = (value) => {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: IST_TIME_ZONE,
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(date);
+  const part = (type) => parts.find((entry) => entry.type === type)?.value || "";
+  return `${part("weekday")} ${part("day")} ${part("month")}, ${part("hour")}:${part("minute")} ${part("dayPeriod").toLowerCase()} IST`;
+};
+
+const escapeHtml = (value) =>
+  String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[char]);
+
+/** "ra***@example.com", for logs. */
+export const maskEmailAddress = (email) => {
+  const [local = "", domain = ""] = String(email || "").split("@");
+  if (!local || !domain) return "(no address)";
+  return `${local.slice(0, 2)}***@${domain}`;
+};
+
+const normalizeMessageScope = (value) => {
+  const raw = normalizeText(value).toUpperCase();
+  if (!raw) return null;
+  if (raw === "ALL" || raw === "EVERYONE") return "BOTH";
+  if (raw === "EXPERT") return "FREELANCER";
+  return MESSAGE_SCOPES.includes(raw) ? raw : "INVALID";
+};
+
+/**
+ * Reads who a PM message is for. The project chats hide messages by a text prefix
+ * (client chat hides "[SCOPE:FREELANCER]", expert chat hides "[SCOPE:CLIENT]"; ChatArea.jsx and
+ * FreelancerChat.jsx), so a scope is always stored as that prefix. A scope may come as the prefix
+ * or as body.scope; both must agree. Returns { scope, body, stored }; scope is BOTH when none given.
+ * allowEmptyBody: a message that carries a file may have no text; a scoped one still stores the
+ * prefix ("[SCOPE:CLIENT]"), so the other party's chat hides the file too.
+ */
+export const resolveScopedPmMessage = ({ content, scope, allowEmptyBody = false } = {}) => {
+  const text = normalizeText(content);
+  const match = text.match(MESSAGE_SCOPE_PREFIX);
+  const prefixScope = match ? normalizeMessageScope(match[1]) : null;
+  const bodyScope = normalizeMessageScope(scope);
+
+  if (prefixScope === "INVALID" || bodyScope === "INVALID") {
+    throw new AppError("scope must be CLIENT, FREELANCER or BOTH.", 400);
+  }
+  if (prefixScope && bodyScope && prefixScope !== bodyScope) {
+    throw new AppError("The message scope and the scope field do not match.", 400);
+  }
+
+  const body = match ? text.slice(match[0].length).trim() : text;
+  if (!body && !allowEmptyBody) throw new AppError("Message content is required.", 400);
+
+  const finalScope = prefixScope || bodyScope || null;
+  const prefix = finalScope ? `[SCOPE:${finalScope}]` : "";
+  return {
+    scope: finalScope || "BOTH",
+    body,
+    stored: [prefix, body].filter(Boolean).join(" "),
+  };
+};
+
+// ------------------------------------------------------------------ files in PM chat messages
+// A file the PM attaches must be one this app stored: POST /upload/chat (upload.controller.js
+// uploadChatFile) answers { url: `${API_URL or this host}/api/images/chat/<uuid><ext>`, name, size, type }.
+// Stored on ChatMessage.attachment as { name, size, type, url }, the same shape the client and expert
+// chats send (FreelancerChat.jsx / useConversationSession.js), so their chat screens show it.
+const CHAT_FILE_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\.[A-Za-z0-9_-]{1,16})?$/i;
+const CHAT_FILE_PATH = "/api/images/chat/";
+const MAX_CHAT_FILE_BYTES = 25 * 1024 * 1024; // the /upload/chat limit
+const MAX_ATTACHMENT_NAME_LENGTH = 255;
+const MIME_TYPE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,99}$/;
+
+/**
+ * Where a chat upload's URL starts, built the same way uploadChatFile builds it: API_URL when set
+ * (then only that), else this request's host (http or https).
+ */
+export const chatUploadUrlPrefixes = ({ apiUrl = process.env.API_URL, host = "" } = {}) => {
+  const base = normalizeText(apiUrl);
+  if (base) return [`${base}${CHAT_FILE_PATH}`];
+  const requestHost = normalizeText(host);
+  return requestHost ? [`http://${requestHost}${CHAT_FILE_PATH}`, `https://${requestHost}${CHAT_FILE_PATH}`] : [];
+};
+
+/**
+ * The attachment of a PM message: null when none was sent, else { name, size, type, url } for a file
+ * from this app's own chat upload. Anything else is an AppError 400.
+ */
+export const parsePmChatAttachment = (value, { prefixes = [] } = {}) => {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) throw new AppError("attachment must be an object.", 400);
+
+  const rawUrl = typeof value.url === "string" ? value.url.trim() : "";
+  const prefix = prefixes.find((entry) => rawUrl.toLowerCase().startsWith(entry.toLowerCase()));
+  let url = null;
+  try {
+    url = rawUrl && rawUrl.length <= 2048 ? new URL(rawUrl) : null;
+  } catch {
+    url = null;
+  }
+  const key = prefix ? rawUrl.slice(prefix.length) : "";
+  if (
+    !prefix ||
+    !url ||
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !CHAT_FILE_KEY.test(key)
+  ) {
+    throw new AppError("The file must be uploaded through the chat upload first.", 400);
+  }
+
+  const name = (typeof value.name === "string" ? value.name : "").replace(/[\r\n\t]+/g, " ").trim();
+  if (name.length > MAX_ATTACHMENT_NAME_LENGTH) {
+    throw new AppError(`The file name can be at most ${MAX_ATTACHMENT_NAME_LENGTH} characters.`, 400);
+  }
+
+  const rawType = value.mimeType ?? value.type;
+  const type = typeof rawType === "string" ? rawType.trim().toLowerCase() : "";
+  if (type && !MIME_TYPE_PATTERN.test(type)) throw new AppError("mimeType is not a valid file type.", 400);
+
+  let size = null;
+  if (value.size !== undefined && value.size !== null && value.size !== "") {
+    size = Number(value.size);
+    if (!Number.isInteger(size) || size < 0 || size > MAX_CHAT_FILE_BYTES) {
+      throw new AppError("size must be the file size in bytes (at most 25 MB).", 400);
+    }
+  }
+
+  return {
+    name: name || key,
+    ...(size !== null ? { size } : {}),
+    ...(type ? { type } : {}),
+    url: rawUrl,
+  };
+};
+
+/** Who gets told about a PM message or meeting: CLIENT → the client, FREELANCER → the expert, BOTH → both. */
+const scopeIncludesClient = (scope) => scope === "CLIENT" || scope === "BOTH";
+const scopeIncludesFreelancer = (scope) => scope === "FREELANCER" || scope === "BOTH";
 
 const parseDescriptionMeta = (description = "") => {
   try {
@@ -306,6 +632,10 @@ const parseDescriptionMeta = (description = "") => {
       return {
         participantScope: String(parsed.participantScope || "BOTH").toUpperCase(),
         platform: String(parsed.platform || "INTERNAL").toUpperCase(),
+        platformLabel:
+          typeof parsed.platformLabel === "string"
+            ? normalizeText(parsed.platformLabel).slice(0, MAX_PLATFORM_LABEL_LENGTH) || null
+            : null,
         notes: normalizeText(parsed.notes || ""),
         meetingType: normalizeText(parsed.meetingType || "PM_MEETING"),
       };
@@ -317,39 +647,72 @@ const parseDescriptionMeta = (description = "") => {
   return {
     participantScope: "BOTH",
     platform: "INTERNAL",
+    platformLabel: null,
     notes: normalizeText(description),
     meetingType: "PM_MEETING",
   };
 };
 
-const getMeetingWindow = (meeting) => {
-  const date = new Date(meeting.date);
-  const startsAt = new Date(date);
-  startsAt.setHours(Number(meeting.startHour || 0), 0, 0, 0);
-  const endsAt = new Date(date);
-  endsAt.setHours(Number(meeting.endHour || 0), 0, 0, 0);
-  return { startsAt, endsAt };
+/** The exact start and end the PM picked, kept in the meeting's metadata JSON (minutes included). */
+const readExactMeetingTimes = (description) => {
+  if (typeof description !== "string" || !description.trim().startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(description);
+    if (!parsed?.startsAt || !parsed?.endsAt) return null;
+    const startsAt = new Date(parsed.startsAt);
+    const endsAt = new Date(parsed.endsAt);
+    if (Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || endsAt <= startsAt) return null;
+    return { startsAt, endsAt };
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The metadata JSON with the new exact times, or null when the description is not metadata JSON
+ * (e.g. an appointment a client booked, whose description is plain text and is left alone).
+ */
+const withExactMeetingTimes = (description, startsAt, endsAt) => {
+  if (typeof description !== "string" || !description.trim().startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(description);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return JSON.stringify({ ...parsed, startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() });
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * When a meeting starts and ends. The stored IST hour block, or the exact minutes the PM picked when
+ * they still fit that block (another screen that moves the meeting changes only the hours).
+ */
+export const getMeetingWindow = (meeting) => {
+  const dayKey = storedDayKey(meeting?.date);
+  if (!dayKey) return { startsAt: new Date(Number.NaN), endsAt: new Date(Number.NaN) };
+  const startHour = Number(meeting.startHour || 0);
+  const endHour = Number(meeting.endHour || 0);
+
+  const exact = readExactMeetingTimes(meeting.description);
+  if (exact) {
+    const block = toIstHourBlock(exact.startsAt, exact.endsAt);
+    if (block.dayKey === dayKey && block.startHour === startHour && block.endHour === endHour) {
+      return exact;
+    }
+  }
+  return { startsAt: atIst(dayKey, startHour), endsAt: atIst(dayKey, endHour) };
 };
 
 const getRelativeMeetingFlags = (startsAt) => {
   const now = new Date();
   const diffMinutes = Math.round((startsAt.getTime() - now.getTime()) / 60000);
-
-  const today =
-    startsAt.getFullYear() === now.getFullYear() &&
-    startsAt.getMonth() === now.getMonth() &&
-    startsAt.getDate() === now.getDate();
-
-  const tomorrow = new Date(now);
-  tomorrow.setDate(now.getDate() + 1);
-  const isTomorrow =
-    startsAt.getFullYear() === tomorrow.getFullYear() &&
-    startsAt.getMonth() === tomorrow.getMonth() &&
-    startsAt.getDate() === tomorrow.getDate();
+  const valid = !Number.isNaN(startsAt.getTime());
+  const dayKey = valid ? istDateKey(startsAt) : null;
 
   return {
-    isToday: today,
-    isTomorrow,
+    // Today and tomorrow in India time.
+    isToday: valid && dayKey === istDateKey(now),
+    isTomorrow: valid && dayKey === istDateKey(new Date(now.getTime() + DAY_MS)),
     isInThirtyMinutes: diffMinutes >= 0 && diffMinutes <= 30,
   };
 };
@@ -744,8 +1107,10 @@ const buildMilestonesForProject = (project) => {
 const countCompletedMilestones = (milestones = []) =>
   milestones.filter((entry) => ["Completed", "Approved", "Paid"].includes(entry.status)).length;
 
+// The project's own Project Manager may open and act on it; an active ADMIN may open and act on any
+// project. Every other check of the calling handler still applies.
 const ensureAssignedPm = async ({ projectId, pmId }) => {
-  const project = await prisma.project.findUnique({
+  const project = await deps.prisma.project.findUnique({
     where: { id: projectId },
     select: { id: true, managerId: true, ownerId: true, title: true },
   });
@@ -754,7 +1119,7 @@ const ensureAssignedPm = async ({ projectId, pmId }) => {
     throw new AppError("Project not found.", 404);
   }
 
-  if (String(project.managerId || "") !== String(pmId)) {
+  if (String(project.managerId || "") !== String(pmId) && !(await isActiveAdminUser(pmId))) {
     throw new AppError("Only assigned Project Manager can access this project.", 403);
   }
 
@@ -801,6 +1166,7 @@ const serializeMeeting = (meeting) => {
     participants,
     participantScope: meta.participantScope,
     platform: meta.platform,
+    platformLabel: resolveMeetingPlatformLabel(meta.platform, meta.platformLabel),
     notes: meta.notes,
     meetingType: meta.meetingType,
     startsAt: startsAt.toISOString(),
@@ -985,6 +1351,10 @@ export const getPmProjectDetails = asyncHandler(async (req, res) => {
           clientProfile: {
             select: { profileDetails: true },
           },
+          // The client's profile page saves "Company name" here (profile.controller.js → companyName).
+          freelancerProfile: {
+            select: { companyName: true },
+          },
         },
       },
       proposals: {
@@ -1080,6 +1450,24 @@ export const getPmProjectDetails = asyncHandler(async (req, res) => {
   const portfolioProjects = freelancer
     ? extractPortfolioProjectsFromProfileDetails(details || {})
     : [];
+  // Real history: the expert's finished projects on Catalance (null when it cannot be read).
+  const completedProjectsCount = freelancer
+    ? await prisma.project
+        .count({
+          where: {
+            status: "COMPLETED",
+            proposals: { some: { freelancerId: freelancer.id, status: "ACCEPTED" } },
+          },
+        })
+        .catch(() => null)
+    : null;
+  const clientProfileDetails = asObject(project?.owner?.clientProfile?.profileDetails);
+  const clientCompany =
+    normalizeText(project?.owner?.freelancerProfile?.companyName) ||
+    normalizeText(clientProfileDetails.companyName) ||
+    normalizeText(clientProfileDetails.businessName) ||
+    normalizeText(project?.businessName) ||
+    null;
 
   const logs = [
     ...project.disputes.map((item) => ({
@@ -1119,6 +1507,7 @@ export const getPmProjectDetails = asyncHandler(async (req, res) => {
         completedTasks: typeof project.completedTasks === "string" ? (function(){ try { return JSON.parse(project.completedTasks); } catch { return []; } })() : (Array.isArray(project.completedTasks) ? project.completedTasks : []),
         verifiedTasks: typeof project.verifiedTasks === "string" ? (function(){ try { return JSON.parse(project.verifiedTasks); } catch { return []; } })() : (Array.isArray(project.verifiedTasks) ? project.verifiedTasks : []),
         customSop: typeof project.customSop === "string" ? JSON.parse(project.customSop) : (project.customSop || null),
+        isSopApprovedByPM: Boolean(project.isSopApprovedByPM),
         createdAt: toIsoOrNull(project.createdAt),
         updatedAt: toIsoOrNull(project.updatedAt),
       },
@@ -1126,7 +1515,7 @@ export const getPmProjectDetails = asyncHandler(async (req, res) => {
         id: project?.owner?.id,
         clientName: project?.owner?.fullName || "Unknown",
         email: project?.owner?.email || null,
-        company: "Not specified", // companyName not on client user
+        company: clientCompany,
         projectBrief: project.title,
         requirements: project.description,
         avatar: project?.owner?.avatar || null,
@@ -1155,7 +1544,13 @@ export const getPmProjectDetails = asyncHandler(async (req, res) => {
             reviewsCount: Number(freelancer.freelancerProfile?.reviewCount || 0),
             portfolio: details?.identity?.portfolioUrl || portfolioProjects[0]?.link || null,
             portfolioProjects,
-            pastProjectsSummary: "History available in freelancer profile.",
+            completedProjectsCount,
+            pastProjectsSummary:
+              completedProjectsCount === null
+                ? null
+                : completedProjectsCount === 0
+                  ? "No completed projects on Catalance yet."
+                  : `${completedProjectsCount} completed project${completedProjectsCount === 1 ? "" : "s"} on Catalance.`,
             platformActivity: freelancer.status || "ACTIVE",
             experienceYears: Number(freelancer.freelancerProfile?.experienceYears || 0),
           }
@@ -1277,6 +1672,8 @@ export const getPmProjectMessages = asyncHandler(async (req, res) => {
         id: message.id,
         conversationId: message.conversationId,
         content: message.content,
+        // { name, size, type, url } of a file sent in the chat (by anyone), or null.
+        attachment: message.deleted ? null : message.attachment || null,
         senderRole: message.senderRole,
         senderLabel:
           String(message.senderRole || "").toUpperCase() === PM_ROLE
@@ -1289,76 +1686,109 @@ export const getPmProjectMessages = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * Posts one message as "Project Manager" in the project's chat (the conversation the client and the
+ * expert chats read: CHAT:<projectId>:<clientId>:<expertId>). `project` needs id, title, ownerId and
+ * its proposals (freelancerId, status). `attachment` ({ name, size, type, url }) is optional.
+ */
+const postPmProjectChatMessage = async ({ project, actorId, content, attachment = null }) => {
+  const db = deps.prisma;
+  const serviceKey = getCanonicalProjectChatServiceKey(project);
+
+  let conversation = await db.chatConversation.findFirst({
+    where: { service: serviceKey },
+    orderBy: { updatedAt: "desc" },
+  });
+
+  if (!conversation) {
+    conversation = await db.chatConversation.create({
+      data: {
+        service: serviceKey,
+        projectTitle: project.title,
+        createdById: actorId,
+      },
+    });
+  }
+
+  const message = await db.chatMessage.create({
+    data: {
+      conversationId: conversation.id,
+      senderId: actorId,
+      senderRole: PM_ROLE,
+      senderName: "Project Manager",
+      role: "user",
+      content,
+      ...(attachment ? { attachment } : {}),
+    },
+  });
+
+  await db.chatConversation.update({
+    where: { id: conversation.id },
+    data: { updatedAt: new Date() },
+  });
+
+  return { conversation, message };
+};
+
 export const sendPmProjectMessage = asyncHandler(async (req, res) => {
   const userId = getRequestUserId(req);
   const projectId = req.params?.id;
-  const content = normalizeText(req.body?.content || req.body?.message);
 
   if (!userId) throw new AppError("Authentication required", 401);
-  if (!content) throw new AppError("Message content is required.", 400);
+  const attachment = parsePmChatAttachment(req.body?.attachment, {
+    prefixes: chatUploadUrlPrefixes({ host: req.get?.("host") || req.headers?.host || "" }),
+  });
+  const { scope, body, stored } = resolveScopedPmMessage({
+    content: req.body?.content || req.body?.message,
+    scope: req.body?.scope,
+    allowEmptyBody: Boolean(attachment),
+  });
 
-  const project = await prisma.project.findUnique({
+  const project = await deps.prisma.project.findUnique({
     where: { id: projectId },
     include: {
       owner: { select: { id: true } },
       proposals: {
         where: { status: { in: ["ACCEPTED", "REPLACED"] } },
-        select: { freelancerId: true },
+        select: { freelancerId: true, status: true },
         orderBy: { createdAt: "desc" },
       },
     },
   });
 
   if (!project) throw new AppError("Project not found.", 404);
-  if (String(project.managerId || "") !== String(userId)) {
+  if (String(project.managerId || "") !== String(userId) && !(await isActiveAdminUser(userId))) {
     throw new AppError("Only assigned Project Manager can send project messages.", 403);
   }
 
   const activeProposal = getAcceptedProposal(project);
-  const freelancerId = normalizeText(activeProposal?.freelancerId) || "unknown";
-  const serviceKey = getCanonicalProjectChatServiceKey(project);
-
-  let conversation = await prisma.chatConversation.findFirst({
-    where: { service: serviceKey },
-    orderBy: { updatedAt: "desc" },
-  });
-
-  if (!conversation) {
-    conversation = await prisma.chatConversation.create({
-      data: {
-        service: serviceKey,
-        projectTitle: project.title,
-        createdById: userId,
-      },
-    });
+  const freelancerId = normalizeText(activeProposal?.freelancerId);
+  if (scope === "FREELANCER" && !freelancerId) {
+    throw new AppError("This project has no expert yet, so an expert-only message cannot be sent.", 400);
   }
 
-  const message = await prisma.chatMessage.create({
-    data: {
-      conversationId: conversation.id,
-      senderId: userId,
-      senderRole: PM_ROLE,
-      senderName: "Project Manager",
-      role: "user",
-      content,
-    },
+  const { conversation, message } = await postPmProjectChatMessage({
+    project,
+    actorId: userId,
+    content: stored,
+    attachment,
   });
 
-  await prisma.chatConversation.update({
-    where: { id: conversation.id },
-    data: { updatedAt: new Date() },
-  });
-
-  const recipients = [project.ownerId, freelancerId].filter(
-    (entry) => entry && entry !== "unknown" && String(entry) !== String(userId)
-  );
+  // A private message is only announced to the party it is for (in-app, email, push, socket and
+  // WhatsApp all go through sendNotificationToUser), and the preview never shows the scope tag.
+  const recipients = [
+    scopeIncludesClient(scope) ? { id: normalizeText(project.ownerId), audience: "client" } : null,
+    scopeIncludesFreelancer(scope) && freelancerId ? { id: freelancerId, audience: "freelancer" } : null,
+  ].filter((entry) => entry?.id && String(entry.id) !== String(userId));
+  const preview = body || `sent a file: ${attachment?.name || "file"}`;
 
   await Promise.all(
-    recipients.map((recipientId) =>
-      sendNotificationToUser(recipientId, {
+    recipients.map((recipient) =>
+      deps.sendNotificationToUser(recipient.id, {
         type: "chat",
+        audience: recipient.audience,
         title: "Project Manager message",
-        message: `Project Manager: ${content.slice(0, 120)}`,
+        message: `Project Manager: ${preview.slice(0, 120)}`,
         data: { projectId, conversationId: conversation.id },
       }).catch(() => null)
     )
@@ -1368,12 +1798,258 @@ export const sendPmProjectMessage = asyncHandler(async (req, res) => {
     data: {
       id: message.id,
       content: message.content,
+      attachment: message.attachment || attachment || null,
+      scope,
       senderRole: message.senderRole,
       senderLabel: "Project Manager",
       createdAt: toIsoOrNull(message.createdAt),
       conversationId: conversation.id,
     },
   });
+});
+
+/**
+ * Tells the client and the hired expert about a project change: one message as "Project Manager" in
+ * the project chat (both see it) and a notification to each, through the same helpers as
+ * sendPmProjectMessage. Used by pause / resume (project.controller.js). Never throws: the change
+ * itself is already saved. Returns { posted, conversationId, notified: { client, freelancer } }.
+ */
+export const announcePmProjectUpdate = async ({ projectId, actorId, title, text } = {}) => {
+  const result = { posted: false, conversationId: null, notified: { client: false, freelancer: false } };
+  try {
+    const project = await deps.prisma.project.findUnique({
+      where: { id: String(projectId || "") },
+      select: {
+        id: true,
+        title: true,
+        ownerId: true,
+        proposals: {
+          where: { status: { in: ["ACCEPTED", "REPLACED"] } },
+          select: { freelancerId: true, status: true },
+          orderBy: { createdAt: "desc" },
+        },
+      },
+    });
+    if (!project) return result;
+
+    const { conversation } = await postPmProjectChatMessage({ project, actorId, content: text });
+    result.posted = true;
+    result.conversationId = conversation.id;
+
+    // Only the hired expert is told (a replaced expert is no longer on the project).
+    const hired = asArray(project.proposals).find((proposal) => normalizeText(proposal?.status).toUpperCase() === "ACCEPTED");
+    const recipients = [
+      { id: normalizeText(project.ownerId), audience: "client" },
+      { id: normalizeText(hired?.freelancerId), audience: "freelancer" },
+    ].filter((entry) => entry.id && entry.id !== String(actorId));
+
+    await Promise.all(
+      recipients.map(async (recipient) => {
+        const sent = await deps
+          .sendNotificationToUser(recipient.id, {
+            type: "chat",
+            audience: recipient.audience,
+            title,
+            message: `Project Manager: ${String(text || "").slice(0, 160)}`,
+            data: { projectId: project.id, conversationId: conversation.id },
+          })
+          .catch(() => false);
+        result.notified[recipient.audience] = sent !== false;
+      })
+    );
+  } catch (error) {
+    console.warn("[PM] Could not tell the client and the expert about the project change:", error?.message || error);
+  }
+  return result;
+};
+
+const CONVERSATION_FILTERS = ["active", "all"];
+const MAX_CONVERSATION_PROJECTS = 1000;
+const LAST_MESSAGE_PREVIEW_LENGTH = 500;
+
+/** projectId of a project chat conversation key ("CHAT:<projectId>:<client>:<expert>" or "project:<projectId>"). */
+const projectIdFromScopedService = (service = "", projectIds = new Set()) => {
+  const value = String(service || "");
+  if (value.startsWith("project:")) {
+    const id = value.slice("project:".length);
+    return projectIds.has(id) ? id : null;
+  }
+  const parts = value.split(":");
+  return parts[0] === "CHAT" && projectIds.has(parts[1]) ? parts[1] : null;
+};
+
+const toPartyCard = (user) =>
+  user?.id ? { id: user.id, fullName: user.fullName || null, avatar: user.avatar || null } : null;
+
+/**
+ * GET /pm/conversations?filter=active|all&q=&limit=
+ * One row per project the caller manages (managerId = caller, admins included), newest activity
+ * first. Uses the same chat conversations as the PM message endpoints: the project chat
+ * (CHAT:<projectId>:…, project:<projectId>) and, when a project has none, its legacy client↔expert
+ * chat (CHAT:<clientId>:<expertId>). Read only: nothing is migrated or marked read here.
+ */
+export const listPmConversations = asyncHandler(async (req, res) => {
+  const userId = getRequestUserId(req);
+  if (!userId) throw new AppError("Authentication required", 401);
+
+  const db = deps.prisma;
+  const rawFilter = normalizeText(req.query?.filter).toLowerCase();
+  if (rawFilter && !CONVERSATION_FILTERS.includes(rawFilter)) {
+    throw new AppError("filter must be active or all.", 400);
+  }
+  const filter = rawFilter || "active";
+  const q = normalizeText(req.query?.q).slice(0, 80);
+  const limit = clampInteger(req.query?.limit, 100, 1, 200);
+
+  const where = {
+    managerId: String(userId),
+    ...(filter === "active" ? { status: { notIn: NON_ACTIVE_PROJECT_STATUSES } } : {}),
+    ...(q
+      ? {
+          OR: [
+            { title: { contains: q, mode: "insensitive" } },
+            { owner: { fullName: { contains: q, mode: "insensitive" } } },
+            {
+              proposals: {
+                some: {
+                  status: { in: ["ACCEPTED", "REPLACED"] },
+                  freelancer: { fullName: { contains: q, mode: "insensitive" } },
+                },
+              },
+            },
+          ],
+        }
+      : {}),
+  };
+
+  const projects = await db.project.findMany({
+    where,
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      ownerId: true,
+      updatedAt: true,
+      owner: { select: { id: true, fullName: true, avatar: true } },
+      proposals: {
+        where: { status: { in: ["ACCEPTED", "REPLACED"] } },
+        select: {
+          id: true,
+          status: true,
+          freelancerId: true,
+          freelancer: { select: { id: true, fullName: true, avatar: true } },
+        },
+        orderBy: { createdAt: "desc" },
+      },
+    },
+    orderBy: { updatedAt: "desc" },
+    take: MAX_CONVERSATION_PROJECTS,
+  });
+
+  if (!projects.length) {
+    res.json({ data: [] });
+    return;
+  }
+
+  const lastMessageSelect = {
+    orderBy: { createdAt: "desc" },
+    take: 1,
+    select: { content: true, senderRole: true, createdAt: true },
+  };
+  const projectIds = new Set(projects.map((project) => String(project.id)));
+  const conversationsByProject = new Map(projects.map((project) => [String(project.id), []]));
+
+  const scopedConversations = await db.chatConversation.findMany({
+    where: {
+      OR: [
+        ...[...projectIds].map((id) => ({ service: { startsWith: `CHAT:${id}:` } })),
+        { service: { in: [...projectIds].map((id) => `project:${id}`) } },
+      ],
+    },
+    select: { id: true, service: true, updatedAt: true, messages: lastMessageSelect },
+  });
+  for (const conversation of scopedConversations) {
+    const projectId = projectIdFromScopedService(conversation.service, projectIds);
+    if (projectId) conversationsByProject.get(projectId).push(conversation);
+  }
+
+  // Legacy client↔expert chats, only for projects without a project chat (as resolvePmProjectChatConversations).
+  const legacyKeyToProjectIds = new Map();
+  for (const project of projects) {
+    const projectId = String(project.id);
+    if (conversationsByProject.get(projectId).length || !project.ownerId) continue;
+    for (const freelancerId of getProjectChatFreelancerIds(project)) {
+      const key = `CHAT:${project.ownerId}:${freelancerId}`;
+      legacyKeyToProjectIds.set(key, [...(legacyKeyToProjectIds.get(key) || []), projectId]);
+    }
+  }
+  if (legacyKeyToProjectIds.size) {
+    const legacyConversations = await db.chatConversation.findMany({
+      where: { service: { in: [...legacyKeyToProjectIds.keys()] } },
+      select: { id: true, service: true, updatedAt: true, messages: lastMessageSelect },
+    });
+    for (const conversation of legacyConversations) {
+      for (const projectId of legacyKeyToProjectIds.get(conversation.service) || []) {
+        conversationsByProject.get(projectId).push(conversation);
+      }
+    }
+  }
+
+  const conversationIds = [
+    ...new Set([...conversationsByProject.values()].flat().map((conversation) => conversation.id)),
+  ];
+  const unreadRows = conversationIds.length
+    ? await db.chatMessage.groupBy({
+        by: ["conversationId"],
+        where: {
+          conversationId: { in: conversationIds },
+          readAt: null,
+          NOT: [{ senderId: String(userId) }, { senderRole: PM_ROLE }],
+        },
+        _count: { _all: true },
+      })
+    : [];
+  const unreadByConversation = new Map(
+    unreadRows.map((row) => [row.conversationId, Number(row?._count?._all || 0)])
+  );
+
+  const rows = projects.map((project) => {
+    const conversations = conversationsByProject.get(String(project.id)) || [];
+    const latest = conversations
+      .map((conversation) => conversation?.messages?.[0])
+      .filter(Boolean)
+      .sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt))[0] || null;
+    const lastMessageAt = latest?.createdAt ? new Date(latest.createdAt).getTime() : 0;
+    const projectUpdatedAt = project.updatedAt ? new Date(project.updatedAt).getTime() : 0;
+    const activityAt = Math.max(lastMessageAt, projectUpdatedAt);
+
+    return {
+      row: {
+        projectId: project.id,
+        title: project.title,
+        status: project.status,
+        client: toPartyCard(project.owner),
+        freelancer: toPartyCard(getAcceptedProposal(project)?.freelancer),
+        lastMessage: latest
+          ? {
+              content: String(latest.content || "").slice(0, LAST_MESSAGE_PREVIEW_LENGTH),
+              senderRole: latest.senderRole || null,
+              createdAt: toIsoOrNull(latest.createdAt),
+            }
+          : null,
+        unreadCount: conversations.reduce(
+          (sum, conversation) => sum + (unreadByConversation.get(conversation.id) || 0),
+          0
+        ),
+        updatedAt: activityAt ? new Date(activityAt).toISOString() : null,
+      },
+      activityAt,
+    };
+  });
+
+  rows.sort((left, right) => right.activityAt - left.activityAt);
+
+  res.json({ data: rows.slice(0, limit).map((entry) => entry.row) });
 });
 
 export const getPmProjectMilestones = asyncHandler(async (req, res) => {
@@ -1400,11 +2076,11 @@ export const getPmProjectMilestones = asyncHandler(async (req, res) => {
   });
 });
 const detectMeetingConflictsCore = async ({ managerId, startsAt, endsAt, excludeMeetingId = null }) => {
-  const day = startOfDay(startsAt);
-  const startHour = startsAt.getHours();
-  const endHour = Math.max(startHour + 1, endsAt.getHours() + (endsAt.getMinutes() > 0 ? 1 : 0));
+  const db = deps.prisma;
+  // The IST day and whole hours the meeting takes, as Appointment stores them.
+  const { date: day, dayKey, startHour, endHour } = toIstHourBlock(startsAt, endsAt);
 
-  const appointmentConflicts = await prisma.appointment.findMany({
+  const appointmentConflicts = await db.appointment.findMany({
     where: {
       managerId,
       date: day,
@@ -1419,7 +2095,7 @@ const detectMeetingConflictsCore = async ({ managerId, startsAt, endsAt, exclude
     orderBy: { startHour: "asc" },
   });
 
-  const disputeConflicts = await prisma.dispute.findMany({
+  const disputeConflicts = await db.dispute.findMany({
     where: {
       managerId,
       status: { not: "RESOLVED" },
@@ -1433,7 +2109,7 @@ const detectMeetingConflictsCore = async ({ managerId, startsAt, endsAt, exclude
     },
   });
 
-  const availability = await prisma.managerAvailability.findMany({
+  const availability = await db.managerAvailability.findMany({
     where: {
       managerId,
       date: day,
@@ -1453,24 +2129,48 @@ const detectMeetingConflictsCore = async ({ managerId, startsAt, endsAt, exclude
       return !overlaps;
     })
     .slice(0, 5)
-    .map((slot) => {
-      const slotStarts = new Date(day);
-      slotStarts.setHours(slot.startHour, 0, 0, 0);
-      const slotEnds = new Date(day);
-      slotEnds.setHours(slot.endHour, 0, 0, 0);
-      return {
-        startsAt: slotStarts.toISOString(),
-        endsAt: slotEnds.toISOString(),
-      };
-    });
+    .map((slot) => ({
+      // Availability hours are IST too.
+      startsAt: atIst(dayKey, Number(slot.startHour)).toISOString(),
+      endsAt: atIst(dayKey, Number(slot.endHour)).toISOString(),
+    }));
 
   return {
-    hasConflict: false,
+    hasConflict: appointmentConflicts.length > 0 || disputeConflicts.length > 0,
     appointmentConflicts,
     disputeConflicts,
     suggestedSlots,
   };
 };
+
+const formatMeetingConflicts = (conflict) => [
+  ...conflict.appointmentConflicts.map((item) => ({
+    type: "MEETING",
+    id: item.id,
+    title: item.title,
+    projectName: item?.project?.title || null,
+    startHour: item.startHour,
+    endHour: item.endHour,
+  })),
+  ...conflict.disputeConflicts.map((item) => ({
+    type: "DISPUTE",
+    id: item.id,
+    title: "Dispute Session",
+    projectName: item?.project?.title || null,
+    meetingDate: toIsoOrNull(item.meetingDate),
+  })),
+];
+
+const isForceFlag = (value) => value === true || normalizeText(value).toLowerCase() === "true";
+
+/** 409 for a slot that clashes with the PM's calendar (unless the PM chose force). */
+const sendMeetingConflict = (res, conflict, error) =>
+  res.status(409).json({
+    error,
+    message: error,
+    conflicts: formatMeetingConflicts(conflict),
+    suggestedSlots: conflict.suggestedSlots,
+  });
 
 export const detectPmMeetingConflicts = asyncHandler(async (req, res) => {
   const userId = getRequestUserId(req);
@@ -1491,43 +2191,231 @@ export const detectPmMeetingConflicts = asyncHandler(async (req, res) => {
   res.json({
     data: {
       hasConflict: conflict.hasConflict,
-      conflicts: [
-        ...conflict.appointmentConflicts.map((item) => ({
-          type: "MEETING",
-          id: item.id,
-          title: item.title,
-          projectName: item?.project?.title || null,
-          startHour: item.startHour,
-          endHour: item.endHour,
-        })),
-        ...conflict.disputeConflicts.map((item) => ({
-          type: "DISPUTE",
-          id: item.id,
-          title: "Dispute Session",
-          projectName: item?.project?.title || null,
-          meetingDate: toIsoOrNull(item.meetingDate),
-        })),
-      ],
+      conflicts: formatMeetingConflicts(conflict),
       suggestedSlots: conflict.suggestedSlots,
     },
   });
 });
+
+const MEETING_PROJECT_SELECT = Object.freeze({
+  id: true,
+  title: true,
+  ownerId: true,
+  owner: { select: { fullName: true, email: true } },
+  proposals: {
+    where: { status: { in: ["ACCEPTED", "REPLACED"] } },
+    include: { freelancer: { select: { id: true, fullName: true, avatar: true, email: true } } },
+    orderBy: { createdAt: "desc" },
+    take: 1,
+  },
+});
+
+/** The meeting invite email (create) or "Meeting moved" email (reschedule). Meeting facts only. */
+export const buildMeetingEmail = ({
+  kind = "scheduled",
+  title,
+  projectTitle,
+  startsAt,
+  previousStartsAt = null,
+  platform,
+  platformLabel: customPlatformLabel = null,
+  meetingLink = null,
+}) => {
+  const heading = kind === "moved" ? "Meeting moved" : "Meeting scheduled";
+  const when = formatIstDateTime(startsAt);
+  const was = previousStartsAt ? formatIstDateTime(previousStartsAt) : "";
+  const platformLabel = resolveMeetingPlatformLabel(platform, customPlatformLabel);
+  const linkText = meetingLink || "The link will be shared in the project chat.";
+  const intro =
+    kind === "moved"
+      ? `Your project manager moved a meeting for "${projectTitle}".`
+      : `Your project manager scheduled a meeting for "${projectTitle}".`;
+
+  const lines = [
+    intro,
+    `Meeting: ${title}`,
+    `${kind === "moved" ? "New time" : "When"}: ${when}`,
+    ...(was ? [`Was: ${was}`] : []),
+    `Platform: ${platformLabel}`,
+    `Link: ${linkText}`,
+  ];
+
+  const linkHtml = meetingLink
+    ? `<a href="${escapeHtml(meetingLink)}">${escapeHtml(meetingLink)}</a>`
+    : escapeHtml(linkText);
+
+  return {
+    subject: `${heading}: ${title}`,
+    title: heading,
+    text: lines.join("\n"),
+    html: `
+      <p>${escapeHtml(intro)}</p>
+      <p><strong>Meeting:</strong> ${escapeHtml(title)}<br />
+      <strong>${kind === "moved" ? "New time" : "When"}:</strong> ${escapeHtml(when)}<br />
+      ${was ? `<strong>Was:</strong> ${escapeHtml(was)}<br />` : ""}
+      <strong>Platform:</strong> ${escapeHtml(platformLabel)}<br />
+      <strong>Link:</strong> ${linkHtml}</p>
+    `,
+  };
+};
+
+/**
+ * The chat message posted with a meeting. The client and expert chats turn a message that says a
+ * meeting was "scheduled for <time>" with a "Join Meeting: <link>" into a meeting card, so the
+ * wording keeps those words. The scope tag keeps it to the meeting's participants.
+ */
+const buildMeetingChatMessage = ({
+  kind = "scheduled",
+  scope,
+  title,
+  startsAt,
+  platform,
+  platformLabel: customPlatformLabel = null,
+  meetingLink = null,
+}) => {
+  const when = formatIstDateTime(startsAt);
+  const platformLabel = resolveMeetingPlatformLabel(platform, customPlatformLabel);
+  const lead =
+    kind === "moved"
+      ? `Meeting moved: "${title}" is now scheduled for ${when}`
+      : `A new meeting "${title}" has been scheduled for ${when}`;
+  const linkPart = meetingLink
+    ? `Join Meeting: ${meetingLink}`
+    : "The meeting link will be shared here.";
+  return `[SCOPE:${scope}] [Project Manager] ${lead}. Platform: ${platformLabel}. ${linkPart}`;
+};
+
+const countMeetingNotifications = async ({ userId, type, meetingId }) =>
+  deps.prisma.notification.count({
+    where: { userId, type, data: { path: ["meetingId"], equals: meetingId } },
+  });
+
+/** Sends the in-app notification; true only if a new notification row really exists afterwards. */
+const sendMeetingInAppNotification = async ({ userId, type, payload, meetingId }) => {
+  try {
+    const before = await countMeetingNotifications({ userId, type, meetingId });
+    // shouldEmail = false: the meeting email below is the one email (no second, generic one).
+    await deps.sendNotificationToUser(userId, { ...payload, type }, false);
+    const after = await countMeetingNotifications({ userId, type, meetingId });
+    return after > before;
+  } catch (error) {
+    console.warn(`[PM meetings] in-app notification failed: ${error?.message || error}`);
+    return false;
+  }
+};
+
+const sendMeetingEmail = async ({ to, email, party }) => {
+  if (!to) return false;
+  try {
+    const sent = await deps.sendEmail({ to, ...email });
+    if (!sent) console.warn(`[PM meetings] meeting email to the ${party} (${maskEmailAddress(to)}) was not sent.`);
+    return sent === true;
+  } catch (error) {
+    console.warn(
+      `[PM meetings] meeting email to the ${party} (${maskEmailAddress(to)}) failed: ${error?.message || error}`
+    );
+    return false;
+  }
+};
+
+/**
+ * Tells the meeting's participants (participantScope) about a new or moved meeting: in-app
+ * notification, one email each, and one message in the project chat. Never throws: a failed step is
+ * logged and reported as false. Returns { client, freelancer, email: { client, freelancer }, chatMessage }.
+ */
+const notifyMeetingParticipants = async ({
+  meeting,
+  kind = "scheduled",
+  actorId,
+  scope,
+  platform,
+  platformLabel = null,
+  startsAt,
+  previousStartsAt = null,
+}) => {
+  const project = meeting?.project || {};
+  const freelancer = getAcceptedProposal(project)?.freelancer || null;
+  const projectTitle = project.title || "your project";
+  const title = meeting.title || "Project Sync";
+  const meetingLink = meeting.meetingLink || null;
+  const notified = {
+    client: false,
+    freelancer: false,
+    email: { client: false, freelancer: false },
+    chatMessage: false,
+  };
+
+  const parties = [
+    scopeIncludesClient(scope) && project.ownerId
+      ? { key: "client", id: project.ownerId, email: project?.owner?.email || null }
+      : null,
+    scopeIncludesFreelancer(scope) && freelancer?.id
+      ? { key: "freelancer", id: freelancer.id, email: freelancer.email || null }
+      : null,
+  ].filter((party) => party && String(party.id) !== String(actorId));
+
+  const when = formatIstDateTime(startsAt);
+  const email = buildMeetingEmail({
+    kind,
+    title,
+    projectTitle,
+    startsAt,
+    previousStartsAt,
+    platform,
+    platformLabel,
+    meetingLink,
+  });
+  const type = kind === "moved" ? "meeting_rescheduled" : "meeting_scheduled";
+
+  for (const party of parties) {
+    notified[party.key] = await sendMeetingInAppNotification({
+      userId: party.id,
+      type,
+      meetingId: meeting.id,
+      payload: {
+        audience: party.key,
+        title: kind === "moved" ? "Meeting moved" : "Meeting scheduled",
+        message: `${title} on ${when}`,
+        data: { projectId: project.id || meeting.projectId, meetingId: meeting.id, startsAt: startsAt.toISOString() },
+      },
+    });
+    notified.email[party.key] = await sendMeetingEmail({ to: party.email, email, party: party.key });
+  }
+
+  if (project.id) {
+    try {
+      await postPmProjectChatMessage({
+        project,
+        actorId,
+        content: buildMeetingChatMessage({ kind, scope, title, startsAt, platform, platformLabel, meetingLink }),
+      });
+      notified.chatMessage = true;
+    } catch (error) {
+      console.error("[PM meetings] could not post the meeting message in the project chat:", error?.message || error);
+    }
+  }
+
+  return notified;
+};
 
 export const listPmMeetings = asyncHandler(async (req, res) => {
   const userId = getRequestUserId(req);
   if (!userId) throw new AppError("Authentication required", 401);
 
   const view = String(req.query?.view || "week").toLowerCase();
-  const from = req.query?.from ? new Date(req.query.from) : new Date();
+  const requestedFrom = req.query?.from ? new Date(req.query.from) : new Date();
+  const from = Number.isNaN(requestedFrom.getTime()) ? new Date() : requestedFrom;
 
+  // Days in India time (see startOfDay).
   let rangeStart = startOfDay(from);
   let rangeEnd = endOfDay(from);
   let dateFilter = { gte: rangeStart, lte: rangeEnd };
 
   if (view === "week") {
-    rangeEnd = endOfDay(new Date(from.getTime() + 6 * 24 * 60 * 60 * 1000));
+    rangeEnd = endOfDay(new Date(from.getTime() + 6 * DAY_MS));
   } else if (view === "month") {
-    rangeEnd = endOfDay(new Date(from.getFullYear(), from.getMonth() + 1, 0));
+    const { year, month } = istParts(from);
+    rangeEnd = endOfDay(new Date(Date.UTC(year, month, 0)));
   } else if (view === "all") {
     dateFilter = null;
   }
@@ -1572,8 +2460,9 @@ export const listPmMeetings = asyncHandler(async (req, res) => {
   res.json({
     data: {
       view,
-      rangeStart: rangeStart.toISOString(),
-      rangeEnd: rangeEnd.toISOString(),
+      // The first and last moment of the range, in India time.
+      rangeStart: atIst(storedDayKey(rangeStart), 0).toISOString(),
+      rangeEnd: new Date(atIst(storedDayKey(rangeEnd), 24).getTime() - 1).toISOString(),
       meetings: serialized,
       blockedTimes,
       upcoming: serialized.filter((item) => new Date(item.startsAt) >= new Date()).slice(0, 8),
@@ -1603,31 +2492,34 @@ export const createPmMeeting = asyncHandler(async (req, res) => {
   if (Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || endsAt <= startsAt) {
     throw new AppError("Invalid startsAt or endsAt values.", 400);
   }
+  // Only a link the PM really gave is kept (never a made-up one); none → null.
+  const meetingLink = parseOptionalMeetingLink(req.body?.meetingLink);
+  // e.g. "Phone call" or "Other" (sent with platform INTERNAL); shown instead of the platform name.
+  const platformLabel = parseOptionalPlatformLabel(req.body?.platformLabel);
 
   await ensureAssignedPm({ projectId, pmId: userId });
 
   const conflicts = await detectMeetingConflictsCore({ managerId: userId, startsAt, endsAt });
-  if (conflicts.hasConflict) {
-    throw new AppError(
-      `Meeting conflict detected. Suggested slots: ${conflicts.suggestedSlots.map((slot) => new Date(slot.startsAt).toLocaleString()).join(", ") || "No alternatives available"}`,
-      409
-    );
+  if (conflicts.hasConflict && !isForceFlag(req.body?.force)) {
+    sendMeetingConflict(res, conflicts, "This time clashes with another meeting in your calendar.");
+    return;
   }
 
-  const date = startOfDay(startsAt);
-  const startHour = startsAt.getHours();
-  const endHour = Math.max(startHour + 1, endsAt.getHours() + (endsAt.getMinutes() > 0 ? 1 : 0));
+  // Appointment keeps an IST day and whole hours; the exact minutes go in the metadata.
+  const block = toIstHourBlock(startsAt, endsAt);
+  const { date, startHour, endHour } = block;
 
-  const meetingLink =
-    platform === "ZOOM"
-      ? `https://zoom.us/j/${Date.now()}`
-      : platform === "GOOGLE_MEET"
-        ? "https://meet.google.com/new"
-        : `internal://meeting/${Date.now()}`;
+  const metadata = JSON.stringify({
+    participantScope,
+    platform,
+    ...(platformLabel ? { platformLabel } : {}),
+    notes,
+    meetingType: "PM_MEETING",
+    startsAt: startsAt.toISOString(),
+    endsAt: endsAt.toISOString(),
+  });
 
-  const metadata = JSON.stringify({ participantScope, platform, notes, meetingType: "PM_MEETING" });
-
-  const meeting = await prisma.appointment.create({
+  const meeting = await deps.prisma.appointment.create({
     data: {
       title,
       description: metadata,
@@ -1642,87 +2534,28 @@ export const createPmMeeting = asyncHandler(async (req, res) => {
     },
     include: {
       bookedBy: { select: { id: true, fullName: true, role: true } },
-      project: {
-        select: {
-          id: true,
-          title: true,
-          ownerId: true,
-          owner: { select: { fullName: true } },
-          proposals: {
-            where: { status: { in: ["ACCEPTED", "REPLACED"] } },
-            include: { freelancer: { select: { id: true, fullName: true, avatar: true } } },
-            orderBy: { createdAt: "desc" },
-            take: 1,
-          },
-        },
-      },
+      project: { select: MEETING_PROJECT_SELECT },
     },
   });
 
-  const freelancerId = getAcceptedProposal(meeting.project)?.freelancer?.id;
-  const notify = [];
-  if ((participantScope === "CLIENT" || participantScope === "BOTH") && meeting?.project?.ownerId) {
-    notify.push(meeting.project.ownerId);
-  }
-  if ((participantScope === "FREELANCER" || participantScope === "BOTH") && freelancerId) {
-    notify.push(freelancerId);
-  }
+  const notified = await notifyMeetingParticipants({
+    meeting,
+    kind: "scheduled",
+    actorId: userId,
+    scope: participantScope,
+    platform,
+    platformLabel,
+    startsAt,
+  });
 
-  await Promise.all(
-    notify
-      .filter((targetId) => String(targetId) !== String(userId))
-      .map((targetId) =>
-        sendNotificationToUser(targetId, {
-          type: "meeting_scheduled",
-          title: "Meeting scheduled",
-          message: `${title} on ${startsAt.toLocaleString()}`,
-          data: { projectId, meetingId: meeting.id, startsAt: startsAt.toISOString() },
-        }).catch(() => null)
-      )
-  );
-
-  try {
-    const serviceKey = getCanonicalProjectChatServiceKey(meeting.project);
-    let conversation = await prisma.chatConversation.findFirst({
-      where: { service: serviceKey },
-      orderBy: { updatedAt: "desc" },
-    });
-
-    if (!conversation) {
-      conversation = await prisma.chatConversation.create({
-        data: {
-          service: serviceKey,
-          projectTitle: meeting.project.title,
-          createdById: userId,
-        },
-      });
-    }
-
-    const scopeTag = `[SCOPE:${participantScope || "BOTH"}]`;
-    const link = meetingLink || "https://meet.google.com/new";
-    const messageContent = `${scopeTag} [Project Manager] A new meeting "${title}" has been scheduled for ${startsAt.toLocaleString()}. Join Meeting: ${link}`;
-    await prisma.chatMessage.create({
-      data: {
-        conversationId: conversation.id,
-        senderId: userId,
-        senderRole: PM_ROLE,
-        senderName: "Project Manager",
-        role: "user",
-        content: messageContent,
-      },
-    });
-
-    await prisma.chatConversation.update({
-      where: { id: conversation.id },
-      data: { updatedAt: new Date() },
-    });
-  } catch (err) {
-    console.error("Failed to send meeting system message:", err);
-  }
-
+  const calendarBlock = describeCalendarBlock(block, startsAt, endsAt);
   res.status(201).json({
     data: serializeMeeting(meeting),
-    message: "Meeting scheduled successfully.",
+    notified,
+    calendarBlock,
+    message: calendarBlock.rounded
+      ? `Meeting scheduled. Screens that show whole hours will show ${calendarBlock.label}.`
+      : "Meeting scheduled successfully.",
   });
 });
 
@@ -1731,12 +2564,12 @@ export const reschedulePmMeeting = asyncHandler(async (req, res) => {
   const meetingId = req.params?.id;
   if (!userId) throw new AppError("Authentication required", 401);
 
-  const meeting = await prisma.appointment.findUnique({
+  const meeting = await deps.prisma.appointment.findUnique({
     where: { id: meetingId },
-    select: { id: true, managerId: true },
+    select: { id: true, managerId: true, date: true, startHour: true, endHour: true, description: true },
   });
   if (!meeting) throw new AppError("Meeting not found.", 404);
-  if (String(meeting.managerId || "") !== String(userId)) {
+  if (String(meeting.managerId || "") !== String(userId) && !(await isActiveAdminUser(userId))) {
     throw new AppError("Only assigned PM can reschedule this meeting.", 403);
   }
 
@@ -1746,49 +2579,59 @@ export const reschedulePmMeeting = asyncHandler(async (req, res) => {
     throw new AppError("Invalid startsAt or endsAt values.", 400);
   }
 
+  // Checked against the calendar of the meeting's host (an admin moving a PM's meeting checks the PM's).
   const conflicts = await detectMeetingConflictsCore({
-    managerId: userId,
+    managerId: meeting.managerId || userId,
     startsAt,
     endsAt,
     excludeMeetingId: meetingId,
   });
-  if (conflicts.hasConflict) {
-    throw new AppError("New time conflicts with existing schedule.", 409);
+  if (conflicts.hasConflict && !isForceFlag(req.body?.force)) {
+    sendMeetingConflict(res, conflicts, "The new time clashes with another meeting in the calendar.");
+    return;
   }
 
-  const date = startOfDay(startsAt);
-  const startHour = startsAt.getHours();
-  const endHour = Math.max(startHour + 1, endsAt.getHours() + (endsAt.getMinutes() > 0 ? 1 : 0));
+  const previousStartsAt = getMeetingWindow(meeting).startsAt;
+  // The IST day and whole hours; the exact minutes go in the metadata when the meeting has it.
+  const block = toIstHourBlock(startsAt, endsAt);
+  const { date, startHour, endHour } = block;
+  const description = withExactMeetingTimes(meeting.description, startsAt, endsAt);
 
-  const updated = await prisma.appointment.update({
+  const updated = await deps.prisma.appointment.update({
     where: { id: meetingId },
     data: {
       date,
       startHour,
       endHour,
+      ...(description !== null ? { description } : {}),
       updatedAt: new Date(),
     },
     include: {
       bookedBy: { select: { id: true, fullName: true, role: true } },
-      project: {
-        select: {
-          id: true,
-          title: true,
-          owner: { select: { fullName: true } },
-          proposals: {
-            where: { status: { in: ["ACCEPTED", "REPLACED"] } },
-            include: { freelancer: { select: { id: true, fullName: true, avatar: true } } },
-            orderBy: { createdAt: "desc" },
-            take: 1,
-          },
-        },
-      },
+      project: { select: MEETING_PROJECT_SELECT },
     },
   });
 
+  const meta = parseDescriptionMeta(updated.description || "");
+  const notified = await notifyMeetingParticipants({
+    meeting: updated,
+    kind: "moved",
+    actorId: userId,
+    scope: MEETING_SCOPES.includes(meta.participantScope) ? meta.participantScope : "BOTH",
+    platform: meta.platform,
+    platformLabel: meta.platformLabel,
+    startsAt,
+    previousStartsAt: Number.isNaN(previousStartsAt.getTime()) ? null : previousStartsAt,
+  });
+
+  const calendarBlock = describeCalendarBlock(block, startsAt, endsAt);
   res.json({
     data: serializeMeeting(updated),
-    message: "Meeting rescheduled successfully.",
+    notified,
+    calendarBlock,
+    message: calendarBlock.rounded
+      ? `Meeting moved. Screens that show whole hours will show ${calendarBlock.label}.`
+      : "Meeting rescheduled successfully.",
   });
 });
 export const getPmFreelancerDetails = asyncHandler(async (req, res) => {
@@ -1857,6 +2700,8 @@ export const getPmFreelancerDetails = asyncHandler(async (req, res) => {
     data: {
       id: freelancer.id,
       name: freelancer.fullName,
+      // Account (KYC) or profile verified, as in the client's freelancer search.
+      isVerified: Boolean(freelancer.isVerified || freelancer.freelancerProfile?.isVerified),
       title:
         normalizeText(details?.identity?.professionalTitle || "") ||
         "Freelancer",
@@ -1892,6 +2737,60 @@ export const getPmFreelancerDetails = asyncHandler(async (req, res) => {
   });
 });
 
+const PM_USER_ROLE_WHERE = Object.freeze({
+  CLIENT: { role: "CLIENT", status: "ACTIVE" },
+  PROJECT_MANAGER: { role: PM_ROLE, status: "ACTIVE" },
+  FREELANCER: APPROVED_EXPERT_WHERE,
+});
+
+/**
+ * GET /pm/users?role=CLIENT|FREELANCER|PROJECT_MANAGER&q=&limit=
+ * People a PM can pick in project setup: id, name, email, avatar and the role asked for. Never
+ * phone numbers, passwords or tokens. FREELANCER = approved, active experts only.
+ */
+export const listPmUsers = asyncHandler(async (req, res) => {
+  const userId = getRequestUserId(req);
+  if (!userId) throw new AppError("Authentication required", 401);
+
+  const role = normalizeText(req.query?.role).toUpperCase();
+  if (!PM_USER_PICKER_ROLES.includes(role)) {
+    throw new AppError("role must be CLIENT, FREELANCER or PROJECT_MANAGER.", 400);
+  }
+  const q = normalizeText(req.query?.q).slice(0, 80);
+  const limit = clampInteger(req.query?.limit, 20, 1, 50);
+
+  const users = await deps.prisma.user.findMany({
+    where: {
+      AND: [
+        PM_USER_ROLE_WHERE[role],
+        ...(q
+          ? [
+              {
+                OR: [
+                  { fullName: { contains: q, mode: "insensitive" } },
+                  { email: { contains: q, mode: "insensitive" } },
+                ],
+              },
+            ]
+          : []),
+      ],
+    },
+    select: { id: true, fullName: true, email: true, avatar: true },
+    orderBy: { fullName: "asc" },
+    take: limit,
+  });
+
+  res.json({
+    data: users.map((user) => ({
+      id: user.id,
+      fullName: user.fullName || null,
+      email: user.email || null,
+      avatar: user.avatar || null,
+      role,
+    })),
+  });
+});
+
 export const searchPmFreelancers = asyncHandler(async (req, res) => {
   const userId = getRequestUserId(req);
   if (!userId) throw new AppError("Authentication required", 401);
@@ -1903,21 +2802,38 @@ export const searchPmFreelancers = asyncHandler(async (req, res) => {
   const minExperience = Number(req.query?.projectExperience || 0);
   const sort = normalizeText(req.query?.sort).toLowerCase();
 
-  const users = await listUsers({
+  const db = deps.prisma;
+  // Approved experts only (APPROVED_EXPERT_WHERE): ACTIVE account and onboarding done.
+  const users = await deps.listUsers({
     role: "FREELANCER",
-    status: { in: ["ACTIVE", "PENDING_APPROVAL"] },
+    status: "ACTIVE",
+    onboardingComplete: "true",
     requiredSkills: skills.join(","),
   });
-  const marketplaceUsers = users.filter(isMarketplaceReadyFreelancer);
+  const marketplaceUsers = users.filter(
+    (user) => isMarketplaceReadyFreelancer(user) && user?.status === "ACTIVE" && user?.onboardingComplete === true
+  );
 
   const freelancerIds = marketplaceUsers.map((item) => item.id);
-  const reviews = freelancerIds.length
-    ? await prisma.internalFreelancerReview.findMany({
-        where: { freelancerId: { in: freelancerIds } },
-        include: { manager: { select: { fullName: true } } },
-        orderBy: { createdAt: "desc" },
-      })
-    : [];
+  const [reviews, verificationRows] = freelancerIds.length
+    ? await Promise.all([
+        db.internalFreelancerReview.findMany({
+          where: { freelancerId: { in: freelancerIds } },
+          include: { manager: { select: { fullName: true } } },
+          orderBy: { createdAt: "desc" },
+        }),
+        // listUsers only keeps the profile's flag; the account (KYC) flag is read here.
+        db.user.findMany({
+          where: { id: { in: freelancerIds } },
+          select: { id: true, isVerified: true },
+        }),
+      ])
+    : [[], []];
+  // Verified = account (KYC) or profile verified, the same rule as the client's freelancer search
+  // (services/freelancer-search.service.js toFreelancerCard).
+  const accountVerifiedIds = new Set(
+    verificationRows.filter((row) => row?.isVerified === true).map((row) => String(row.id))
+  );
 
   const latestReviewByFreelancer = new Map();
   for (const review of reviews) {
@@ -1977,6 +2893,7 @@ export const searchPmFreelancers = asyncHandler(async (req, res) => {
         id: user.id,
         name: user.fullName,
         avatar: user.avatar || null,
+        isVerified: Boolean(user.isVerified) || accountVerifiedIds.has(String(user.id)),
         title: user.jobTitle || "Freelancer",
         location: resolveLocationFromProfile(user, profileDetails) || null,
         hourlyRate,
@@ -2014,9 +2931,9 @@ export const searchPmFreelancers = asyncHandler(async (req, res) => {
   });
 
   const pipeline = {
-    activeInvites: await prisma.proposal.count({ where: { status: "PENDING", project: { managerId: userId } } }),
-    unreadChats: await prisma.notification.count({ where: { userId, read: false, type: "chat" } }),
-    activeInterviews: await prisma.appointment.count({
+    activeInvites: await db.proposal.count({ where: { status: "PENDING", project: { managerId: userId } } }),
+    unreadChats: await db.notification.count({ where: { userId, read: false, type: "chat" } }),
+    activeInterviews: await db.appointment.count({
       where: {
         managerId: userId,
         status: { in: ["PENDING", "APPROVED"] },
@@ -2316,7 +3233,8 @@ export const getPmProfileSummary = asyncHandler(async (req, res) => {
 
   res.json({
     data: {
-      profile,
+      // Never send the password hash, OTP or reset/push tokens back, even to the owner.
+      profile: stripUserSecrets(profile),
       pendingRequest,
     },
   });
@@ -2400,14 +3318,18 @@ export const createPmProjectSetup = asyncHandler(async (req, res) => {
   const step2 = req.body?.step2 || {};
   const step3 = req.body?.step3 || {};
 
+  const db = deps.prisma;
   const projectName = normalizeText(step1.projectName || step1.title);
   const clientId = normalizeText(step1.clientId);
   const category = normalizeText(step1.category || "General");
+  const serviceKey = normalizeText(step1.serviceKey || step1.serviceId);
   const description = normalizeText(step1.description || step1.brief);
   const visibility = normalizeText(step1.visibility || "private");
 
   const totalBudget = Number(step2.totalBudget || step2.budget || 0);
   const timeline = normalizeText(step2.timeline || step2.estimatedTimeline);
+  // The setup form asks for months; store "6 months", not a bare "6", on the project.
+  const projectTimeline = /^\d+(\.\d+)?$/.test(timeline) ? `${timeline} months` : timeline;
   const milestones = Array.isArray(step2.milestones) ? step2.milestones : [];
 
   const assignPmId = normalizeText(step3.assignPmId || userId) || userId;
@@ -2428,12 +3350,12 @@ export const createPmProjectSetup = asyncHandler(async (req, res) => {
     throw new AppError("Milestone breakdown must total 100%.", 400);
   }
 
-  const client = await prisma.user.findUnique({ where: { id: clientId }, select: { id: true, role: true } });
+  const client = await db.user.findUnique({ where: { id: clientId }, select: { id: true, role: true } });
   if (!client || client.role !== "CLIENT") {
     throw new AppError("Client not found or invalid role.", 400);
   }
 
-  const assignedPm = await prisma.user.findUnique({
+  const assignedPm = await db.user.findUnique({
     where: { id: assignPmId },
     select: { id: true, role: true, status: true },
   });
@@ -2441,7 +3363,7 @@ export const createPmProjectSetup = asyncHandler(async (req, res) => {
     throw new AppError("Assigned PM must be an active Project Manager.", 400);
   }
 
-  const activeCount = await prisma.project.count({
+  const activeCount = await db.project.count({
     where: {
       managerId: assignPmId,
       status: { notIn: NON_ACTIVE_PROJECT_STATUSES },
@@ -2468,13 +3390,15 @@ export const createPmProjectSetup = asyncHandler(async (req, res) => {
   // The payment plan of the service picked as the category (Admin → Services), copied onto the
   // project so later admin edits never change it.
   // The commission (Admin → Payout Requests) is copied with it (commission.js).
-  const paymentPlanSnapshot = withCommissionSnapshot(await paymentPlanSnapshotFor({
-    prisma,
-    serviceSlug: step1.serviceKey || step1.serviceId || category,
+  const paymentPlanSnapshot = withCommissionSnapshot(await deps.paymentPlanSnapshotFor({
+    prisma: db,
+    serviceSlug: serviceKey || category,
     serviceName: category,
-  }), await currentCommissionPercent());
+  }), await deps.currentCommissionPercent());
 
-  const project = await prisma.$transaction(async (tx) => {
+  const expertSelect = { id: true, role: true, roles: true, status: true, onboardingComplete: true };
+
+  const project = await db.$transaction(async (tx) => {
     const createdProject = await tx.project.create({
       data: {
         title: projectName,
@@ -2484,31 +3408,44 @@ export const createPmProjectSetup = asyncHandler(async (req, res) => {
         ownerId: clientId,
         managerId: assignPmId,
         notes: JSON.stringify(setupMeta),
+        ...(category && category !== "General" ? { serviceType: category } : {}),
+        ...(projectTimeline ? { timeline: projectTimeline.slice(0, 120) } : {}),
+        // paymentPlanVersion is left at the DB default ("v1"), the same as a staff direct
+        // assignment in createProject (project.controller.js): on such a project Proposal.amount is
+        // the CLIENT price, and the expert's share is taken from it with the commission copied
+        // above (project-pricing.js resolveFreelancerPayForProposal, project-payout-plan.js).
         ...(paymentPlanSnapshot ? { paymentPlan: paymentPlanSnapshot } : {}),
       },
       select: {
         id: true,
         title: true,
         budget: true,
+        paymentPlanVersion: true,
         createdAt: true,
       },
     });
+    // The amount to store for a client price of totalBudget on THIS project (the client price itself
+    // on "v1"; the expert's quote if the project were quote-priced "v3").
+    const proposalAmount = resolveProposalAmountFromClientPrice(
+      { ...createdProject, paymentPlan: paymentPlanSnapshot || null },
+      Math.round(totalBudget)
+    );
 
     if (freelancerId) {
       const freelancer = await tx.user.findUnique({
         where: { id: freelancerId },
-        select: { id: true, role: true },
+        select: expertSelect,
       });
 
-      if (!freelancer || freelancer.role !== "FREELANCER") {
-        throw new AppError("Assigned freelancer is invalid.", 400);
+      if (!freelancer || !isApprovedExpertRecord(freelancer)) {
+        throw new AppError("The expert is not an approved, active expert.", 400);
       }
 
       await tx.proposal.create({
         data: {
           projectId: createdProject.id,
           freelancerId,
-          amount: Math.round(totalBudget),
+          amount: proposalAmount,
           coverLetter: "Assigned via PM project setup flow.",
           status: "ACCEPTED",
         },
@@ -2520,15 +3457,15 @@ export const createPmProjectSetup = asyncHandler(async (req, res) => {
 
       const freelancer = await tx.user.findUnique({
         where: { id: shortlistedFreelancerId },
-        select: { id: true, role: true },
+        select: expertSelect,
       });
-      if (!freelancer || freelancer.role !== "FREELANCER") continue;
+      if (!freelancer || !isApprovedExpertRecord(freelancer)) continue;
 
       await tx.proposal.create({
         data: {
           projectId: createdProject.id,
           freelancerId: shortlistedFreelancerId,
-          amount: Math.round(totalBudget),
+          amount: proposalAmount,
           coverLetter: "Shortlisted via PM project setup flow.",
           status: "PENDING",
         },
@@ -2539,7 +3476,7 @@ export const createPmProjectSetup = asyncHandler(async (req, res) => {
   });
 
   if (freelancerId) {
-    await syncFreelancerOpenToWorkStatus(freelancerId).catch(() => null);
+    await deps.syncFreelancerOpenToWorkStatus(freelancerId).catch(() => null);
   }
 
   res.status(201).json({
@@ -2928,4 +3865,859 @@ export const approvePmProjectTask = asyncHandler(async (req, res) => {
     message: "Task approved successfully",
     data: updated,
   });
+});
+
+// ================================================================== PM edits details, deadline and price
+// PATCH /api/pm/projects/:id/edit                  { title?, description?, timeline?, budget?, reason? }
+// GET   /api/pm/projects/:id/edit-preview?budget=N what a new price would do; nothing is saved
+// The project's own PM or an active ADMIN (ensureAssignedPm). Only these fields are written: no expert
+// matching refresh and no SOP rewrite (the generic PATCH /projects/:id does those).
+//
+// Price = the client price before GST. The payment plan reads it from the hired expert's
+// Proposal.amount first (project-payment-plan.js resolveProjectAmount), so both Project.budget and that
+// proposal are rewritten: a v1 proposal holds the client price, a v3 (quote pricing) proposal the
+// expert's quote at the project's commission (project-pricing.js resolveProposalAmountFromClientPrice).
+// Payment, PayoutRequest and paid ProjectPaymentLink rows are never changed. An open payment link whose
+// part gets a new amount is cancelled (AI PM links service) so the PM sends a fresh one.
+// The plan splits the WHOLE price by percent and counts a part as paid when Project.spent covers it, so
+// after a payment almost any new price would also change a part already paid (the client would be asked
+// for it again, or what they paid over it would not count): such a change is refused (409).
+// History: one EngagementAdminAuditLog row per edit (action PROJECT_DETAILS_EDITED, entityType PROJECT),
+// the same audit table as manual payments, refunds and expert changes. Staff only.
+
+const PROJECT_EDIT_AUDIT_ACTION = "PROJECT_DETAILS_EDITED";
+const MIN_PROJECT_PRICE = 1000;
+const MAX_PROJECT_PRICE = 2147483647; // PostgreSQL INT4
+const PROJECT_TITLE_MIN = 3;
+const PROJECT_TITLE_MAX = 120;
+const PROJECT_DESCRIPTION_MAX = 5000;
+const PROJECT_TIMELINE_MAX = 120;
+const PROJECT_EDIT_REASON_MAX = 500;
+
+const hasOwn = (value, key) => Boolean(value) && Object.prototype.hasOwnProperty.call(value, key);
+const upperText = (value) => normalizeText(value).toUpperCase();
+const formatRupees = (value) => `₹${Math.round(Number(value) || 0).toLocaleString("en-IN")}`;
+const endSentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
+const wholeRupees = (value) => Math.max(0, Math.round(Number(value) || 0));
+
+/** "25000", 25000 or "₹25,000" → 25000. A fraction, a negative, text or less than ₹1,000 is an AppError 400. */
+export const parseProjectPrice = (value) => {
+  let amount = Number.NaN;
+  if (typeof value === "number") {
+    amount = value;
+  } else if (typeof value === "string") {
+    const cleaned = value.replace(/[₹,\s]/g, "").replace(/^(?:rs\.?|inr)/i, "");
+    amount = /^\d{1,10}$/.test(cleaned) ? Number(cleaned) : Number.NaN;
+  }
+  if (!Number.isInteger(amount) || amount < 0 || amount > MAX_PROJECT_PRICE) {
+    throw new AppError("The price must be a whole number of rupees, for example 25000.", 400);
+  }
+  if (amount < MIN_PROJECT_PRICE) {
+    throw new AppError(`The price must be at least ${formatRupees(MIN_PROJECT_PRICE)} (before GST).`, 400);
+  }
+  return amount;
+};
+
+const readEditText = (body, key, { label, min = 0, max, nullable = false }) => {
+  if (!hasOwn(body, key) || body[key] === undefined) return undefined;
+  const raw = body[key];
+  if (raw === null && nullable) return null;
+  if (typeof raw !== "string") throw new AppError(`${label} must be text.`, 400);
+  // Same as updateProject's normalizeProjectProposalText for the timeline: trimmed, empty = none.
+  const text = raw.trim();
+  if (!text && nullable) return null;
+  if (text.length < min) {
+    throw new AppError(min > 1 ? `${label} must be at least ${min} characters.` : `${label} can't be empty.`, 400);
+  }
+  if (text.length > max) throw new AppError(`${label} can be at most ${max} characters.`, 400);
+  return text;
+};
+
+/** The fields of an edit request, checked. Fields that were not sent are undefined. */
+export const readProjectEditInput = (body = {}) => {
+  const source = body && typeof body === "object" && !Array.isArray(body) ? body : {};
+  const reason = readEditText(source, "reason", { label: "The reason", max: PROJECT_EDIT_REASON_MAX, nullable: true });
+  return {
+    title: readEditText(source, "title", { label: "The title", min: PROJECT_TITLE_MIN, max: PROJECT_TITLE_MAX }),
+    description: readEditText(source, "description", { label: "The description", min: 1, max: PROJECT_DESCRIPTION_MAX }),
+    timeline: readEditText(source, "timeline", { label: "The timeline", max: PROJECT_TIMELINE_MAX, nullable: true }),
+    budget:
+      hasOwn(source, "budget") && source.budget !== undefined && source.budget !== null && source.budget !== ""
+        ? parseProjectPrice(source.budget)
+        : undefined,
+    reason: reason || "",
+  };
+};
+
+const findHiredProposal = (project) =>
+  asArray(project?.proposals).find((proposal) => upperText(proposal?.status) === "ACCEPTED") || null;
+
+const safePaymentPlan = (project) => {
+  try {
+    return resolveProjectPaymentPlan(project);
+  } catch {
+    return null;
+  }
+};
+
+const presentInstallment = (installment) =>
+  installment
+    ? {
+        sequence: installment.sequence,
+        key: installment.key,
+        label: installment.label,
+        percentage: installment.percentage,
+        amount: installment.amount,
+        gstAmount: installment.gstAmount,
+        totalWithGst: installment.totalWithGst,
+        status: installment.status,
+        isPaid: Boolean(installment.isPaid),
+        isDue: Boolean(installment.isDue),
+        dueLabel: installment.dueLabel || null,
+      }
+    : null;
+
+/** The payment plan as the PM portal shows it (client amounts: the PM may see them). */
+const presentPaymentPlanForPm = (plan) =>
+  plan
+    ? {
+        totalAmount: plan.totalAmount,
+        gstTotalAmount: plan.gstTotalAmount,
+        totalAmountWithGst: plan.totalAmountWithGst,
+        paidAmount: plan.paidAmount,
+        remainingAmount: plan.remainingAmount,
+        remainingTotalWithGst: plan.remainingTotalWithGst,
+        isFullyPaid: Boolean(plan.isFullyPaid),
+        isSubadminBypassed: Boolean(plan.isSubadminBypassed),
+        installments: asArray(plan.installments).map(presentInstallment),
+        nextDueInstallment: presentInstallment(plan.nextDueInstallment),
+        nextUnpaidInstallment: presentInstallment(plan.nextUnpaidInstallment),
+      }
+    : null;
+
+/** On a quote-priced project the client price is worked out from a whole-rupee quote: the prices nearest to `price` that work. */
+const nearestQuotePrices = (project, price) => {
+  const quote = toFreelancerQuote(price, project);
+  const options = [-2, -1, 0, 1, 2]
+    .map((step) => quote + step)
+    .filter((value) => value > 0)
+    .map((value) => toClientPrice(value, project));
+  const below = options.filter((value) => value < price && value >= MIN_PROJECT_PRICE);
+  const above = options.filter((value) => value > price);
+  return [below.length ? Math.max(...below) : null, above.length ? Math.min(...above) : null].filter((value) => value !== null);
+};
+
+/**
+ * What a new client price does to the project (pure: nothing is saved). `project` is the full row with
+ * its proposals. Returns { hired, proposalAmount, nextProject, before, after }; an AppError when the
+ * price can't be used.
+ */
+export const planProjectPriceChange = ({ project, price }) => {
+  const paid = wholeRupees(project?.spent);
+  if (price < paid) {
+    throw new AppError(
+      `The client has already paid ${formatRupees(paid)} (before GST) on this project, so the new price can't be lower than ${formatRupees(paid)}.`,
+      400
+    );
+  }
+
+  const hired = findHiredProposal(project);
+  const before = safePaymentPlan(project);
+  if (!hired) {
+    // No expert hired yet: only the budget changes (open invites keep the offer they were sent with).
+    return { hired: null, proposalAmount: null, nextProject: { ...project, budget: price }, before, after: null };
+  }
+
+  const proposalAmount = resolveProposalAmountFromClientPrice(project, price);
+  const nextProject = {
+    ...project,
+    budget: price,
+    proposals: asArray(project.proposals).map((proposal) =>
+      proposal?.id === hired.id ? { ...proposal, amount: proposalAmount } : proposal
+    ),
+  };
+  const after = safePaymentPlan(nextProject);
+  if (!after || after.totalAmount !== price) {
+    if (usesQuotePricing(project)) {
+      const options = nearestQuotePrices(project, price);
+      throw new AppError(
+        `On this project the client price comes from the expert's quote, so ${formatRupees(price)} can't be used exactly.${
+          options.length ? ` Try ${options.map(formatRupees).join(" or ")}.` : ""
+        }`,
+        400
+      );
+    }
+    throw new AppError(`The payment plan could not use ${formatRupees(price)} as the price. Nothing was changed.`, 400);
+  }
+
+  // Parts already paid must stay exactly as paid, and every rupee paid must still count.
+  if (paid > 0 && !after.isSubadminBypassed) {
+    const beforeParts = asArray(before?.installments);
+    const afterParts = asArray(after.installments);
+    const coveredByPaidParts = afterParts.filter((part) => part.isPaid).reduce((sum, part) => sum + part.amount, 0);
+    const lostPart = beforeParts.find(
+      (part) => part.isPaid && !afterParts.find((next) => next.sequence === part.sequence)?.isPaid
+    );
+    if (lostPart || coveredByPaidParts !== Math.min(paid, price)) {
+      const lostNow = lostPart ? afterParts.find((next) => next.sequence === lostPart.sequence) : null;
+      const detail = lostPart
+        ? `"${lostPart.label}" is paid (${formatRupees(lostPart.amount)}). At ${formatRupees(price)} it would become ${formatRupees(
+            lostNow?.amount ?? 0
+          )} and the client would be asked to pay it again.`
+        : `The client paid ${formatRupees(paid)}. At ${formatRupees(price)} the paid parts come to ${formatRupees(
+            coveredByPaidParts
+          )}, so ${formatRupees(paid - coveredByPaidParts)} of what they paid would not count towards the next payment.`;
+      throw new AppError(
+        `The price can't be changed after a payment yet: the payment plan splits the whole price by percent. ${detail} Ask an admin to handle this price change.`,
+        409
+      );
+    }
+  }
+
+  return { hired, proposalAmount, nextProject, before, after };
+};
+
+/** Open payment links (CREATED) whose part gets another amount (or is paid / gone) at the new plan. */
+const linksChangedBy = (openLinks, after) =>
+  asArray(openLinks)
+    .map((row) => {
+      const part = asArray(after?.installments).find((entry) => Number(entry.sequence) === Number(row.installment)) || null;
+      const base = part ? wholeRupees(part.amount) : null;
+      const newAmount = part ? { base, gst: gstFor(base), total: base + gstFor(base) } : null;
+      const changed =
+        !part ||
+        part.isPaid ||
+        newAmount.base !== Number(row.baseAmount) ||
+        newAmount.total !== Number(row.totalAmount);
+      return changed
+        ? {
+            id: row.id,
+            installment: Number(row.installment),
+            label: row.label || part?.label || `Payment ${row.installment}`,
+            shortUrl: row.shortUrl || null,
+            oldAmount: { base: Number(row.baseAmount), gst: Number(row.gstAmount), total: Number(row.totalAmount) },
+            newAmount,
+          }
+        : null;
+    })
+    .filter(Boolean);
+
+const hasProcessedRefund = async (db, projectId) => {
+  if (typeof db.projectRefund?.findFirst !== "function") return false;
+  try {
+    return Boolean(
+      await db.projectRefund.findFirst({ where: { projectId: String(projectId), status: "PROCESSED" }, select: { id: true } })
+    );
+  } catch (error) {
+    if (error?.code === "P2021") return false; // the refunds table is not created yet: no refund exists
+    throw error;
+  }
+};
+
+/** The hired expert's total share before and after (payout plan, at the project's commission). */
+const expertShareChange = async ({ db, project, nextProject, hired }) => {
+  if (!hired?.freelancerId) return null;
+  const [payoutRequests, payments] = await Promise.all([
+    typeof db.payoutRequest?.findMany === "function"
+      ? db.payoutRequest.findMany({ where: { projectId: project.id, freelancerId: hired.freelancerId } })
+      : [],
+    typeof db.payment?.findMany === "function" ? db.payment.findMany({ where: { projectId: project.id } }) : [],
+  ]);
+  const options = { payoutRequests: asArray(payoutRequests), payments: asArray(payments), freelancerId: hired.freelancerId };
+  const beforePlan = resolveProjectPayoutPlan(project, options);
+  const afterPlan = resolveProjectPayoutPlan(nextProject, options);
+  return {
+    from: beforePlan?.freelancerTotalShare ?? null,
+    to: afterPlan?.freelancerTotalShare ?? null,
+    alreadyPaidOrRequested: afterPlan?.committedAmount ?? 0,
+  };
+};
+
+const loadProjectForEdit = (db, projectId) =>
+  db.project.findUnique({
+    where: { id: projectId },
+    include: { proposals: { orderBy: { createdAt: "desc" } } },
+  });
+
+const presentEditedProject = (project, plan) => ({
+  id: project.id,
+  title: project.title,
+  description: project.description,
+  timeline: project.timeline ?? null,
+  budget: project.budget ?? null,
+  clientPrice: plan?.totalAmount ?? project.budget ?? null,
+  status: project.status,
+  spent: project.spent ?? 0,
+  paymentPlanVersion: project.paymentPlanVersion || "v1",
+  updatedAt: toIsoOrNull(project.updatedAt),
+});
+
+/**
+ * Everything an edit (or its preview) would do, checked, without saving anything:
+ * { actor, project, changes, data, price, links, expertShare, cancellable }.
+ */
+const analyseProjectEdit = async ({ projectId, userId, input, requireReason }) => {
+  const db = deps.prisma;
+  await ensureAssignedPm({ projectId, pmId: userId });
+  const [actorRow, project] = await Promise.all([
+    db.user.findUnique({ where: { id: String(userId) }, select: { id: true, fullName: true, role: true, roles: true, status: true } }),
+    loadProjectForEdit(db, projectId),
+  ]);
+  if (!project) throw new AppError("Project not found.", 404);
+  const actor = {
+    id: String(userId),
+    name: normalizeText(actorRow?.fullName) || "Project Manager",
+    role: upperText(actorRow?.role) || PM_ROLE,
+    isAdmin: isActiveAdminRecord(actorRow),
+  };
+
+  const changes = [];
+  const data = {};
+  const textField = (field, next, current) => {
+    if (next === undefined) return;
+    const from = current ?? null;
+    if ((next ?? null) === from) return;
+    changes.push({ field, from, to: next ?? null });
+    data[field] = next;
+  };
+  textField("title", input.title, project.title);
+  textField("description", input.description, project.description);
+  textField("timeline", input.timeline, project.timeline);
+
+  let price = null;
+  const currentPlan = safePaymentPlan(project);
+  const currentPrice = currentPlan?.totalAmount ?? (project.budget === null || project.budget === undefined ? null : wholeRupees(project.budget));
+  if (input.budget !== undefined && input.budget !== currentPrice) {
+    if (upperText(project.status) === "COMPLETED") {
+      throw new AppError("This project is completed, so its price can't be changed.", 400);
+    }
+    if (!actor.isAdmin && (await hasProcessedRefund(db, project.id))) {
+      throw new AppError("This project has a processed refund, so only an admin can change its price.", 403);
+    }
+    if (requireReason && !input.reason) {
+      throw new AppError("Add a reason for the price change. The client sees it.", 400);
+    }
+    const planned = planProjectPriceChange({ project, price: input.budget });
+    price = { from: currentPrice, to: input.budget, ...planned };
+    changes.push({ field: "budget", from: currentPrice, to: input.budget });
+    data.budget = input.budget;
+  }
+
+  // Open payment links whose amount changes (links exist only once an expert is hired).
+  let links = [];
+  let linkService = null;
+  if (price?.hired) {
+    try {
+      linkService = await deps.getInstallmentLinks();
+      links = linksChangedBy(linkService?.isAvailable?.() ? await linkService.openLinks(project.id) : [], price.after);
+    } catch (error) {
+      console.warn("[PM] Could not read the project's payment links:", error?.message || error);
+      linkService = null;
+      links = null; // unknown
+    }
+  }
+
+  let expertShare = null;
+  if (price?.hired) {
+    expertShare = await expertShareChange({ db, project, nextProject: price.nextProject, hired: price.hired });
+    if (expertShare && expertShare.to !== null && expertShare.alreadyPaidOrRequested > expertShare.to) {
+      throw new AppError(
+        `The expert has already been paid or has asked for ${formatRupees(expertShare.alreadyPaidOrRequested)} on this project, more than their share at the new price (${formatRupees(expertShare.to)}). Ask an admin to handle this price change.`,
+        409
+      );
+    }
+  }
+
+  return { db, actor, project, changes, data, price, links, linkService, expertShare };
+};
+
+const editResponseMessage = ({ saved, changes, price, cancelledLinks }) => {
+  if (!changes.length) return saved ? "Nothing changed." : "That is the current price: nothing would change.";
+  const parts = [];
+  if (price) {
+    parts.push(
+      saved
+        ? `The price is now ${formatRupees(price.to)} (before GST).`
+        : `The price would change from ${formatRupees(price.from ?? 0)} to ${formatRupees(price.to)} (before GST). Nothing is saved yet.`
+    );
+    if (!price.hired) parts.push("No expert is hired yet, so only the budget changes; open invites keep the offer they were sent with.");
+    const count = asArray(cancelledLinks).length;
+    if (count) {
+      parts.push(
+        saved
+          ? `${count} open payment link${count === 1 ? " was" : "s were"} cancelled: send a fresh one when the payment is due.`
+          : `${count} open payment link${count === 1 ? "" : "s"} would be cancelled.`
+      );
+    }
+  } else if (saved) {
+    parts.push("The project details are saved.");
+  }
+  return parts.join(" ");
+};
+
+/** GET /api/pm/projects/:id/edit-preview?budget=N: the edit response for a new price, with nothing saved. */
+export const previewPmProjectEdit = asyncHandler(async (req, res) => {
+  const userId = getRequestUserId(req);
+  if (!userId) throw new AppError("Authentication required", 401);
+  const projectId = normalizeText(req.params?.id);
+  const rawBudget = req.query?.budget;
+  if (rawBudget === undefined || rawBudget === null || normalizeText(rawBudget) === "") {
+    throw new AppError("Add the new price as ?budget=, for example ?budget=25000.", 400);
+  }
+  const input = { budget: parseProjectPrice(Array.isArray(rawBudget) ? rawBudget[0] : rawBudget), reason: "" };
+
+  const { project, changes, price, links, expertShare } = await analyseProjectEdit({ projectId, userId, input, requireReason: false });
+  const plan = price?.after ?? price?.before ?? safePaymentPlan(project);
+  const cancelledLinks = links === null ? null : links.map((link) => ({ ...link, status: "WILL_CANCEL" }));
+
+  res.json({
+    data: presentEditedProject(project, safePaymentPlan(project)),
+    preview: true,
+    changes,
+    paymentPlan: presentPaymentPlanForPm(plan),
+    paymentPlanBefore: presentPaymentPlanForPm(price?.before ?? safePaymentPlan(project)),
+    cancelledLinks,
+    ...(links === null ? { linksUnknown: true } : {}),
+    expertShare,
+    message: editResponseMessage({ saved: false, changes, price, cancelledLinks }),
+  });
+});
+
+/** PATCH /api/pm/projects/:id/edit */
+export const editPmProject = asyncHandler(async (req, res) => {
+  const userId = getRequestUserId(req);
+  if (!userId) throw new AppError("Authentication required", 401);
+  const projectId = normalizeText(req.params?.id);
+  const input = readProjectEditInput(req.body);
+
+  const analysis = await analyseProjectEdit({ projectId, userId, input, requireReason: true });
+  const { db, actor, project, changes, data, price, linkService, expertShare } = analysis;
+  if (!changes.length) throw new AppError("Nothing to change: these are the current values.", 400);
+
+  // 1. Cancel the open links whose amount changes, before the price moves. A link that turns out paid
+  //    stops the change (the payment is recorded by the links service and the paid amount moves).
+  const cancelledLinks = [];
+  if (price) {
+    if (price.hired && analysis.links === null) {
+      throw new AppError("The project's payment links could not be checked, so the price was not changed. Try again in a minute.", 503);
+    }
+    for (const link of analysis.links || []) {
+      let result;
+      try {
+        result = await linkService.cancelLink({ projectId: project.id, linkId: link.id, by: actor.id });
+      } catch (error) {
+        const done = cancelledLinks.length ? ` ${cancelledLinks.length} other link(s) were cancelled already.` : "";
+        throw new AppError(
+          `The open payment link for "${link.label}" could not be cancelled (${normalizeText(error?.message) || "Razorpay error"}), so the price was not changed.${done} Try again in a minute.`,
+          502
+        );
+      }
+      if (result?.paid) {
+        throw new AppError(
+          `The client has just paid the link for "${link.label}", so the price was not changed. Refresh to see the new paid amount.`,
+          409
+        );
+      }
+      cancelledLinks.push({ ...link, status: normalizeText(result?.link?.status) || "CANCELLED" });
+    }
+  }
+
+  // 2. Save the fields, the hired proposal's amount and the history entry together.
+  const reasonText = input.reason ? ` Reason: ${input.reason}` : "";
+  const audit = {
+    adminId: actor.id,
+    targetUserId: project.ownerId || null,
+    action: PROJECT_EDIT_AUDIT_ACTION,
+    entityType: "PROJECT",
+    entityId: project.id,
+    oldValue: Object.fromEntries(changes.map((change) => [change.field, change.from])),
+    newValue: {
+      changes,
+      byName: actor.name,
+      byRole: actor.role,
+      ...(price?.hired
+        ? {
+            proposalId: price.hired.id,
+            proposalAmount: { from: price.hired.amount, to: price.proposalAmount },
+            paymentPlanVersion: project.paymentPlanVersion || "v1",
+          }
+        : {}),
+      ...(expertShare ? { expertShare: { from: expertShare.from, to: expertShare.to } } : {}),
+      ...(cancelledLinks.length ? { cancelledLinkIds: cancelledLinks.map((link) => link.id) } : {}),
+    },
+    reason: `Edited by ${actor.name} (${actor.role}).${reasonText}`.slice(0, 2000),
+  };
+
+  await db.$transaction(async (tx) => {
+    const updated = await tx.project.updateMany({
+      // A payment recorded meanwhile changes spent: then nothing is saved.
+      where: price ? { id: project.id, spent: project.spent ?? 0 } : { id: project.id },
+      data,
+    });
+    if (Number(updated?.count) !== 1) {
+      throw new AppError("A payment was recorded on this project just now, so nothing was changed. Refresh and try again.", 409);
+    }
+    if (price?.hired && price.proposalAmount !== price.hired.amount) {
+      const moved = await tx.proposal.updateMany({
+        where: { id: price.hired.id, projectId: project.id, status: "ACCEPTED", amount: price.hired.amount },
+        data: { amount: price.proposalAmount },
+      });
+      if (Number(moved?.count) !== 1) {
+        throw new AppError("The hired expert's proposal changed just now, so nothing was changed. Refresh and try again.", 409);
+      }
+    }
+    if (typeof tx.engagementAdminAuditLog?.create === "function") {
+      await tx.engagementAdminAuditLog.create({ data: audit });
+    }
+  });
+
+  const saved = (await loadProjectForEdit(db, project.id)) || { ...price?.nextProject, ...project, ...data };
+  const plan = safePaymentPlan(saved);
+
+  // 3. Tell people about a new price: the client in the project chat (client-only), the expert only
+  //    their own share, by notification (the project chat is shared, so no money goes there for them).
+  if (price) {
+    try {
+      const due = plan?.nextDueInstallment || null;
+      const clientText = endSentence(
+        `The project price changed from ${formatRupees(price.from ?? 0)} to ${formatRupees(price.to)} (before GST). Reason: ${input.reason}`
+      ) + (due ? ` Your next payment is now ${formatRupees(due.amount)} + GST.` : "");
+      const chatProject = {
+        ...saved,
+        proposals: asArray(saved.proposals).filter((proposal) => ["ACCEPTED", "REPLACED"].includes(upperText(proposal?.status))),
+      };
+      const { conversation } = await postPmProjectChatMessage({
+        project: chatProject,
+        actorId: actor.id,
+        content: `[SCOPE:CLIENT] ${clientText}`,
+      });
+      if (project.ownerId && String(project.ownerId) !== actor.id) {
+        await deps
+          .sendNotificationToUser(project.ownerId, {
+            type: "chat",
+            audience: "client",
+            title: "Project price updated",
+            message: `Project Manager: ${clientText}`.slice(0, 300),
+            data: { projectId: project.id, conversationId: conversation.id },
+          })
+          .catch(() => null);
+      }
+      const expertId = normalizeText(price.hired?.freelancerId);
+      if (expertId && expertShare && expertShare.from !== expertShare.to && expertShare.to !== null) {
+        await deps
+          .sendNotificationToUser(expertId, {
+            type: "project_update",
+            audience: "freelancer",
+            title: "Your pay for this project changed",
+            message: `Your total pay for "${saved.title}" is now ${formatRupees(expertShare.to)} (it was ${formatRupees(expertShare.from ?? 0)}).`,
+            data: { projectId: project.id },
+          })
+          .catch(() => null);
+      }
+    } catch (error) {
+      console.warn("[PM] The price changed, but the client or the expert could not be told:", error?.message || error);
+    }
+  }
+
+  res.json({
+    data: presentEditedProject(saved, plan),
+    changes,
+    paymentPlan: presentPaymentPlanForPm(plan),
+    cancelledLinks,
+    expertShare,
+    message: editResponseMessage({ saved: true, changes, price, cancelledLinks }),
+  });
+});
+
+// ================================================================== CSV exports
+// GET /api/pm/reports/export?type=projects|payments|meetings&from=&to=
+// The caller's own projects (managerId), for an ADMIN too. UTF-8 with a BOM (Excel shows ₹), at most
+// 5,000 rows, no phone numbers or emails. from / to: "YYYY-MM-DD" (India days) or an ISO time.
+// projects and payments: projects with activity in the range (made on or before `to`, last change on or
+// after `from`); meetings: meetings on days in the range.
+
+const EXPORT_TYPES = Object.freeze(["projects", "payments", "meetings"]);
+const MAX_EXPORT_ROWS = 5000;
+const CSV_FORMULA_START = /^(?:[\t\r]|\s*[=+\-@])/;
+
+/** One CSV cell. Quotes, commas and line breaks are quoted; text Excel would run as a formula gets a leading '. */
+export const toCsvCell = (value) => {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
+  let text = value instanceof Date ? value.toISOString() : String(value);
+  if (CSV_FORMULA_START.test(text)) text = `'${text}`;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+
+/** The whole file: BOM, header, rows, CRLF line ends. */
+export const toCsv = (header, rows) =>
+  `\uFEFF${[header, ...rows].map((row) => row.map(toCsvCell).join(",")).join("\r\n")}\r\n`;
+
+const pad2 = (value) => String(value).padStart(2, "0");
+const validDateOrNull = (value) => {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+const istDayText = (value) => {
+  const date = validDateOrNull(value);
+  return date ? istDateKey(date) : "";
+};
+const istTimeText = (value) => {
+  const date = validDateOrNull(value);
+  if (!date) return "";
+  const { hour, minute } = istParts(date);
+  return `${pad2(hour)}:${pad2(minute)}`;
+};
+const istDateTimeText = (value) => {
+  const day = istDayText(value);
+  return day ? `${day} ${istTimeText(value)}` : "";
+};
+
+const parseExportBoundary = (value, label, { endOfDay: isEnd = false } = {}) => {
+  const text = normalizeText(Array.isArray(value) ? value[0] : value);
+  if (!text) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const start = atIst(text, 0);
+    if (Number.isNaN(start.getTime()) || istDateKey(start) !== text) {
+      throw new AppError(`${label} must be a date like 2027-01-05.`, 400);
+    }
+    return isEnd ? new Date(start.getTime() + DAY_MS - 1) : start;
+  }
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) throw new AppError(`${label} must be a date like 2027-01-05.`, 400);
+  return date;
+};
+
+const PROJECT_STATUS_LABELS = Object.freeze({
+  DRAFT: "Proposal",
+  OPEN: "Open",
+  AWAITING_PAYMENT: "Waiting for the first payment",
+  IN_PROGRESS: "In progress",
+  PAUSED: "Paused",
+  COMPLETED: "Completed",
+});
+const INSTALLMENT_STATUS_LABELS = Object.freeze({ PAID: "Paid", DUE: "Due now", UPCOMING: "Later" });
+const MEETING_STATUS_LABELS = Object.freeze({
+  PENDING: "Waiting",
+  APPROVED: "Confirmed",
+  REJECTED: "Declined",
+  CANCELLED: "Cancelled",
+});
+
+const EXPORT_PROJECT_SELECT = Object.freeze({
+  id: true,
+  title: true,
+  status: true,
+  budget: true,
+  spent: true,
+  budgetSummary: true,
+  proposalJson: true,
+  paymentPlanVersion: true,
+  paymentPlan: true,
+  customSop: true,
+  verifiedTasks: true,
+  createdAt: true,
+  updatedAt: true,
+  owner: { select: { fullName: true } },
+  proposals: {
+    where: { status: "ACCEPTED" },
+    select: { id: true, status: true, amount: true, coverLetter: true, freelancerId: true, freelancer: { select: { fullName: true } } },
+  },
+});
+
+const loadExportProjects = (db, { managerId, from, to }) =>
+  db.project.findMany({
+    where: {
+      managerId,
+      ...(to ? { createdAt: { lte: to } } : {}),
+      ...(from ? { updatedAt: { gte: from } } : {}),
+    },
+    select: EXPORT_PROJECT_SELECT,
+    orderBy: { updatedAt: "desc" },
+    take: MAX_EXPORT_ROWS + 1,
+  });
+
+const nextPaymentText = (plan) => {
+  const next = plan?.nextDueInstallment || plan?.nextUnpaidInstallment || null;
+  if (!next) return "";
+  return `${next.label}: ${formatRupees(next.amount)} + GST (${plan?.nextDueInstallment ? "due now" : "later"})`;
+};
+
+/**
+ * When each paid part was paid, where the app recorded it: paid AI PM payment links, "paid without
+ * Razorpay" audit entries and the expert's "Client Payment Completed" notice of a website payment.
+ * Map "<projectId>:<sequence>" → Date (the latest). Missing sources are skipped.
+ */
+const collectInstallmentPaidDates = async (db, projects) => {
+  const dates = new Map();
+  const ids = projects.map((project) => project.id);
+  if (!ids.length) return dates;
+  const idSet = new Set(ids.map(String));
+  const remember = (projectId, sequence, at) => {
+    const date = validDateOrNull(at);
+    const number = Number(sequence);
+    if (!date || !Number.isInteger(number) || !idSet.has(String(projectId))) return;
+    const key = `${projectId}:${number}`;
+    const previous = dates.get(key);
+    if (!previous || date > previous) dates.set(key, date);
+  };
+  const expertIds = Array.from(
+    new Set(projects.flatMap((project) => asArray(project.proposals).map((proposal) => normalizeText(proposal?.freelancerId))).filter(Boolean))
+  );
+
+  const sources = [
+    typeof db.projectPaymentLink?.findMany === "function"
+      ? db.projectPaymentLink
+          .findMany({ where: { projectId: { in: ids }, status: "PAID" }, select: { projectId: true, installment: true, paidAt: true } })
+          .then((rows) => asArray(rows).forEach((row) => remember(row.projectId, row.installment, row.paidAt)))
+      : null,
+    typeof db.engagementAdminAuditLog?.findMany === "function"
+      ? db.engagementAdminAuditLog
+          .findMany({
+            where: { entityType: "PROJECT", entityId: { in: ids }, action: "PROJECT_PAYMENT_MARKED_RECEIVED" },
+            select: { entityId: true, newValue: true, createdAt: true },
+          })
+          .then((rows) => asArray(rows).forEach((row) => remember(row.entityId, asObject(row.newValue).installmentSequence, row.createdAt)))
+      : null,
+    expertIds.length && typeof db.notification?.findMany === "function"
+      ? db.notification
+          .findMany({
+            where: { userId: { in: expertIds }, type: "payment" },
+            select: { data: true, createdAt: true },
+            orderBy: { createdAt: "desc" },
+            take: 20000,
+          })
+          .then((rows) =>
+            asArray(rows).forEach((row) => {
+              const data = asObject(row.data);
+              if (data.installmentSequence !== undefined) remember(data.projectId, data.installmentSequence, row.createdAt);
+            })
+          )
+      : null,
+  ].filter(Boolean);
+  await Promise.all(sources.map((source) => source.catch(() => null)));
+  return dates;
+};
+
+const buildProjectsExport = async (db, scope) => {
+  const projects = await loadExportProjects(db, scope);
+  const truncated = projects.length > MAX_EXPORT_ROWS;
+  const rows = projects.slice(0, MAX_EXPORT_ROWS).map((project) => {
+    const plan = safePaymentPlan(project);
+    const hired = findHiredProposal(project);
+    const price = plan?.totalAmount ?? wholeRupees(project.budget);
+    const paid = plan?.paidAmount ?? Math.min(wholeRupees(project.spent), price);
+    return [
+      project.title,
+      PROJECT_STATUS_LABELS[upperText(project.status)] || normalizeText(project.status),
+      project.owner?.fullName || "",
+      hired?.freelancer?.fullName || "",
+      price,
+      paid,
+      plan?.remainingAmount ?? Math.max(0, price - paid),
+      nextPaymentText(plan),
+      istDayText(project.createdAt),
+      istDateTimeText(project.updatedAt),
+    ];
+  });
+  return {
+    header: ["Project", "Status", "Client", "Expert", "Price (before GST)", "Paid", "Still to pay", "Next payment due", "Started", "Last activity"],
+    rows,
+    truncated,
+  };
+};
+
+const buildPaymentsExport = async (db, scope) => {
+  const projects = (await loadExportProjects(db, scope)).slice(0, MAX_EXPORT_ROWS);
+  const paidDates = await collectInstallmentPaidDates(db, projects);
+  const rows = [];
+  let truncated = false;
+  for (const project of projects) {
+    const plan = safePaymentPlan(project);
+    for (const installment of asArray(plan?.installments)) {
+      if (rows.length >= MAX_EXPORT_ROWS) {
+        truncated = true;
+        break;
+      }
+      const paidOn = installment.isPaid ? paidDates.get(`${project.id}:${Number(installment.sequence)}`) : null;
+      rows.push([
+        project.title,
+        installment.label,
+        installment.percentage,
+        installment.amount,
+        installment.gstAmount,
+        installment.totalWithGst,
+        INSTALLMENT_STATUS_LABELS[installment.status] || installment.status,
+        paidOn ? istDayText(paidOn) : "",
+      ]);
+    }
+    if (truncated) break;
+  }
+  return {
+    header: ["Project", "Installment", "Percent", "Amount", "GST", "Total", "Status", "Paid on"],
+    rows,
+    truncated,
+  };
+};
+
+const buildMeetingsExport = async (db, { managerId, from, to }) => {
+  const day = (value) => new Date(`${istDateKey(value)}T00:00:00.000Z`); // how Appointment.date is stored
+  const dateFilter = from || to ? { date: { ...(from ? { gte: day(from) } : {}), ...(to ? { lte: day(to) } : {}) } } : {};
+  const meetings = await db.appointment.findMany({
+    where: { managerId, ...dateFilter },
+    select: {
+      id: true,
+      title: true,
+      description: true,
+      date: true,
+      startHour: true,
+      endHour: true,
+      meetingLink: true,
+      status: true,
+      project: { select: { title: true } },
+    },
+    orderBy: [{ date: "asc" }, { startHour: "asc" }],
+    take: MAX_EXPORT_ROWS + 1,
+  });
+  const rows = meetings.slice(0, MAX_EXPORT_ROWS).map((meeting) => {
+    const { startsAt, endsAt } = getMeetingWindow(meeting);
+    const meta = parseDescriptionMeta(meeting.description || "");
+    return [
+      meeting.title,
+      meeting.project?.title || "General",
+      istDayText(startsAt),
+      istTimeText(startsAt),
+      istTimeText(endsAt),
+      resolveMeetingPlatformLabel(meta.platform, meta.platformLabel),
+      meeting.meetingLink || "",
+      MEETING_STATUS_LABELS[upperText(meeting.status)] || normalizeText(meeting.status),
+    ];
+  });
+  return {
+    header: ["Title", "Project", "Date (IST)", "Start", "End", "Platform", "Link", "Status"],
+    rows,
+    truncated: meetings.length > MAX_EXPORT_ROWS,
+  };
+};
+
+export const exportPmReport = asyncHandler(async (req, res) => {
+  const userId = getRequestUserId(req);
+  if (!userId) throw new AppError("Authentication required", 401);
+  const type = normalizeText(Array.isArray(req.query?.type) ? req.query.type[0] : req.query?.type).toLowerCase() || "projects";
+  if (!EXPORT_TYPES.includes(type)) throw new AppError("type must be projects, payments or meetings.", 400);
+  const from = parseExportBoundary(req.query?.from, "from");
+  const to = parseExportBoundary(req.query?.to, "to", { endOfDay: true });
+  if (from && to && from > to) throw new AppError("from must be on or before to.", 400);
+
+  const db = deps.prisma;
+  const scope = { managerId: String(userId), from, to };
+  const build = { projects: buildProjectsExport, payments: buildPaymentsExport, meetings: buildMeetingsExport }[type];
+  const { header, rows, truncated } = await build(db, scope);
+
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="catalance-${type}-${istDateKey(deps.now())}.csv"`);
+  res.setHeader("Cache-Control", "private, no-store");
+  if (truncated) res.setHeader("X-Export-Truncated", "true");
+  res.status(200).send(toCsv(header, rows));
 });

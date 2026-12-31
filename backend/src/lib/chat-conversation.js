@@ -1,6 +1,7 @@
 import { AppError } from "../utils/app-error.js";
 import { prisma } from "./prisma.js";
 import { hasProjectChatUnlocked } from "../modules/projects/project-payment-plan.js";
+import { projectChatRecipientsForScope } from "./chat-message-scope.js";
 
 export const CHAT_SERVICE_LABEL = "Project Chat";
 
@@ -77,11 +78,12 @@ export const ensureProjectChatAccess = async ({
   }
 
   const acceptedFreelancerId = project.proposals?.[0]?.freelancerId || null;
+  // No user is never a member (String(null) would match a project that has no manager).
+  const sameUser = (other) => Boolean(userId) && Boolean(other) && String(userId) === String(other);
   const isParticipant =
-    String(userId) === String(project.ownerId) ||
-    String(userId) === String(project.managerId) ||
-    (acceptedFreelancerId &&
-      String(userId) === String(acceptedFreelancerId));
+    sameUser(project.ownerId) ||
+    sameUser(project.managerId) ||
+    sameUser(acceptedFreelancerId);
 
   if (!isParticipant) {
     throw errorFactory("You do not have permission to access this chat.", 403);
@@ -103,9 +105,12 @@ export const ensureProjectChatAccess = async ({
   return project;
 };
 
+// `scope`: "CLIENT" or "FREELANCER" for a private PM message (lib/chat-message-scope.js), which then
+// skips the other party; null for a message to everyone.
 export const resolveProjectChatRecipientIds = async ({
   serviceKey = "",
   senderId = null,
+  scope = null,
 } = {}) => {
   const projectId = parseProjectIdFromChatService(serviceKey);
   if (!projectId) return [];
@@ -127,11 +132,14 @@ export const resolveProjectChatRecipientIds = async ({
   if (!project) return [];
 
   const acceptedFreelancerId = project.proposals?.[0]?.freelancerId || null;
-  const recipients = [
-    project.ownerId,
-    project.managerId,
-    acceptedFreelancerId,
-  ]
+  const recipients = projectChatRecipientsForScope(
+    {
+      ownerId: project.ownerId,
+      managerId: project.managerId,
+      freelancerId: acceptedFreelancerId,
+    },
+    scope,
+  )
     .filter(Boolean)
     .filter((id) => String(id) !== String(senderId));
 

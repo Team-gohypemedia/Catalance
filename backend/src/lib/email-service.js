@@ -1,6 +1,7 @@
 import nodemailer from "nodemailer";
 import { resend } from "./resend.js";
 import { env } from "../config/env.js";
+import { describeMailError, maskEmailAddress, maskEmailsInText } from "./mask-email.js";
 
 const createSmtpTransporter = () => {
   const host = env.SMTP_HOST || "smtp.hostinger.com";
@@ -84,10 +85,10 @@ export const sendEmail = async ({ to, subject, title, html, text, rawHtml = fals
         text: text || undefined,
         ...(reply ? { replyTo: reply } : {})
       });
-      console.log(`[EmailService] 📧 Hostinger SMTP Email sent to ${to}: ${subject} (ID: ${info.messageId})`);
+      console.log(`[EmailService] 📧 Hostinger SMTP Email sent to ${maskEmailAddress(to)}: ${maskEmailsInText(subject)} (ID: ${info.messageId})`);
       return true;
     } catch (smtpError) {
-      console.error("[EmailService] Hostinger SMTP error:", smtpError?.message || smtpError);
+      console.error("[EmailService] Hostinger SMTP error:", describeMailError(smtpError));
     }
   }
 
@@ -104,18 +105,18 @@ export const sendEmail = async ({ to, subject, title, html, text, rawHtml = fals
       });
 
       if (data.error) {
-        console.error("[EmailService] Resend API Error:", data.error);
+        console.error("[EmailService] Resend API Error:", describeMailError(data.error));
         return false;
       }
 
-      console.log(`[EmailService] 📧 Resend Email sent to ${to}: ${subject} (ID: ${data.data?.id})`);
+      console.log(`[EmailService] 📧 Resend Email sent to ${maskEmailAddress(to)}: ${maskEmailsInText(subject)} (ID: ${data.data?.id})`);
       return true;
     } catch (error) {
-      console.error("[EmailService] Failed to send email via Resend:", error);
+      console.error("[EmailService] Failed to send email via Resend:", describeMailError(error));
       return false;
     }
   }
 
-  console.warn("[EmailService] No active email provider (SMTP or Resend). Skipping email:", subject);
+  console.warn("[EmailService] No active email provider (SMTP or Resend). Skipping email:", maskEmailsInText(subject));
   return false;
 };

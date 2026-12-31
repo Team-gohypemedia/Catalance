@@ -49,6 +49,8 @@ const useChatSocket = ({
       return undefined;
     }
 
+    // SOCKET_OPTIONS sends the login token; the server takes the user from it, not from the
+    // senderId / userId in the events below. A different signed-in user gets a new socket.
     const socket = io(SOCKET_IO_URL, SOCKET_OPTIONS);
     socketRef.current = socket;
 
@@ -82,7 +84,7 @@ const useChatSocket = ({
       socket.disconnect();
       socketRef.current = null;
     };
-  }, []);
+  }, [currentUser?.id]);
 
   const joinConversation = useCallback(
     ({ conversationId, service, projectTitle, includeHistory = false }) => {

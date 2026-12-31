@@ -20,8 +20,8 @@ import {
 } from "@/shared/lib/freelancer-onboarding-content";
 import {
   API_BASE_URL,
+  checkUsername,
   fetchStatesByCountry,
-  listFreelancers,
   updateProfile,
 } from "@/shared/lib/api-client";
 import { useAuth } from "@/shared/context/AuthContext";
@@ -1608,23 +1608,12 @@ const AgencyOnboardingShell = ({
     setUsernameStatus("checking");
 
     try {
-      const freelancers = await listFreelancers();
+      const { available } = await checkUsername(normalizedUsername);
       if (usernameCheckRequestRef.current !== requestId) {
         return "stale";
       }
 
-      const isTaken =
-        Array.isArray(freelancers) &&
-        freelancers.some((freelancer) => {
-          const existingUsername = normalizeUsernameInput(
-            freelancer?.profileDetails?.identity?.username ||
-              freelancer?.profileDetails?.username ||
-              freelancer?.username ||
-              "",
-          );
-
-          return existingUsername === normalizedUsername;
-        });
+      const isTaken = !available;
 
       if (isTaken) {
         setUsernameStatus("unavailable");

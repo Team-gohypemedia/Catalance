@@ -2,6 +2,8 @@ import { asyncHandler } from "../utils/async-handler.js";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/app-error.js";
 import { sendNotificationToUser } from "../lib/notification-util.js";
+import { sendEmail } from "../lib/email-service.js";
+import { notifyAppointmentStatusChange } from "../lib/appointment-notices.js";
 
 // Helper to parse date string "YYYY-MM-DD" properly to avoid timezone issues
 const parseDate = (dateStr, isEndOfDay = false) => {
@@ -402,7 +404,17 @@ export const updateAppointmentStatus = asyncHandler(async (req, res) => {
         },
     });
 
-    res.json({ data: updated });
+    // Approved / declined / cancelled: email + project chat message (never fails the change).
+    const notified = status
+        ? await notifyAppointmentStatusChange({
+              deps: { prisma, sendEmail, logger: console },
+              appointment: updated,
+              status,
+              actorId: userId,
+          })
+        : { email: {}, chatMessage: false };
+
+    res.json({ data: updated, notified });
 });
 
 /**
