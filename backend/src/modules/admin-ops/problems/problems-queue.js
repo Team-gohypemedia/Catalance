@@ -202,7 +202,8 @@ export const loadProblems = async ({ db, loadHealth = loadProjectHealth, now = (
         where: { type: { in: ["no_accept_24h", "no_accept_refund"] }, createdAt: { gte: new Date(at - NO_ACCEPT_DAYS * 24 * HOUR) } },
         orderBy: { createdAt: "desc" },
         take: MAX_ROWS_PER_SOURCE,
-        select: { id: true, type: true, data: true, createdAt: true, lead: { select: { id: true, phone: true, name: true, stage: true, projectId: true } } },
+        // round 6 (R2): WhatsAppLead has no `name` (it is displayName): selecting it made Prisma throw on every load.
+        select: { id: true, type: true, data: true, createdAt: true, lead: { select: { id: true, phone: true, displayName: true, stage: true, projectId: true } } },
       }), errors);
     const seenLeads = new Set();
     const projectIds = [...new Set(list.map((row) => row.lead?.projectId).filter(Boolean))];
@@ -221,7 +222,7 @@ export const loadProblems = async ({ db, loadHealth = loadProjectHealth, now = (
         source: "wa_no_accept",
         id: row.id,
         type: row.type === "no_accept_refund" ? "No expert in 48 hours (refund)" : "No expert in 24 hours",
-        title: `No expert accepted${lead.name ? ` for ${lead.name}` : ""}`,
+        title: `No expert accepted${lead.displayName ? ` for ${lead.displayName}` : ""}`,
         detail: row.type === "no_accept_refund" ? "The 20% refund was asked for (or no paid prepayment was found)." : `Sent to ${Array.isArray(row.data?.sent) ? row.data.sent.length : 0} more expert(s).`,
         projectId: lead.projectId || null,
         projectTitle: project?.title || null,

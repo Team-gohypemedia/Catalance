@@ -13,6 +13,7 @@ import { looksLikeRealName } from "./sales/language.js";
 import { resolveServicePaymentPlan } from "../projects/service-plan-lookup.js";
 import { projectPlanForWords } from "../projects/project-payment-plan.js";
 import { cleanSoldTime } from "../projects/sold-time.js"; // round 5 (P4)
+import { getServiceWordsStore } from "./service-words.js"; // round 6 (R4): "Words clients use"
 
 export const FALLBACK_SERVICES = Object.freeze([
   { id: "website_uiux", name: "Web Development" },
@@ -203,7 +204,9 @@ export const listServices = async () => {
         description: String(service.description || "").replace(/\s+/g, " ").trim(),
       }))
       .filter((service) => service.id && service.name);
-    return mapped.length ? mapped : FALLBACK_SERVICES.slice();
+    // round 6 (R4): each service carries the team's "Words clients use" (Admin → Services) when saved.
+    if (mapped.length) return await getServiceWordsStore().attach(mapped);
+    return FALLBACK_SERVICES.slice();
   } catch {
     return FALLBACK_SERVICES.slice();
   }

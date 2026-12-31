@@ -262,7 +262,11 @@ const toProposal = async (run, slug, need) => {
 
 test("live: a Mobile App Development (app_dev) price: one price with [Accept ₹X], then the 20% payment link", async () => {
   const run = setup(linkPriceTable(adminTable(), SERVICES));
-  const { summary, card } = await toProposal(run, "app_dev", "A food delivery app for my restaurant with live order tracking and payments");
+  const { summary: asked } = await toProposal(run, "app_dev", "A food delivery app for my restaurant with live order tracking and payments");
+  // round 6 (R4): an app price waits for "Android, iPhone or both?" when the client did not say.
+  assert.match(allText(asked), /Android, iPhone or both\?/);
+  const summary = await run.say("", "wa_plat:android");
+  const card = summary;
   assert.doesNotMatch(allText(summary), /To be discussed/);
   const text = allText(card);
   assert.match(text, /Your price: \*₹\d[\d,]*\* \+ 18% GST/);

@@ -125,8 +125,9 @@ const isQuestionSentence = (s) => /[?？]/.test(s);
 
 const BUDGET_Q_RE =
   /\bbudget\b|बजट|how much (?:can|do|would|will|are) you (?:want to |like to |willing to |able to |planning to )?(?:spend|pay|invest|afford)|(?:willing|able|ready|planning) to (?:spend|pay|invest)|price range (?:in mind|you have)|\bafford\b|kitna (?:kharch|kharcha|spend|invest|pay|paisa|laga sakte)|kitne (?:paise|rupaye|rupees) (?:kharch|laga|de)|कितना (?:खर्च|पैसा)/iu;
+// round 6 (R4): also "I just need to know your budget", "apna budget batayein", "अपना बजट बताइए".
 const BUDGET_ASK_RE =
-  /\b(?:tell|share|send|give|let) (?:me |us )?(?:know )?(?:your |the )?budget\b|budget (?:batao|bataiye|bataye|bata do|bata dijiye|kya hai|kitna hai)|बजट (?:बताइए|बताओ|क्या है|कितना)/iu;
+  /\b(?:tell|share|send|give|let) (?:me |us )?(?:know )?(?:your |the )?budget\b|\b(?:need|want|like|have) to (?:know|understand|hear)\b[^.!?\n]{0,40}\bbudget\b|budget (?:batao|bataiye|bataye|batayein|bata do|bata dijiye|kya hai|kitna hai|kya rahega)|बजट (?:बताइए|बताओ|बताएं|बताएँ|क्या है|कितना)/iu;
 const TIMELINE_Q_RE =
   /\b(?:timeline|deadline|time ?frame|turnaround|by when|how soon|launch date|go[- ]live|start date|due date)\b|when (?:do|would|will|should|did) you (?:need|want|like|plan|expect)|when should (?:it|this|we|the \w+) (?:be|go|start|launch|finish|get)|kab tak|kab chahiye|kab ready|kitne din(?: mein)? chahiye|कब तक|कब चाहिए/iu;
 const TIMELINE_ASK_RE = /\b(?:tell|share|let) (?:me |us )?(?:know )?(?:your |the )?(?:deadline|timeline)\b|(?:deadline|timeline) (?:batao|bataiye|kya hai)/iu;

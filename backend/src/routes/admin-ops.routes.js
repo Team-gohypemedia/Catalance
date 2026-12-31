@@ -26,7 +26,7 @@ import { z } from "zod";
 
 import { emailCatalogEntry, placeholdersOf } from "../modules/admin-ops/emails/catalog.js";
 import { describeEmails, getEmailSettingsStore } from "../modules/admin-ops/emails/email-settings.js";
-import { getEmailGate } from "../modules/admin-ops/emails/email-gate.js";
+import { getEmailGate, withRequired } from "../modules/admin-ops/emails/email-gate.js";
 import { renderPlaceholders, stripEmojis, textToHtml } from "../modules/admin-ops/emails/email-text.js";
 import { getAiCostSettingsStore } from "../modules/admin-ops/ai-cost/ai-cost.js";
 import { buildCostReport } from "../modules/admin-ops/ai-cost/ai-cost-report.js";
@@ -62,7 +62,18 @@ const resolveSchema = z
   })
   .strict();
 
-const SAMPLE_VARS = Object.freeze({ name: "Asha", project: "Logo for a cafe", subject: "Sample subject", message: "This is where the email's own text goes.", count: 3 });
+const SAMPLE_VARS = Object.freeze({
+  name: "Asha",
+  project: "Logo for a cafe",
+  subject: "Sample subject",
+  message: "This is where the email's own text goes.",
+  count: 3,
+  // round 6 (R3): the password reset, welcome and dispute reminder placeholders
+  link: "https://catalance.in/example-link",
+  minutes: 60,
+  role: "client",
+  time: "1 Jan 2027, 11:00 am IST",
+});
 
 export const createAdminOpsRouter = () => {
   const router = Router();
@@ -102,7 +113,7 @@ export const createAdminOpsRouter = () => {
     handle("the test email", async (req, res) => {
       const item = emailCatalogEntry(req.params.key);
       if (!item) return res.status(404).json({ message: "This email is not known." });
-      if (item.locked || item.codeOnly) return res.status(400).json({ message: "This email is built by the code and cannot be tested here." });
+      if (!item.editable) return res.status(400).json({ message: "This email is built by the code and cannot be tested here." }); // round 6 (R3)
       const db = await prismaOf();
       const me = await db.user.findUnique({ where: { id: String(userIdOf(req) || "") }, select: { email: true, fullName: true } });
       if (!me?.email) return res.status(400).json({ message: "Your account has no email address." });
@@ -112,7 +123,7 @@ export const createAdminOpsRouter = () => {
       const subjectTemplate = typeof req.body?.subject === "string" && req.body.subject.trim() ? req.body.subject : saved.subject || item.label;
       const textTemplate = typeof req.body?.text === "string" && req.body.text.trim() ? req.body.text : saved.text || `This is a test of the email "${item.label}".\n\n{message}`;
       const subject = stripEmojis(`[Test] ${renderPlaceholders(subjectTemplate, vars)}`).slice(0, 200);
-      const text = stripEmojis(renderPlaceholders(textTemplate, vars));
+      const text = stripEmojis(renderPlaceholders(withRequired(textTemplate, item), vars));
       const { sendEmailNow } = await import("../lib/email-service.js");
       const sent = await sendEmailNow({ to: me.email, subject, title: subject, text, html: textToHtml(text) });
       if (!sent) return res.status(502).json({ message: "The test email could not be sent." });

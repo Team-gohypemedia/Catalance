@@ -324,7 +324,10 @@ test("admin questionnaire: asked one by one with branching, review, change an an
   ({ out } = await say(CLIENT_PHONE, "", "wa_qre:5"));
   assert.match(out[0].text, /new answer[\s\S]*What is your timeline\?/);
   ({ out } = await say(CLIENT_PHONE, "2 months"));
-  assert.match(out[0].text, /Timeline: 2 months/);
+  assert.equal((await store.load(CLIENT_PHONE)).draft.timeline, "2 months", "the new answer is saved");
+  // round 6 (R5): the price message shows only the chosen price row's time.
+  assert.match(out[0].text, /Timeline: 2 to 3 weeks/);
+  assert.doesNotMatch(out[0].text, /2 months/);
 
   ({ out } = await say(CLIENT_PHONE, "yes"));
   assert.match(out[0].text, /Writing your proposal/);
@@ -337,7 +340,10 @@ test("admin questionnaire: asked one by one with branching, review, change an an
   assert.equal(draft.flow.answers.features.a, "Online payments, Order tracking");
   assert.ok(chatHistory.some((entry) => entry.role === "assistant" && entry.content === "What type of website do you need?"));
   const created = platform.calls.find((c) => c[0] === "createProjectFromDraft")[1];
-  assert.equal(created.draft.title, "Online cake store for Ravi's bakery", "project title comes from the proposal");
+  // round 6 (R5): the title follows the rule (business name, else business type and service), never the
+  // writer's heading; no name or type was given here, so it is the service.
+  assert.equal(created.draft.title, "Web Development", "project title from the rule, not the writer's heading");
+  assert.match(created.markdown, /^# Web Development$/m, "the proposal's heading says the same");
   assert.match(created.draft.description, /How many products will you sell\?: about 40 cakes/);
   assert.deepEqual(buttonIds(out.find((entry) => buttonIds(entry).length)), ["wa_site:project:proj_1", "wa_edit:proj_1", "wa_human"]);
 
@@ -476,7 +482,8 @@ test("without a business name the title is never the client's own (auto-filled) 
   await say(CLIENT_PHONE, "", "wa_svc:seo");
   await say(CLIENT_PHONE, "Rank my clinic on Google in Pune");
   const { draft } = await store.load(CLIENT_PHONE);
-  assert.equal(draft.title, "Rank my clinic on Google in Pune");
+  // round 6 (R5): never the client's own sentence either: the business type and the service.
+  assert.equal(draft.title, "Clinic: SEO");
 });
 
 test("a service without admin questions keeps the built-in steps", async () => {

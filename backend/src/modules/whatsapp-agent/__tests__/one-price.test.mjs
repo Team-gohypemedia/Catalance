@@ -268,7 +268,9 @@ test("chat: 'Meta ads for my clothing brand Rang Rasiya in Jaipur, all India, mo
   assert.match(start.payBody, /Your price: \*₹[\d,]+ a month\* \+ 18% GST\./);
   assert.match(start.payBody, /pay the \d+% advance: \*₹[\d,]+\* \(with GST\)/);
   const created = run.platform.box.calls.find((c) => c[0] === "create")[1];
-  assert.match(created.markdown, /^# Rang Rasiya/m, "the brand name, never '(Brand Name)'");
+  // round 6 (R5): the title is the business name with the service (Messages → labels.project_title), the heading too.
+  assert.match(created.markdown, /^# Paid Ads for Rang Rasiya$/m, "the brand name, never '(Brand Name)'");
+  assert.equal(created.draft.title, "Paid Ads for Rang Rasiya");
   console.log(`\n--- English Meta ads chat ---\n${run.transcript.join("\n")}\n`);
 });
 

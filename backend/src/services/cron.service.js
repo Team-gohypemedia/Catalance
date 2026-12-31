@@ -1,8 +1,6 @@
 import cron from 'node-cron';
 import { prisma } from '../lib/prisma.js';
-import { env } from '../config/env.js';
 import { sendEmail } from '../lib/email-service.js';
-import { resend } from '../lib/resend.js';
 import { reconcileFreelancerOpenToWorkStatuses } from '../lib/freelancer-open-to-work.js';
 import { generateAndPublishDailyQuestionSet } from "../modules/engagement/services/engagement.service.js";
 import { calculateFreelancerProfileCompletion } from "../utils/freelancer-profile-completion.js";
@@ -10,6 +8,7 @@ import { sendFreelancerProfileReminderWhatsapp } from "../lib/whatsapp.js";
 import { flushEmailGroups } from "../modules/admin-ops/emails/email-gate.js";
 import { isInternalProjectSafe } from "../modules/admin-ops/exclusions.js";
 import { buildBudgetReminderWords, buildFollowupWords, buildExpiryWords } from "../modules/admin-ops/emails/proposal-reminder-words.js";
+import { buildDisputeReminderEmails } from "../modules/admin-ops/emails/account-email-words.js"; // round 6 (R3)
 
 const CRON_DB_COOLDOWN_MS = 5 * 60 * 1000;
 let skipCronUntil = 0;
@@ -144,51 +143,25 @@ export const startCronJobs = () => {
                     console.log(`Generated auto-link for dispute ${dispute.id}: ${link}`);
                 }
 
-                // Identify recipients
-                const recipients = [];
-                // Client (Project Owner)
-                if (dispute.project.owner?.email) recipients.push(dispute.project.owner.email);
-
-                // Freelancer (from accepted proposal)
+                // round 6 (R3): Admin → Emails (dispute.meeting_reminder): the team's words, one email per
+                // person (the client and the expert never see each other's address), sent like every other email.
                 const freelancer = dispute.project.proposals?.[0]?.freelancer;
-                if (freelancer?.email && !recipients.includes(freelancer.email)) {
-                    recipients.push(freelancer.email);
-                }
+                const reminders = buildDisputeReminderEmails({
+                    projectTitle: dispute.project.title,
+                    meetingDate: dispute.meetingDate,
+                    link,
+                    recipients: [dispute.project.owner, freelancer].filter(Boolean).map((person) => ({ email: person.email, name: person.fullName }))
+                });
 
-                if (recipients.length === 0) {
+                if (reminders.length === 0) {
                     console.log(`No recipients found for dispute ${dispute.id}`);
                     continue;
                 }
 
-                // Send email
-                if (resend) {
-                    await resend.emails.send({
-                        from: env.RESEND_FROM_EMAIL || 'onboarding@resend.dev',
-                        to: recipients,
-                        subject: `Meeting Reminder: ${dispute.project.title}`,
-                        html: `
-                            <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-                                <h2>Meeting Reminder</h2>
-                                <p>This is a reminder that your dispute resolution meeting for <strong>${dispute.project.title}</strong> is scheduled to start in approximately 10 minutes.</p>
-                                
-                                <div style="background-color: #f3f4f6; padding: 16px; border-radius: 8px; margin: 20px 0;">
-                                    <p style="margin: 0; font-weight: bold;">Time: ${new Date(dispute.meetingDate).toLocaleString()}</p>
-                                    <p style="margin: 10px 0 0 0;">
-                                        <strong>Link:</strong> <a href="${link}" style="color: #2563eb;">Join Meeting</a>
-                                    </p>
-                                    <p style="font-size: 12px; color: #6b7280; margin-top: 5px;">${link}</p>
-                                </div>
-                                
-                                <p>Please join on time to resolve the issue promptly.</p>
-                            </div>
-                        `
-                    });
-                    console.log(`Sent meeting reminder emails to: ${recipients.join(', ')}`);
-                } else {
-                    console.log(`[Mock Email] To: ${recipients.join(', ')}`);
-                    console.log(`Subject: Meeting Reminder: ${dispute.project.title}`);
-                    console.log(`Link: ${link}`);
+                for (const reminder of reminders) {
+                    await sendEmail(reminder);
                 }
+                console.log(`Sent ${reminders.length} meeting reminder email(s) for dispute ${dispute.id}`);
 
                 // Update status to prevent duplicate sending
                 await prisma.dispute.update({

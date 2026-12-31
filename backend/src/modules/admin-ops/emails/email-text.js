@@ -35,12 +35,21 @@ export const escapeHtml = (value = "") =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
+// round 6 (R3): web links in the team's text are clickable (the password reset and meeting links).
+const URL_IN_ESCAPED_RE = /https?:\/\/(?:(?!&quot;|&#39;|&lt;|&gt;)[^\s<])+/g;
+const linkify = (escaped) =>
+  escaped.replace(URL_IN_ESCAPED_RE, (url) => {
+    const tail = (url.match(/[.,;:!?)\]]+$/) || [""])[0];
+    const clean = tail ? url.slice(0, -tail.length) : url;
+    return `<a href="${clean}">${clean}</a>${tail}`;
+  });
+
 /** Plain text (paragraphs split by blank lines, single new lines kept) as simple HTML. */
 export const textToHtml = (text) =>
   String(text ?? "")
     .trim()
     .split(/\n{2,}/)
-    .map((block) => `<p>${escapeHtml(block).replace(/\n/g, "<br>")}</p>`)
+    .map((block) => `<p>${linkify(escapeHtml(block)).replace(/\n/g, "<br>")}</p>`)
     .join("\n");
 
 /** HTML as one line of plain text (for {message} and merged emails). */

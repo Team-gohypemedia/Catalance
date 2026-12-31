@@ -15,8 +15,10 @@
 //   POST /starter           { content }                      → { data: { content, changes, skipped } }
 //   POST /simulate          { content? | useLive, steps, serviceKey?, projectTitle?, useAi? }
 //                                                            → { data: SimulationResult }   (simulator.js)
-//     with scenarioId (a ready-made script, "Run all"): the service's own version of that script runs
-//     with the sold time of the service, and the result carries `script` and `checks` (lab-checks.js)
+//     with scenarioId (a ready-made script, "Run all"): the service's own version of that script runs, and the
+//     result carries `script` and `checks` (lab-checks.js). Round 6 (R2): every run (single scripts too) sells
+//     the sample project at its service's price row time (the price table, read only) and a run that starts
+//     with "pay" shows the Sales Bot's expert cards in the admin's Bot Control texts.
 //   GET  /simulate/last       the last "Run all" summary → { data: summary | null }
 //   PUT  /simulate/last       { startedAt, finishedAt, useAi, source, total, cancelled, results[] }
 //   POST /alerts/test       { settings? }                    → { data: { results, person } }  (WS-A, sends a test alert)
@@ -33,7 +35,7 @@ import { AI_PM_SETTINGS_FIELDS, AI_PM_SETTINGS_GROUPS, DEFAULT_AI_PM_SETTINGS } 
 import { getAiPmBrainStore } from "./store.js";
 import { teachAiPm } from "./teach.js";
 import { withStarterContent } from "./starter-content.js";
-import { evaluateLabRun, soldTimelineFor } from "./lab-checks.js";
+import { evaluateLabRun } from "./lab-checks.js";
 import { ESCALATION_STATUS, OUTBOX_STATUS, PROJECT_STATUS, isAiPmAutoStartEnabled, isAiPmEnabled } from "../constants.js";
 import { resolveAgentModel, resolveLlmApiKey } from "../../whatsapp-agent/config.js";
 // WS-A: Alert contacts (staff list, "Send test alert") and the AI writing model picker.
@@ -123,6 +125,12 @@ const defaultSimulate = async (options) => {
   const { runAiPmSimulation } = await import("./simulator.js");
   if (typeof runAiPmSimulation !== "function") throw Object.assign(new Error("simulator missing"), { simulatorMissing: true });
   return runAiPmSimulation(options);
+};
+
+// Round 6 (R2): the WhatsApp Bot Control texts (the Sales Bot's "Experts after payment" messages), read only.
+const defaultGetBotTexts = async (logger) => {
+  const { createLiveBotReaders } = await import("../../whatsapp-agent/sales/bot-texts.js");
+  return createLiveBotReaders({ logger }).getBotTexts("en");
 };
 
 const defaultGetScenarios = async () => {
@@ -288,6 +296,8 @@ export const createAiPmTrainingRouter = ({
   sendAlertTest = defaultSendAlertTest, // WS-A
   auth = defaultAuth,
   loadHandling = defaultHandling,
+  getPriceTable = null, // round 6 (R2): () → the price table; default: the Sales Bot settings through getPrisma
+  getBotTexts = null, // round 6 (R2): () → the Bot Control t, or null for the built-in texts
   trainingModel = String(process.env.AI_PM_TRAINING_MODEL || "").trim() || null,
   env = process.env,
   logger = console,
@@ -298,6 +308,22 @@ export const createAiPmTrainingRouter = ({
 
   const prismaOrNull = () => safely(() => getPrisma());
   const llmOrNull = () => safely(() => getLlm());
+
+  // Round 6 (R2): the Test lab reads the price table (Admin → WhatsApp Sales Bot → Price table) to sell the sample
+  // project at its service's own time, through the same settings store as the Sales Bot (cached 30 seconds). Read only.
+  let priceStore = null;
+  const readPriceTable =
+    typeof getPriceTable === "function"
+      ? getPriceTable
+      : async () => {
+          if (!priceStore) {
+            const { createSettingsStore } = await import("../../whatsapp-agent/sales/settings.js");
+            priceStore = createSettingsStore({ getPrisma, logger });
+          }
+          const table = await priceStore.get("price_table");
+          return Array.isArray(table?.rows) ? table : null;
+        };
+  const readBotTexts = () => safely(() => (typeof getBotTexts === "function" ? getBotTexts() : defaultGetBotTexts(logger)));
 
   /** Kinds of project for service notes: the active SOPs in the database, plus the built-in ones. */
   const listServices = async () => {
@@ -504,11 +530,12 @@ export const createAiPmTrainingRouter = ({
       const useAi = Boolean(body.useAi && llm);
       const prisma = await prismaOrNull();
       const scenarioId = typeof body.scenarioId === "string" && SCENARIO_ID_RE.test(body.scenarioId) ? body.scenarioId : null;
-      const scripted = scenarioId ? { scenarioId, soldTimeline: soldTimelineFor(serviceKey || "website").timeline } : {};
+      // Round 6 (R2): no fixed sold time any more: the simulator sells at the service's price row time.
+      const scripted = scenarioId ? { scenarioId } : {};
 
       let result;
       try {
-        result = await simulate({ content, steps, serviceKey, projectTitle, useAi, llm: useAi ? llm : null, prisma, logger, ...scripted });
+        result = await simulate({ content, steps, serviceKey, projectTitle, useAi, llm: useAi ? llm : null, prisma, logger, getPriceTable: readPriceTable, getBotTexts: readBotTexts, ...scripted });
       } catch (error) {
         if (error?.simulatorMissing || error?.code === "ERR_MODULE_NOT_FOUND") {
           throw httpError(503, "The Test lab is not available on this server yet.", { code: "SIMULATOR_UNAVAILABLE" });

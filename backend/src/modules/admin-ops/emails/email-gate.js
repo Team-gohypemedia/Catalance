@@ -24,6 +24,14 @@ const MINUTE = 60 * 1000;
 const MAX_GROUP_ITEMS = 50;
 
 const lower = (value) => String(value ?? "").trim().toLowerCase();
+
+// round 6 (R3): a placeholder the email cannot do without (the reset or meeting link) is added at the end when
+// the team's text leaves it out.
+export const withRequired = (template, item) => {
+  let text = String(template ?? "");
+  for (const name of item?.required || []) if (!text.includes(`{${name}}`)) text = `${text.trimEnd()}\n\n{${name}}`;
+  return text;
+};
 const toList = (to) => (Array.isArray(to) ? to.map(lower).sort().join(",") : lower(to));
 
 export const groupKeyOf = ({ emailKey, to, groupScope = null }) => `${emailKey}|${toList(to)}|${groupScope ? String(groupScope) : ""}`;
@@ -52,12 +60,12 @@ export const createEmailGate = ({ getSettings, send, now = () => Date.now(), log
 
   /** The team's words (subject / text) on one email. */
   const applyWords = (payload, item, conf) => {
-    if (!item || item.locked || item.codeOnly || !conf) return payload;
+    if (!item || !item.editable || !conf) return payload; // round 6 (R3): a locked email may be editable
     const vars = varsOf(payload);
     const next = { ...payload };
     if (conf.subject) next.subject = renderPlaceholders(conf.subject, vars);
     if (conf.text) {
-      const text = renderPlaceholders(conf.text, vars);
+      const text = renderPlaceholders(withRequired(conf.text, item), vars);
       next.text = text;
       next.html = textToHtml(text);
       next.rawHtml = false;
@@ -106,9 +114,11 @@ export const createEmailGate = ({ getSettings, send, now = () => Date.now(), log
     const key = String(payload.emailKey || "").trim();
     const item = emailCatalogEntry(key);
     if (!key || !item) return sendSafe(payload);
-    if (item.locked) return sendSafe(payload);
+    if (item.locked && !item.editable) return sendSafe(payload);
 
     const settings = await settingsNow();
+    // round 6 (R3): locked but editable (password reset): the team's words, never off, never merged or delayed
+    if (item.locked) return sendSafe(applyWords(payload, item, settings?.emails?.[key] || null));
     if (!isEmailEnabled(settings, key)) {
       logger?.info?.(`[emails] ${key} is switched off in Admin → Emails: not sent.`);
       return true;

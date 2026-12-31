@@ -9,9 +9,13 @@
 //   loadRequestPartsForAdmin({ prisma, requests })                   → Map(requestId → parts) for Payout Requests
 //
 // A request without a project ("General", as before) counts against the expert's total and may not be more than it.
+// Round 6 (R1): an internal project pays no payout: its earnings are 0 with "Internal project: no payout", a request on
+// it is refused (INTERNAL_PAYOUT_REFUSED) and an admin can't approve or pay one (payoutStatusChangeBlock).
 
 import {
   ACTIVE_PAYOUT_REQUEST_STATUSES,
+  INTERNAL_PROJECT_PAYOUT_NOTE,
+  isInternalPayoutProject,
   presentPayoutPlanForFreelancer,
   resolveProjectPayoutPlan,
 } from "./project-payout-plan.js";
@@ -20,6 +24,20 @@ import { EXTRA_LINK_BASE } from "./monthly-billing/billing-periods.js"; // round
 const upper = (value) => String(value || "").trim().toUpperCase();
 const ACTIVE = new Set(ACTIVE_PAYOUT_REQUEST_STATUSES);
 const money = (value) => `₹${Math.round(Number(value) || 0).toLocaleString("en-IN")}`;
+
+// round 6 (R1)
+export const INTERNAL_PAYOUT_REFUSED = `${INTERNAL_PROJECT_PAYOUT_NOTE}. Internal projects are done for the team and have no client payment, so no money can be requested on them.`;
+export const INTERNAL_PAYOUT_ADMIN_REFUSED = `${INTERNAL_PROJECT_PAYOUT_NOTE}. This request is on an internal project (no client payment), so it can't be approved or paid. Reject it.`;
+
+/**
+ * Round 6 (R1): may an admin move a payout request to `status`? An internal project's request can only be rejected
+ * (or left pending). → null when allowed, else { code, message }.
+ */
+export const payoutStatusChangeBlock = ({ project, status } = {}) => {
+  const next = upper(status);
+  if (!isInternalPayoutProject(project) || (next !== "APPROVED" && next !== "PAID")) return null;
+  return { code: "INTERNAL_PROJECT", message: INTERNAL_PAYOUT_ADMIN_REFUSED };
+};
 
 export const EARNINGS_PROJECT_SELECT = Object.freeze({
   id: true,
@@ -32,6 +50,7 @@ export const EARNINGS_PROJECT_SELECT = Object.freeze({
   paymentPlanVersion: true,
   customSop: true,
   verifiedTasks: true,
+  isInternal: true, // round 6 (R1): internal projects pay no payout
   milestoneApprovals: { select: { phase: true, createdAt: true } },
   aiPm: { select: { phases: { select: { order: true, status: true, clientApprovedAt: true } } } },
 });
@@ -192,6 +211,8 @@ export const checkPayoutRequestLimit = (earnings, { projectId = null, amount = 0
     return { ok: true, limit: total, message: "" };
   }
   const entry = (earnings?.projects || []).find((item) => String(item.projectId) === String(projectId));
+  // Round 6 (R1): never a request on an internal project.
+  if (entry?.plan?.isInternal) return { ok: false, limit: 0, code: "INTERNAL_PROJECT", message: INTERNAL_PAYOUT_REFUSED };
   if (!entry) {
     return { ok: false, limit: 0, message: "There is nothing payable on this project yet. A part becomes payable when the client approves it and has paid for it." };
   }
@@ -262,6 +283,7 @@ export const loadRequestPartsForAdmin = async ({ prisma, requests = [] } = {}) =
           parts: describeRequestParts(earnings, request.id),
           projectPayable: entry ? entry.plan.availableAmount : 0,
           projectEarned: entry ? entry.plan.earnedAmount : 0,
+          internalProject: Boolean(entry?.plan?.isInternal), // round 6 (R1)
         });
       }
     } catch (error) {

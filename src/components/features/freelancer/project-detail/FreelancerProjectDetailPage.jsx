@@ -1496,6 +1496,8 @@ const FreelancerProjectDetailContent = () => {
   };
 
   const totalBudget = useMemo(() => {
+    // round 6 (R1): an internal project pays no payout (never the share of the full price)
+    if (payoutEarnings?.isInternal) return 0;
     if (payoutEarnings && Number(payoutEarnings.freelancerTotalShare) > 0) {
       return Math.round(Number(payoutEarnings.freelancerTotalShare));
     }

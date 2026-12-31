@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as LucideIcons from "lucide-react";
 
 import AdminLayout from "./AdminLayout";
@@ -22,6 +22,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import ServicePaymentPlanEditor from "./ServicePaymentPlanEditor";
+import ServiceClientWordsCard from "./ServiceClientWordsCard"; // round 6 (R4): "Words clients use"
 import { buildPlanEditorState, planEditorPayload } from "./payment-plan-editor-state";
 import { DEFAULT_REQUIREMENT_PLACEHOLDER } from "@/shared/lib/site-content";
 
@@ -437,6 +438,7 @@ const AdminServices = () => {
     const [agencyEditor, setAgencyEditor] = useState(() => buildEditorState(defaultAgencyConfig(), "default"));
     const [internalEditor, setInternalEditor] = useState(() => buildEditorState(defaultConfig({}), "inherit"));
     const [planEditor, setPlanEditor] = useState(() => buildPlanEditorState(null));
+    const clientWordsRef = useRef(null); // round 6 (R4): the "Words clients use" card (saved with the service too)
     // round 4 (E1): each service's website requirement box placeholder, read from the catalog
     // (/ai/services). null = not loaded: the save then leaves the saved placeholder as it is.
     const [placeholders, setPlaceholders] = useState(null);
@@ -789,6 +791,8 @@ const AdminServices = () => {
                 throw new Error(payload?.message || payload?.error || "Failed to save service");
             }
             toast.success(currentService ? "Service updated" : "Service created");
+            // round 6 (R4): words changed in "Words clients use" and not saved yet go with the service.
+            if (currentService && clientWordsRef.current?.hasChanges()) await clientWordsRef.current.save();
             setOpen(false);
             fetchServices();
         } catch (error) {
@@ -1316,6 +1320,14 @@ const AdminServices = () => {
                                 </div>
 
                                 <div className="mt-5 space-y-5">
+                                    {currentService ? (
+                                        <ServiceClientWordsCard ref={clientWordsRef} serviceId={currentService.id} serviceName={formData.name} />
+                                    ) : (
+                                        <p className="rounded-xl border border-dashed border-border p-4 text-sm text-muted-foreground">
+                                            Words clients use: save the new service first, then open it again to set the words the WhatsApp bot uses to find it.
+                                        </p>
+                                    )}
+
                                     <ServicePaymentPlanEditor
                                         value={planEditor}
                                         onChange={setPlanEditor}

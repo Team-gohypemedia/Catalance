@@ -8,9 +8,12 @@ import { toast } from "sonner";
 import { useAuth } from "@/shared/context/AuthContext";
 import {
   REFUND_STATUS_LABELS,
+  bankRefundPayments,
   formatInrPaise,
+  keyModeLine,
   paymentAmountLabel,
-  paymentProblems,
+  paymentReasonText,
+  paymentStateLabel,
   projectRefundsApi,
   refundablePayments,
 } from "@/shared/lib/project-refunds";
@@ -35,6 +38,12 @@ const formatWhen = (value) => {
 };
 
 const HISTORY_PREVIEW = 4;
+
+const formatDay = (value) => {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : format(date, "d MMM yyyy");
+};
 
 /**
  * "Refunds" card for the admin project page and the PM project page (ADMIN or this project's PM only; others see
@@ -140,9 +149,10 @@ export const ProjectRefundsCard = ({ projectId, onSpentChange, className = "" })
 
   const payments = overview.payments || [];
   const refunds = overview.refunds || [];
-  const canRefundNow = refundablePayments(overview).length > 0;
+  // round 6 (R1): a payment Razorpay no longer refunds can still be recorded as refunded by bank transfer.
+  const canRefundNow = refundablePayments(overview).length > 0 || bankRefundPayments(overview).length > 0;
   const unfinished = refunds.some((refund) => refund.status === "CREATING" || refund.status === "PENDING");
-  const problems = paymentProblems(overview);
+  const keysLine = keyModeLine(overview);
   const paidPaise = Number(overview.totals?.paidPaise || 0);
   const fromRecordsPaise = Number(overview.totals?.fromRecordsPaise || 0);
   const shown = showAll ? refunds : refunds.slice(0, HISTORY_PREVIEW);
@@ -178,6 +188,9 @@ export const ProjectRefundsCard = ({ projectId, onSpentChange, className = "" })
             </Button>
           </div>
         </div>
+        {!canRefundNow && payments.length > 0 && (
+          <p className="text-[11px] text-muted-foreground">Refund is off: no payment here can be refunded right now. The reason is under each payment.</p>
+        )}
 
         {overview.hints?.noExpertAfter48h && (
           <p className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
@@ -185,16 +198,6 @@ export const ProjectRefundsCard = ({ projectId, onSpentChange, className = "" })
             No expert is assigned 48 hours after the payment. Our rule: the 20% is refunded in full.
           </p>
         )}
-        {problems.map(({ text, details }) => (
-          <div key={text} className="space-y-0.5 text-xs text-muted-foreground">
-            <p>{text}</p>
-            {details.map((detail) => (
-              <p key={detail} className="text-[11px]">
-                Razorpay said: {detail}
-              </p>
-            ))}
-          </div>
-        ))}
         {fromRecordsPaise > 0 && (
           <p className="text-[11px] text-muted-foreground">
             {"Amounts marked \"our records\" come from Catalance's own payment records. Razorpay did not confirm them, so they can't be refunded here."}
@@ -202,29 +205,38 @@ export const ProjectRefundsCard = ({ projectId, onSpentChange, className = "" })
         )}
         {payments.length === 0 && <p className="text-xs text-muted-foreground">No online payment on this project yet.</p>}
         {payments.length > 0 && (
-          <div className="space-y-1">
-            {payments.map((payment) => (
-              <div key={payment.key} className="flex items-center justify-between gap-2 text-xs">
-                <span className="truncate text-muted-foreground">
-                  {[
-                    paymentAmountLabel(payment),
-                    payment.installment ? `Part ${payment.installment}` : null,
-                    payment.sourceLabel,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </span>
-                <span className="shrink-0 font-medium text-foreground">
-                  {payment.inProgress
-                    ? "Refund being sent"
-                    : Number(payment.refundablePaise || 0) > 0
-                    ? `${formatInrPaise(payment.refundablePaise)} can be refunded`
-                    : payment.problem
-                      ? "Can't refund here"
-                      : "Refunded"}
-                </span>
-              </div>
-            ))}
+          <div className="space-y-2">
+            {payments.map((payment) => {
+              // round 6 (R1): each payment says why it can't be refunded (its own reason, Razorpay's words below it).
+              const reason = paymentReasonText(payment);
+              return (
+                <div key={payment.key} className="space-y-0.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="min-w-0 break-words text-muted-foreground">
+                      {[
+                        paymentAmountLabel(payment),
+                        payment.installment ? `Part ${payment.installment}` : null,
+                        formatDay(payment.paidAt) || null,
+                        payment.sourceLabel,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                    <span className="shrink-0 font-medium text-foreground">{paymentStateLabel(payment)}</span>
+                  </div>
+                  {reason && <p className={payment.problem ? "text-[11px] text-amber-700 dark:text-amber-400" : "text-[11px] text-muted-foreground"}>{reason}</p>}
+                  {payment.problem && payment.problemDetail && (
+                    <p className="text-[11px] text-muted-foreground">Razorpay said: {payment.problemDetail}</p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {keysLine && (
+          <div className="space-y-0.5 text-[11px] text-muted-foreground">
+            <p>{keysLine}</p>
+            {overview.razorpayKeys?.note && <p>{overview.razorpayKeys.note}</p>}
           </div>
         )}
 
@@ -248,7 +260,9 @@ export const ProjectRefundsCard = ({ projectId, onSpentChange, className = "" })
                       ? `${refund.requestedBy.name}${ROLE_LABELS[refund.requestedBy.role] ? ` (${ROLE_LABELS[refund.requestedBy.role]})` : ""}`
                       : null,
                     formatWhen(refund.createdAt),
-                    refund.sourceLabel,
+                    refund.method === "BANK_TRANSFER"
+                      ? `Bank transfer${refund.bankReference ? ` (ref ${refund.bankReference})` : ""}`
+                      : refund.sourceLabel,
                   ]
                     .filter(Boolean)
                     .join(" · ")}

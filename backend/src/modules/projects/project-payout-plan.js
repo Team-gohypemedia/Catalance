@@ -12,6 +12,10 @@
 // what was already requested or paid out), and an admin checks each request as before.
 // Requests and payouts are matched to the parts in order (oldest request first), so Payout Requests
 // can show which part (and approval) each payout belongs to.
+// Round 6 (R1, the senior's decision "Payout on internal projects: no payout"): an internal project
+// (Project.isInternal, made from admin for the team) never had client money, so it pays no expert payout:
+// no parts, nothing payable or earned, the note INTERNAL_PROJECT_PAYOUT_NOTE. New and existing internal
+// projects alike; requests or payouts already made on one stay as they are (counted, never matched to a part).
 //
 //   resolveProjectPayoutPlan(project, { payoutRequests?, payments?, freelancerId?, approvals? }) → plan | null
 //   presentPayoutPlanForFreelancer(plan)  → the same without client amounts (for the expert)
@@ -38,6 +42,10 @@ const ACTIVE_PAYMENT_STATUSES = new Set(["PENDING", "PROCESSING", "COMPLETED"]);
 const PAYOUT_REQUEST_PAYMENT_NOTE = /^Payout request \S+ marked as PAID/i;
 /** Is this Payment row the copy written when a payout request was marked PAID? (Count the request only.) */
 export const isPayoutRequestPayment = (payment) => PAYOUT_REQUEST_PAYMENT_NOTE.test(String(payment?.description || ""));
+
+export const INTERNAL_PROJECT_PAYOUT_NOTE = "Internal project: no payout"; // round 6 (R1)
+/** Round 6 (R1): an internal project (made from admin for the team): no expert payout on it. */
+export const isInternalPayoutProject = (project) => project?.isInternal === true;
 
 export const PAYOUT_PART_STATUS = Object.freeze({
   PAID: "PAID", // paid out to the expert
@@ -150,6 +158,10 @@ export const resolveProjectPayoutPlan = (project, options = {}) => {
   if (!acceptedProposal) {
     if (requireAcceptedProposal) throw new AppError("No accepted proposal found for this project", 400);
     return null;
+  }
+  // Round 6 (R1): internal project → no payout (before the "bypassed = fully paid" plan below is used).
+  if (isInternalPayoutProject(project)) {
+    return internalPayoutPlan(project, { acceptedProposal, payoutRequests, payments, freelancerId });
   }
   const { plan, bypassed } = planFor(project);
   if (!plan || !(plan.totalAmount > 0)) {
@@ -372,6 +384,69 @@ export const resolveProjectPayoutPlan = (project, options = {}) => {
   };
 };
 
+/**
+ * Round 6 (R1): the payout plan of an internal project: nothing to earn, request or pay. What was already
+ * requested or paid out on it (before this rule) is still counted, so the numbers stay true; none of it is
+ * matched to a part (there are none).
+ */
+const internalPayoutPlan = (project, { acceptedProposal, payoutRequests = [], payments = null, freelancerId = null } = {}) => {
+  const expertId = String(freelancerId || acceptedProposal?.freelancerId || "");
+  let committedAmount = 0;
+  let paidOutAmount = 0;
+  for (const request of Array.isArray(payoutRequests) ? payoutRequests : []) {
+    if (!ACTIVE_REQUEST_SET.has(upper(request?.status))) continue;
+    if (expertId && request?.freelancerId && String(request.freelancerId) !== expertId) continue;
+    const amount = normalizeProjectAmount(request.amount);
+    committedAmount += amount;
+    if (upper(request.status) === "PAID") paidOutAmount += amount;
+  }
+  for (const payment of Array.isArray(payments) ? payments : Array.isArray(project?.payments) ? project.payments : []) {
+    if (!ACTIVE_PAYMENT_STATUSES.has(upper(payment?.status))) continue;
+    if (PAYOUT_REQUEST_PAYMENT_NOTE.test(String(payment?.description || ""))) continue;
+    if (expertId && String(payment?.freelancerId || "") !== expertId) continue;
+    const amount = normalizeProjectAmount(payment.freelancerAmount);
+    committedAmount += amount;
+    if (upper(payment.status) === "COMPLETED") paidOutAmount += amount;
+  }
+  let phases = [];
+  let completedPhaseCount = 0;
+  try {
+    const plan = resolveProjectPaymentPlan(project);
+    phases = Array.isArray(plan?.phases) ? plan.phases : [];
+    completedPhaseCount = Number(plan?.completedPhaseCount) || 0;
+  } catch {
+    // the phases are only shown; no money depends on them here
+  }
+  return {
+    projectId: project?.id || null,
+    freelancerId: expertId || null,
+    commissionPercent: readProjectCommissionPercent(project),
+    projectBaseValue: 0,
+    platformShare: 0,
+    freelancerTotalShare: 0,
+    ownShareAmount: 0,
+    totalAmount: 0,
+    clientPaidAmount: 0,
+    earnedAmount: 0,
+    committedAmount,
+    paidOutAmount,
+    availableAmount: 0,
+    overflowAmount: committedAmount,
+    remainingAmount: 0,
+    completedPhaseCount,
+    phases,
+    parts: [],
+    payouts: [],
+    allocations: {},
+    nextPayablePart: null,
+    isFullyPaidOut: false,
+    acceptedProposalId: acceptedProposal?.id || null,
+    acceptedProposalAmount: 0,
+    isInternal: true,
+    noPayoutReason: INTERNAL_PROJECT_PAYOUT_NOTE,
+  };
+};
+
 const formatDay = (date) => {
   const value = validDate(date);
   return value ? value.toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" }) : null;
@@ -412,6 +487,8 @@ export const presentPayoutPlanForFreelancer = (plan) => {
     remainingAmount: plan.remainingAmount,
     completedPhaseCount: plan.completedPhaseCount,
     isFullyPaidOut: plan.isFullyPaidOut,
+    // round 6 (R1): an internal project says why there is no payout (only on those, normal plans are unchanged)
+    ...(plan.isInternal ? { isInternal: true, noPayoutReason: plan.noPayoutReason || INTERNAL_PROJECT_PAYOUT_NOTE } : {}),
     parts: plan.parts.map((part) => ({
       sequence: part.sequence,
       label: part.label,

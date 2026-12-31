@@ -11,6 +11,8 @@ import { getAnswer, paymentPlanLine } from "./answers.js";
 import { salesBuiltIn } from "./bot-texts.js";
 import { defaultPaymentPlanFor, paymentPartLabel, validatePaymentPlan } from "../../projects/service-payment-plan.js";
 import { soldTimeFromRow } from "../../projects/sold-time.js"; // round 5 (P4)
+import { rowIncludesOf } from "./plan-includes.js"; // round 6 (R5)
+import { businessTypeOf, proposalTitle } from "../proposal-title.js"; // round 6 (R5)
 
 const DEFAULT_ROUNDS = 0; // round 4: 0 = "No limit" on change rounds (the AI PM default)
 
@@ -97,11 +99,16 @@ const businessWords = (brief = {}) => {
 
 const titleCase = (text) => clean(text, 80).replace(/\b\p{L}/gu, (c) => c.toUpperCase());
 
-/** "Website for Brew Point", or "Website for your cafe" when there is no business name (no dashes). */
-export const buildProposalTitle = ({ brief = {}, serviceTitle = "Project" }) => {
-  const name = clean(brief.businessName, 80) || null;
-  return clean(name ? `${serviceTitle} for ${name}` : `${serviceTitle} for your ${businessWords(brief)}`, 120);
-};
+/**
+ * "Website for Brew Point"; round 6 (R5): "Cafe: Website" when there is no business name (the business
+ * type and the service, proposal-title.js), never the client's first message or budget words.
+ */
+export const buildProposalTitle = ({ brief = {}, serviceTitle = "Project" }) =>
+  proposalTitle({
+    businessName: clean(brief.businessName, 80) || null,
+    businessType: businessTypeOf({ businessText: brief.businessText, business: brief.business }),
+    service: serviceTitle,
+  });
 
 /**
  * The 2b answers that belong to this project's services: an answer saved for another service (the
@@ -113,12 +120,24 @@ export const currentTopics = (brief = {}) => {
   return Object.entries(brief.topics || {}).filter(([, entry]) => !entry?.svc || !services.length || services.includes(entry.svc));
 };
 
-/** What's included: the chosen option's list, the accepted recommendation, the 2b answers, notes. */
-export const includedLines = ({ brief = {}, includes = null, chosenOption = null, options = null }) => {
+/** Round 6 (R5): the chosen option's own list in the price row ("What Basic / Recommended includes"); "" when it has none. */
+const rowListOf = (row, chosenOption) => {
+  const own = rowIncludesOf(row);
+  const list = chosenOption === "basic" ? own.basic : chosenOption === "recommended" ? (own.recommended.length ? own.recommended : own.basic) : [];
+  return list.join(", ");
+};
+
+/**
+ * What's included: the chosen option's list, the accepted recommendation, the 2b answers, notes.
+ * Round 6 (R5): with `row` (the chosen price-table row; null when it is not known) the option's list is
+ * the row's own list only, never the written option texts (they could add parts nobody asked for); the
+ * rest is what the client said.
+ */
+export const includedLines = ({ brief = {}, includes = null, chosenOption = null, options = null, row = undefined }) => {
   const lines = [];
-  let chosen = chosenOption === "basic" ? includes?.basic : chosenOption === "recommended" ? includes?.recommended : null;
+  let chosen = row !== undefined ? rowListOf(row, chosenOption) : chosenOption === "basic" ? includes?.basic : chosenOption === "recommended" ? includes?.recommended : null;
   // "all that + table booking" (Recommended, relative to Basic) → the full list.
-  if (chosen && chosenOption === "recommended" && includes?.basic) chosen = String(chosen).replace(/^\s*all that\s*\+\s*/i, `${includes.basic}, `);
+  if (row === undefined && chosen && chosenOption === "recommended" && includes?.basic) chosen = String(chosen).replace(/^\s*all that\s*\+\s*/i, `${includes.basic}, `);
   if (chosen) lines.push(clean(chosen, 300));
   if (chosenOption === "smaller" && options?.smaller?.scenario) lines.push(clean(options.smaller.scenario, 200));
   const rec = brief.recommendation;
@@ -145,6 +164,8 @@ export const includedLines = ({ brief = {}, includes = null, chosenOption = null
  *   rounds: change rounds in each phase (the AI PM's setting, change-rounds.js; default 3),
  *   plan: the payment line (options-api planText: Bot Control "proposal.plan"; default the built-in one),
  *   adSpendText: the ad spend line for an ads plan (options.adSpendNote; default the built-in "sales.ad_spend")
+ *   row: round 6 (R5): the chosen price-table row (null when unknown): "What's Included" then has its own
+ *     list for the chosen option, never the written option texts (includedLines)
  *   paymentPlan: the project's / service's plan ({ parts }) when known: the table's parts, amounts and
  *     "when" come from it; none = the 20 / 40 / 40 parts with the service's default words
  *     (defaultPaymentPlanFor: 40% after phase 2, 40% after phase 3; website: after the design, before going live)
@@ -162,6 +183,7 @@ export const buildProposal = ({
   plan = null,
   adSpendText = null,
   paymentPlan = null,
+  row = undefined,
 } = {}) => {
   const services = (brief.services || []).map(serviceDef).filter(Boolean);
   const primary = services[0] || serviceDef("other");
@@ -178,7 +200,7 @@ export const buildProposal = ({
     `${scenario || serviceTitle} for ${brief.businessName ? `${clean(brief.businessName, 80)}, a` : "a"} ${businessWords(brief)}${where ? ` in ${where}` : ""}.`,
     400
   );
-  const included = includedLines({ brief, includes, chosenOption, options });
+  const included = includedLines({ brief, includes, chosenOption, options, row }); // round 6 (R5): row
   const ownPlan = paymentPlan && Array.isArray(paymentPlan.parts) ? validatePaymentPlan(paymentPlan).value : null;
   const parts = ownPlan ? planRows(price, ownPlan, gstRate) : installmentRows(price, { gstRate, installments });
   // No plan of its own: the service's default (service-payment-plan.js defaultPaymentPlanFor: website

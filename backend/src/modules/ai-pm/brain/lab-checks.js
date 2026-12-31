@@ -4,9 +4,11 @@
 //   evaluateLabRun(result, { scenarioId, serviceKey, rules, handlingOf }) → [{ id, label, passed, detail }]
 //     handlingOf(escalation { type, dedupeKey, triedSoFar }) → "ai" | "ai_tell" | "manager" (Rules "Who handles each event";
 //     null or no function: the alert check is left out)
-//   soldTimelineFor(serviceKey) → { timeline, days }   the sold time the sample project is given
+//   soldTimelineFor(serviceKey) → { timeline, days }   the old fixed sold time, used only for a run that does not
+//     say what it was sold at (round 6: the simulator sells at the service's price row time and returns
+//     result.soldTime { text, days }, and plan_fits uses those days)
 
-import { istDateKey } from "../clock.js";
+import { istDateKey, isWorkingDay } from "../clock.js";
 
 export const soldTimelineFor = (serviceKey) => {
   if (serviceKey === "website") return { timeline: "3 weeks", days: 21 };
@@ -71,13 +73,39 @@ const oneApprovalPerPart = (result) => {
 const handoverReached = (result) =>
   check("handover", "The handover reaches the client", messagesOf(result).some((message) => message.to === "CLIENT" && message.kind === "HANDOVER") ? [] : ["No handover message was sent to the client."]);
 
+/** Round 6 (R2): the run's own sold time (result.soldTime, the service's price row) when it has one. */
+const soldOf = (result, serviceKey) => {
+  const days = Number(result?.soldTime?.days);
+  if (Number.isFinite(days) && days > 0) return { days: Math.round(days), text: String(result.soldTime.text || "").trim() };
+  return { days: soldTimelineFor(serviceKey).days, text: "" };
+};
+
+// Round 6 (R2): the plan builder gives every part at least one working day (plan-builder.js buildPlan), so a
+// project with 4 parts sold as "Same or next day" ends on the 4th working day. That floor is allowed, and named.
+const floorDaysOf = (startDate, parts) => {
+  let cursor = Date.parse(`${istDateKey(startDate)}T06:30:00Z`); // noon, India time
+  let days = 0;
+  for (let found = 0; found < parts && days < 400; ) {
+    cursor += DAY_MS;
+    days += 1;
+    if (isWorkingDay(new Date(cursor))) found += 1;
+  }
+  return days;
+};
+
 const planFits = (result, serviceKey) => {
   const { startDate, endDate } = result?.plan || {};
   if (!startDate || !endDate) return null;
-  const sold = soldTimelineFor(serviceKey);
+  const sold = soldOf(result, serviceKey);
   const dayOf = (value) => Date.parse(`${istDateKey(value)}T00:00:00Z`); // calendar days, India time
   const days = Math.round((dayOf(endDate) - dayOf(startDate)) / DAY_MS);
-  return check("plan_fits", `The plan fits the sold time (${sold.days} days)`, days <= sold.days ? [] : [`The plan takes ${days} days, but ${sold.days} days were sold.`]);
+  const parts = list(result?.project?.phases).length;
+  const floor = parts > 0 ? floorDaysOf(startDate, parts) : 0;
+  const allowed = Math.max(sold.days, floor);
+  const label =
+    `The plan fits the sold time (${sold.days} days${sold.text ? `, sold as "${sold.text}"` : ""})` +
+    (floor > sold.days ? `, or one working day for each of the ${parts} parts (${floor} days)` : "");
+  return check("plan_fits", label, days <= allowed ? [] : [`The plan takes ${days} days, but ${allowed} days were sold.`]);
 };
 
 /** No person is alerted about something Rules give to the AI alone. */

@@ -27,13 +27,28 @@
 // (index in the script given, null for an automatic start), auto, problem; per message: blockedReason
 // (BLOCKED), sendsAt ("Tue 09:00", QUEUED); per escalation: triedSoFar; per read: typeText.
 // `timeLimitMs` (optional) lowers the time limit (tests).
+//
+// Round 6 (R2):
+//   - sold time: every run sells the sample project at its service's own price row time (the price table:
+//     `getPriceTable`, else the built-in table; picked like the plan fit does, plan-fit.js priceRowTime), kept with
+//     the proposal like a WhatsApp sale (proposalJson.contextSnapshot.soldTime). Monthly services: one month. No
+//     row: the 6-week default. `soldTimeline` (a text) still overrides it. The result carries
+//     `soldTime` { text, days, unit, from } and the plan_fits check (lab-checks.js) uses the same days.
+//   - "pay" as the first step is the WhatsApp 20%: the Sales Bot's "Payment received", the expert cards and "Let us
+//     choose for you" are in the step (lab-sales-bot.js, `botTexts` = the Bot Control texts, else built-in), and the
+//     AI PM's welcome tells the client how to choose (`getBotTexts`: async () → the Bot Control t, read at that step
+//     only). "hire" is the first expert who accepts, joining the same chat.
+//   - the payment scripts pay where the sample project's payment plan has a payment point, and a part with more
+//     tasks than one morning list holds is reported in two lists.
 
 import { createAiPmEngine } from "../engine.js";
 import { createComposer } from "../composer.js";
 import { createChatReader } from "../chat-reader.js";
 import { createVerifier } from "../verifier.js";
 import { createMessenger } from "../messenger.js";
-import { buildPlan, createPlanStore } from "../plan-builder.js";
+import { buildPlan, createPlanStore, parseSoldTimeline, MONTHLY_SERVICE_KEYS } from "../plan-builder.js";
+import { priceRowTime } from "../plan-fit.js"; // round 6 (R2): the sample project's sold time
+import { salesBotAfterPayment } from "./lab-sales-bot.js"; // round 6 (R2): the expert cards after the payment
 import { createSopLibrary, getDefaultSops, SERVICE_KEY_PATTERN } from "../sop-library.js";
 import { atIst, isWorkingDay, istParts } from "../clock.js";
 import { checkOutgoing } from "../guard.js";
@@ -145,7 +160,8 @@ export const SIMULATION_SCENARIOS = Object.freeze(
     {
       id: "kickoff-at-payment",
       title: "Kickoff at payment",
-      description: "The client pays the first 20% before an expert is hired. The AI welcomes the client at once and waits: no tasks and no expert checks. The expert is hired the next day, joins the same chat with the brief, and gets the first tasks the morning after.",
+      // Round 6 (R2): the WhatsApp payment as the client gets it: the Sales Bot's expert cards and "Let us choose for you".
+      description: "The client pays the first 20% on WhatsApp before an expert is hired. The Sales Bot shows the top 3 expert cards and \"Let us choose for you\", and the AI welcomes the client at once and tells them how to choose. The AI waits: no tasks and no expert checks. The next day the first expert to accept joins the same chat with the brief, and gets the first tasks the morning after.",
       steps: [{ action: "pay" }, { action: "daily" }, { action: "hire" }, { action: "daily" }],
     },
     // WS-D: payment points. The sample project costs ₹50,000 with its service's default plan (website:
@@ -208,24 +224,52 @@ const firstWorkTask = (sop) => {
 const doneList = (part, count) =>
   Array.from({ length: Math.min(Math.max(count, 1), 12) }, (_, i) => `${i + 1} done https://example.com/bloom/part${part}-task${i + 1}`).join("\n");
 
-/** The two payment scripts follow the service's own number of parts and of steps in each. */
-const paymentSteps = (sop, whole) => {
+/** Round 6 (R2): a step the client provides (no expert work), as the engine reads it (sop-library clientProvides). */
+const clientStep = (step) => step?.clientProvides === true;
+
+/**
+ * The two payment scripts follow the service's own number of parts and of steps in each.
+ * Round 6 (R2), options (the run knows them; without them the scripts are as before):
+ *   payAfterParts: [2, 3]  the parts after which the sample project's payment plan asks for a payment (the client
+ *                          pays there, also after the last part when the plan wants the money before the handover);
+ *   maxDailyTasks: 5       a part with more expert tasks than one morning list holds is reported in two lists, with
+ *                          the next morning between them (an SOP edited in Admin → SOPs may have 6 steps in a part);
+ *   a later part with a step the client provides: the client sends it first.
+ */
+const paymentSteps = (sop, whole, { payAfterParts = null, maxDailyTasks = null } = {}) => {
   const phases = orderedPhases(sop).slice(0, 7); // keeps the script inside the step limit
-  const part = (index) => [{ actor: "expert", text: doneList(index + 1, phases[index].steps?.length || 1) }, { action: "approve" }];
+  const perList = Number.isInteger(maxDailyTasks) && maxDailyTasks > 0 ? maxDailyTasks : Infinity;
+  const part = (index) => {
+    const steps = phases[index].steps || [];
+    const expertCount = steps.filter((step) => !clientStep(step)).length;
+    const out = index > 0 && steps.some(clientStep) ? [{ actor: "client", text: CLIENT_SENT_TEXT }] : [];
+    if (expertCount <= perList) out.push({ actor: "expert", text: doneList(index + 1, steps.length || 1) });
+    else {
+      for (let left = expertCount, list = 0; left > 0; left -= perList, list += 1) {
+        if (list > 0) out.push({ action: "daily" });
+        out.push({ actor: "expert", text: doneList(index + 1, Math.min(perList, left)) });
+      }
+    }
+    return [...out, { action: "approve" }];
+  };
+  // How many payments fall due after this part (round 6 (R2): an SOP with 2 parts has both 40% payments after part 2).
+  const paysAfter = Array.isArray(payAfterParts)
+    ? (index) => payAfterParts.filter((after) => Math.min(Number(after), phases.length) === index + 1).length
+    : (index) => (index >= 1 && index < phases.length - 1 ? 1 : 0);
   const out = [{ action: "start" }, { actor: "client", text: CLIENT_SENT_TEXT }, { action: "daily" }];
   if (!whole) return [...out, ...phases.slice(0, 2).flatMap((_, index) => part(index)), { action: "daily" }, { action: "pay" }];
   phases.forEach((_, index) => {
     out.push(...part(index));
-    if (index >= 1 && index < phases.length - 1) out.push({ action: "pay" });
+    for (let due = paysAfter(index); due > 0; due -= 1) out.push({ action: "pay" });
   });
   return out;
 };
 
-/** A ready-made script's steps for one service, or null when there is no such script. */
-export const scenarioStepsFor = (scenarioId, sop = null) => {
+/** A ready-made script's steps for one service, or null when there is no such script. options: see paymentSteps. */
+export const scenarioStepsFor = (scenarioId, sop = null, options = {}) => {
   const scenario = SIMULATION_SCENARIOS.find((item) => item.id === scenarioId);
   if (!scenario) return null;
-  if (sop && orderedPhases(sop).length && (scenarioId === "payment-point" || scenarioId === "final-handover")) return paymentSteps(sop, scenarioId === "final-handover");
+  if (sop && orderedPhases(sop).length && (scenarioId === "payment-point" || scenarioId === "final-handover")) return paymentSteps(sop, scenarioId === "final-handover", options || {});
   const swap = sop && sop.serviceKey !== "website" ? genericTexts(firstWorkTask(sop))[scenarioId] : null;
   return scenario.steps.map((step) => (swap && step.text === swap[0] ? { ...step, text: swap[1] } : { ...step }));
 };
@@ -321,6 +365,37 @@ const sampleTitle = (sop) => SAMPLE_TITLES[sop.serviceKey] || `Bloom Bakery ${pl
 
 const sampleDeliverables = (sop) =>
   SAMPLE_DELIVERABLES[sop.serviceKey] || [...sop.phases].map((phase) => String(phase.name || "").trim()).filter(Boolean).slice(0, 6);
+
+const DEFAULT_SOLD = Object.freeze({ text: "6 weeks", days: 42 }); // the plan builder's default length
+const MONTH_DAYS = 30;
+
+/**
+ * Round 6 (R2): the time the sample project is sold at, as a WhatsApp sale keeps it with the proposal.
+ * service = { serviceKey, name }; project = { title, description } (the row is picked from these words, like
+ * plan-fit.js does for a project without a sold time); table = the admin's price table (null: built in);
+ * soldTimeline = a text that overrides it (tests, older callers).
+ * → { text, days, unit: "one_time" | "month", from: "price_table" | "given" | "monthly" | "default", rowId?, snapshot }
+ *   snapshot = what goes to proposalJson.contextSnapshot.soldTime (null when no row gave the time).
+ */
+export const sampleSoldTime = (service, { project = {}, table = null, soldTimeline = null } = {}) => {
+  const monthlyService = MONTHLY_SERVICE_KEYS.has(String(service?.serviceKey || ""));
+  const given = typeof soldTimeline === "string" ? soldTimeline.trim() : "";
+  if (given) {
+    const parsed = parseSoldTimeline(given);
+    return monthlyService
+      ? { text: given, days: MONTH_DAYS, unit: "month", from: "given", snapshot: null }
+      : { text: given, days: parsed?.days || DEFAULT_SOLD.days, unit: "one_time", from: "given", snapshot: null };
+  }
+  const row = priceRowTime(table, { serviceKey: service?.serviceKey || null, title: project.title || "", serviceType: service?.name || "", description: project.description || "" });
+  if (monthlyService || row?.unit === "month") {
+    return row
+      ? { text: row.text, days: MONTH_DAYS, unit: "month", from: "price_table", rowId: row.rowId || null, snapshot: { ...row, unit: "month" } }
+      : { text: "1 month", days: MONTH_DAYS, unit: "month", from: "monthly", snapshot: null };
+  }
+  const parsed = row ? parseSoldTimeline(row.text) : null;
+  if (parsed) return { text: row.text, days: parsed.days, unit: "one_time", from: "price_table", rowId: row.rowId || null, snapshot: row };
+  return { ...DEFAULT_SOLD, unit: "one_time", from: "default", snapshot: null };
+};
 
 // ------------------------------------------------------------------ steps
 
@@ -584,7 +659,7 @@ const describePlanChanges = (before, after, { maxRounds, serviceName }) => {
  * @returns {Promise<object>} SimulationResult (README.md "Test lab"). Never throws for a step: problems
  * become `warnings`. Throws only for a programming error before the run starts.
  */
-export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey = null, projectTitle = null, useAi = false, llm = null, prisma = null, logger = null, timeLimitMs = null, scenarioId = null, soldTimeline = null } = {}) => {
+export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey = null, projectTitle = null, useAi = false, llm = null, prisma = null, logger = null, timeLimitMs = null, scenarioId = null, soldTimeline = null, getPriceTable = null, getBotTexts = null, botTexts = null } = {}) => {
   const startedAt = Date.now();
   const log = logger || quiet;
   const warnings = [];
@@ -625,6 +700,19 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
   const title = clamp(cleanText(projectTitle).replace(/\s+/g, " "), SIMULATION_LIMITS.maxTitleChars) || sampleTitle(service);
   const deliverables = sampleDeliverables(service);
 
+  // Round 6 (R2): the price table (read only) and the time the sample project is sold at.
+  let priceTable = null;
+  if (typeof getPriceTable === "function") {
+    try {
+      priceTable = (await getPriceTable()) || null;
+    } catch (error) {
+      log.warn?.("[AI PM test lab] could not read the price table:", error?.message || error);
+      warn("The price table could not be read, so the built-in price rows gave the sold time.");
+    }
+  }
+  const description = `A sample ${plainName(service.name)} project for Bloom Bakery, a small bakery in Pune: ${deliverables.join(", ")}.`;
+  const sold = sampleSoldTime(service, { project: { title, description }, table: priceTable, soldTimeline });
+
   // The world, the clock and the captured outside world.
   let current = atIst(WEEK_MONDAY, 9, 55);
   const now = () => new Date(current);
@@ -633,16 +721,19 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
     title,
     serviceKey: service.serviceKey,
     serviceName: service.name,
-    description: `A sample ${plainName(service.name)} project for Bloom Bakery, a small bakery in Pune: ${deliverables.join(", ")}.`,
+    description,
     deliverables,
     customSop: customSopFrom(service),
     hiredAt: atIst(WEEK_MONDAY, 9, 0),
-    ...(soldTimeline ? { timeline: soldTimeline } : {}),
+    timeline: sold.text,
+    soldTime: sold.snapshot,
   });
   const userById = new Map([people.client, people.expert, people.pm].map((user) => [user.id, user]));
   const captured = { whatsapp: 0, templates: 0, emails: 0, notifications: 0, chatBroadcasts: 0 };
   // WS-D: a price and the service's default payment plan (first payment made), and a made-up Razorpay.
-  await preparePaymentPlan(world, { projectId: people.project.id, proposalId: people.proposal.id, serviceKey: service.serviceKey, serviceName: service.name });
+  const paymentPlan = await preparePaymentPlan(world, { projectId: people.project.id, proposalId: people.proposal.id, serviceKey: service.serviceKey, serviceName: service.name });
+  // Round 6 (R2): the parts after which the plan asks for a payment (the payment scripts pay there).
+  const payAfterParts = (Array.isArray(paymentPlan?.plan?.parts) ? paymentPlan.plan.parts : []).map((part) => Number(part?.dueAfterCompletedPhases) || 0).filter((after) => after > 0);
   const payments = createSandboxPayments({ world, now, projectId: people.project.id, logger: quiet, onNotify: () => (captured.notifications += 1) });
   const capture = {
     sendWhatsapp: async () => ({ ok: true, id: `sandbox_wa_${++captured.whatsapp}` }),
@@ -715,6 +806,7 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
     debounceMs: 0,
     payments: payments.service, // WS-D
     getReviewsUrl: async () => SANDBOX_REVIEWS_URL,
+    getPriceTable: async () => priceTable, // round 6 (R2): the admin's price table, read once (null: built in)
     getBrain: async () => {
       brainReads += 1;
       return brain;
@@ -746,10 +838,32 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
     if (step.action === "pay" && !aiProjectId) {
       if (current < atIst(WEEK_MONDAY, START_HOUR)) current = atIst(WEEK_MONDAY, START_HOUR);
       await world.proposal.update({ where: { id: people.proposal.id }, data: { status: "PENDING" } });
+      // Round 6 (R2): paid on WhatsApp, as a client really pays the 20%: the Sales Bot confirms the payment and shows
+      // the expert cards with "Let us choose for you" (sales-flow.js onPaid → offerExperts), so the lead is at the
+      // cards and the AI PM's welcome tells the client how to choose (not "we are confirming the right expert").
+      let texts = typeof botTexts === "function" ? botTexts : null;
+      if (!texts && typeof getBotTexts === "function") {
+        try {
+          texts = (await getBotTexts()) || null;
+        } catch {
+          texts = null; // the built-in texts
+        }
+      }
+      const salesBot = salesBotAfterPayment({ clientName: people.client.fullName, rules, botTexts: typeof texts === "function" ? texts : null });
+      await world.whatsAppLead.create({
+        data: { projectId: people.project.id, userId: people.client.id, stage: "experts", language: "en", displayName: people.client.fullName, brief: { autoChoose: { offeredAt: now().toISOString() } } },
+      });
       const result = await engine.startAtPayment(people.project.id, { source: "test_lab", paidAt: now() });
       aiProjectId = result?.aiProjectId || findAiProjectId();
       if (!aiProjectId) return { problem: `The AI did not start (${String(result?.skipped || result?.error || "no reason given").replace(/_/g, " ")}).` };
-      return {};
+      const hours = Number(rules.autoChooseHours) || 0;
+      return {
+        // In this order on WhatsApp: the Sales Bot answers the payment at once; the AI PM's welcome follows within minutes.
+        salesBot: { before: [salesBot.paid, ...salesBot.cards, salesBot.footer], after: [] },
+        changes: [
+          `The WhatsApp Sales Bot showed the top ${salesBot.cards.length} expert cards (sample experts: ${salesBot.cardNames.join(", ")}) and "Let us choose for you"${hours > 0 ? `; if the client has not chosen in ${hours} hours, the requests go out by themselves (Rules)` : ""}.`,
+        ],
+      };
     }
     if (!aiProjectId) return { problem: "The AI is not running in this test (it did not start), so this step did nothing." };
     if (step.action === "hire") {
@@ -757,7 +871,10 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
       await world.proposal.update({ where: { id: people.proposal.id }, data: { status: "ACCEPTED" } });
       const result = await engine.attachExpert(people.project.id, people.expert.id, { mode: "hire", trigger: "test_lab" });
       if (result?.skipped) return { problem: `Nothing changed (${String(result.skipped).replace(/_/g, " ")}).` };
-      return {};
+      // Round 6 (R2): the first expert to accept the request is hired and joins the client's chat.
+      await world.whatsAppLead.updateMany({ where: { projectId: people.project.id }, data: { stage: "hired" } });
+      const first = people.expert.fullName.split(" ")[0];
+      return { changes: [`${first} accepted the request first, so ${first} is hired and joins the same project chat as the client, with the brief and everything shared there so far.`] };
     }
     if (step.action === "daily") {
       current = nextRunAt(current, rules.dailyRunHour);
@@ -863,7 +980,7 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
   const chatText = (messageRef) => world.chatMessage.rows.find((row) => row.id === messageRef)?.content || "";
 
   // ---------------------------------------------------------------- run the script
-  const scripted = (scenarioId && scenarioStepsFor(scenarioId, service)) || null;
+  const scripted = (scenarioId && scenarioStepsFor(scenarioId, service, { payAfterParts, maxDailyTasks: rules.maxDailyTasks })) || null;
   const script = normalizeSteps(scripted || steps, warn);
   const results = [];
   let firstPlan = null; // the plan as first made: its start and end
@@ -881,7 +998,7 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
       step.action === "pay" && !aiProjectId
         ? "The client pays the first 20% (no expert hired yet)"
         : step.action === "hire"
-          ? `${SANDBOX_PEOPLE.expert.fullName.split(" ")[0]} (expert) is hired and joins the project`
+          ? `${SANDBOX_PEOPLE.expert.fullName.split(" ")[0]} (expert) accepts first and joins the same chat`
           : step.action === "start"
         ? step.auto
           ? "Start the AI (added automatically)"
@@ -933,7 +1050,11 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
       ...(step.text ? { text: step.text } : {}),
       ...(step.auto ? { auto: true } : {}),
       awaiting,
-      messages: world.aiPmOutbox.rows.filter((row) => !before.outbox.has(row.id)).map((row) => messageEntry(row, i, logged)),
+      messages: [
+        ...(Array.isArray(outcome.salesBot?.before) ? outcome.salesBot.before : []), // round 6 (R2): the Sales Bot's WhatsApp messages
+        ...world.aiPmOutbox.rows.filter((row) => !before.outbox.has(row.id)).map((row) => messageEntry(row, i, logged)),
+        ...(Array.isArray(outcome.salesBot?.after) ? outcome.salesBot.after : []),
+      ],
       escalations: world.aiPmEscalation.rows
         .filter((row) => !before.escalations.has(row.id))
         .map((row) => ({ type: row.type, ...(row.dedupeKey ? { dedupeKey: row.dedupeKey } : {}), title: clamp(row.title || "", 300), whatHappened: clamp(row.whatHappened || "", 1000), decisionNeeded: clamp(row.decisionNeeded || "", 600), triedSoFar: row.triedSoFar ? clamp(row.triedSoFar, 600) : null })),
@@ -1003,6 +1124,8 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
     usedAi: aiReady,
     aiCalls,
     plan: firstPlan,
+    // Round 6 (R2): what the sample project was sold at (the plan_fits check uses these days).
+    soldTime: { text: sold.text, days: sold.days, unit: sold.unit, from: sold.from, ...(sold.rowId ? { rowId: sold.rowId } : {}) },
     ...(scripted ? { script: scripted } : {}),
     // What would have gone out for real (all captured here, nothing left the server).
     captured: { ...captured },

@@ -7,6 +7,8 @@
 
 import { buildButtons, buildList, buildText, clamp, LIMITS } from "./whatsapp-payloads.js";
 import { createTexts } from "./brain/messages.js";
+// round 6 (R4): built-in words found by the service's group too ("app_dev" = "app_development").
+import { canonicalServiceKey } from "../../lib/service-aliases.js";
 
 const BUILT_IN_TEXT = createTexts();
 
@@ -586,7 +588,7 @@ export const composeDescription = (seed, entries = []) => {
 // Words people use for each Catalance service. Matched on whole words; the longest/most matches win.
 const SERVICE_ALIASES = {
   website_uiux: ["website", "web site", "webpage", "landing page", "online store", "ecommerce", "e commerce", "shopify", "wordpress", "web design", "portfolio site", "site", "web page", "वेबसाइट", "साइट", "वेब साइट", "ऑनलाइन स्टोर", "ऑनलाइन दुकान"],
-  app_development: ["app", "mobile app", "android", "ios", "iphone app", "flutter", "react native", "play store", "ऐप", "एप", "मोबाइल ऐप", "एंड्रॉइड"],
+  app_development: ["app", "mobile app", "android app", "ios app", "iphone app", "android", "ios", "iphone", "mobile application", "flutter", "react native", "play store", "ऐप", "एप", "मोबाइल ऐप", "एंड्रॉइड"],
   software_development: ["software", "saas", "web app", "web application", "dashboard", "management system", "billing system", "custom system", "portal"],
   ai_automation: ["ai", "automation", "automate", "artificial intelligence", "chatgpt", "gpt", "llm", "ai agent", "chatbot", "chat bot", "चैटबॉट", "ऑटोमेशन"],
   whatsapp_chatbot: ["whatsapp bot", "whatsapp chatbot", "whatsapp chat bot", "whatsapp automation"],
@@ -602,7 +604,31 @@ const SERVICE_ALIASES = {
   crm_erp_integrated_solutions: ["crm", "erp", "zoho", "salesforce", "odoo", "hubspot"],
 };
 
-/** Best service for a free-text message, only among `services` ([{ id, name }]); null when unsure. */
+// round 6 (R4): the built-in words by service group, so a service whose slug is another spelling of a
+// known one ("app_dev", "mobile-app-development", "Mobile App Development") gets the same words.
+const WORDS_BY_GROUP = Object.freeze(
+  Object.fromEntries(Object.entries(SERVICE_ALIASES).map(([id, words]) => [canonicalServiceKey(id), words]))
+);
+const serviceLabel = (service) => String(service?.name || "").replace(/\s*\(.*\)\s*$/, "").trim();
+
+/**
+ * The built-in "Words clients use" of a service (Admin → Services seeds its box with them): the words of
+ * its id, else of its group (by id, then by name), else its own name. Never empty for a named service.
+ */
+export const builtInServiceWords = (service = {}) => {
+  const id = String(service?.id || service?.slug || "").trim();
+  const words =
+    SERVICE_ALIASES[id] || WORDS_BY_GROUP[canonicalServiceKey(id)] || WORDS_BY_GROUP[canonicalServiceKey(service?.name)] || null;
+  if (words) return [...words];
+  const label = serviceLabel(service).toLowerCase();
+  return label ? [label] : [];
+};
+
+/**
+ * Best service for a free-text message, only among `services` ([{ id, name, words? }]); null when unsure.
+ * `words`: the team's "Words clients use" (Admin → Services, service-words.js); when a service has none
+ * saved, its built-in words. The service's own name always counts.
+ */
 export const guessServiceFromText = (text, services = []) => {
   const padded = ` ${normToken(text)} `;
   if (padded.trim().length < 2) return null;
@@ -612,7 +638,9 @@ export const guessServiceFromText = (text, services = []) => {
   };
   let best = null;
   for (const service of services) {
-    const aliases = [...(SERVICE_ALIASES[service.id] || []), String(service.name || "").replace(/\s*\(.*\)\s*$/, "")];
+    // round 6 (R4): the team's words when saved (Admin → Services), else the built-in words of the service's group.
+    const own = Array.isArray(service.words) && service.words.length ? service.words : builtInServiceWords(service);
+    const aliases = [...own, serviceLabel(service)];
     const score = aliases.reduce((sum, alias) => (has(alias) ? sum + normToken(alias).length : sum), 0);
     if (score > 0 && (!best || score > best.score)) best = { service, score };
   }

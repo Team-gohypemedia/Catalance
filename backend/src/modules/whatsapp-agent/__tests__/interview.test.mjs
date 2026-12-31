@@ -312,7 +312,9 @@ test("AI questions: the AI asks in its own words and order, trained by the team;
   assert.equal(out.length, 1);
   assert.doesNotMatch(text, /Here's your summary/);
   assert.match(text, /₹40,000/);
-  assert.match(text, /Timeline: 1 month/);
+  // round 6 (R5): the chosen price row's time only (the client's "1 month" is kept on the draft).
+  assert.match(text, /Timeline: results in 2 to 3 months/);
+  assert.equal((await session()).draft.timeline, "1 month");
   assert.match(text, /Your price: \*₹[\d,]+ a month\* \+ 18% GST/);
   assert.doesNotMatch(text, /Your website link|_Skipped_/);
   assert.ok(out.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_accept:"))));
@@ -412,7 +414,9 @@ test("AI questions: change an answer after the summary in your own words", async
 
   // Typed straight at the summary.
   out = await say("actually we need it in 2 months");
-  assert.match(allText(out), /Timeline: 2 months/);
+  assert.match((await session()).draft.timeline, /2 months/, "the change is saved");
+  // round 6 (R5): the price message shows only the chosen price row's time.
+  assert.doesNotMatch(allText(out), /Timeline: (?:in )?2 months/);
 });
 
 test("AI questions: 'hi' or a voice note mid-way repeats the last question without calling the model", async () => {

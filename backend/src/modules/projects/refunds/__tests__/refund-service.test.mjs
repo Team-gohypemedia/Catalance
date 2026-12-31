@@ -6,6 +6,7 @@ import { classifyRazorpayLookupError, razorpayLookupDetail } from "../payment-so
 import { createClock, createNotifier, createPrisma, createRazorpay, signWebhook, silentLogger } from "./refund-fakes.helper.mjs";
 
 const SECRET = "whsec_test";
+const DEC_1 = Date.parse("2026-12-01T00:00:00.000Z");
 const WEB_KEY = "WEBSITE:pay_web1";
 
 const setup = (options = {}) => {
@@ -74,7 +75,7 @@ test("input: reason required (no tags), amount in rupees for a part refund, a ke
   assert.throws(() => parseRefundInput({ paymentKey: WEB_KEY, full: false, amount: "abc", reason: "Client unhappy", idempotencyKey: "abcdefgh1" }), { code: "BAD_AMOUNT" });
   assert.throws(() => parseRefundInput({ paymentKey: WEB_KEY, full: true, reason: "Client unhappy", idempotencyKey: "x" }), { code: "BAD_KEY" });
   const ok = parseRefundInput({ paymentKey: WEB_KEY, amount: "2,500.50", reason: "  Client <i>unhappy</i>  ", idempotencyKey: "abcdefgh1" });
-  assert.deepEqual(ok, { paymentKey: WEB_KEY, full: false, amountPaise: 250050, reason: "Client iunhappy/i", idempotencyKey: "abcdefgh1" });
+  assert.deepEqual(ok, { paymentKey: WEB_KEY, full: false, amountPaise: 250050, reason: "Client iunhappy/i", idempotencyKey: "abcdefgh1", method: "RAZORPAY", bankReference: null });
 });
 
 test("overview: the website payment is found from the expert notice and checked with Razorpay; keys never shown", async () => {
@@ -105,11 +106,12 @@ test("overview: a Razorpay payment whose notes name another project is dropped",
 test("overview: an earlier expert's payment notices still count; a payment Razorpay does not tie to the project is not refundable", async () => {
   const world = {
     notifications: [
-      { id: "n_old", userId: "fl_old", type: "payment", data: { projectId: "p1", paymentId: "pay_old1", installmentSequence: 1 }, createdAt: new Date(1) },
-      { id: "n_x", userId: "fl_1", type: "payment", data: { projectId: "p1", paymentId: "pay_nonote", installmentSequence: 2 }, createdAt: new Date(2) },
-      { id: "n_dup", userId: "fl_1", type: "payment", data: { projectId: "p1", paymentId: "pay_old1" }, createdAt: new Date(3) },
-      { id: "n_bad", userId: "fl_1", type: "payment", data: { projectId: "p1", paymentId: "not-a-payment" }, createdAt: new Date(4) },
-      { id: "n_chat", userId: "fl_1", type: "chat", data: { projectId: "p1", paymentId: "pay_chat1" }, createdAt: new Date(5) },
+      // Round 6 (R1): recent times (only their order matters here); a 1970 time is past Razorpay's 180-day window.
+      { id: "n_old", userId: "fl_old", type: "payment", data: { projectId: "p1", paymentId: "pay_old1", installmentSequence: 1 }, createdAt: new Date(DEC_1 + 1) },
+      { id: "n_x", userId: "fl_1", type: "payment", data: { projectId: "p1", paymentId: "pay_nonote", installmentSequence: 2 }, createdAt: new Date(DEC_1 + 2) },
+      { id: "n_dup", userId: "fl_1", type: "payment", data: { projectId: "p1", paymentId: "pay_old1" }, createdAt: new Date(DEC_1 + 3) },
+      { id: "n_bad", userId: "fl_1", type: "payment", data: { projectId: "p1", paymentId: "not-a-payment" }, createdAt: new Date(DEC_1 + 4) },
+      { id: "n_chat", userId: "fl_1", type: "chat", data: { projectId: "p1", paymentId: "pay_chat1" }, createdAt: new Date(DEC_1 + 5) },
     ],
   };
   const rz = createRazorpay({
@@ -530,7 +532,7 @@ test("Razorpay says the payment does not exist: razorpay_not_found, our recorded
   assert.equal(overview.payments.length, 1);
   const [payment] = overview.payments;
   assert.equal(payment.problem, "razorpay_not_found");
-  assert.match(payment.problemText, /test payment checked with live keys/);
+  assert.match(payment.problemText, /not found in the Razorpay account this server uses \(test and live keys may be mixed/);
   assert.doesNotMatch(payment.problemText, /could not be reached/);
   assert.equal(payment.problemDetail, "The id provided does not exist");
   assert.equal(payment.amountPaise, 1180000, "part 1 of the plan: 10,000 + GST");

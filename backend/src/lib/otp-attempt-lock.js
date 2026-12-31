@@ -71,9 +71,8 @@ export const getOtpLockState = ({ otpCode, otpExpires } = {}, now) => {
 
 export const formatOtpLockMessage = (retryAfterSeconds) => {
   const minutes = Math.max(1, Math.ceil((Number(retryAfterSeconds) || 0) / 60));
-  return `Too many incorrect codes. For your security, verification is locked for ${minutes} minute${
-    minutes === 1 ? "" : "s"
-  }. Please try again later.`;
+  // round 6 (R3): the same words as the in-memory guard (otp-guard.js)
+  return `Too many wrong codes. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
 };
 
 const safeEqual = (left, right) => {

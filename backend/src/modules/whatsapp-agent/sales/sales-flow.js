@@ -41,6 +41,7 @@ import { PAYMENT_PLAN_TEXT, REFUND_POLICY_PATH, advanceFor, planText } from "./o
 import { pickedTemplate } from "./wa-templates.js";
 import { PLAN_LANGUAGES as PLAN_LANGS, describePaymentPlan } from "../../projects/service-payment-plan.js";
 import { adSpendNoteOf } from "./plan-includes.js";
+import { localTimeline } from "../summary.js"; // round 6 (R4): the row's time in the chat's language
 import { adminTemplate, currentBotTexts, inBotTextsScope, isSalesKey, salesLabel, salesText, withBotTextsScope } from "./bot-texts.js";
 import { DEFAULT_CHANGE_ROUNDS, liveChangeRounds } from "../change-rounds.js";
 // round 5 (P3): AI PM Control → Rules → Starting a project (what a card shows, when the AI chooses).
@@ -1243,6 +1244,7 @@ export const createSalesFlow = ({
         );
       }
       const texts = b.optionTexts || {};
+      const time = localTimeline(o.time, language); // round 6 (R4): "2 se 3 hafte", not "2 to 3 weeks"
       lines.push(
         t(o.unit === "month" ? "options_monthly" : "options", language, {
           name,
@@ -1250,13 +1252,13 @@ export const createSalesFlow = ({
           basicIncludes: texts.basic || clamp(o.scenario, 120),
           recommended: rupees(o.recommended?.price, language),
           recommendedIncludes: texts.recommended || local("more_features", language, { scope: clamp(o.scenario, 100) }),
-          time: o.unit === "month" ? o.time : String(o.time || "").replace(/^./, (c) => c.toLowerCase()),
+          time: o.unit === "month" ? time : String(time || "").replace(/^./, (c) => c.toLowerCase()),
         })
       );
     }
     const minDays = minDaysOf(o.time);
     if (Number(b.wantsByDays) > 0 && minDays && Number(b.wantsByDays) < minDays && o.unit !== "month") {
-      lines.push(t("fast_delivery", language, { service: svcName(primaryKey(ctx), language), time: o.time }));
+      lines.push(t("fast_delivery", language, { service: svcName(primaryKey(ctx), language), time: localTimeline(o.time, language) })); // round 6 (R4)
     }
     const buttons = await optionChoices(ctx);
     await say(ctx, buildButtons({ body: join(...lines), buttons }), { kind: "options" });
@@ -1568,6 +1570,9 @@ export const createSalesFlow = ({
     }
     if (!user?.id) throw new Error("account not created");
     const flow = await flowSettings();
+    // round 6 (R5): the chosen price row: "What's Included" is its own list plus what the client said.
+    const table = lead.options?.rowId ? await priceTable() : null;
+    const row = table ? (typeof pricing?.findRow === "function" ? pricing.findRow(table, lead.options.rowId) : null) || (table.rows || []).find((entry) => entry?.id === lead.options.rowId) || null : null;
     const { markdown, draft } = buildProposal({
       brief: b,
       options: lead.options,
@@ -1575,6 +1580,7 @@ export const createSalesFlow = ({
       amount,
       clientName: clientName || (looksReal(user.fullName) ? user.fullName : null),
       includes: b.optionTexts,
+      row, // round 6 (R5)
       installments: pricing?.installments,
       rounds: await changeRounds(),
       plan: await planLine(ctx, "en"),

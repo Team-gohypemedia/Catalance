@@ -164,6 +164,9 @@ router.delete(
   archiveFreelancerOnboardingSubmission
 );
 router.get("/users", getUsers);
+// round 6 (R3): Admin → Freelancers, filtered / sorted / paged on the server (was 1000 full profiles to the browser)
+import { getFreelancerDirectoryHandler } from "../controllers/admin-freelancers.controller.js";
+router.get("/freelancers/directory", getFreelancerDirectoryHandler);
 router.get("/users/:userId", getUserDetails);
 router.post("/project-managers", createProjectManager);
 router.patch("/project-managers/:userId", updateProjectManager);
@@ -302,6 +305,10 @@ router.use("/commission", adminCommissionRouter);
 // round 4 (C2): "Project manager per service" + "Max active projects per manager" (Save, History, Restore).
 import { adminPmSettingsRouter } from "./admin-pm-settings.routes.js";
 router.use("/pm-settings", adminPmSettingsRouter);
+
+// round 6 (R4): Admin → Services → "Words clients use" for the WhatsApp bot (Save, History, Restore).
+import { adminServiceWordsRouter } from "./admin-service-words.routes.js";
+router.use("/service-words", adminServiceWordsRouter);
 
 // round 4 (E1): "Website content" (hero texts, projects-delivered badge, testimonials, website chat style): Save, History, Restore.
 import { adminSiteContentRouter } from "./site-content.routes.js";

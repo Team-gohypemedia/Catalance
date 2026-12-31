@@ -165,7 +165,7 @@ test("locked error is a 429 with a clear message and retry info", () => {
     lockedUntil: new Date(NOW + 900000)
   });
   assert.equal(error.statusCode, 429);
-  assert.match(error.message, /locked for 15 minutes/);
+  assert.equal(error.message, "Too many wrong codes. Try again in 15 minutes.");
   assert.equal(error.details.code, "OTP_LOCKED");
   assert.equal(error.details.retryAfterSeconds, 900);
 });

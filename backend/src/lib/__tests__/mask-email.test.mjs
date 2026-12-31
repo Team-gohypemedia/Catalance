@@ -43,6 +43,8 @@ nodeModule.registerHooks({
   },
 });
 
+// round 6 (R3): the SMTP password is no longer in the code; the fake SMTP needs one in the environment.
+process.env.SMTP_PASS = process.env.SMTP_PASS || "fake-smtp-pass-for-tests";
 const { maskEmailAddress, maskEmailsInText, describeMailError } = await import(new URL("lib/mask-email.js", srcHref).href);
 const { sendEmail } = await import(new URL("lib/email-service.js", srcHref).href);
 

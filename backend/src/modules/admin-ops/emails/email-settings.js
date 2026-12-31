@@ -6,8 +6,8 @@
 //   emails: { "<catalog key>": { enabled?, subject?, text?, group?, groupSubject? } }
 // }
 // Only catalog keys are kept. A field left out means "as the code sends it" (enabled = the catalog default).
-// Locked emails (codes, password links, receipts) and emails sent outside sendEmail keep no settings:
-// they cannot be switched off or edited here.
+// Locked emails (codes, password links, receipts) cannot be switched off; their words are kept only when the
+// catalog marks them editable (round 6: the password reset email). Emails sent outside sendEmail keep no settings.
 // Emojis are removed from every subject and text the team saves.
 
 import { EMAIL_CATALOG, emailCatalogEntry } from "./catalog.js";
@@ -40,9 +40,9 @@ export const normalizeEmailSettings = (raw) => {
   const source = value.emails && typeof value.emails === "object" && !Array.isArray(value.emails) ? value.emails : {};
   for (const [key, conf] of Object.entries(source)) {
     const item = emailCatalogEntry(key);
-    if (!item || item.locked || item.codeOnly || !conf || typeof conf !== "object") continue;
+    if (!item || !item.editable || !conf || typeof conf !== "object") continue; // round 6 (R3): editable, not "not locked"
     const next = {};
-    if (typeof conf.enabled === "boolean") next.enabled = conf.enabled;
+    if (typeof conf.enabled === "boolean" && !item.locked) next.enabled = conf.enabled;
     const subject = cleanLine(conf.subject, MAX_SUBJECT);
     if (subject) next.subject = subject;
     const text = cleanText(conf.text, MAX_TEXT);

@@ -5,13 +5,19 @@ import Loader2 from "lucide-react/dist/esm/icons/loader-2";
 import { toast } from "sonner";
 import { useAuth } from "@/shared/context/AuthContext";
 import {
+  BANK_NOTICE_NOTE,
   CLIENT_NOTICE_NOTE,
   REASON_MAX_LENGTH,
   REFUND_REASON_PRESETS,
+  bankRefundPayments,
   describeRefundEffect,
   formatInrPaise,
+  isBankRefundPayment,
   newRefundKey,
+  paymentAmountLabel,
+  paymentReasonText,
   projectRefundsApi,
+  refundableAmountOf,
   refundablePayments,
   validateRefundForm,
 } from "@/shared/lib/project-refunds";
@@ -36,12 +42,13 @@ const formatDay = (value) => {
 };
 
 const paymentLine = (payment) =>
-  [formatInrPaise(payment.amountPaise), payment.installment ? `Part ${payment.installment}` : null, formatDay(payment.paidAt), payment.sourceLabel]
+  [paymentAmountLabel(payment), payment.installment ? `Part ${payment.installment}` : null, formatDay(payment.paidAt), payment.sourceLabel]
     .filter(Boolean)
     .join(" · ");
 
 const blockedText = (payment) => {
-  if (payment.problemText) return payment.problemText;
+  const reason = paymentReasonText(payment); // round 6 (R1): the server's own line for this payment
+  if (reason) return reason;
   if (payment.inProgress) return "A refund of this payment is being processed.";
   if (Number(payment.refundablePaise || 0) <= 0) return "Already refunded in full.";
   return "Less than ₹1 left to refund.";
@@ -54,7 +61,8 @@ const blockedText = (payment) => {
 export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, onDone }) => {
   const { authFetch } = useAuth();
   const payments = useMemo(() => (Array.isArray(overview?.payments) ? overview.payments : []), [overview]);
-  const refundable = useMemo(() => refundablePayments(overview), [overview]);
+  // round 6 (R1): + payments Razorpay no longer refunds (older than 180 days), recorded as a bank transfer
+  const refundable = useMemo(() => [...refundablePayments(overview), ...bankRefundPayments(overview)], [overview]);
   const blocked = useMemo(() => payments.filter((payment) => !refundable.includes(payment)), [payments, refundable]);
 
   const [step, setStep] = useState("form");
@@ -62,6 +70,7 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
   const [mode, setMode] = useState("full");
   const [amountText, setAmountText] = useState("");
   const [reason, setReason] = useState("");
+  const [bankReference, setBankReference] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [refundKey, setRefundKey] = useState(() => newRefundKey());
@@ -73,6 +82,7 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
     setMode("full");
     setAmountText("");
     setReason("");
+    setBankReference("");
     setError("");
     setRefundKey(newRefundKey());
     // Only when the dialog opens: later overview refreshes keep what was typed.
@@ -80,7 +90,9 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
   }, [open]);
 
   const payment = refundable.find((entry) => entry.key === paymentKey) || null;
-  const check = validateRefundForm({ payment, mode, amountText, reason });
+  const bank = isBankRefundPayment(payment);
+  const left = refundableAmountOf(payment);
+  const check = validateRefundForm({ payment, mode, amountText, reason, bankReference });
   const effect = check.ok ? describeRefundEffect({ payment, amountPaise: check.amountPaise }) : "";
 
   const review = () => {
@@ -103,6 +115,7 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
         amount: check.full ? null : check.amountPaise / 100,
         reason: check.reason,
         idempotencyKey: refundKey,
+        ...(check.bank ? { method: "BANK_TRANSFER", bankReference: check.bankReference } : {}),
       });
       const refund = data?.refund || {};
       if (refund.status === "FAILED") {
@@ -112,7 +125,9 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
         onDone?.(data, { closed: false });
         return;
       }
-      if (refund.status === "PROCESSED") toast.success(`Refunded ${formatInrPaise(refund.amountPaise)}. The client has been told.`);
+      if (refund.status === "PROCESSED" && refund.method === "BANK_TRANSFER") {
+        toast.success(`Bank transfer of ${formatInrPaise(refund.amountPaise)} recorded. The client has been told.`);
+      } else if (refund.status === "PROCESSED") toast.success(`Refunded ${formatInrPaise(refund.amountPaise)}. The client has been told.`);
       else if (refund.status === "PENDING") toast.success(`Refund of ${formatInrPaise(refund.amountPaise)} sent to Razorpay. It is being processed.`);
       else toast.warning("Razorpay has not answered yet. We keep checking: refresh in a minute and do not refund again.");
       onDone?.(data, { closed: true });
@@ -131,10 +146,12 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
     <Dialog open={open} onOpenChange={(next) => (!submitting ? onOpenChange(next) : null)}>
       <DialogContent className="max-w-xl rounded-2xl">
         <DialogHeader>
-          <DialogTitle>{step === "confirm" ? "Confirm the refund" : "Refund the client"}</DialogTitle>
+          <DialogTitle>{step === "confirm" ? (bank ? "Confirm the bank transfer record" : "Confirm the refund") : "Refund the client"}</DialogTitle>
           <DialogDescription>
             {step === "confirm"
-              ? "The money goes back through Razorpay. This can't be undone."
+              ? bank
+                ? "This records a bank transfer you have already sent. Nothing goes through Razorpay. This can't be undone."
+                : "The money goes back through Razorpay. This can't be undone."
               : "Refund a payment in full or in part. Talk to the client first; write the reason they will see."}
           </DialogDescription>
         </DialogHeader>
@@ -168,11 +185,19 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
                             Refund asked
                           </Badge>
                         )}
+                        {isBankRefundPayment(entry) && (
+                          <Badge variant="outline" className="border-sky-300 bg-sky-50 text-sky-700">
+                            Bank transfer
+                          </Badge>
+                        )}
                       </div>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        Can refund {formatInrPaise(entry.refundablePaise)}
+                        {isBankRefundPayment(entry) ? "Can record" : "Can refund"} {formatInrPaise(refundableAmountOf(entry))}
                         {Number(entry.refundedPaise || 0) > 0 ? ` · already refunded ${formatInrPaise(entry.refundedPaise)}` : ""}
                       </p>
+                      {isBankRefundPayment(entry) && (
+                        <p className="mt-1 text-[11px] text-muted-foreground">{paymentReasonText(entry)}</p>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -198,7 +223,7 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
                     className="rounded-xl"
                     onClick={() => setMode("full")}
                   >
-                    Full ({formatInrPaise(payment.refundablePaise)})
+                    Full ({formatInrPaise(left)})
                   </Button>
                   <Button
                     type="button"
@@ -217,7 +242,7 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
                   <div className="space-y-1">
                     <Input
                       inputMode="decimal"
-                      placeholder={`Amount in ₹ (up to ${formatInrPaise(payment.refundablePaise)})`}
+                      placeholder={`Amount in ₹ (up to ${formatInrPaise(left)})`}
                       value={amountText}
                       onChange={(event) => setAmountText(event.target.value)}
                       aria-label="Amount to refund in rupees"
@@ -225,6 +250,22 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
                     <p className="text-xs text-muted-foreground">Includes GST, the same way the client paid.</p>
                   </div>
                 )}
+              </div>
+            )}
+
+            {bank && (
+              <div className="space-y-2">
+                <Label htmlFor="refund-bank-reference" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Bank transfer reference (UTR)
+                </Label>
+                <Input
+                  id="refund-bank-reference"
+                  value={bankReference}
+                  maxLength={60}
+                  onChange={(event) => setBankReference(event.target.value)}
+                  placeholder="For example: NEFT or IMPS reference from your bank"
+                />
+                <p className="text-xs text-muted-foreground">Send the money from the bank first, then record it here.</p>
               </div>
             )}
 
@@ -267,10 +308,11 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
             <div className="rounded-2xl border border-border bg-muted/30 p-4">
               <p className="text-2xl font-bold text-foreground">{formatInrPaise(check.amountPaise)}</p>
               <p className="mt-1 text-xs text-muted-foreground">from {payment ? paymentLine(payment) : ""}</p>
+              {bank && check.bankReference && <p className="mt-1 text-xs text-muted-foreground">Bank transfer reference: {check.bankReference}</p>}
               <p className="mt-3 text-sm text-foreground">“{check.reason}”</p>
             </div>
             {effect && <p className="text-xs text-muted-foreground">{effect}</p>}
-            <p className="text-xs text-muted-foreground">{CLIENT_NOTICE_NOTE}</p>
+            <p className="text-xs text-muted-foreground">{bank ? BANK_NOTICE_NOTE : CLIENT_NOTICE_NOTE}</p>
           </div>
         )}
 
@@ -291,7 +333,13 @@ export const ProjectRefundDialog = ({ open, onOpenChange, projectId, overview, o
               </Button>
               <Button variant="destructive" onClick={submit} disabled={submitting || !check.ok}>
                 {submitting ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
-                {submitting ? "Refunding..." : `Confirm refund of ${formatInrPaise(check.amountPaise)}`}
+                {submitting
+                  ? bank
+                    ? "Recording..."
+                    : "Refunding..."
+                  : bank
+                    ? `Record bank refund of ${formatInrPaise(check.amountPaise)}`
+                    : `Confirm refund of ${formatInrPaise(check.amountPaise)}`}
               </Button>
             </>
           )}

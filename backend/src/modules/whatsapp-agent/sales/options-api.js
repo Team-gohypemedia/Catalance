@@ -5,7 +5,8 @@
 // lists (price table: includes.basic / includes.recommended), else the Sales Bot's per-service lists
 // (plan-includes.js, the same lists responder.js uses).
 //
-//   buildPlanOptions({ row, language = "en", business = null, text = "", table = null })
+//   buildPlanOptions({ row, language = "en", business = null, text = "", table = null, rowOnly = false })
+//     rowOnly (round 6): the lists are the row's own only (plan-includes defaultIncludes rowOnly)
 //     → null | { rowId, priceService, scenario, unit: "one_time" | "month", time, gstRate, openEnded, adSpendNote,
 //                basic: { amount, includes: string[] }, recommended: { amount, includes: string[] } }
 //   tailorPlanOptions({ options, row, answers, text, language, ask, timeoutMs = 6000 })
@@ -26,7 +27,7 @@ import { getAnswer, paymentPlanLine } from "./answers.js";
 import { normalizeLanguage } from "./language.js";
 import { projectPlanForWords } from "../../projects/project-payment-plan.js";
 import { rowPrices, toSalesService } from "./pricing.js";
-import { adSpendNoteOf, defaultIncludes, includesKeyFor, stripAdSpendNote, tailorIncludes } from "./plan-includes.js";
+import { adSpendNoteOf, answerTexts, defaultIncludes, includesKeyFor, itemProblems, namedFeatures, stripAdSpendNote, tailorIncludes } from "./plan-includes.js";
 import {
   advancePercentage,
   defaultPaymentPlanFor,
@@ -129,12 +130,15 @@ export const advanceFor = (input = {}) => advancePercentage(planFor(input));
  * t("sales.ad_spend") with the plan (the admin's checkbox, else true for ads rows). The scenario loses its
  * ad spend note then, so it is said once.
  */
-export const buildPlanOptions = ({ row, language = "en", business = null, text = "", table = null } = {}) => {
+export const buildPlanOptions = ({ row, language = "en", business = null, text = "", table = null, rowOnly = false } = {}) => {
   if (!row || typeof row !== "object") return null;
   const { basic, recommended } = rowPrices(row);
   if (!(basic > 0) || !(recommended > 0)) return null;
   const lang = normalizeLanguage(language);
-  const includes = defaultIncludes({ row, business, text, language: lang, minItems: MIN_ITEMS });
+  // Round 6 (R5): rowOnly = the row's own lists, nothing invented (the caller adds what the client named).
+  const includes = rowOnly
+    ? defaultIncludes({ row, text, language: lang, rowOnly: true })
+    : defaultIncludes({ row, business, text, language: lang, minItems: MIN_ITEMS });
   const adSpendNote = adSpendNoteOf(row);
   const scenario = String(row.scenario || "");
   return {
@@ -146,9 +150,27 @@ export const buildPlanOptions = ({ row, language = "en", business = null, text =
     gstRate: gstRateOf(row, table),
     openEnded: Boolean(row.openEnded),
     adSpendNote,
+    ...(rowOnly ? { rowOnly: true } : {}),
     basic: { amount: basic, includes: includes.basic },
     recommended: { amount: recommended, includes: includes.recommended },
   };
+};
+
+/** Round 6 (R5): the features the client named ("property listings", "photo gallery") before the row's own items. */
+const withNamed = (options, texts, lang) => {
+  let named = [];
+  try {
+    named = namedFeatures(texts.filter((s) => String(s).trim())).filter((item) => !itemProblems(item, lang).length);
+  } catch {
+    named = [];
+  }
+  if (!named.length) return options;
+  const key = (item) => String(item ?? "").trim().toLowerCase();
+  const merge = (list) => {
+    const seen = new Set();
+    return [...named, ...(Array.isArray(list) ? list : [])].filter((item) => key(item) && !seen.has(key(item)) && seen.add(key(item)));
+  };
+  return { ...options, basic: { ...options.basic, includes: merge(options.basic.includes) }, recommended: { ...options.recommended, includes: merge(options.recommended.includes) } };
 };
 
 /**
@@ -162,6 +184,9 @@ export const tailorPlanOptions = async ({ options, row = null, answers = null, t
   try {
     if (!options || typeof options !== "object" || !options.basic || !options.recommended) return options;
     const lang = normalizeLanguage(language);
+    // Round 6 (R5): the row's own lists are never rewritten by the AI (it added items nobody asked for):
+    // the features the client named in their own words go first, nothing else is added.
+    if (options.rowOnly) return withNamed(options, [String(text ?? ""), ...answerTexts(answers)], lang);
     const priceService = row?.service ?? options.priceService ?? null;
     const salesService = toSalesService(priceService);
     const key = includesKeyFor({ service: priceService, salesService }, { services: salesService ? [salesService] : [] });

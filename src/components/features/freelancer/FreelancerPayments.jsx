@@ -312,7 +312,8 @@ const getSummaryFromRows = (rows = []) =>
 const applyEarningsToRow = (row, earningsData) => {
   const entry = findProjectEarnings(earningsData, row.projectId);
   if (!entry) return { ...row, payableAmount: 0, paidOutAmount: 0, partLines: [], hasEarnings: false };
-  const share = Math.max(0, Math.round(Number(entry.freelancerTotalShare) || 0)) || row.freelancerShare;
+  // round 6 (R1): an internal project pays no payout: its share is 0 (never the share of the full price)
+  const share = entry.isInternal ? 0 : Math.max(0, Math.round(Number(entry.freelancerTotalShare) || 0)) || row.freelancerShare;
   const paidOut = Math.max(0, Math.round(Number(entry.paidOutAmount) || 0));
   const payable = Math.max(0, Math.round(Number(entry.availableAmount) || 0));
   return {

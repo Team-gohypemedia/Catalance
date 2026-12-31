@@ -47,7 +47,19 @@ const EMPTY_ANSWER_RE = /^(unknown|not specified|not mentioned|not provided|not 
  * and never becomes the project's budget.
  */
 export const isBudgetQuestion = (question = {}) =>
-  (/budget/i.test(question.slug || "") || isBudgetAsk(question.text || "")) && !isAdSpendQuestion(question);
+  (/budget/i.test(question.slug || "") || isBudgetAsk(question.text || "") || moneyOptions(question)) && !isAdSpendQuestion(question);
+
+// round 6 (R4): a question whose every option is an amount ("Under ₹25k", "₹25k to ₹1L", "Above ₹1L") asks the
+// budget whatever its wording ("What range works for you?").
+const MONEY_OPTION_RE = /₹|\brs\.?\s?\d|\binr\b|\d\s*(?:k|lakhs?|lacs?|l|cr|crores?)\b|\b(?:lakhs?|crores?)\b|लाख|हज़ार|हजार/i;
+function moneyOptions(question = {}) {
+  const labels = (Array.isArray(question.options) ? question.options : [])
+    .map((option) => String(option?.label ?? option?.value ?? option ?? "").trim())
+    .filter(Boolean);
+  const money = labels.filter((label) => MONEY_OPTION_RE.test(label));
+  return money.length >= 2 && labels.every((label) => MONEY_OPTION_RE.test(label) || NO_AMOUNT_OPTION_RE.test(label));
+}
+const NO_AMOUNT_OPTION_RE = /^(not sure|other|others|flexible|skip|don'?t know|no idea|pata nahi|koi idea nahi|let'?s discuss|to be discussed|discuss)\b/i;
 
 // ---------------------------------------------------------------- which questions apply
 

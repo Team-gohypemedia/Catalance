@@ -533,7 +533,7 @@ const groupIndian = (n) => {
 const trimDecimals = (value) => String(Number(value.toFixed(2)));
 const WORDS = {
   en: { lakh: "lakh", crore: "crore", month: "a month", to: "to" },
-  hinglish: { lakh: "lakh", crore: "crore", month: "per month", to: "se" },
+  hinglish: { lakh: "lakh", crore: "crore", month: "har mahine", to: "se" }, // round 6 (R5): "har mahine", not "per month"
   hi: { lakh: "लाख", crore: "करोड़", month: "प्रति माह", to: "से" },
 };
 const words = (lang) => WORDS[lang] || WORDS.en;

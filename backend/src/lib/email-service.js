@@ -4,14 +4,21 @@ import { env } from "../config/env.js";
 import { describeMailError, maskEmailAddress, maskEmailsInText } from "./mask-email.js";
 import { stripEmojis } from "../modules/admin-ops/emails/email-text.js";
 
-const createSmtpTransporter = () => {
-  const host = env.SMTP_HOST || "smtp.hostinger.com";
-  const user = env.SMTP_USER || "info@catalance.in";
-  const pass = env.SMTP_PASS || "Gohypemedia@2026";
-  const port = Number(env.SMTP_PORT) || 465;
+// round 6 (R3): the SMTP password is read only from the server environment (SMTP_PASS). Without it, SMTP
+// is off (one warning, key name only) and emails fall back to Resend when configured; nothing crashes.
+export const createSmtpTransporter = ({ config = env, createTransport = (options) => nodemailer.createTransport(options), logger = console } = {}) => {
+  const host = config.SMTP_HOST || "smtp.hostinger.com";
+  const user = config.SMTP_USER || "info@catalance.in";
+  const pass = String(config.SMTP_PASS || "").trim();
+  const port = Number(config.SMTP_PORT) || 465;
+
+  if (!pass) {
+    logger?.warn?.("[EmailService] SMTP_PASS is not set in the server environment: SMTP sending is off (Resend is used if configured).");
+    return null;
+  }
 
   if (host && user && pass) {
-    return nodemailer.createTransport({
+    return createTransport({
       host,
       port,
       secure: port === 465,

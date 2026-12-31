@@ -5,6 +5,7 @@ import {
   describeRequestParts,
   loadFreelancerEarnings,
   loadRequestPartsForAdmin,
+  payoutStatusChangeBlock,
   presentEarningsForFreelancer,
 } from "../modules/projects/payout-earnings.js";
 import { APPROVAL_SELECT, PENDING_SELF_MESSAGE } from "../modules/experts/approval.js";
@@ -30,10 +31,11 @@ const loadPayoutAccount = async (userId) => {
 const isPayoutHeld = (account) => String(account?.status || "").toUpperCase() === "PENDING_APPROVAL";
 
 class PayoutLimitError extends Error {
-  constructor(message, limit) {
+  constructor(message, limit, code = null) {
     super(message);
     this.name = "PayoutLimitError";
     this.limit = limit;
+    this.code = code; // round 6 (R1): INTERNAL_PROJECT on an internal project
   }
 }
 
@@ -190,7 +192,7 @@ export const createPayoutRequest = async (req, res) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(90213, hashtext(${String(userId)}))`;
         const earnings = await loadFreelancerEarnings({ prisma: tx, freelancerId: userId });
         const check = checkPayoutRequestLimit(earnings, { projectId: projectId || null, amount: numericAmount });
-        if (!check.ok) throw new PayoutLimitError(check.message, check.limit);
+        if (!check.ok) throw new PayoutLimitError(check.message, check.limit, check.code || null);
         return tx.payoutRequest.create({
           data: {
             freelancerId: userId,
@@ -215,7 +217,12 @@ export const createPayoutRequest = async (req, res) => {
       }, { maxWait: 10000, timeout: 20000 });
     } catch (limitError) {
       if (limitError instanceof PayoutLimitError) {
-        return res.status(400).json({ success: false, message: limitError.message, data: { payableAmount: limitError.limit } });
+        return res.status(400).json({
+          success: false,
+          message: limitError.message,
+          ...(limitError.code ? { code: limitError.code } : {}),
+          data: { payableAmount: limitError.limit },
+        });
       }
       throw limitError;
     }
@@ -348,6 +355,7 @@ export const getAdminPayoutRequests = async (req, res) => {
         ...request,
         parts: partsByRequest.get(request.id)?.parts || [],
         projectPayable: partsByRequest.get(request.id)?.projectPayable ?? null,
+        internalProject: Boolean(partsByRequest.get(request.id)?.internalProject), // round 6 (R1)
       }));
     } catch (partsError) {
       console.warn("Could not match payout requests to parts:", partsError?.message || partsError);
@@ -396,8 +404,13 @@ export const updateAdminPayoutRequestStatus = async (req, res) => {
     if (upperStatus !== "REJECTED") {
       const current = await prisma.payoutRequest.findUnique({
         where: { id },
-        select: { id: true, status: true, amount: true, projectId: true, freelancerId: true }
+        select: { id: true, status: true, amount: true, projectId: true, freelancerId: true, project: { select: { isInternal: true } } }
       });
+      // Round 6 (R1): a request on an internal project can't be approved or paid (no payout on internal projects).
+      const blocked = payoutStatusChangeBlock({ project: current?.project, status: upperStatus });
+      if (blocked) {
+        return res.status(400).json({ success: false, code: blocked.code, message: blocked.message });
+      }
       if (current && current.status === "REJECTED" && current.projectId) {
         const earnings = await loadFreelancerEarnings({ prisma, freelancerId: current.freelancerId });
         const check = checkPayoutRequestLimit(earnings, { projectId: current.projectId, amount: current.amount });

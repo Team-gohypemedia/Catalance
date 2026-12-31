@@ -129,6 +129,11 @@ const hinglish = {
   "quote.no_smaller": "Samajh sakta hoon. {price} mein {includes} shamil hai. Yeh pehle se is kaam ka sabse chhota version hai. Jab ready hon Accept dabayein, ya hamari team se baat karein.",
   "quote.high_again": "Is kaam ke liye yeh pehle se hamari sabse achhi keemat hai. Jab ready hon Accept dabayein, ya hamari team se baat karein.",
   "quote.stale": "Aapke jawabon se keemat badal gayi hai. Yeh rahi nayi keemat:",
+  // round 6 (R4)
+  "quote.ask_platform": "Android, iPhone ya dono? Keemat isi par depend karti hai.",
+  "quote.btn_android": "Android",
+  "quote.btn_iphone": "iPhone",
+  "quote.btn_both": "Dono",
   "proposal.ready_line": "Aapka proposal *{project}* ready hai aur aapke Catalance account mein save ho gaya hai.",
   "proposal.btn_view": "Proposal dekhein",
   "pay.accepted": "Aapki keemat: *{price}* + {gst}% GST.\nShuru karne ke liye {percent}% advance dein: *{advance}* (GST ke saath).\n\n{percent}% advance pay karte hi hum aapko aapke budget aur requirement ke hisaab se top experts dikhayenge. Agar hum 48 ghante mein expert assign nahi kar paaye, to aapko poora refund milega.",
@@ -205,7 +210,7 @@ const hinglish = {
   // words in summaries
   "labels.your_project": "Aapka project",
   "labels.no_service": "Abhi chuna nahi",
-  "labels.per_month": "per month",
+  "labels.per_month": "har mahine", // round 6 (R5): not English in a Hinglish chat
 };
 
 // prettier-ignore
@@ -334,6 +339,11 @@ const hi = {
   "quote.no_smaller": "समझ सकता हूँ। {price} में {includes} शामिल है। यह पहले से इस काम का सबसे छोटा वर्ज़न है। जब तैयार हों Accept दबाएँ, या हमारी टीम से बात करें।",
   "quote.high_again": "इस काम के लिए यह पहले से हमारी सबसे अच्छी कीमत है। जब तैयार हों Accept दबाएँ, या हमारी टीम से बात करें।",
   "quote.stale": "आपके जवाबों से कीमत बदल गई है। यह रही नई कीमत:",
+  // round 6 (R4)
+  "quote.ask_platform": "Android, iPhone या दोनों? कीमत इसी पर निर्भर करती है।",
+  "quote.btn_android": "Android",
+  "quote.btn_iphone": "iPhone",
+  "quote.btn_both": "दोनों",
   "proposal.ready_line": "आपका प्रपोज़ल *{project}* तैयार है और आपके Catalance अकाउंट में सेव हो गया है।",
   "proposal.btn_view": "प्रपोज़ल देखें",
   "pay.accepted": "आपकी कीमत: *{price}* + {gst}% GST।\nशुरू करने के लिए {percent}% एडवांस दें: *{advance}* (GST के साथ)।\n\n{percent}% एडवांस देते ही हम आपको आपके बजट और ज़रूरत के हिसाब से टॉप एक्सपर्ट दिखाएँगे। अगर हम 48 घंटे में एक्सपर्ट असाइन नहीं कर पाए, तो आपको पूरा रिफ़ंड मिलेगा।",

@@ -474,7 +474,9 @@ test("first day: the website client is asked for access, logo and photos with a 
   assert.match(ask.body, /2\. Your logo, 5 to 10 photos and the text for each page/);
   const kickoff = start.messages.find((message) => message.kind === "KICKOFF" && message.to === "FREELANCER");
   assert.match(kickoff.body, /I have asked Priya to share "Website access and brand details" and "Logo, photos and page text" by Wednesday/);
-  assert.match(kickoff.body, /\(by Thursday\)/, "the expert sees the due dates");
+  // round 6 (R2): the website is now sold at its own price row ("2 to 3 weeks"), so the first part is tighter.
+  assert.match(kickoff.body, /\(by Wednesday\)/, "the expert sees the due dates");
+  assert.match(kickoff.body, /\(by Friday\)/, "the expert sees the due dates");
   const waiting = result.project.phases[0].tasks.filter((task) => task.waitingForClient);
   assert.equal(waiting.length, 2);
   assert.ok(waiting.every((task) => task.statusText === "Waiting for the client"));

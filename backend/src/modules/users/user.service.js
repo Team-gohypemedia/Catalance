@@ -8,8 +8,8 @@ import {
   extractSkillsFromProfileDetails
 } from "../../utils/skill-utils.js";
 import { env } from "../../config/env.js";
-import { ensureResendClient } from "../../lib/resend.js";
 import { sendEmail } from "../../lib/email-service.js";
+import { buildWelcomeEmail } from "../admin-ops/emails/account-email-words.js"; // round 6 (R3)
 import { sendWhatsappOtp } from "../../lib/whatsapp.js";
 import {
   claimOtpSuccess,
@@ -2520,85 +2520,52 @@ const ensureUserRoles = async (user, requestedRole) => {
   );
 };
 
-const sendPasswordResetEmail = async ({ email, resetUrl }) => {
-  const hasResendConfig = Boolean(env.RESEND_API_KEY);
-
-  if (!hasResendConfig) {
-    const message =
-      "Email service is not configured (missing RESEND_API_KEY).";
-
-    if (env.NODE_ENV === "production") {
-      throw new AppError(message, 500, {
-        provider: "resend",
-        reason: "missing_config"
-      });
-    }
-
-    console.warn(`[Password Reset Email] ${message}`);
-    console.log(`[DEV] Reset URL for ${email}: ${resetUrl}`);
-    return { delivered: false, reason: "missing_config" };
-  }
-
-  const resend = ensureResendClient();
-  const fromCandidates = [];
-  const configuredFrom = String(env.RESEND_FROM_EMAIL || "").trim();
-  const fallbackFrom = "Catalance <onboarding@resend.dev>";
-  if (configuredFrom) {
-    fromCandidates.push(configuredFrom);
-  }
-  if (!fromCandidates.includes(fallbackFrom)) {
-    fromCandidates.push(fallbackFrom);
-  }
-
+// round 6 (R3): through Admin → Emails (account.password_reset): the team may change the words, the link is
+// always in it, it is never switched off or delayed. Sent like every other email (SMTP first, then Resend);
+// before, it went only through Resend and failed when RESEND_API_KEY was not set.
+const sendPasswordResetEmail = async ({ email, resetUrl, name }) => {
   let lastError = null;
 
-  for (const fromAddress of fromCandidates) {
-    for (
-      let attempt = 1;
-      attempt <= PASSWORD_RESET_EMAIL_RETRY_ATTEMPTS;
-      attempt += 1
-    ) {
-      try {
-        const result = await resend.emails.send({
-          from: fromAddress,
-          to: email,
-          subject: "Reset Your Password - Catalance",
-          html: generatePasswordResetEmail(resetUrl, email),
-          text: generatePasswordResetTextEmail(resetUrl, email)
-        });
-
-        if (result?.error) {
-          throw new Error(
-            typeof result.error === "string"
-              ? result.error
-              : result.error?.message || JSON.stringify(result.error)
-          );
-        }
-
-        console.log(
-          `[Password Reset Email] Sent to ${email}. ID: ${result?.data?.id || "n/a"}. From: ${fromAddress}`
-        );
-        return { delivered: true, id: result?.data?.id || null, from: fromAddress };
-      } catch (error) {
-        lastError = error;
-        console.error(
-          `[Password Reset Email] Attempt ${attempt}/${PASSWORD_RESET_EMAIL_RETRY_ATTEMPTS} failed. From: ${fromAddress}.`,
-          error?.message || error
-        );
-        if (attempt < PASSWORD_RESET_EMAIL_RETRY_ATTEMPTS) {
-          await wait(400);
-        }
+  for (let attempt = 1; attempt <= PASSWORD_RESET_EMAIL_RETRY_ATTEMPTS; attempt += 1) {
+    try {
+      const delivered = await sendEmail({
+        to: email,
+        subject: "Reset Your Password - Catalance",
+        html: generatePasswordResetEmail(resetUrl, email),
+        text: generatePasswordResetTextEmail(resetUrl, email),
+        rawHtml: true,
+        emailKey: "account.password_reset",
+        emailVars: { name: String(name || "").trim() || "there", link: resetUrl, minutes: 60 }
+      });
+      if (delivered) {
+        console.log(`[Password Reset Email] Sent to ${maskLoginIdentifier(email)}.`);
+        return { delivered: true };
       }
+    } catch (error) {
+      lastError = error;
+      console.error(
+        `[Password Reset Email] Attempt ${attempt}/${PASSWORD_RESET_EMAIL_RETRY_ATTEMPTS} failed.`,
+        error?.message || error
+      );
     }
+    if (attempt < PASSWORD_RESET_EMAIL_RETRY_ATTEMPTS) {
+      await wait(400);
+    }
+  }
+
+  if (env.NODE_ENV !== "production") {
+    console.warn("[Password Reset Email] Email delivery failed or not configured.");
+    console.log(`[DEV] Reset URL for ${maskLoginIdentifier(email)}: ${resetUrl}`);
+    return { delivered: false, reason: "dev_fallback" };
   }
 
   throw new AppError(
     "We could not deliver the password reset email. Please try again in a moment.",
     502,
     {
-      provider: "resend",
+      provider: "email",
       reason: "delivery_failed",
-      cause: lastError?.message || "unknown_error"
+      cause: lastError?.message || "not_delivered"
     }
   );
 };
@@ -4177,22 +4144,17 @@ const hashUserPassword = async (password) => {
   return hashPassword(password);
 };
 
+// round 6 (R3): through Admin → Emails (account.welcome): on / off and the words are there; the old words
+// are the default. Phone-only accounts have no real email address.
 const maybeSendWelcomeEmail = async (user) => {
-  if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) {
+  if (!user?.email || isPhoneOnlyEmail(user.email)) {
     return;
   }
 
-  try {
-    const resend = ensureResendClient();
-    await resend.emails.send({
-      from: env.RESEND_FROM_EMAIL,
-      to: user.email,
-      subject: "Welcome to the Freelancer platform",
-      html: `<p>Hi ${user.fullName},</p><p>Thanks for joining the platform as a ${user.role.toLowerCase()}!</p>`
-    });
-  } catch (emailError) {
-    console.warn("Unable to send welcome email via Resend:", emailError);
-  }
+  // Not awaited by the sign-in: a slow mail server never delays the login.
+  Promise.resolve()
+    .then(() => sendEmail(buildWelcomeEmail({ to: user.email, fullName: user.fullName, role: user.role })))
+    .catch((emailError) => console.warn("Unable to send the welcome email:", emailError?.message || emailError));
 };
 
 export const sanitizeUser = (user) => {
@@ -4351,7 +4313,7 @@ const issueAccessToken = (user, activeRole) => {
 export const requestPasswordReset = async (email) => {
   const user = await prisma.user.findUnique({
     where: { email: email.toLowerCase().trim() },
-    select: { id: true, email: true }
+    select: { id: true, email: true, fullName: true }
   });
 
   if (!user) {
@@ -4375,7 +4337,8 @@ export const requestPasswordReset = async (email) => {
   const resetUrl = `${env.FRONTEND_URL || defaultFrontendUrl}/reset-password?token=${resetToken}`;
   const emailResult = await sendPasswordResetEmail({
     email: user.email,
-    resetUrl
+    resetUrl,
+    name: user.fullName
   });
 
   const response = {

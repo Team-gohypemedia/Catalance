@@ -300,7 +300,9 @@ test("agent: service order and hidden services; the budget is never asked; the a
   assert.deepEqual(buttonTitles(out[0]), ["ASAP"], "no budget buttons: straight to the timeline");
   out = await say("", "wa_tl:t1");
   assert.equal((await store.load(PHONE)).draft.timeline, "ASAP");
-  assert.match(bodyOf(out[0]), /Timeline: ASAP/);
+  // round 6 (R5): the price message shows only the chosen price row's time (the client's ASAP is kept on the draft).
+  assert.match(bodyOf(out[0]), /Timeline: 2 to 3 weeks/);
+  assert.doesNotMatch(bodyOf(out[0]), /ASAP/);
   assert.equal((await store.load(PHONE)).draft.budgetRecommended, true, "a budget is recommended instead");
   // An old chat's budget button still works and keeps the admin's amount.
   out = await say("", "wa_bud:b2");

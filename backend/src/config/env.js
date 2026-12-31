@@ -121,7 +121,8 @@ try {
     SMTP_PORT: Number(process.env.SMTP_PORT) || 465,
     SMTP_SECURE: process.env.SMTP_SECURE !== "false",
     SMTP_USER: process.env.SMTP_USER || "info@catalance.in",
-    SMTP_PASS: process.env.SMTP_PASS || "Gohypemedia@2026",
+    // round 6 (R3): no password in the code; set SMTP_PASS in the server .env only
+    SMTP_PASS: process.env.SMTP_PASS || "",
     SMTP_FROM_EMAIL: process.env.SMTP_FROM_EMAIL || "Catalance <info@catalance.in>",
     JWT_SECRET: process.env.JWT_SECRET || "",
     JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || "7d",

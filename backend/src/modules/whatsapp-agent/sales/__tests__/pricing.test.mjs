@@ -222,7 +222,7 @@ test("formatting: Indian grouping, lakh in text, a month, open ended +", () => {
   assert.equal(formatRupees(100000, "hinglish"), "₹1 lakh");
   assert.equal(formatPrice(10000, "month"), "₹10,000 a month");
   assert.equal(formatPrice(10000, "month", "hi"), "₹10,000 प्रति माह");
-  assert.equal(formatPrice(10000, "month", "hinglish"), "₹10,000 per month");
+  assert.equal(formatPrice(10000, "month", "hinglish"), "₹10,000 har mahine"); // round 6 (R5): not English in Hinglish
   assert.equal(formatPrice(10000, "one_time"), "₹10,000");
   assert.equal(formatRangeHigh({ low: 60000, high: 100000, openEnded: true }), "₹1 lakh+");
   assert.equal(formatRangeHigh({ low: 5000, high: 10000, openEnded: false }), "₹10,000");

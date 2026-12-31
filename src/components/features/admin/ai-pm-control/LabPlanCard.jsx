@@ -13,6 +13,19 @@ function TaskIcon({ status }) {
   return <CircleDot className="size-3.5 shrink-0 text-sky-500" aria-hidden="true" />;
 }
 
+// round 6 (R2): "Sold as 2 to 3 weeks (price row) · plan Mon 4 Jan to Mon 25 Jan", as the plan check reads it.
+const SOLD_FROM = { price_table: "price row", given: "set for this run", monthly: "monthly service", default: "no price row for this service" };
+const planDay = (value) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+};
+const soldLine = (project) => {
+  const sold = project?.soldTime;
+  const start = planDay(project?.plan?.startDate);
+  const end = planDay(project?.plan?.endDate);
+  return [sold?.text ? `Sold as “${sold.text}”${SOLD_FROM[sold.from] ? ` (${SOLD_FROM[sold.from]})` : ""}` : "", start && end ? `plan ${start} to ${end}` : ""].filter(Boolean).join(" · ");
+};
+
 /** version: "draft" or "live" in a comparison (whose plan is shown), else "". */
 export default function LabPlanCard({ project, warnings, version = "", defaultOpen = false }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -44,6 +57,7 @@ export default function LabPlanCard({ project, warnings, version = "", defaultOp
                 {project.serviceName || humanize(project.serviceKey) || "Project"} · {phases.length} part{phases.length === 1 ? "" : "s"} · {done} of {tasks.length} tasks done
                 {current ? ` · now: ${current.name}` : ""}
               </span>
+              {soldLine(project) ? <span className="block truncate text-xs text-muted-foreground">{soldLine(project)}</span> : null}
             </span>
             <span className="hidden w-24 sm:block" aria-hidden="true">
               <span className="block h-1.5 overflow-hidden rounded-full bg-muted">

@@ -11,8 +11,10 @@
 //   isPriceHighText(text)          → true for "too expensive", "price is high", "mehenga hai", "thoda kam karo"...
 //   budgetFromText(text)           → a budget the client wrote ("budget 5000", "₹15k", "2 lakh"), or null
 //   smallWordsOf(row)              → the row's "small scope" words (admin), else the built-in ones for its group
-//   singleIncludes({ base, features, max }) → one "what's included" list: the client's features first, then
-//                                      the plan's items, no two items sharing a key word, at most `max` (8)
+//   singleIncludes({ base, features, max }) → one "what's included" list: every feature the client named
+//                                      first (round 6: never dropped, only exact repeats), then the plan's
+//                                      items that share no key word with a kept item, at most `max` (8) unless
+//                                      the client named more
 
 import { rowPrices, substitutesFor } from "./sales/pricing.js";
 
@@ -206,15 +208,39 @@ export const sameKeyWord = (a, b) => {
 
 const cleanItem = (value) => String(value ?? "").replace(/\s+/g, " ").replace(/^[\s•*-]+/, "").trim();
 
-/** The client's features first, then the plan's items; no two sharing a key word; at most `max`. */
+const MAX_NAMED = 12;
+// "6 pages" and "up to 10 pages": a count of the same thing ("page" is too common a word for sameKeyWord).
+const countNoun = (item) => {
+  const noun = String(item ?? "").toLowerCase().match(/\d+\s*\+?\s*([a-z]{3,})/)?.[1];
+  return noun ? noun.replace(/(?:es|s)$/, "") : null;
+};
+const sameCount = (a, b) => {
+  const left = countNoun(a);
+  return Boolean(left) && left === countNoun(b);
+};
+
+/**
+ * The client's features first, then the plan's items; at most `max`. Round 6 (R5): every detail the
+ * client named stays ("Instagram" and "Meta (Facebook, Instagram)" are two things they said; only an exact
+ * repeat goes), up to 12; a plan item that shares a key word with a kept item goes ("12 posts a month"
+ * when they asked for "8 posts").
+ */
 export const singleIncludes = ({ base = [], features = [], max = 8 } = {}) => {
   const out = [];
-  for (const raw of [...(Array.isArray(features) ? features : []), ...(Array.isArray(base) ? base : [])]) {
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  for (const raw of Array.isArray(features) ? features : []) {
+    const item = cleanItem(raw);
+    if (!item || item.length > 80 || out.some((kept) => same(kept, item))) continue;
+    out.push(item);
+    if (out.length >= MAX_NAMED) break;
+  }
+  const limit = Math.max(max, out.length);
+  for (const raw of Array.isArray(base) ? base : []) {
+    if (out.length >= limit) break;
     const item = cleanItem(raw);
     if (!item || item.length > 60) continue;
-    if (out.some((kept) => kept.toLowerCase() === item.toLowerCase() || sameKeyWord(kept, item))) continue;
+    if (out.some((kept) => same(kept, item) || sameKeyWord(kept, item) || sameCount(kept, item))) continue;
     out.push(item);
-    if (out.length >= max) break;
   }
   return out;
 };

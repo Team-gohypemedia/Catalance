@@ -9,6 +9,10 @@
 // Fields: key, label, audience, description, placeholders (besides {name}, {subject}, {message}),
 //   locked (never grouped, cannot be switched off, text not editable: codes, password links, receipts),
 //   codeOnly (sent by code that does not go through sendEmail: listed so the team knows it exists),
+//   editable (round 6, R3: the team may change the subject / text; default = not locked and not codeOnly, and a
+//     locked email can be editable too: it still cannot be switched off or merged),
+//   required (round 6, R3: placeholders always in the text: when the team's text leaves one out, it is added
+//     at the end, e.g. {link} in the password reset email),
 //   defaultEnabled (false = off until the team switches it on), groupable, groupSubject (the merged
 //   email's subject, placeholders {count} {project} {subject}).
 
@@ -23,6 +27,8 @@ const entry = (key, label, audience, description, extra = {}) =>
     placeholders: Object.freeze(extra.placeholders || ["project"]),
     locked: Boolean(extra.locked),
     codeOnly: Boolean(extra.codeOnly),
+    editable: extra.editable !== undefined ? Boolean(extra.editable) && !extra.codeOnly : !extra.locked && !extra.codeOnly, // round 6 (R3)
+    required: Object.freeze(extra.required || []), // round 6 (R3)
     defaultEnabled: extra.defaultEnabled !== false,
     groupable: Boolean(extra.groupable) && !extra.locked,
     groupSubject: extra.groupSubject || null,
@@ -32,8 +38,14 @@ const entry = (key, label, audience, description, extra = {}) =>
 export const EMAIL_CATALOG = Object.freeze([
   // ---- account (never grouped, cannot be switched off)
   entry("account.otp", "Verification code (OTP)", "user", "The one-time code to verify an email or sign in.", { locked: true, placeholders: [] }),
-  entry("account.password_reset", "Password reset link", "user", "The link to set a new password.", { locked: true, codeOnly: true, placeholders: [] }),
-  entry("account.welcome", "Welcome email", "user", "Sent once when a new account is made.", { codeOnly: true, placeholders: [] }),
+  // round 6 (R3): password reset and welcome go through Admin → Emails (words editable; the reset link is always in it)
+  entry("account.password_reset", "Password reset link", "user", "The link to set a new password (valid for 60 minutes). It cannot be switched off; {link} is always in it.", {
+    locked: true,
+    editable: true,
+    placeholders: ["link", "minutes"],
+    required: ["link"],
+  }),
+  entry("account.welcome", "Welcome email", "user", "Sent once when a new account is verified.", { placeholders: ["role"] }),
   entry("client.payment_receipt", "Payment receipt (WhatsApp payments)", "client", "The receipt after the client pays on WhatsApp.", { locked: true, placeholders: [] }),
   entry("account.suspended", "Account suspended", "user", "Sent when an admin suspends an account.", { placeholders: [] }),
 
@@ -91,7 +103,11 @@ export const EMAIL_CATALOG = Object.freeze([
   entry("pm.meeting", "Meeting scheduled or changed (project manager)", "user", "A project manager booked or changed a meeting.", {}),
   entry("appointment.status", "Appointment confirmed, changed or cancelled", "user", "The status of a booked appointment changed.", {}),
   entry("ai_pm.message", "AI project manager message by email", "user", "A message of the AI project manager sent by email (never grouped).", {}),
-  entry("dispute.meeting_reminder", "Dispute meeting reminder", "user", "Ten minutes before a dispute meeting.", { codeOnly: true }),
+  // round 6 (R3): one email per person, words editable; the meeting link is always in it
+  entry("dispute.meeting_reminder", "Dispute meeting reminder", "user", "Ten minutes before a dispute meeting, to the client and the expert (one email each). {link} is always in it.", {
+    placeholders: ["project", "time", "link"],
+    required: ["link"],
+  }),
 
   // ---- team
   entry("team.contact_inquiry", "New contact inquiry (to the team)", "team", "A message from the website contact form. Recipients: Admin → Contact Inquiries → Settings.", { placeholders: [] }),

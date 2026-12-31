@@ -24,7 +24,51 @@ export const REFUND_SOURCE = Object.freeze({
 export const REFUND_MODE = Object.freeze({
   RAZORPAY: "RAZORPAY", // refund the Razorpay payment directly (full or partial)
   PREPAYMENT: "PREPAYMENT", // a WhatsApp 20% not applied to the project yet: the WhatsApp flow's own refund (full only)
+  // round 6 (R1): a payment Razorpay no longer refunds (older than 180 days): the team sends the money by bank
+  // transfer and records it here (nothing goes through Razorpay; the row is PROCESSED at once).
+  BANK_TRANSFER: "BANK_TRANSFER",
 });
+
+// ------------------------------------------------------------------ round 6 (R1): Razorpay's answers in plain words
+// Razorpay refunds a payment only within 180 days of it (its own rule). It answers e.g. "Payment older than 180 days".
+export const RAZORPAY_REFUND_WINDOW_DAYS = 180;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const TOO_OLD_WORDS = /\b180\s*-?\s*days?\b|\b(?:older|more) than\s+(?:6|six)\s+months?\b/i;
+
+/** Razorpay's words say the payment is past its refund window (180 days). */
+export const isTooOldRazorpayText = (text) => TOO_OLD_WORDS.test(String(text || ""));
+
+/** The payment (paid at `paidAt`) is more than 180 days old at `nowMs`. Unknown date: false. */
+export const isPastRefundWindow = (paidAt, nowMs = Date.now()) => {
+  const at = paidAt instanceof Date ? paidAt.getTime() : paidAt ? new Date(paidAt).getTime() : NaN;
+  return Number.isFinite(at) && Number(nowMs) - at > RAZORPAY_REFUND_WINDOW_DAYS * DAY_MS;
+};
+
+/** "test" | "live" | "unknown" from the Razorpay key id (never returns or logs the key); null when no key is set. */
+export const razorpayKeyMode = (keyId) => {
+  const key = String(keyId || "").trim();
+  if (!key) return null;
+  if (/^rzp_test_/i.test(key)) return "test";
+  if (/^rzp_live_/i.test(key)) return "live";
+  return "unknown";
+};
+
+export const KEY_MODE_LABELS = Object.freeze({ test: "Test keys", live: "Live keys", unknown: "Keys of an unknown type" });
+
+/**
+ * Why Razorpay refused a refund (a 4xx answer to payments.refund), as one of our codes, or null when the words are
+ * not known: too_old | already_refunded | over_refund | razorpay_not_found | razorpay_auth_failed.
+ */
+export const classifyRazorpayRefundError = (error) => {
+  const status = Number(error?.statusCode);
+  const words = String(error?.error?.description || error?.description || "");
+  if (isTooOldRazorpayText(words)) return "too_old";
+  if (/fully refunded|already (?:been )?refunded/i.test(words)) return "already_refunded";
+  if (/greater than|exceeds|more than (?:the )?(?:amount|captured|refundable)/i.test(words)) return "over_refund";
+  if (/does not exist/i.test(words) || status === 404) return "razorpay_not_found";
+  if (status === 401 || status === 403 || /authentication failed/i.test(words)) return "razorpay_auth_failed";
+  return null;
+};
 
 export const REFUND_KIND = Object.freeze({ FULL: "FULL", PARTIAL: "PARTIAL" });
 
@@ -146,13 +190,17 @@ export const isDefiniteRazorpayRejection = (error) => {
   return Number.isFinite(code) && code >= 400 && code < 500;
 };
 
-/** Plain client text (no dashes, Indian English): amount, reason, 5 to 7 working days. */
-export const buildClientRefundNotice = ({ amountPaise, projectTitle, reason } = {}) => {
+/** Plain client text (no dashes, Indian English): amount, reason, 5 to 7 working days (bank transfer: 1 to 2). */
+export const buildClientRefundNotice = ({ amountPaise, projectTitle, reason, mode = null } = {}) => {
   const title = String(projectTitle || "").trim() || "your project";
   const cleanReason = String(reason || "").replace(/\s+/g, " ").trim().replace(/[.!\s]+$/, "");
+  // round 6 (R1): a refund the team sent by bank transfer (Razorpay no longer refunds the payment).
+  const bank = mode === REFUND_MODE.BANK_TRANSFER;
   return {
     title: "Your refund is on its way",
-    message: `We have refunded ${formatInrPaise(amountPaise)} for "${title}".${cleanReason ? ` Reason: ${cleanReason}.` : ""} The money will reach your account in 5 to 7 working days.`,
+    message: `We have refunded ${formatInrPaise(amountPaise)} for "${title}"${bank ? " by bank transfer" : ""}.${cleanReason ? ` Reason: ${cleanReason}.` : ""} ${
+      bank ? "The money will reach your bank account in 1 to 2 working days." : "The money will reach your account in 5 to 7 working days."
+    }`,
   };
 };
 

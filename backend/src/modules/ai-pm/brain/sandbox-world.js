@@ -270,10 +270,12 @@ export const createSandboxPrisma = ({ now = () => new Date() } = {}) => {
  * Puts the sample project, its three people, the accepted proposal and the project chat into the fake
  * client. `customSop` ({ phases:[{id,name}], tasks:[{id,title,phase}] }) is the agreed step list, so the
  * plan follows the service chosen in the Test lab whatever the title says.
+ * Round 6 (R2): `soldTime` (projects/sold-time.js shape) is kept with the proposal like a WhatsApp sale keeps it
+ * (proposalJson.contextSnapshot.soldTime), so the plan fits it as it would on a real project.
  */
 export const seedSandboxProject = async (
   prisma,
-  { title, serviceKey = null, serviceName = null, description = "", deliverables = [], timeline = "6 weeks", customSop = null, hiredAt = new Date() } = {}
+  { title, serviceKey = null, serviceName = null, description = "", deliverables = [], timeline = "6 weeks", customSop = null, hiredAt = new Date(), soldTime = null } = {}
 ) => {
   const { client, expert, pm } = SANDBOX_PEOPLE;
   for (const person of [client, expert, pm]) await prisma.user.create({ data: { ...person, roles: [person.role] } });
@@ -289,7 +291,7 @@ export const seedSandboxProject = async (
       projectOverview: null,
       serviceType: serviceName,
       serviceKey,
-      proposalJson: { scope: description, deliverables: [...deliverables] },
+      proposalJson: { scope: description, deliverables: [...deliverables], ...(soldTime ? { contextSnapshot: { soldTime: { ...soldTime } } } : {}) },
       customSop,
       isSopApprovedByPM: Boolean(customSop),
       ownerId: client.id,

@@ -17,49 +17,69 @@ import {
   updateUserProfile
 } from "../modules/users/user.service.js";
 import { AppError } from "../utils/app-error.js";
+// round 6 (R3): attempt limit + lockout on every OTP check, rate limit on every OTP / reset email send
+import {
+  getOtpGuard,
+  otpIdentifierKey,
+  otpPhoneKey,
+  readClientIp,
+  runGuardedOtpSend,
+  runGuardedOtpVerify
+} from "../lib/otp-guard.js";
+
+const guardVerify = (req, identifier, run, invalidMessage) =>
+  runGuardedOtpVerify({ guard: getOtpGuard(), AppErrorClass: AppError, identifier, ip: readClientIp(req), run, invalidMessage });
+const guardSend = (req, identifier, run) =>
+  runGuardedOtpSend({ guard: getOtpGuard(), AppErrorClass: AppError, identifier, ip: readClientIp(req), run });
+const emailKeyOf = (req) => otpIdentifierKey("email", req.body?.email);
 
 export const signupHandler = asyncHandler(async (req, res) => {
-  const result = await registerUser(req.body);
+  const result = await guardSend(req, emailKeyOf(req), () => registerUser(req.body));
   res.status(201).json({ data: result });
 });
 
 export const verifyOtpHandler = asyncHandler(async (req, res) => {
   const { email, otp } = req.body;
-  const authPayload = await verifyUserOtp({ email, otp });
+  // A missing account answers like a wrong code (never tells whether the email is registered).
+  const authPayload = await guardVerify(req, emailKeyOf(req), () => verifyUserOtp({ email, otp }), "Invalid verification code");
   res.json({ data: authPayload });
 });
 
 export const resendOtpHandler = asyncHandler(async (req, res) => {
   const { email } = req.body;
-  const result = await resendOtp(email);
+  const result = await guardSend(req, emailKeyOf(req), () => resendOtp(email));
   res.json({ data: result });
 });
 
 export const requestEmailSigninOtpHandler = asyncHandler(async (req, res) => {
-  const result = await requestEmailSigninOtp(req.body);
+  const result = await guardSend(req, emailKeyOf(req), () => requestEmailSigninOtp(req.body));
   res.json({ data: result });
 });
 
 export const verifyEmailSigninOtpHandler = asyncHandler(async (req, res) => {
-  const authPayload = await verifyEmailSigninOtp(req.body);
+  const authPayload = await guardVerify(req, emailKeyOf(req), () => verifyEmailSigninOtp(req.body));
   res.json({ data: authPayload });
 });
 
 export const requestWhatsappOtpHandler = asyncHandler(async (req, res) => {
-  const result = await requestWhatsappOtp({
-    ...req.body,
-    requestIp: req.ip,
-    currentUserId: req.user?.sub || req.user?.id || null
-  });
+  const result = await guardSend(req, otpPhoneKey(req.body), () =>
+    requestWhatsappOtp({
+      ...req.body,
+      requestIp: readClientIp(req),
+      currentUserId: req.user?.sub || req.user?.id || null
+    })
+  );
   res.json({ data: result });
 });
 
 export const verifyWhatsappOtpHandler = asyncHandler(async (req, res) => {
-  const authPayload = await verifyWhatsappOtp({
-    ...req.body,
-    requestIp: req.ip,
-    currentUserId: req.user?.sub || req.user?.id || null
-  });
+  const authPayload = await guardVerify(req, otpPhoneKey(req.body), () =>
+    verifyWhatsappOtp({
+      ...req.body,
+      requestIp: readClientIp(req),
+      currentUserId: req.user?.sub || req.user?.id || null
+    })
+  );
   res.json({ data: authPayload });
 });
 
@@ -221,7 +241,7 @@ export const updateOnboardingProgressHandler = asyncHandler(async (req, res) => 
 
 export const forgotPasswordHandler = asyncHandler(async (req, res) => {
   const { email } = req.body;
-  const result = await requestPasswordReset(email);
+  const result = await guardSend(req, otpIdentifierKey("reset", email), () => requestPasswordReset(email));
   res.json({ data: result });
 });
 

@@ -44,6 +44,57 @@ export const newRefundKey = (random = Math.random, now = Date.now) => {
   return `rf_${now().toString(36)}${part()}${part()}`;
 };
 
+// ------------------------------------------------------------------ round 6 (R1)
+// A payment Razorpay no longer refunds (older than 180 days): the team sends the money by bank transfer and records
+// it here with the bank's reference (UTR). The server says which payments allow it (canRecordBankRefund).
+export const BANK_REFERENCE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 /_-]{3,59}$/;
+
+/** True when this payment is refunded by recording a bank transfer (not through Razorpay). */
+export const isBankRefundPayment = (payment) => Boolean(payment?.canRecordBankRefund) && !payment?.inProgress;
+
+/** Payments Razorpay no longer refunds that can be recorded as refunded by bank transfer. */
+export const bankRefundPayments = (overview) =>
+  (Array.isArray(overview?.payments) ? overview.payments : []).filter(
+    (payment) => isBankRefundPayment(payment) && Number(payment?.bankRefundablePaise || 0) >= MIN_REFUND_PAISE
+  );
+
+/** What is left to refund on this payment, the way it is refunded (Razorpay or bank transfer), in paise. */
+export const refundableAmountOf = (payment) =>
+  Math.round(Number(isBankRefundPayment(payment) ? payment?.bankRefundablePaise : payment?.refundablePaise) || 0);
+
+/** The payment's own line under it: why it can't be refunded now, or "" when it can (the server's words first). */
+export const paymentReasonText = (payment) => {
+  if (!payment) return "";
+  if (typeof payment.statusText === "string") return payment.statusText;
+  if (payment.inProgress) return "A refund of this payment is being processed.";
+  if (payment.problemText) return String(payment.problemText);
+  const amount = Number(payment.amountPaise || 0);
+  if (amount > 0 && Number(payment.refundedPaise || 0) >= amount) return "Already fully refunded.";
+  return "";
+};
+
+/** Right side of a payment row: "₹5,900 can be refunded", "Bank transfer only", "Already refunded"... */
+export const paymentStateLabel = (payment) => {
+  if (!payment) return "";
+  if (payment.inProgress) return "Refund being sent";
+  if (Number(payment.refundablePaise || 0) >= MIN_REFUND_PAISE && !payment.problem && !payment.amountFromRecords) {
+    return `${formatInrPaise(payment.refundablePaise)} can be refunded`;
+  }
+  if (isBankRefundPayment(payment) && Number(payment.bankRefundablePaise || 0) >= MIN_REFUND_PAISE) {
+    return `${formatInrPaise(payment.bankRefundablePaise)} by bank transfer`;
+  }
+  const amount = Number(payment.amountPaise || 0);
+  if (payment.prepaymentStatus === "REFUNDED" || (amount > 0 && Number(payment.refundedPaise || 0) >= amount)) return "Already refunded";
+  return payment.problem ? "Can't refund here" : "Refunded";
+};
+
+/** "Razorpay: Live keys" for the panel (the mode only; the server never sends the key). */
+export const keyModeLine = (overview) => {
+  const keys = overview?.razorpayKeys;
+  if (!keys || !keys.label) return "";
+  return `Razorpay on this server: ${keys.label}`;
+};
+
 /** Payments that can be refunded now. */
 export const refundablePayments = (overview) =>
   (Array.isArray(overview?.payments) ? overview.payments : []).filter(
@@ -74,12 +125,13 @@ export const paymentAmountLabel = (payment) => {
 };
 
 /**
- * Checks the dialog's fields. mode = "full" | "partial".
- * → { ok: true, amountPaise, full } or { ok: false, error }
+ * Checks the dialog's fields. mode = "full" | "partial". A bank transfer record also needs the bank's reference.
+ * → { ok: true, amountPaise, full, reason, bank, bankReference } or { ok: false, error }
  */
-export const validateRefundForm = ({ payment, mode, amountText, reason }) => {
+export const validateRefundForm = ({ payment, mode, amountText, reason, bankReference = "" }) => {
   if (!payment) return { ok: false, error: "Choose the payment to refund." };
-  const refundable = Math.round(Number(payment.refundablePaise || 0));
+  const bank = isBankRefundPayment(payment);
+  const refundable = refundableAmountOf(payment);
   if (refundable < MIN_REFUND_PAISE) return { ok: false, error: "Nothing is left to refund on this payment." };
   const full = mode !== "partial" || Boolean(payment.fullOnly);
   let amountPaise = refundable;
@@ -92,7 +144,12 @@ export const validateRefundForm = ({ payment, mode, amountText, reason }) => {
   const cleanReason = String(reason || "").replace(/\s+/g, " ").trim();
   if (cleanReason.length < REASON_MIN_LENGTH) return { ok: false, error: "Write the reason. The client sees it." };
   if (cleanReason.length > REASON_MAX_LENGTH) return { ok: false, error: `Keep the reason under ${REASON_MAX_LENGTH} letters.` };
-  return { ok: true, amountPaise, full: full || amountPaise === refundable, reason: cleanReason };
+  if (!bank) return { ok: true, amountPaise, full: full || amountPaise === refundable, reason: cleanReason };
+  const reference = String(bankReference || "").replace(/\s+/g, " ").trim();
+  if (!BANK_REFERENCE_PATTERN.test(reference)) {
+    return { ok: false, error: "Enter the bank transfer reference (UTR): 4 to 60 letters or numbers." };
+  }
+  return { ok: true, amountPaise, full: full || amountPaise === refundable, reason: cleanReason, bank: true, bankReference: reference };
 };
 
 /** What the refund will change, in plain words for the team (shown before Confirm). */
@@ -102,6 +159,17 @@ export const describeRefundEffect = ({ payment, amountPaise }) => {
     return "This 20% was paid on WhatsApp before an expert was hired, so it is refunded in full. The project's paid total does not change.";
   }
   const completes = Number(payment.ledgerRefundedPaise || 0) + Number(amountPaise || 0) >= Number(payment.amountPaise || 0);
+  // round 6 (R1): a bank transfer the team already sent (Razorpay no longer refunds this payment)
+  const bankNote = isBankRefundPayment(payment)
+    ? "Razorpay no longer refunds this payment, so send the money by bank transfer first. This only records it: nothing goes through Razorpay. "
+    : "";
+  if (bankNote) {
+    return `${bankNote}${
+      payment.countedInSpent && completes && Number(payment.baseAmount || 0) > 0
+        ? `The whole payment goes back, so the client's paid total goes down by ${formatInrPaise(Number(payment.baseAmount) * 100)} (before GST).`
+        : "A part refund: the payment plan and the client's paid total stay the same."
+    }`;
+  }
   if (payment.countedInSpent && completes && Number(payment.baseAmount || 0) > 0) {
     return `The whole payment goes back, so the client's paid total goes down by ${formatInrPaise(Number(payment.baseAmount) * 100)} (before GST)${
       payment.installment ? ` and part ${payment.installment} shows as due again` : ""
@@ -112,6 +180,10 @@ export const describeRefundEffect = ({ payment, amountPaise }) => {
 
 export const CLIENT_NOTICE_NOTE =
   "The client gets the amount and your reason by email, WhatsApp and in the app. Money reaches them in 5 to 7 working days. Expert payouts are not changed.";
+
+// round 6 (R1)
+export const BANK_NOTICE_NOTE =
+  "The client gets the amount and your reason by email, WhatsApp and in the app, and is told it was sent by bank transfer (1 to 2 working days). Expert payouts are not changed.";
 
 const readJson = async (response) => {
   const payload = await response.json().catch(() => null);

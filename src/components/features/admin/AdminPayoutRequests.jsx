@@ -60,6 +60,10 @@ const RequestPartsList = ({ request, className = "" }) => {
   if (!request?.projectId) {
     return <p className={`text-[11px] text-amber-600 dark:text-amber-400 ${className}`}>No project: an older general request.</p>;
   }
+  // round 6 (R1): internal projects pay no payout (approve / paid are refused by the server)
+  if (request?.internalProject) {
+    return <p className={`text-[11px] text-amber-600 dark:text-amber-400 ${className}`}>Internal project: no payout. Reject this request.</p>;
+  }
   if (!parts.length) {
     return (
       <p className={`text-[11px] text-amber-600 dark:text-amber-400 ${className}`}>
@@ -440,7 +444,8 @@ export const AdminPayoutRequestsContent = () => {
                             <div className="flex items-center gap-1.5">
                               <Button
                                 size="sm"
-                                disabled={processingId === req.id}
+                                disabled={processingId === req.id || Boolean(req.internalProject)}
+                                title={req.internalProject ? "Internal project: no payout" : undefined}
                                 onClick={() => handleUpdateStatus(req.id, "APPROVED")}
                                 className="h-8 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs px-3"
                               >
@@ -469,7 +474,8 @@ export const AdminPayoutRequestsContent = () => {
                           {(req.status === "PENDING" || req.status === "APPROVED") && (
                             <Button
                               size="sm"
-                              disabled={processingId === req.id}
+                              disabled={processingId === req.id || Boolean(req.internalProject)}
+                              title={req.internalProject ? "Internal project: no payout" : undefined}
                               onClick={() => handleUpdateStatus(req.id, "PAID")}
                               className="h-8 w-full rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs px-3 mt-1"
                             >
@@ -626,6 +632,7 @@ export const AdminPayoutRequestsContent = () => {
                 <>
                   <Button
                     type="button"
+                    disabled={Boolean(selectedReq.internalProject)}
                     onClick={() => {
                       handleUpdateStatus(selectedReq.id, "APPROVED");
                       setSelectedReq(null);
@@ -636,6 +643,7 @@ export const AdminPayoutRequestsContent = () => {
                   </Button>
                   <Button
                     type="button"
+                    disabled={Boolean(selectedReq.internalProject)}
                     onClick={() => {
                       handleUpdateStatus(selectedReq.id, "PAID");
                       setSelectedReq(null);

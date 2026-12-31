@@ -110,7 +110,10 @@ test("routes: a script run carries checks; the last Run all is saved and read ba
     assert.equal(plain.checks, undefined);
     assert.equal(calls[0].scenarioId, undefined);
     const checked = await call("POST", "/simulate", { scenarioId: "first-day", serviceKey: "seo" });
-    assert.equal(calls[1].soldTimeline, "6 weeks");
+    // round 6 (R2): no fixed "6 weeks" any more; the run sells the project at the service's own price row.
+    assert.equal(calls[1].soldTimeline, undefined);
+    assert.equal(typeof calls[1].getPriceTable, "function");
+    assert.equal(typeof calls[1].getBotTexts, "function");
     assert.ok(checked.checks.length >= 3);
 
     assert.equal(await call("GET", "/simulate/last"), null);

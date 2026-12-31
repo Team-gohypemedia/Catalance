@@ -209,7 +209,9 @@ test("review: a change round that changed nothing gets only the price and Accept
   out = await run.say("make it 1 month");
   assert.equal(run.platform.box.created.length, 0, "a real change shows the summary again");
   assert.ok(out.some((entry) => atPrice(entry)));
-  assert.match(allText(out), /1 month/);
+  assert.equal((await run.session()).draft.timeline, "1 month", "the change is saved");
+  // round 6 (R5): the price message shows only the chosen price row's time, never a second one.
+  assert.doesNotMatch(allText(out), /1 month/);
 });
 
 // ================================================================== 3. no dashes, no emojis
@@ -355,7 +357,9 @@ test("money rules: the payment, refund and rounds lines come from Bot Control Me
   assert.doesNotMatch(text, /[–—]/);
 });
 
-test("options: fitted to the client by one model call with their answers; the prices stay the table's", async () => {
+// round 6 (R5): what's included is the price row's own list plus what the client named; no model call rewrites it
+// (the senior found it added an enquiry form and location maps nobody asked for).
+test("options: what's included is never rewritten by a model call; the client's words are in it; the prices stay the table's", async () => {
   const calls = [];
   const llm = {
     complete: async (args) => {
@@ -367,9 +371,9 @@ test("options: fitted to the client by one model call with their answers; the pr
   const run = setup({ llm });
   const out = await toSummary(run);
   const tailor = calls.filter((prompt) => /Write the two short/.test(prompt));
-  assert.ok(tailor.length >= 1, "the list of what's included is fitted (one call per language shown)");
-  assert.match(tailor[0], /cake ordering/, "what the client asked for");
+  assert.equal(tailor.length, 0, "no model call for the list of what's included");
   const card = allText(out);
+  assert.match(card, /cake ordering/i, "what the client asked for");
   assert.match(card, /₹[\d,]+/, "the table's prices");
   assert.doesNotMatch(card, /[–—]|\p{Extended_Pictographic}/u);
 });

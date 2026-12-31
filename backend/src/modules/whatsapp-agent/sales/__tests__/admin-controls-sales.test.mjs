@@ -470,7 +470,8 @@ const callRoute = (router, url) =>
 
 test("no dashes or emojis: proposal title, summary, template params", () => {
   assert.equal(buildProposalTitle({ brief: { businessName: "Brew Point" }, serviceTitle: "Website Development" }), "Website Development for Brew Point");
-  assert.match(buildProposalTitle({ brief: { business: "restaurant" }, serviceTitle: "Website Development" }), /^Website Development for your restaurant/);
+  // round 6 (R5): no business name → the business type and the service.
+  assert.equal(buildProposalTitle({ brief: { business: "restaurant" }, serviceTitle: "Website Development" }), "Restaurant: Website Development");
   assert.doesNotMatch(salesBuiltIn("sales.summary", "en"), DASH_RE);
   assert.doesNotMatch(getAnswer("payment_plan", "hinglish"), /\d-\d/);
   assert.equal(toClientText("Payment received ✅ – Sweet Crumbs"), "Payment received: Sweet Crumbs");

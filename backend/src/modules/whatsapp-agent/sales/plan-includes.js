@@ -3,8 +3,9 @@
 // Pure: no Prisma, env or network; the one model call goes through the caller's `ask`.
 //
 //   includesKeyFor(options, brief)                       → OPTION_INCLUDES key ("website" uses MUST_HAVES)
-//   defaultIncludes({ row, key, business, text, answers, language, accepted, minItems })
+//   defaultIncludes({ row, key, business, text, answers, language, accepted, minItems, rowOnly })
 //                                                        → { basic: string[], recommended: string[] } (≤ 5 each)
+//                                                          rowOnly (round 6): the row's own lists only, never code lists
 //   namedFeatures(texts)                                 → up to 3 features the client named ("photo gallery")
 //   tailorIncludes({ base, key, ..., ask, timeoutMs })   → Promise<{ basic, recommended, by: "ai" | "fallback" }>, never throws
 //   formatIncludes(lists, language)                      → { basic: "a, b", recommended: "all that + c" | "a, d, c" }
@@ -193,12 +194,28 @@ const honourPlatform = (items, platform, lang) => {
  * what the client said (bakery, ad platform); `accepted` = items the client already accepted (Sales Bot
  * recommendation, they replace the code's Basic). `minItems` pads code lists with every-plan parts.
  */
-export const defaultIncludes = ({ row = null, key = null, business = null, text = "", answers = null, language = "en", accepted = null, minItems = 0 } = {}) => {
+export const defaultIncludes = ({ row = null, key = null, business = null, text = "", answers = null, language = "en", accepted = null, minItems = 0, rowOnly = false } = {}) => {
   const lang = normalizeLanguage(language);
   const texts = [String(text ?? ""), ...answerTexts(answers)].filter((s) => s.trim());
   const salesService = toSalesService(row?.service);
   const listKey = key || includesKeyFor({ service: row?.service, salesService }, { services: salesService ? [salesService] : [] });
   const platform = listKey === "ads" ? adsPlatformOf(texts) : null;
+
+  // Round 6 (R5, senior's 31 Dec review): "What's included" is the chosen price row's own list (Admin →
+  // Sales Bot → Prices → "What Basic includes" / "What Recommended includes") plus what the client named
+  // (added by the caller). No business-type lists ("an enquiry form", "location maps" for a real estate
+  // site) and no padding. Recommended without its own list = the row's Basic list; empty lists when the
+  // row has none. Ads still follow the platform the client named.
+  if (rowOnly) {
+    const own = rowIncludesOf(row);
+    let basic = own.basic;
+    let recommended = own.recommended.length ? own.recommended : own.basic;
+    if (listKey === "ads") {
+      basic = honourPlatform(basic, platform, lang);
+      recommended = honourPlatform(recommended, platform, lang);
+    }
+    return { basic: basic.slice(0, MAX_INCLUDES), recommended: recommended.slice(0, MAX_INCLUDES) };
+  }
 
   let basic;
   let recommended;

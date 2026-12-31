@@ -36,7 +36,9 @@ const draftFrom = (data) => ({
 
 const EmailRow = ({ item, draft, onChange, onTest, testing }) => {
   const [open, setOpen] = useState(false);
-  const editable = !item.locked && !item.codeOnly;
+  // round 6 (R3): the server says which emails have editable words (a locked one can: the password reset)
+  const editable = typeof item.editable === "boolean" ? item.editable : !item.locked && !item.codeOnly;
+  const required = Array.isArray(item.required) ? item.required : [];
   const value = draft || {};
   return (
     <div className="rounded-xl border p-4">
@@ -59,7 +61,7 @@ const EmailRow = ({ item, draft, onChange, onTest, testing }) => {
         <div className="flex items-center gap-3">
           <Switch
             checked={item.locked ? true : Boolean(value.enabled)}
-            disabled={!editable}
+            disabled={!editable || item.locked}
             onCheckedChange={(checked) => onChange({ ...value, enabled: checked })}
             aria-label={`Send "${item.label}"`}
           />
@@ -75,6 +77,7 @@ const EmailRow = ({ item, draft, onChange, onTest, testing }) => {
           <p className="text-xs text-muted-foreground">
             Leave a field empty to keep the words the code writes. Placeholders: {item.placeholders.filter((name) => name !== "count").map((name) => `{${name}}`).join(" ")}
             {" "}({"{message}"} is the email&apos;s own text).
+            {required.length ? ` ${required.map((name) => `{${name}}`).join(" ")} is always in the email: if the text leaves it out, it is added at the end.` : ""}
           </p>
           <div className="space-y-1">
             <label className="text-sm font-medium">Subject</label>

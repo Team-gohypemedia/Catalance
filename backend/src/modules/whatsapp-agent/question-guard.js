@@ -41,9 +41,24 @@ const BUDGET_ASK_RE = new RegExp(
     String.raw`\b(how much|what amount|what kind of money)\b[^?.!\n]{0,40}\b(spend|invest|pay|afford|set aside|allocate|comfortable)\b`,
     String.raw`\bprice range\b[^?.!\n]{0,30}\b(in mind|you have|looking|comfortable|prefer)\b`,
     String.raw`\bwhat('?s| is) your (price )?range\b`,
+    // round 6 (R4): "What range are you comfortable with?", "kis range mein?"
+    String.raw`\bwhat (price )?range\b[^?.!\n]{0,30}\b(comfortable|works?|fits?|in mind|afford|suits?)\b`,
+    String.raw`\bkis (price )?range\b`,
     String.raw`\b(kitna|kitne|kitni)\b[^?.!\n]{0,25}\b(invest|kharch|kharcha|spend|afford|laga sakte|lagana|de sakte|dena chahenge|ka budget)\b`,
     String.raw`\b(kitne|kitna)\s+(tak|rupay|rupaye|paise tak)\b`,
     "कितना (खर्च|इन्वेस्ट|लगा सकते)|कितने (पैसे|रुपये) (लगा|खर्च)",
+  ].join("|"),
+  "i"
+);
+// round 6 (R4): the budget asked without a question mark ("I just need to know your budget.", "Please share
+// your budget", "apna budget batayein", "अपना बजट बताइए"), found in the saved test "Enquiry automation".
+const BUDGET_REQUEST_RE = new RegExp(
+  [
+    String.raw`\b(need|want|like|have|got|love) to (know|understand|hear)\b[^.!?\n]{0,40}\b(budget|price range|how much you)\b`,
+    String.raw`\b(tell|share|send|give|let|mention|confirm|provide|drop|know)\s+(me\s+|us\s+)?(know\s+)?(about\s+)?(your|the|ur|an?)\s+(approx(imate)?\s+|rough\s+|estimated\s+|expected\s+|total\s+|project\s+|overall\s+|ideal\s+)?budget\b`,
+    String.raw`\b(your|the|apna|apne|aapka|aapke)\s+budget\b[^.!?\n]{0,25}\b(batao|bataiye|bataye|batayein|bata do|bata dijiye|bataen|share karein|share kijiye|share karo|bhejein|bhejo|please|pls)\b`,
+    String.raw`\bbudget\s+(batao|bataiye|bataye|batayein|bata do|bata dijiye|bataen|share karein|share kijiye|share karo|kya hai|kitna hai|kya rahega|kitna rahega)\b`,
+    "बजट (बताइए|बताओ|बताएं|बताएँ|बता दीजिए|क्या है|कितना)",
   ].join("|"),
   "i"
 );
@@ -62,8 +77,32 @@ export const questionSentences = (text) => {
 /** True when `text` asks for the money for the ads themselves (allowed), not the project's budget. */
 export const isAdSpendText = (text) => isAdSpendQuestion({ text: oneLine(text) }) || AD_SPEND_HINGLISH_RE.test(oneLine(text));
 
-/** The sentence of `text` that asks the budget, or "" (an ad spend question is fine). */
-export const budgetAskIn = (text) => questionSentences(text).find((sentence) => BUDGET_ASK_RE.test(sentence) && !isAdSpendText(sentence)) || "";
+/** Every sentence of `text` (split at . ? ! । and line breaks). */
+const allSentences = (text) => (String(text ?? "").match(/[^.?!।\n]+[.?!।]*/g) || []).map(oneLine).filter(Boolean);
+
+/**
+ * The sentence of `text` that asks the budget, or "" (an ad spend question is fine): a question about it,
+ * or (round 6, R4) a sentence that asks for it without a question mark ("I just need to know your budget.").
+ */
+export const budgetAskIn = (text) =>
+  questionSentences(text).find((sentence) => BUDGET_ASK_RE.test(sentence) && !isAdSpendText(sentence)) ||
+  allSentences(text).find((sentence) => BUDGET_REQUEST_RE.test(sentence) && !isAdSpendText(sentence)) ||
+  "";
+
+/**
+ * round 6 (R4): `text` without the sentences that ask the budget (a free AI answer to a side question must
+ * not ask it either). The text itself when nothing asks it; "" when every sentence did.
+ */
+export const withoutBudgetAsk = (text) => {
+  const value = String(text ?? "");
+  // Only a sentence that asks: a question about the budget, or a request for it ("The price depends on
+  // your budget." stays).
+  const asks = (sentence) => !isAdSpendText(sentence) && ((/[?？]/.test(sentence) && BUDGET_ASK_RE.test(sentence)) || BUDGET_REQUEST_RE.test(sentence));
+  const lines = value.split("\n");
+  const kept = lines.map((line) => (line.match(/[^.?!।]+[.?!।]*\s*/g) || [line]).filter((sentence) => !asks(sentence)).join("").trim());
+  if (kept.every((line, index) => line === lines[index].trim())) return value;
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+};
 
 /** True when a question (a service question's text, or the bot's question) asks the budget. */
 export const isBudgetAsk = (text) => Boolean(budgetAskIn(text));

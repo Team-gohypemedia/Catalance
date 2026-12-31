@@ -35,8 +35,9 @@ export const STEP_KINDS = Object.freeze({
   approve: { label: "Client approves", hint: "Approves the part waiting for approval", icon: CheckCheck, api: { action: "approve" } },
   // "pay": as the first step the client pays the first 20% before an expert is hired (WS-E); later the client
   // pays the open payment link (WS-D, a made-up Razorpay in the lab).
-  pay: { label: "Client pays", hint: "First step: the 20% before an expert is hired. Later: the open payment link (no real money)", icon: CreditCard, api: { action: "pay" } },
-  hire: { label: `${EXPERT_NAME} (expert) is hired`, short: "Expert is hired", hint: "Joins the same chat with the brief", icon: UserPlus, api: { action: "hire" } },
+  // round 6 (R2): the first payment also shows the Sales Bot's expert cards and "Let us choose for you".
+  pay: { label: "Client pays", hint: "First step: the 20% before an expert is hired, then the WhatsApp expert cards. Later: the open payment link (no real money)", icon: CreditCard, api: { action: "pay" } },
+  hire: { label: `${EXPERT_NAME} (expert) accepts and joins the chat`, short: "Expert accepts", hint: "The first expert to accept joins the same chat with the brief", icon: UserPlus, api: { action: "hire" } },
 });
 
 export const ADD_STEP_ORDER = ["client", "expert", "daily", "followup", "evening", "approve", "pay", "hire"];
@@ -77,7 +78,7 @@ export const fromApiSteps = (steps) => (Array.isArray(steps) ? steps.map(fromApi
 export function stepKindOf(step, scriptStep) {
   if ((step.actor === "client" || step.actor === "expert") && step.text) return step.actor;
   const label = step.label.toLowerCase();
-  if (/is hired|joins the project/.test(label)) return "hire"; // WS-E
+  if (/is hired|joins the project|joins the same chat/.test(label)) return "hire"; // WS-E, round 6 (R2)
   if (/\bpays\b|payment/.test(label)) return "pay"; // WS-E first 20%, WS-D payment link
   if (/approv/.test(label)) return "approve";
   if (/evening/.test(label)) return "evening"; // WS-C
@@ -192,6 +193,11 @@ export const KIND_LABELS = Object.freeze({
   PAYMENT_REMINDER: "Payment reminder",
   HANDOVER: "Handover",
   THANKS: "Thank you",
+  // round 6 (R2): the WhatsApp Sales Bot after the first payment, and the expert joining the chat
+  SALES_PAID: "Payment received (Sales Bot)",
+  EXPERT_CARD: "Expert card (Sales Bot)",
+  EXPERT_CHOICE: "Choose experts or \"Let us choose for you\" (Sales Bot)",
+  EXPERT_NOTICE: "Expert joined the chat",
 });
 
 export const kindLabel = (kind) => KIND_LABELS[String(kind || "").toUpperCase()] || humanize(kind);
@@ -272,6 +278,8 @@ const str = (value) => (value === undefined || value === null ? "" : String(valu
 export function normalizeResult(data) {
   const source = data && typeof data === "object" ? data : {};
   const project = source.project && typeof source.project === "object" ? source.project : {};
+  const sold = source.soldTime && typeof source.soldTime === "object" ? source.soldTime : null;
+  const plan = source.plan && typeof source.plan === "object" ? source.plan : null;
   return {
     project: {
       title: str(project.title),
@@ -280,8 +288,12 @@ export function normalizeResult(data) {
       phases: list(project.phases).map((phase) => ({
         name: str(phase?.name),
         status: str(phase?.status).toUpperCase(),
-        tasks: list(phase?.tasks).map((task) => ({ title: str(task?.title), status: str(task?.status).toUpperCase() })),
+        // round 6 (R2): the due date and "waiting for the client" were dropped here, so the plan card never showed them
+        tasks: list(phase?.tasks).map((task) => ({ title: str(task?.title), status: str(task?.status).toUpperCase(), dueText: str(task?.dueText), waitingForClient: task?.waitingForClient === true })),
       })),
+      // round 6 (R2): what the sample project was sold at (its price row) and the plan's first and last day
+      soldTime: sold ? { text: str(sold.text), days: Number(sold.days) || 0, from: str(sold.from) } : null,
+      plan: plan ? { startDate: str(plan.startDate), endDate: str(plan.endDate) } : null,
     },
     usedAi: Boolean(source.usedAi),
     // Set for a ready-made script run for one service ("Run all"): its pass / fail checks and its steps.
@@ -300,6 +312,7 @@ export function normalizeResult(data) {
         subject: str(message?.subject),
         body: str(message?.body),
         channels: list(message?.channels).map((channel) => str(channel).toUpperCase()),
+        buttons: list(message?.buttons).map(str).filter(Boolean), // round 6 (R2): WhatsApp buttons (Sales Bot)
         trace: message?.trace && typeof message.trace === "object" ? message.trace : null,
       })),
       escalations: list(step?.escalations).filter(Boolean),

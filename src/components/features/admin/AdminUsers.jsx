@@ -39,9 +39,19 @@ import AdminAccountActions, { AdminAccountBadges } from "./AdminAccountActions";
 import AdminAccountTools from "./AdminAccountTools";
 
 const PAGE_SIZE = 12;
+const EMPTY_DIRECTORY_STATS = Object.freeze({ total: 0, completed100: 0, incomplete: 0, workingOnProjects: 0, openToWork: 0 });
+const EMPTY_DIRECTORY_ANALYTICS = Object.freeze({
+  total: 0,
+  avgCompletion: 0,
+  tiers: { "100": 0, "75-99": 0, "50-74": 0, "25-49": 0, "0-24": 0 },
+  steps: {},
+  availability: { OPEN_TO_WORK: 0, ACCEPTING_PROJECTS: 0, BUSY: 0 },
+  services: [],
+});
 const STATUS_FILTERS = ["ALL", "ACTIVE", "PENDING", "SUSPENDED"];
 
 const computeUserOverallProfileCompletion = (user) => {
+  if (user?.directory?.overall) return user.directory.overall; // round 6 (R3): worked out by the server
   if (!user) {
     return { percentage: 0, missingItems: ["Profile photo", "Professional bio", "Services & Skills", "Resume / CV"], isComplete: false };
   }
@@ -139,6 +149,7 @@ const COMPLETION_TIERS = [
 ];
 
 const getFreelancerAvailability = (u) => {
+  if (u?.directory?.availability) return u.directory.availability; // round 6 (R3)
   const fp = u.freelancerProfile || {};
   let pd = {};
   if (typeof u.profileDetails === "string") {
@@ -242,6 +253,7 @@ const buildSummaryCards = (summary = {}, roleFilter) => {
 };
 
 const computeUserOnboardingStats = (user) => {
+  if (user?.directory?.onboarding) return user.directory.onboarding; // round 6 (R3)
   if (!user) return { percentage: 0, stepTitle: "Welcome & Intro", stepId: "welcome", isComplete: false };
 
   const fp = user.freelancerProfile || {};
@@ -394,7 +406,7 @@ const AdminUsers = ({ roleFilter }) => {
   const { authFetch } = useAuth();
   const navigate = useNavigate();
   const [users, setUsers] = useState([]);
-  const [allFreelancers, setAllFreelancers] = useState([]);
+  const [directory, setDirectory] = useState({ stats: null, analytics: null }); // round 6 (R3)
   const [loading, setLoading] = useState(true);
   const [summaryLoading, setSummaryLoading] = useState(true);
   const [error, setError] = useState("");
@@ -467,40 +479,19 @@ const AdminUsers = ({ roleFilter }) => {
     : "View all registered users (Clients, Freelancers, Admins, Subadmins, PMs) and update user roles instantly.";
 
   const summaryCards = useMemo(
-    () => buildSummaryCards(summary, roleFilter),
-    [roleFilter, summary],
+    () => buildSummaryCards(
+      isFreelancerView && directory.stats ? { ...summary, openToWork: directory.stats.openToWork || summary.openToWork } : summary,
+      roleFilter,
+    ),
+    [directory.stats, isFreelancerView, roleFilter, summary],
   );
 
-  const allFreelancersStats = useMemo(() => {
-    if (!isFreelancerView || allFreelancers.length === 0) {
-      return { total: 0, completed100: 0, incomplete: 0, workingOnProjects: 0, openToWork: 0 };
-    }
-
-    let completed100 = 0;
-    let incomplete = 0;
-    let workingOnProjects = 0;
-    let openToWork = 0;
-
-    allFreelancers.forEach((u) => {
-      const overall = computeUserOverallProfileCompletion(u);
-      if (overall.isComplete) completed100++;
-      else incomplete++;
-
-      const activeProj = u.activeProjectsCount ?? (Array.isArray(u.proposals) ? u.proposals.length : 0);
-      if (activeProj > 0) workingOnProjects++;
-
-      const avail = getFreelancerAvailability(u);
-      if (avail !== "BUSY") openToWork++;
-    });
-
-    return {
-      total: allFreelancers.length,
-      completed100,
-      incomplete,
-      workingOnProjects,
-      openToWork,
-    };
-  }, [allFreelancers, isFreelancerView]);
+  // round 6 (R3): the counts come from the server (GET /admin/freelancers/directory), not from a loop over
+  // every freelancer in the browser.
+  const allFreelancersStats = useMemo(
+    () => (isFreelancerView && directory.stats ? directory.stats : EMPTY_DIRECTORY_STATS),
+    [directory.stats, isFreelancerView],
+  );
 
   const allFreelancersSummaryCards = useMemo(() => [
     {
@@ -535,66 +526,10 @@ const AdminUsers = ({ roleFilter }) => {
     },
   ], [allFreelancersStats]);
 
-  // Compute stats across all freelancers
-  const freelancerAnalytics = useMemo(() => {
-    if (!isFreelancerView || allFreelancers.length === 0) {
-      return {
-        total: 0,
-        avgCompletion: 0,
-        tiers: { "100": 0, "75-99": 0, "50-74": 0, "25-49": 0, "0-24": 0 },
-        steps: {},
-        availability: { OPEN_TO_WORK: 0, ACCEPTING_PROJECTS: 0, BUSY: 0 },
-        services: [],
-      };
-    }
-
-    const tiers = { "100": 0, "75-99": 0, "50-74": 0, "25-49": 0, "0-24": 0 };
-    const steps = {};
-    ONBOARDING_STEPS.forEach((s) => { steps[s.id] = 0; });
-    const availability = { OPEN_TO_WORK: 0, ACCEPTING_PROJECTS: 0, BUSY: 0 };
-    const servicesMap = new Map();
-    let totalPercentageSum = 0;
-
-    allFreelancers.forEach((u) => {
-      const stats = computeUserOnboardingStats(u);
-      const pct = stats.percentage;
-      totalPercentageSum += pct;
-
-      if (pct === 100) tiers["100"]++;
-      else if (pct >= 75) tiers["75-99"]++;
-      else if (pct >= 50) tiers["50-74"]++;
-      else if (pct >= 25) tiers["25-49"]++;
-      else tiers["0-24"]++;
-
-      const stepId = stats.isComplete ? "completed" : stats.stepId;
-      steps[stepId] = (steps[stepId] || 0) + 1;
-
-      const availStatus = getFreelancerAvailability(u);
-      availability[availStatus] = (availability[availStatus] || 0) + 1;
-
-      const fp = u.freelancerProfile || {};
-      const userServices = Array.isArray(fp.services) ? fp.services : (Array.isArray(u.services) ? u.services : []);
-      userServices.forEach((s) => {
-        if (s) {
-          const key = String(s).trim();
-          servicesMap.set(key, (servicesMap.get(key) || 0) + 1);
-        }
-      });
-    });
-
-    const uniqueServices = Array.from(servicesMap.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count);
-
-    return {
-      total: allFreelancers.length,
-      avgCompletion: Math.round(totalPercentageSum / Math.max(allFreelancers.length, 1)),
-      tiers,
-      steps,
-      availability,
-      services: uniqueServices,
-    };
-  }, [allFreelancers, isFreelancerView]);
+  const freelancerAnalytics = useMemo(
+    () => (isFreelancerView && directory.analytics ? directory.analytics : EMPTY_DIRECTORY_ANALYTICS),
+    [directory.analytics, isFreelancerView],
+  );
 
   // Main data fetch callback
   const fetchUsers = useCallback(async () => {
@@ -603,11 +538,35 @@ const AdminUsers = ({ roleFilter }) => {
 
     try {
       if (isFreelancerView) {
-        // Fetch full freelancer dataset for analytics & client-side high performance filtering
-        const res = await authFetch(`/admin/users?role=FREELANCER&limit=1000`);
+        // round 6 (R3): one page from the server, with only the shown fields; filters, sort and counts are
+        // worked out there (before: every freelancer with every profile, filtered here: 20-30 s).
+        const params = new URLSearchParams({
+          tab: activeTab,
+          page: String(page),
+          limit: pageSize === "ALL" ? "ALL" : String(Number(pageSize) || 12),
+          status: statusFilter,
+          profileStatus: profileStatusFilter,
+          working: projectWorkingFilter,
+          completion: completionFilter,
+          step: stepFilter,
+          availability: availabilityFilter,
+          service: serviceFilter,
+          sort: sortFilter,
+        });
+        if (search.trim()) params.set("search", search.trim());
+        const res = await authFetch(`/admin/freelancers/directory?${params.toString()}`);
+        if (!res.ok) throw new Error(`Freelancer list request failed (${res.status})`);
         const data = await res.json();
-        const nextUsers = Array.isArray(data?.data?.users) ? data.data.users : [];
-        setAllFreelancers(nextUsers);
+        const payload = data?.data || {};
+        const nextPagination = payload.pagination || {};
+        setUsers(Array.isArray(payload.users) ? payload.users : []);
+        setDirectory({ stats: payload.stats || null, analytics: payload.analytics || null });
+        setPagination({
+          page: nextPagination.page || page,
+          limit: nextPagination.limit || (Number(pageSize) || 12),
+          total: nextPagination.total || 0,
+          totalPages: Math.max(nextPagination.totalPages || 1, 1),
+        });
       } else {
         const query = buildUsersQuery({
           page,
@@ -642,7 +601,7 @@ const AdminUsers = ({ roleFilter }) => {
     } catch (fetchError) {
       console.error("Failed to fetch users:", fetchError);
       setUsers([]);
-      setAllFreelancers([]);
+      setDirectory({ stats: null, analytics: null });
       setPagination({
         page: 1,
         limit: Number(pageSize) || 100,
@@ -653,133 +612,12 @@ const AdminUsers = ({ roleFilter }) => {
     } finally {
       setLoading(false);
     }
-  }, [authFetch, currentRoleFilter, isFreelancerView, page, pageSize, roleFilter, search, statusFilter]);
-
-  // Filter & Sort freelancers locally when in Freelancer view
-  useEffect(() => {
-    if (!isFreelancerView) return;
-
-    let result = [...allFreelancers];
-
-    // Status Filter
-    if (statusFilter !== "ALL") {
-      result = result.filter((user) => {
-        const dispStatus = getDisplayStatus(user);
-        return dispStatus === statusFilter;
-      });
-    }
-
-    // Search query filter
-    if (search.trim()) {
-      const q = search.trim().toLowerCase();
-      result = result.filter((u) => {
-        const fp = u.freelancerProfile || {};
-        const servicesList = Array.isArray(fp.services) ? fp.services.join(" ") : (Array.isArray(u.services) ? u.services.join(" ") : "");
-        const matchName = u.fullName?.toLowerCase().includes(q);
-        const matchEmail = u.email?.toLowerCase().includes(q);
-        const matchPhone = (u.phone || u.phoneNumber || "").toLowerCase().includes(q);
-        const matchUsername = fp.username?.toLowerCase().includes(q);
-        const matchService = servicesList.toLowerCase().includes(q);
-        return matchName || matchEmail || matchPhone || matchUsername || matchService;
-      });
-    }
-
-    // Profile Completion Status filter for All Freelancers view
-    if (activeTab === "ALL_FREELANCERS" && profileStatusFilter !== "ALL") {
-      result = result.filter((u) => {
-        const overall = computeUserOverallProfileCompletion(u);
-        return profileStatusFilter === "COMPLETE" ? overall.isComplete : !overall.isComplete;
-      });
-    }
-
-    // Active Projects Filter for All Freelancers view
-    if (activeTab === "ALL_FREELANCERS" && projectWorkingFilter !== "ALL") {
-      result = result.filter((u) => {
-        const activeProj = u.activeProjectsCount ?? (Array.isArray(u.proposals) ? u.proposals.length : 0);
-        return projectWorkingFilter === "WORKING" ? activeProj > 0 : activeProj === 0;
-      });
-    }
-
-    // Completion percentage range filter
-    if (completionFilter !== "ALL") {
-      const tierDef = COMPLETION_TIERS.find((t) => t.key === completionFilter);
-      if (tierDef) {
-        result = result.filter((u) => {
-          const stats = computeUserOnboardingStats(u);
-          return stats.percentage >= tierDef.min && stats.percentage <= tierDef.max;
-        });
-      }
-    }
-
-    // Onboarding step drop-off filter
-    if (stepFilter !== "ALL") {
-      result = result.filter((u) => {
-        const stats = computeUserOnboardingStats(u);
-        const effectiveStepId = stats.isComplete ? "completed" : stats.stepId;
-        return effectiveStepId === stepFilter;
-      });
-    }
-
-    // Availability status filter
-    if (availabilityFilter !== "ALL") {
-      result = result.filter((u) => {
-        const avail = getFreelancerAvailability(u);
-        return avail === availabilityFilter;
-      });
-    }
-
-    // Service filter
-    if (serviceFilter !== "ALL") {
-      result = result.filter((u) => {
-        const fp = u.freelancerProfile || {};
-        const servicesList = Array.isArray(fp.services) ? fp.services : (Array.isArray(u.services) ? u.services : []);
-        return servicesList.some((s) => String(s).trim().toLowerCase() === serviceFilter.toLowerCase());
-      });
-    }
-
-    // Sorting
-    result.sort((a, b) => {
-      const statsA = activeTab === "ALL_FREELANCERS" ? computeUserOverallProfileCompletion(a) : computeUserOnboardingStats(a);
-      const statsB = activeTab === "ALL_FREELANCERS" ? computeUserOverallProfileCompletion(b) : computeUserOnboardingStats(b);
-
-      if (sortFilter === "COMPLETION_DESC") {
-        return statsB.percentage - statsA.percentage;
-      }
-      if (sortFilter === "COMPLETION_ASC") {
-        return statsA.percentage - statsB.percentage;
-      }
-      if (sortFilter === "CREATED_DESC") {
-        return new Date(b.createdAt) - new Date(a.createdAt);
-      }
-      if (sortFilter === "CREATED_ASC") {
-        return new Date(a.createdAt) - new Date(b.createdAt);
-      }
-      if (sortFilter === "NAME_ASC") {
-        return (a.fullName || "").localeCompare(b.fullName || "");
-      }
-      return 0;
-    });
-
-    const currentLimit = pageSize === "ALL" ? Math.max(result.length, 1) : (Number(pageSize) || 12);
-    const totalFiltered = result.length;
-    const totalPages = Math.max(Math.ceil(totalFiltered / currentLimit), 1);
-    const validPage = Math.min(page, totalPages);
-
-    const startIndex = (validPage - 1) * currentLimit;
-    const paginatedSlice = result.slice(startIndex, startIndex + currentLimit);
-
-    setUsers(paginatedSlice);
-    setPagination({
-      page: validPage,
-      limit: currentLimit,
-      total: totalFiltered,
-      totalPages: totalPages,
-    });
   }, [
     activeTab,
-    allFreelancers,
+    authFetch,
     availabilityFilter,
     completionFilter,
+    currentRoleFilter,
     isFreelancerView,
     page,
     pageSize,
@@ -814,14 +652,12 @@ const AdminUsers = ({ roleFilter }) => {
         (payload) => Number(payload?.data?.pagination?.total || 0),
       );
 
-      const openToWorkCount = allFreelancers.filter((u) => getFreelancerAvailability(u) !== "BUSY").length;
-
       setSummary({
         total: totals[0] || 0,
         active: totals[1] || 0,
         pending: totals[2] || 0,
         suspended: totals[3] || 0,
-        openToWork: roleFilter === "FREELANCER" ? (openToWorkCount || totals[1] || totals[0]) : 0,
+        openToWork: roleFilter === "FREELANCER" ? (totals[1] || totals[0]) : 0, // round 6 (R3): the server's count wins (summaryCards)
       });
     } catch (summaryError) {
       console.error("Failed to fetch admin user summary:", summaryError);
@@ -835,7 +671,7 @@ const AdminUsers = ({ roleFilter }) => {
     } finally {
       setSummaryLoading(false);
     }
-  }, [allFreelancers, authFetch, roleFilter]);
+  }, [authFetch, roleFilter]);
 
   useEffect(() => {
     setPage(1);

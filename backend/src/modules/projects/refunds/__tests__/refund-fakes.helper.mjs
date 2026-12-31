@@ -175,7 +175,9 @@ export const createPrisma = ({ now, projects, users, notifications, prepayments 
 export const createRazorpay = ({ payments = null, orders = null } = {}) => {
   const state = {
     payments: payments || {
-      pay_web1: { id: "pay_web1", amount: 1180000, amount_refunded: 0, status: "captured", order_id: "order_1", notes: {}, created_at: 1766224800 },
+      // 20 Dec 2026, 10:00 UTC (the expert notice's time; the clock starts 30 Dec 2026). Round 6 (R1): was a year
+      // earlier by mistake, which is past Razorpay's 180-day refund window.
+      pay_web1: { id: "pay_web1", amount: 1180000, amount_refunded: 0, status: "captured", order_id: "order_1", notes: {}, created_at: 1797760800 },
     },
     orders: orders || { order_1: { id: "order_1", notes: { projectId: "p1", paymentSequence: "1", baseAmount: "10000" } } },
     refunds: [],

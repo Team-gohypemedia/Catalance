@@ -13,13 +13,16 @@ import { resolveBotConfig } from "./brain/bot-config.js";
 import { MESSAGE_LANGUAGES, createTexts, fillPlaceholders, getMessageEntry } from "./brain/messages.js";
 import { looksLikeRealName, normalizeLanguage } from "./sales/language.js";
 import { chatLanguage } from "./chat-language.js";
-import { anythingElseIn, budgetAskIn, questionSentences, repeatedQuestion, sameQuestion } from "./question-guard.js";
+import { anythingElseIn, budgetAskIn, questionSentences, repeatedQuestion, sameQuestion, withoutBudgetAsk } from "./question-guard.js";
+// round 6 (R4): "Android, iPhone or both?" before an app's price.
+import { PLATFORMS, isAppWork, platformFromText, platformOfDraft, platformQuestion, platformRow } from "./app-platform.js";
 import { ALL_SERVICES as SALES_SERVICES } from "./sales/constants.js";
 import * as salesOptions from "./sales/options-api.js";
 import { findRow, formatRange, formatRupees, toSalesService } from "./sales/pricing.js";
 import { budgetFromText, chooseQuote, isPriceHighText, singleIncludes, smallerOffer } from "./quote.js";
 import { DEFAULT_SALES_FLOW, activeSalesSteps, flowStepText } from "./sales-flow-settings.js";
-import { localTimeline, shortSummaryLines, summaryFeatures } from "./summary.js";
+import { localTimeline, shortSummaryLines, splitItems, stripListMarker, summaryFeatures } from "./summary.js";
+import { businessTypeOf, proposalTitle, withTitle } from "./proposal-title.js"; // round 6 (R5)
 import { DEFAULT_CHANGE_ROUNDS } from "./change-rounds.js";
 import { defaultPaymentPlanFor, describePaymentPlan, planOrDefault } from "../projects/service-payment-plan.js";
 import {
@@ -319,7 +322,7 @@ const REFERRAL_KEEP_MS = 7 * 24 * 60 * 60 * 1000; // a Click-to-WhatsApp ad refe
 
 // Button actions that only make sense in one mode; tapping one switches to that mode.
 const FREELANCER_ACTIONS = new Set(["fprops", "view", "acc", "dec", "decr"]);
-const CLIENT_ACTIONS = new Set(["newseed", "qtext", "new", "projects", "proj", "svc", "svcp", "qa", "qskip", "qai", "qedit", "qre", "bud", "tl", "gen", "opt", "accept", "edit", "find", "back", "fl", "prof", "send", "resume"]);
+const CLIENT_ACTIONS = new Set(["newseed", "qtext", "new", "projects", "proj", "svc", "svcp", "qa", "qskip", "qai", "qedit", "qre", "bud", "tl", "gen", "opt", "accept", "edit", "find", "back", "fl", "prof", "send", "resume", "plat"]); // round 6 (R4): plat
 
 // q_flow: the fixed service questions; q_ai: the AI asks them in a conversation (interview.js).
 const QUESTION_STEPS = new Set(["q_flow", "q_ai"]);
@@ -487,11 +490,25 @@ export const brandFromText = (text) => {
   return name.length >= 2 && !isPlaceholderText(name) && !/^(I|We|My|Our|The|In)$/.test(name) ? clamp(name, 60) : null;
 };
 
-const titleFromDescription = (description, serviceName) => {
-  const sentence = String(description || "").split(/[.\n!?]/)[0].trim();
-  const base = sentence.length >= 8 ? sentence : `${serviceName || "New"} project`;
-  return clamp(base.charAt(0).toUpperCase() + base.slice(1), 80);
-};
+// round 6 (R5): never the client's own sentence as the title ("Gym Instagram, budget 8000 mahina" was one):
+// a business name they wrote, else their business type and the service (proposal-title.js).
+const titleFromDescription = (description, serviceName) =>
+  proposalTitle({ businessName: brandFromText(description), businessType: businessTypeOf({ texts: [description] }), service: serviceName || "New project" });
+
+// round 6 (R5): the proposal's title from everything the draft knows (business name, type, service).
+const BUSINESS_TYPE_Q_RE = /\b(?:type|kind|sort)\s+of\s+(?:business|company|shop|store)\b|\bindustry\b|\bbusiness\s+type\b|\bwhat\s+(?:does\s+)?your\s+business\b|\bbusiness\s+(?:kya|kaisa)\b/i;
+const draftTitle = (draft = {}, t = null) =>
+  proposalTitle({
+    // Line by line: a questionnaire line ("...: E-commerce store" then "How many...") is never a name.
+    businessName: draft.businessName || [draft.seed, ...String(draft.description || "").split("\n")].map((line) => brandFromText(line)).find(Boolean) || null,
+    // The first message, the description, then an answer to a "what kind of business" question (never a
+    // feature answer: "Property listings" is not a business type).
+    businessType: businessTypeOf({
+      texts: [draft.seed, draft.description, ...Object.values(draft.flow?.answers || {}).filter((entry) => BUSINESS_TYPE_Q_RE.test(String(entry?.q || ""))).map((entry) => entry?.a)],
+    }),
+    service: draft.serviceName,
+    t,
+  });
 
 // Clients never see a raw error (a 4xx text from the platform included): the admin's plain
 // "something went wrong" text (Messages → other.error) instead. The error itself goes to the log.
@@ -1241,6 +1258,7 @@ export const createAgent = ({
   /** The step the chat waits at, again ("Continue", "hi"): the price with Accept, else the summary. */
   const sendDraftReview = async (turn, options = {}) => {
     const draft = turn.session.draft || {};
+    if (draft.waiting === "platform") return turn.reply(platformQuestion(turn.t)); // round 6 (R4)
     if (draft.quote && draft.waiting === "accept") return sendPriceCard(turn, { accept: true });
     return sendSummaryCard(turn, options);
   };
@@ -1349,12 +1367,53 @@ export const createAgent = ({
    * Recommended price; a budget the client named (in the answers or the first message) keeps it lower.
    * null when the price table has no price for the work. Stored on the draft (draft.quote).
    */
+  // round 6 (R4): an app whose phones the client never named gets "Android, iPhone or both?" before its
+  // price (app-platform.js). true when the question was sent (the chat waits for the choice).
+  const askPlatformFirst = async (turn) => {
+    const draft = (turn.session.draft = turn.session.draft || {});
+    if (draft.quote?.accepted || platformOfDraft(draft)) return false;
+    let price = null;
+    try {
+      price = priceFor(await loadPriceTable(turn), { serviceId: draft.serviceKey, text: draftText(draft) });
+    } catch {
+      price = null;
+    }
+    if (!price || !isAppWork({ serviceKey: draft.serviceKey, serviceName: draft.serviceName, row: price.row })) return false;
+    delete draft.quote;
+    draft.waiting = "platform";
+    turn.session.step = "draft_review";
+    await turn.reply(platformQuestion(turn.t));
+    return true;
+  };
+
+  // round 6 (R4): the client's answer to "Android, iPhone or both?" (a tap or typed): the proposal says it, then its price.
+  const PLATFORM_NOTE = { android: "Platform: Android only", iphone: "Platform: iPhone only", both: "Platforms: Android and iPhone" };
+  const choosePlatform = async (turn, platform) => {
+    const draft = (turn.session.draft = turn.session.draft || {});
+    if (!PLATFORMS.includes(platform) || !draft.serviceKey) return sendDraftReview(turn);
+    draft.platform = platform;
+    draft.waiting = null;
+    const description = String(draft.description || "").replace(/\n?Platforms?: (?:Android only|iPhone only|Android and iPhone)\s*$/, "").trim();
+    draft.description = [description, PLATFORM_NOTE[platform]].filter(Boolean).join("\n");
+    delete draft.quote;
+    if (draft.timelineFromPrice) {
+      // The usual time came from the row before the choice: now from the chosen platform's row.
+      delete draft.timeline;
+      delete draft.timelineFromPrice;
+      await fillTimelineFromPrice(turn, draft);
+    }
+    turn.session.step = "draft_review";
+    return runSalesSteps(turn);
+  };
+
   const ensureQuote = async (turn) => {
     const draft = (turn.session.draft = turn.session.draft || {});
     try {
       const table = await loadPriceTable(turn);
       const text = draftText(draft);
-      const price = priceFor(table, { serviceId: draft.serviceKey, text });
+      const found = priceFor(table, { serviceId: draft.serviceKey, text });
+      // round 6 (R4): an app is priced on the row of the platform the client chose.
+      const price = found && isAppWork({ serviceKey: draft.serviceKey, serviceName: draft.serviceName, row: found.row }) ? platformRow(table, found, platformOfDraft(draft)) : found;
       if (!price) {
         delete draft.quote;
         return null;
@@ -1448,7 +1507,8 @@ export const createAgent = ({
     const time = firstLower(localTimeline(quote.time, turn.lang));
     let summary = [];
     try {
-      summary = shortSummaryLines({ state: draft, service: draft.serviceName || null, row: { time: quote.time }, language: turn.lang, t });
+      // round 6 (R5): onlyRowTime: the chosen row's time only (never a second, different time).
+      summary = shortSummaryLines({ state: draft, service: draft.serviceName || null, row: { time: quote.time }, language: turn.lang, t, onlyRowTime: true });
     } catch {
       summary = [`*${draft.serviceName || t("labels.your_project")}*`];
     }
@@ -1460,7 +1520,7 @@ export const createAgent = ({
         flowLine(turn, flow, "price", "text", "quote.price", { price, gst, scenario: shortScenario(quote.scenario), time }),
         quote.budgetLow ? t("proposal.budget_low", { budget: budgetWords, price }) : quote.reason === "budget_row" && budgetWords ? t("quote.budget_fit", { budget: budgetWords }) : null,
         includes.length ? `${t("quote.includes")}\n${bullets(includes)}` : null,
-        draft.timeline && time ? t("quote.time", { time }) : null,
+        time && !summary.join("\n").includes(time) ? t("quote.time", { time }) : null, // round 6 (R5): said once
         quote.adSpendNote && getMessageEntry("sales.ad_spend") ? t("sales.ad_spend") : null,
       ]
         .filter(Boolean)
@@ -1529,6 +1589,8 @@ export const createAgent = ({
       const step = steps[index];
       if (step === "price" || step === "accept") {
         if (step === "accept" && draft.quote?.accepted) continue;
+        // round 6 (R4): an app whose phones were never named: "Android, iPhone or both?" first, then its price.
+        if ((step === "price" || !draft.quote) && (await askPlatformFirst(turn))) return null;
         const quote = step === "price" ? await ensureQuote(turn) : draft.quote || (await ensureQuote(turn));
         if (!quote) {
           if (turn.noPriceGo) continue;
@@ -1541,7 +1603,7 @@ export const createAgent = ({
       } else if (step === "proposal") {
         if (!turn.noPriceGo && (await noPrice())) return sendSummaryCard(turn);
         const result = await generateAndSave(turn, { announce: !(payable && steps[index + 1] === "payment") });
-        if (!result.ok) return askNextDraftField(turn);
+        if (!result.ok) return askMissingOnce(turn); // round 6 (R4)
       } else if (step === "payment") {
         if (!payable) break;
         return payForQuote(turn);
@@ -1551,8 +1613,32 @@ export const createAgent = ({
     if (turn.proposalSaved) return null;
     if (!turn.noPriceGo && (await noPrice())) return sendSummaryCard(turn);
     const result = await generateAndSave(turn, { announce: true });
-    if (!result.ok) return askNextDraftField(turn);
+    if (!result.ok) return askMissingOnce(turn); // round 6 (R4)
     return null;
+  };
+
+  /**
+   * round 6 (R4): the proposal can't be written yet (the timeline is still open: asked once, not answered,
+   * and the work has no price row with a usual time). askNextDraftField came straight back here, round and
+   * round in the same turn (the chat hung at "Prepare my proposal"). Now the second time in a turn the
+   * timeline buttons are sent again (the summary when something else is missing).
+   */
+  const askMissingOnce = (turn) => {
+    if (!turn.missingAsked) {
+      turn.missingAsked = true;
+      return askNextDraftField(turn);
+    }
+    const draft = turn.session.draft || {};
+    if (!draft.timeline && needsTimeline(turn, draft)) {
+      turn.session.step = "wiz_timeline";
+      return turn.reply(
+        buildButtons({
+          body: turn.t("draft.ask_timeline"),
+          buttons: turn.settings.timelineOptions.map((label, index) => ({ id: `wa_tl:t${index + 1}`, title: label })),
+        })
+      );
+    }
+    return sendSummaryCard(turn);
   };
 
   /** Accept (a tap on [Accept ₹X], or "yes" / "accept" typed at the price): the price is the project's. */
@@ -1612,7 +1698,8 @@ export const createAgent = ({
       return turn.reply(buildButtons({ body: t("quote.high_again"), buttons }));
     }
     draft.priceHighShown = now();
-    const includes = (quote.lists?.[turn.lang] || []).slice(0, 4).join(", ");
+    // round 6 (R5): a row without its own list and nothing named: the row's scenario (never "includes .").
+    const includes = (quote.lists?.[turn.lang] || []).slice(0, 4).join(", ") || shortScenario(quote.scenario);
     const table = await loadPriceTable(turn);
     const row = await rowOfQuote(turn, quote, draft);
     const offer = row ? smallerOffer({ table: Array.isArray(table) ? { rows: table } : table, quote: { ...quote, row } }) : null;
@@ -1635,7 +1722,7 @@ export const createAgent = ({
       includes,
       smaller_scope: scopeName,
       smaller_price: quotePrice(turn, offer.amount, quote.smaller.unit),
-      smaller_includes: smallerIncludes.join(", "),
+      smaller_includes: smallerIncludes.join(", ") || shortScenario(offer.row.scenario), // round 6 (R5)
       gst: Math.round((Number(quote.gstRate) || 0.18) * 100),
     });
     return turn.reply(buildButtons({ body: tidy(body), buttons: [{ id: `wa_accept:${offer.amount}`, title: t("quote.btn_accept", { price: formatInr(offer.amount) }) }, acceptNow, human] }));
@@ -1983,7 +2070,7 @@ export const createAgent = ({
         maxTokens: 200,
       });
       const reply = toWhatsappText(message?.content);
-      return reply ? clamp(reply, 600) : null;
+      return reply ? clamp(withoutBudgetAsk(reply), 600) || null : null; // round 6 (R4): never a budget ask
     } catch (error) {
       logger.warn?.("[WhatsApp Agent] Side question not answered:", error?.message || error);
       return null;
@@ -2018,7 +2105,8 @@ export const createAgent = ({
         maxTokens: 220,
       });
       const reply = toWhatsappText(message?.content);
-      if (reply) await turn.reply(buildText(clamp(reply, 800)));
+      const kept = reply ? withoutBudgetAsk(reply) : ""; // round 6 (R4): never a budget ask
+      if (kept) await turn.reply(buildText(clamp(kept, 800)));
     } catch (error) {
       logger.warn?.("[WhatsApp Agent] Side question not answered:", error?.message || error);
     }
@@ -2853,7 +2941,8 @@ export const createAgent = ({
       // rowOverride: the row of the one price (a smaller row that fits the budget, or the smaller start).
       const price = rowOverride ? { row: rowOverride } : priceFor(table, { serviceId: draft.serviceKey, text });
       if (!price) return null;
-      const plan = salesOptions.buildPlanOptions({ row: price.row, language, business: draft.businessName || null, text, table: Array.isArray(table) ? null : table });
+      // round 6 (R5): rowOnly: the row's own "what's included" lists, nothing invented (singlePlanFor adds what the client named).
+      const plan = salesOptions.buildPlanOptions({ row: price.row, language, business: draft.businessName || null, text, table: Array.isArray(table) ? null : table, rowOnly: true });
       if (!(Number(plan?.basic?.amount) > 0 && Number(plan?.recommended?.amount) > 0)) return null;
       if (typeof salesOptions.tailorPlanOptions !== "function") return plan;
       const tailored = await salesOptions
@@ -3093,6 +3182,8 @@ export const createAgent = ({
     draft.budgetRecommended = false;
     draft.budgetAccepted = true;
     draft.budgetUnit = quote.unit === "month" ? "month" : null;
+    // round 6 (R5): a timeline filled from the price table is the time of the row sold (a budget may have picked another row).
+    if (draft.timelineFromPrice && quote.time) draft.timeline = clamp(quote.time, 60);
   };
 
   /** A message with buttons now (not deferred: a step may follow); long text goes first, the buttons under a short line. */
@@ -3143,12 +3234,10 @@ export const createAgent = ({
     const written = (await platform.generateProposalMarkdown({ draft, clientName: turn.user.fullName, chatHistory, service }))?.markdown;
     // Never a "(Brand Name)": the business name, else the business type and the service.
     const fallbackName = draft.businessName || brandFromText([draft.seed, draft.description].filter(Boolean).join("\n")) || namedWorkTitle(draft);
-    const markdown = withoutPlaceholders(written, fallbackName);
-    // The questionnaire's business name already gave a title ("Ravi's Bakery – SEO"): keep it unless
-    // the proposal names the project itself.
-    const heading = titleFromMarkdown(markdown, { useBusinessName: !draft.businessName, exclude: [turn.user.fullName] });
-    if (heading) draft.title = heading;
-    else if (isPlaceholderText(draft.title)) draft.title = namedWorkTitle(draft);
+    // round 6 (R5): the title is the business name, else the business type and the service, never the
+    // writer's heading or the client's first message; the proposal's own heading says the same.
+    draft.title = draftTitle(draft, turn.tEn || turn.t);
+    const markdown = withTitle(withoutPlaceholders(written, fallbackName), draft.title);
     const editingId = turn.session.state.editingProjectId;
     // {plan}: the service's payment plan; a saved project keeps its own.
     const planWordsEn = plan ? await planWordsFor(turn, { projectId: editingId || null, serviceKey: draft.serviceKey, serviceName: draft.serviceName, language: "en" }) : "";
@@ -3245,7 +3334,7 @@ export const createAgent = ({
     if (!current) {
       // The Sales flow has no proposal step: the proposal is saved now, its line goes with the pay message.
       const result = await generateAndSave(turn, { announce: false });
-      if (!result.ok) return askNextDraftField(turn);
+      if (!result.ok) return askMissingOnce(turn); // round 6 (R4)
       offer = turn.session.state.offer;
     }
     if (!offer?.single) return null; // work without a price: the card with the website went out
@@ -3974,6 +4063,9 @@ export const createAgent = ({
       case "gen":
         // "Prepare my proposal" (the summary of work without a price, or a summary sent before the one price).
         return goAhead(turn);
+      case "plat":
+        // round 6 (R4): [Android] [iPhone] [Both] before an app's price: wa_plat:<android|iphone|both>.
+        return choosePlatform(turn, arg0);
       case "accept":
         // [Accept ₹X] under the one price (or under the smaller start): wa_accept:<amount>.
         return acceptQuote(turn, arg0);
@@ -4148,6 +4240,33 @@ export const createAgent = ({
   };
 
   // ---------------------------------------------------------------- typed replies (deterministic)
+  // round 6 (R4): words typed at the service list instead of a tap ("Gym Instagram, budget 8000
+  // mahina") are kept as a first message is (startNewProject): the seed, so the service, the business
+  // type and the budget are read from them, and the description when they say what is needed.
+  const keepTypedRequest = (turn, text, service) => {
+    const draft = (turn.session.draft = turn.session.draft || {});
+    const typed = clamp(String(text || "").trim(), 4000);
+    if (typed.length < 10) return;
+    const lower = typed.toLowerCase();
+    if (service && [service.id, service.name].some((value) => String(value || "").toLowerCase() === lower)) return;
+    // No service found: only a real request, not "not sure yet".
+    if (!service && (typed.length < 25 || !looksLikeProjectRequest(typed))) return;
+    const before = String(draft.seed || "");
+    if (before.toLowerCase().includes(lower)) return;
+    draft.seed = clamp(before ? `${before}\n${typed}` : typed, 4000);
+    const need = isPriceQuestion(typed) ? withoutPriceQuestion(typed) : typed;
+    if (need === typed || need.length >= 25) {
+      const lead = draft.need && !need.toLowerCase().includes(String(draft.need).toLowerCase()) ? `${draft.need}. ` : "";
+      const old = String(draft.description || "");
+      const said = `${lead}${need}`;
+      draft.description = clamp(!old ? said : old.toLowerCase().includes(need.toLowerCase()) ? old : `${old}. ${said}`, 4000);
+      draft.title = titleFromDescription(draft.description, "");
+      delete draft.need;
+    } else if (need.length >= 3 && !draft.description) {
+      draft.need = draft.need ? `${draft.need}. ${need}` : need;
+    }
+  };
+
   const handleWizardText = async (turn) => {
     const step = turn.session.step;
     const draft = (turn.session.draft = turn.session.draft || {});
@@ -4160,6 +4279,7 @@ export const createAgent = ({
       }
       const list = await services(turn);
       const service = findService(list, turn.text) || guessServiceFromText(turn.text, list);
+      keepTypedRequest(turn, turn.text, service); // round 6 (R4)
       if (service) {
         if (isPriceQuestion(turn.text) && !salesRunsProjects(turn)) await sendPriceAnswer(turn, { serviceId: service.id, serviceName: service.name, text: turn.text });
         return startServiceQuestions(turn, service);
@@ -4170,7 +4290,8 @@ export const createAgent = ({
       // "Cafe website" from a first message that asked the price leads the description and the title.
       const need = draft.need && !turn.text.toLowerCase().includes(String(draft.need).toLowerCase()) ? String(draft.need) : "";
       draft.description = clamp(need ? `${need}. ${turn.text}` : turn.text, 4000);
-      const features = turn.text.split(/\n|;|,(?=\s*[a-z])/i).map((part) => part.replace(/^[-*•\d.)\s]+/, "").trim()).filter((part) => part.length > 3);
+      // round 6 (R5): no split inside brackets, no digits lost ("3D Walkthrough", "Meta (Facebook, Instagram)").
+      const features = splitItems(turn.text, { words: false }).map(stripListMarker).filter((part) => part.length > 3);
       if (features.length > 1) draft.features = features.slice(0, 12);
       draft.title = titleFromDescription(need || turn.text, draft.serviceName);
       delete draft.need;
@@ -4267,6 +4388,11 @@ export const createAgent = ({
       return true;
     }
     if (step === "draft_review") {
+      // round 6 (R4): "Android", "dono", "iPhone" typed at "Android, iPhone or both?".
+      if (turn.session.draft?.waiting === "platform" && platformFromText(turn.text)) {
+        await choosePlatform(turn, platformFromText(turn.text));
+        return true;
+      }
       // At the one price: "accept" / "yes" takes it, "the price is high" gets the smaller start (once).
       if (await answerAtPrice(turn)) return true;
       // "Yes" in any words or language (no length limit when it asks for no change), or a button text typed.

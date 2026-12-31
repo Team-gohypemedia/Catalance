@@ -132,6 +132,8 @@ function ChipButton({ icon: Icon, children, onClick, title }) {
 
 /** Who wrote the text, in plain words. */
 function writtenBy(message) {
+  // round 6 (R2): the WhatsApp Sales Bot's messages after the first payment (Bot Control texts, never the AI PM's)
+  if (message.from === "sales_bot") return { ai: false, salesBot: true, label: "WhatsApp Sales Bot, Bot Control texts" };
   const trace = message.trace;
   const ai = trace ? trace.polish === "ai" : Boolean(message.polished);
   if (ai) return { ai: true, label: trace?.style ? "Written by the AI in your style" : "Reworded by the AI" };
@@ -230,7 +232,16 @@ function WhyThisText({ message }) {
         </WhySection>
       ) : null}
 
-      {!trace ? <p className="text-xs text-muted-foreground">The server gave no more details for this message.</p> : null}
+      {author.salesBot ? (
+        <WhySection title="Where this text comes from">
+          <p className="text-xs text-muted-foreground">
+            The WhatsApp Sales Bot sends this right after the 20% payment. Its words are in Bot Control → Messages → Experts after payment. What a card shows and the hours before we choose for the client are in Rules →
+            Starting a project. The experts here are samples; a real client sees the best matched experts.
+          </p>
+        </WhySection>
+      ) : null}
+
+      {!trace && !author.salesBot ? <p className="text-xs text-muted-foreground">The server gave no more details for this message.</p> : null}
     </div>
   );
 }
@@ -284,6 +295,17 @@ export default function LabMessageCard({ message, mark, otherLabel }) {
       ) : null}
 
       <MessageBody body={message.body} className="px-4 py-3" />
+
+      {/* round 6 (R2): the WhatsApp buttons the client can tap (Send request, Let us choose, Talk to a human) */}
+      {Array.isArray(message.buttons) && message.buttons.length ? (
+        <div className="flex flex-wrap gap-1.5 px-4 pb-3" aria-label="Buttons the client can tap">
+          {message.buttons.map((button, index) => (
+            <span key={`${button}-${index}`} className="inline-flex items-center rounded-full border bg-background px-3 py-1 text-xs font-medium text-primary" title="Buttons do not work in the test">
+              {button}
+            </span>
+          ))}
+        </div>
+      ) : null}
 
       {mark?.state === "changed" && mark.other ? (
         <div className="border-t border-dashed px-4 py-2">

@@ -210,6 +210,11 @@ const CATALOG = [
   m("quote.no_smaller", "quote", "body", "Price is high, and nothing is smaller", "I understand. {price} includes {includes}. This is already the smallest version of this work. Tap Accept when you're ready, or talk to our team.", { vars: ["price", "includes"] }),
   m("quote.high_again", "quote", "body", "Price is high, a second time", "This is already our best price for this work. Tap Accept when you're ready, or talk to our team."),
   m("quote.stale", "quote", "line", "An older Accept button was tapped", "Your price changed with your answers. Here it is again:"),
+  // round 6 (R4): an app whose phones the client never named: asked before the price (app-platform.js).
+  m("quote.ask_platform", "quote", "body", "Asks Android, iPhone or both (apps)", "Android, iPhone or both? The price depends on it.", { hint: "Sent before an app's price when the client has not said which phones the app is for. The price then comes from the row of their choice (one platform, or Android + iPhone). Never asked when they already said it." }),
+  m("quote.btn_android", "quote", "button", "Button: Android", "Android"),
+  m("quote.btn_iphone", "quote", "button", "Button: iPhone", "iPhone"),
+  m("quote.btn_both", "quote", "button", "Button: both phones", "Both"),
   m("proposal.ready_line", "quote", "line", "The proposal is ready", "Your proposal *{project}* is ready and saved in your Catalance account.", { vars: ["project"], hint: "Sent after Accept, with the payment message. The Sales flow tab can replace it." }),
   m("proposal.btn_view", "quote", "button", "Button: view the proposal", "View proposal"),
   m("proposal.md_price_heading", "quote", "label", "Website proposal: price heading", "Price", { hint: "The heading of the price on the proposal page on the website (English)." }),
@@ -343,6 +348,8 @@ const CATALOG = [
   m("labels.service", "labels", "label", "Service", "Service"),
   m("labels.no_service", "labels", "label", "No service picked yet", "Not chosen yet"),
   m("labels.project_title", "labels", "label", "Project name with a business name", "{service} for {business}", { vars: ["service", "business"], hint: "The project's name when the client gave their business name, for example Website for Sweet Crumbs. In English: it is the project's name on the website." }),
+  // round 6 (R5): no business name → the business type and the service, never the client's first message.
+  m("labels.project_title_type", "labels", "label", "Project name without a business name", "{business}: {service}", { vars: ["business", "service"], hint: "The project's name when the client gave no business name: their business type and the service, for example Gym: Social Media Marketing. Never their first message or budget. In English: it is the project's name on the website." }),
   m("labels.budget", "labels", "label", "Budget", "Budget"),
   m("labels.timeline", "labels", "label", "Timeline", "Timeline"),
   m("labels.features", "labels", "label", "Features", "Features"),

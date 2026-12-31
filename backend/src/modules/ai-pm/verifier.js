@@ -259,8 +259,40 @@ const PLACEHOLDER_RE = new RegExp(
 const STOP_WORDS = new Set(
   "the and for with from this that your have will into page pages task make create send share done work final also please first second update ready link".split(" "),
 );
-const keywords = (text) =>
-  [...new Set(String(text || "").toLowerCase().split(/[^a-z0-9\u0900-\u097f]+/).filter((w) => w.length >= 4 && !STOP_WORDS.has(w)))];
+const wordsOf = (text) => String(text || "").toLowerCase().split(/[^a-z0-9\u0900-\u097f]+/).filter(Boolean);
+const keywords = (text) => [...new Set(wordsOf(text).filter((w) => w.length >= 4 && !STOP_WORDS.has(w)))];
+
+// round 6 (R2): a task named only with short or common words ("First cut", "Share first cut", "Final cut") has no
+// keyword above, so the rules could never see its work and the AI asked the expert for the link again and again
+// (Test lab → Video → Final handover never finished). Its own words then decide, all of them on the page.
+const FILLER_WORDS = new Set("a an the and or of to in on at by for with from your our my its is are be it this that please share send make create update done task link work ready also".split(" "));
+const nameWords = (title) => [...new Set(wordsOf(title).filter((w) => w.length >= 2 && !FILLER_WORDS.has(w)))];
+
+// round 6 (R2): video links. The AI cannot watch a video, and these pages carry "Sign in" in their header and
+// little text, so the page rules sent the expert's first cut back again and again. A video page that opens (not
+// private, not removed) counts as the work: the client watches it when approving the part.
+const VIDEO_HOSTS = ["youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com", "loom.com", "frame.io", "f.io", "wistia.com", "wistia.net", "streamable.com", "dailymotion.com", "dai.ly", "vidyard.com"];
+const VIDEO_HOST_NAMES = { "youtube.com": "YouTube", "youtu.be": "YouTube", "youtube-nocookie.com": "YouTube", "f.io": "Frame.io", "frame.io": "Frame.io", "dai.ly": "Dailymotion", "wistia.net": "Wistia" };
+const VIDEO_GONE_RE =
+  /\b(video (is )?unavailable|this video (is private|is unavailable|is not available|isn'?t available|is no longer available|has been removed|was removed)|video (has been|was) (removed|deleted)|private video|sorry,? we couldn'?t find|video not found|this link (has )?expired|review link (has )?expired)\b/i;
+// Shared-file hosts (Google Drive, Dropbox, WeTransfer...) whose page opened without a sign-in: the AI cannot open
+// the file inside, so it counts as the work too (a sign-in page still goes to a person, as before).
+const FILE_HOSTS = ["drive.google.com", "photos.google.com", "photos.app.goo.gl", "dropbox.com", "wetransfer.com", "we.tl", "onedrive.live.com", "1drv.ms", "sharepoint.com", "box.com", "mega.nz", "icloud.com"];
+const FILE_HOST_NAMES = { "drive.google.com": "Google Drive", "photos.google.com": "Google Photos", "photos.app.goo.gl": "Google Photos", "dropbox.com": "Dropbox", "wetransfer.com": "WeTransfer", "we.tl": "WeTransfer", "onedrive.live.com": "OneDrive", "1drv.ms": "OneDrive", "sharepoint.com": "SharePoint", "box.com": "Box", "mega.nz": "MEGA", "icloud.com": "iCloud" };
+const FILE_GONE_RE = /\b(transfer (has )?expired|this transfer (is no longer|isn'?t) available|file (was|has been) (deleted|removed)|(file|folder|link) (is )?no longer available|this (file|folder) (does not|doesn'?t) exist)\b/i;
+// round 6 (R2): the page text without the task's own title and description (case ignored), for the placeholder check.
+const withoutOwnWords = (value, own = []) => {
+  let out = String(value || "");
+  for (const phrase of own.map((item) => String(item || "").replace(/\s+/g, " ").trim()).filter((item) => item.length >= 4)) {
+    out = out.replace(new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+"), "gi"), " ");
+  }
+  return out;
+};
+const hostLabel = (host, list, names) => {
+  const match = list.find((d) => host === d || host.endsWith(`.${d}`));
+  if (!match) return null;
+  return names[match] || match.split(".")[0].replace(/^./, (c) => c.toUpperCase());
+};
 
 const parseJsonLoose = (content) => {
   if (typeof content !== "string") return null;
@@ -342,6 +374,7 @@ export const createVerifier = ({
     } catch {
       return done(VERIFICATION.NOT_VERIFIED, "This is not a valid link. Ask the expert for the correct link.");
     }
+    const firstHost = current.hostname.toLowerCase(); // round 6 (R2): a short video link (youtu.be) moves to its host
     if (typeof fetchImpl !== "function") return done(VERIFICATION.COULD_NOT_OPEN, `The AI cannot open links right now. ${CHECK_MANUALLY}`);
 
     const controller = new AbortController();
@@ -395,6 +428,12 @@ export const createVerifier = ({
       const contentType = String(response.headers?.get?.("content-type") || "").toLowerCase();
       const isHtml = !contentType || contentType.includes("html") || contentType.includes("xml");
       const isText = contentType.startsWith("text/") || contentType.includes("json");
+      // round 6 (R2): a link straight to a video or audio file (first cut, voice-over) that opens is the work.
+      if (contentType.startsWith("video/") || contentType.startsWith("audio/")) {
+        response.body?.cancel?.().catch?.(() => {});
+        const what = contentType.startsWith("video/") ? "a video file" : "an audio file";
+        return done(VERIFICATION.VERIFIED, `The link opens ${what}. The AI cannot watch or listen to it, so the client checks it when approving the part.`, status);
+      }
       if (!isHtml && !isText) {
         response.body?.cancel?.().catch?.(() => {});
         const kind = contentType.split(";")[0] || "file";
@@ -405,6 +444,21 @@ export const createVerifier = ({
       const pageTitle = isHtml ? titleOf(raw) : "";
       const text = isHtml ? htmlToText(raw) : raw.replace(/\s+/g, " ").trim();
       const visible = `${pageTitle}\n${text}`.trim();
+
+      // round 6 (R2): a video page (YouTube, Vimeo, Loom, Frame.io...): not private and not removed → the work.
+      const videoHost = hostLabel(host, VIDEO_HOSTS, VIDEO_HOST_NAMES) || hostLabel(firstHost, VIDEO_HOSTS, VIDEO_HOST_NAMES);
+      if (videoHost && !LOGIN_PATH_RE.test(current.pathname)) {
+        if (VIDEO_GONE_RE.test(visible)) {
+          return done(VERIFICATION.NOT_VERIFIED, `The video on ${videoHost} is private, removed or not found. Ask the expert for a link anyone can watch.`, status);
+        }
+        return done(VERIFICATION.VERIFIED, `The link opens a video on ${videoHost}. The AI cannot watch videos, so the client checks it when approving the part.`, status);
+      }
+
+      // round 6 (R2): an expired or deleted shared file (WeTransfer, Drive...): the expert sends a new link.
+      const fileHost = hostLabel(host, FILE_HOSTS, FILE_HOST_NAMES);
+      if (fileHost && FILE_GONE_RE.test(visible)) {
+        return done(VERIFICATION.NOT_VERIFIED, `The ${fileHost} link has expired or the file was removed. Ask the expert for a new link.`, status);
+      }
 
       // Login walls.
       const hasPasswordField = /<input[^>]+type=["']?password/i.test(raw);
@@ -419,8 +473,15 @@ export const createVerifier = ({
 
       // Empty or placeholder pages.
       const meaningful = text.replace(/[^\p{L}\p{N}]+/gu, "");
-      if (meaningful.length < 40 || PLACEHOLDER_RE.test(text.length < 3000 ? visible : pageTitle)) {
+      // round 6 (R2): the task's own name is not a placeholder ("Edit the coming soon teaser" on the page is the work).
+      const placeholderText = withoutOwnWords(text.length < 3000 ? visible : pageTitle, [task?.title, task?.description, task?.doneDefinition]);
+      if (meaningful.length < 40 || PLACEHOLDER_RE.test(placeholderText)) {
         return done(VERIFICATION.NOT_VERIFIED, "The page opened but it is empty or only a placeholder (like \"coming soon\" or \"not found\"). The work is not there yet.", status);
+      }
+
+      // round 6 (R2): a shared file (Google Drive, Dropbox, WeTransfer...) that opened without a sign-in.
+      if (fileHost) {
+        return done(VERIFICATION.VERIFIED, `The link opens a shared file on ${fileHost}. The AI cannot open the file itself, so the client checks it when approving the part.`, status);
       }
 
       const taskTitle = String(task?.title || "").slice(0, 200);
@@ -472,9 +533,18 @@ export const createVerifier = ({
 
       // Rules only: real content that mentions the task.
       const pageWords = new Set(keywords(visible));
-      const overlap = keywords(`${taskTitle} ${task?.description || ""}`).filter((w) => pageWords.has(w));
+      const taskKeywords = keywords(`${taskTitle} ${task?.description || ""}`);
+      const overlap = taskKeywords.filter((w) => pageWords.has(w));
       if (overlap.length) {
         return done(VERIFICATION.VERIFIED, `The AI opened the link and the page has real content about the task (${overlap.slice(0, 4).join(", ")}).`, status);
+      }
+      // round 6 (R2): only short or common words in the task's name: every one of them must be on the page.
+      const ownWords = taskKeywords.length ? [] : nameWords(taskTitle);
+      if (ownWords.length) {
+        const allPageWords = new Set(wordsOf(visible));
+        if (ownWords.every((w) => allPageWords.has(w))) {
+          return done(VERIFICATION.VERIFIED, `The AI opened the link and the page shows "${ownWords.join(" ")}", the work this task names.`, status);
+        }
       }
       return done(VERIFICATION.NOT_VERIFIED, `The page opened and has content, but the AI could not tell if it is this task. ${CHECK_MANUALLY}`, status);
     } catch (error) {

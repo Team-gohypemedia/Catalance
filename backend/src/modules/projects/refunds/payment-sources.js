@@ -38,36 +38,44 @@
 //  * @property {string|null} problem     why it cannot be refunded now (not_captured, razorpay_not_configured, ...)
 //  * @property {string|null} problemDetail  Razorpay's own short words when it refused the lookup (staff only)
 //  * @property {boolean} amountFromRecords amountPaise is OUR record (Razorpay could not be read): never refundable here
+//  * @property {boolean} foundAtRazorpay  round 6 (R1): Razorpay showed the payment under this server's keys (so the
+//  *                                     payment is of the same mode, test or live, as the keys)
 //  */
 
 import { gstFor, resolveProjectPaymentPlan } from "../project-payment-plan.js";
 import { REFUND_MODE, REFUND_SOURCE, SOURCE_LABELS, baseShareOfPayment, deriveBaseFromTotal, notesOf, paymentKeyOf, rupeesToPaise } from "./refund-math.js";
+import { isPastRefundWindow, isTooOldRazorpayText } from "./refund-math.js"; // round 6 (R1)
 import { EXTRA_LINK_BASE } from "../monthly-billing/billing-periods.js"; // round 5 (P5): extra work links
 
 const RAZORPAY_PAYMENT_ID = /^pay_[A-Za-z0-9]{2,40}$/;
 
 // The payment could not be read from Razorpay: the amount (if any) is our own record and nothing is refunded here.
-const LOOKUP_PROBLEMS = Object.freeze(["razorpay_not_configured", "razorpay_unavailable", "razorpay_not_found", "razorpay_auth_failed"]);
+// round 6 (R1): + razorpay_refused (another 4xx: Razorpay's own words are shown, never turned into a keys message).
+const LOOKUP_PROBLEMS = Object.freeze(["razorpay_not_configured", "razorpay_unavailable", "razorpay_not_found", "razorpay_auth_failed", "razorpay_refused"]);
 export const isLookupProblem = (problem) => LOOKUP_PROBLEMS.includes(String(problem || ""));
 
 /**
  * Why Razorpay's payments.fetch failed. The SDK throws { statusCode, error: { code, description } } when Razorpay
- * answered, and a plain Error when it never answered (network, timeout).
- *   401 / 403            → "razorpay_auth_failed" (Razorpay refused this server's keys)
- *   other 4xx (not 408 / 429), e.g. 400 "The id provided does not exist"
- *                        → "razorpay_not_found" (no such payment under these keys: often test vs live keys)
- *   5xx, 408, 429, no answer → "razorpay_unavailable" (try again later)
+ * answered, and a plain Error when it never answered (network, timeout). Round 6 (R1): by Razorpay's words first.
+ *   "... 180 days ..." / "older than 6 months"     → "too_old" (Razorpay no longer refunds it)
+ *   "The id provided does not exist", 404          → "razorpay_not_found" (no such payment under these keys: test vs
+ *                                                    live keys, or another Razorpay account)
+ *   401 / 403, "Authentication failed"             → "razorpay_auth_failed" (Razorpay refused this server's keys)
+ *   any other 4xx (not 408 / 429)                  → "razorpay_refused" (Razorpay's own words are shown)
+ *   5xx, 408, 429, no answer                       → "razorpay_unavailable" (try again later)
  */
 export const classifyRazorpayLookupError = (error) => {
   const status = Number(error?.statusCode);
-  if (Number.isFinite(status) && status > 0) {
-    if (status === 401 || status === 403) return "razorpay_auth_failed";
-    if (status >= 400 && status < 500 && status !== 408 && status !== 429) return "razorpay_not_found";
-    return "razorpay_unavailable";
-  }
   const code = String(error?.error?.code || "").toUpperCase();
   const description = String(error?.error?.description || "");
-  if (code === "BAD_REQUEST_ERROR" || /does not exist/i.test(description)) return "razorpay_not_found";
+  if (isTooOldRazorpayText(description)) return "too_old";
+  if (/does not exist/i.test(description) || status === 404) return "razorpay_not_found";
+  if (status === 401 || status === 403 || /authentication failed/i.test(description)) return "razorpay_auth_failed";
+  if (Number.isFinite(status) && status > 0) {
+    if (status >= 400 && status < 500 && status !== 408 && status !== 429) return description ? "razorpay_refused" : "razorpay_not_found";
+    return "razorpay_unavailable";
+  }
+  if (code === "BAD_REQUEST_ERROR") return description ? "razorpay_refused" : "razorpay_not_found";
   return "razorpay_unavailable";
 };
 
@@ -115,7 +123,9 @@ export const describeRazorpayPayment = async ({
   baseAmount = null,
   requireProjectMatch = false,
   logger = console,
+  now = Date.now, // round 6 (R1): for Razorpay's 180-day refund window
 }) => {
+  const nowMs = typeof now === "function" ? now() : Date.now();
   const entry = {
     key: paymentKeyOf({ source, paymentRef }),
     source,
@@ -134,9 +144,18 @@ export const describeRazorpayPayment = async ({
     problem: null,
     problemDetail: null,
     amountFromRecords: false,
+    foundAtRazorpay: false,
   };
   // Razorpay could not be read: keep our recorded amount (if any), marked as ours; never refundable here.
-  const unread = (problem, problemDetail = null) => ({ ...entry, problem, problemDetail, amountFromRecords: entry.amountPaise !== null });
+  // Round 6 (R1): a payment we recorded more than 180 days ago is past Razorpay's refund window whatever the lookup
+  // said (that reason is the one that decides: refund it by bank transfer). Razorpay's words stay in problemDetail.
+  const unread = (problem, problemDetail = null) => ({
+    ...entry,
+    problem: problem !== "razorpay_not_configured" && isPastRefundWindow(entry.paidAt, nowMs) ? "too_old" : problem,
+    lookupProblem: problem,
+    problemDetail,
+    amountFromRecords: entry.amountPaise !== null,
+  });
   if (!razorpay?.payments?.fetch) return unread("razorpay_not_configured");
   let payment;
   try {
@@ -175,6 +194,8 @@ export const describeRazorpayPayment = async ({
         : deriveBaseFromTotal(paid / 100);
   const status = String(payment.status || "").toLowerCase();
   const refundedAtRazorpay = Math.max(0, Math.round(Number(payment.amount_refunded || 0)));
+  // Round 6 (R1): Razorpay's own payment time decides its 180-day refund window (ours only when it has none).
+  const pastWindow = isPastRefundWindow(toDate(payment.created_at) || entry.paidAt, nowMs);
   return {
     ...entry,
     amountPaise: paid,
@@ -183,22 +204,27 @@ export const describeRazorpayPayment = async ({
     paidAt: entry.paidAt || toDate(payment.created_at),
     razorpayRefundedPaise: refundedAtRazorpay,
     razorpayStatus: status,
+    foundAtRazorpay: true,
     // "refunded" = fully refunded at Razorpay; only captured money can be refunded.
     problem:
       requireProjectMatch && !notesProjectId
         ? "unverified"
-        : status === "captured" || status === "refunded"
+        : status === "refunded"
           ? null
-          : status === "authorized"
-            ? "not_captured"
-            : `payment_${status || "unknown"}`,
+          : status === "captured"
+            ? pastWindow && refundedAtRazorpay < paid
+              ? "too_old"
+              : null
+            : status === "authorized"
+              ? "not_captured"
+              : `payment_${status || "unknown"}`,
   };
 };
 
 // ------------------------------------------------------------------ adapters
 export const whatsappPrepaymentSource = Object.freeze({
   source: REFUND_SOURCE.WHATSAPP_PREPAYMENT,
-  async list({ prisma, razorpay, project, logger }) {
+  async list({ prisma, razorpay, project, logger, now }) {
     if (typeof prisma?.whatsAppPrepayment?.findMany !== "function") return [];
     const rows = await prisma.whatsAppPrepayment.findMany({
       where: { projectId: String(project.id), status: { in: [...WHATSAPP_LISTED_STATUSES] } },
@@ -224,6 +250,7 @@ export const whatsappPrepaymentSource = Object.freeze({
             amountPaise,
             baseAmount: row.baseAmount,
             logger,
+            now,
           });
           return { ...described, prepaymentStatus: row.status };
         }
@@ -288,7 +315,7 @@ const recordedInstallmentAmounts = async ({ prisma, project, logger }) => {
 
 export const websiteCheckoutSource = Object.freeze({
   source: REFUND_SOURCE.WEBSITE,
-  async list({ prisma, razorpay, project, logger }) {
+  async list({ prisma, razorpay, project, logger, now }) {
     if (typeof prisma?.notification?.findMany !== "function") return [];
     // Not filtered by today's expert: after an expert change the earlier payments' notices went to the old expert
     // (whose rejected proposal may be gone). Only our server writes "payment" notices (users cannot).
@@ -317,12 +344,15 @@ export const websiteCheckoutSource = Object.freeze({
           countedInSpent: true,
           requireProjectMatch: true,
           logger,
+          now,
         })
       )
     );
     // Razorpay could not be read: show what the website charged for that installment (our payment plan) instead of
     // nothing, marked as our record. Still not refundable (the problem stays).
-    const unread = described.filter((entry) => isLookupProblem(entry.problem) && entry.amountPaise === null && entry.installment);
+    const unread = described.filter(
+      (entry) => (isLookupProblem(entry.problem) || isLookupProblem(entry.lookupProblem)) && entry.amountPaise === null && entry.installment
+    );
     if (!unread.length) return described;
     const recorded = await recordedInstallmentAmounts({ prisma, project, logger });
     return described.map((entry) => {
@@ -338,7 +368,7 @@ export const websiteCheckoutSource = Object.freeze({
 const EXTRA_LINK_TOP = EXTRA_LINK_BASE + 1000;
 export const aiPmExtraSource = Object.freeze({
   source: REFUND_SOURCE.AI_PM_EXTRA,
-  async list({ prisma, razorpay, project, logger }) {
+  async list({ prisma, razorpay, project, logger, now }) {
     if (typeof prisma?.projectPaymentLink?.findMany !== "function") return [];
     const rows = await prisma.projectPaymentLink.findMany({
       where: { projectId: String(project.id), status: "PAID", installment: { gt: EXTRA_LINK_BASE, lt: EXTRA_LINK_TOP } },
@@ -360,6 +390,7 @@ export const aiPmExtraSource = Object.freeze({
             amountPaise: rupeesToPaise(row.totalAmount),
             baseAmount: row.baseAmount,
             logger,
+            now,
           })
         )
     );
@@ -370,14 +401,14 @@ export const aiPmExtraSource = Object.freeze({
 export const PAYMENT_SOURCES = Object.freeze([whatsappPrepaymentSource, aiPmExtraSource, websiteCheckoutSource]);
 
 /** All paid payments of a project, oldest first; a failing adapter is logged and skipped (never blocks the others). */
-export const listProjectPayments = async ({ prisma, razorpay, project, sources = PAYMENT_SOURCES, logger = console }) => {
+export const listProjectPayments = async ({ prisma, razorpay, project, sources = PAYMENT_SOURCES, logger = console, now = Date.now }) => {
   const seenRazorpayIds = new Set();
   const seenKeys = new Set();
   const out = [];
   for (const adapter of sources) {
     let entries = [];
     try {
-      entries = (await adapter.list({ prisma, razorpay, project, logger })) || [];
+      entries = (await adapter.list({ prisma, razorpay, project, logger, now })) || [];
     } catch (error) {
       logger?.warn?.(`[refunds] payment source ${adapter?.source} failed:`, error?.message || error);
       continue;

@@ -23,11 +23,21 @@ export const findProjectEarnings = (earningsData, projectId) => {
   return projects.find((entry) => String(entry?.projectId) === String(projectId)) || null;
 };
 
+// Round 6 (R1): an internal project (made by the team, no client payment) pays no payout.
+export const INTERNAL_NO_PAYOUT_NOTE = "Internal project: no payout";
+
+/** True when the server says this project pays no payout (an internal project). */
+export const isInternalNoPayout = (projectEarnings) => Boolean(projectEarnings?.isInternal);
+
 /**
  * Roadmap items for the project page, or null when there are no parts (the page keeps its old view).
  * Each item: { id, label, phaseOrder, percentage, amount, requestAmount, status, note, approvedAt }.
  */
 export const buildPayoutRoadmapFromEarnings = (projectEarnings) => {
+  if (isInternalNoPayout(projectEarnings)) {
+    const note = String(projectEarnings.noPayoutReason || INTERNAL_NO_PAYOUT_NOTE);
+    return [{ id: "internal", label: "Internal project", phaseOrder: 1, percentage: null, amount: 0, requestAmount: 0, status: "no_payout", note, approvedAt: null }];
+  }
   const parts = Array.isArray(projectEarnings?.parts) ? projectEarnings.parts : [];
   if (!parts.length) return null;
   return parts.map((part, index) => {
@@ -54,6 +64,9 @@ export const buildPayoutRoadmapFromEarnings = (projectEarnings) => {
 
 /** Short lines for the Payments page, e.g. "Part 2 approved on 3 Jan: ₹4,000 payable". */
 export const describeProjectPayoutParts = (projectEarnings) => {
+  if (isInternalNoPayout(projectEarnings)) {
+    return [{ sequence: 0, status: "INTERNAL", summary: String(projectEarnings.noPayoutReason || INTERNAL_NO_PAYOUT_NOTE), payableAmount: 0 }];
+  }
   const parts = Array.isArray(projectEarnings?.parts) ? projectEarnings.parts : [];
   return parts
     .map((part) => ({
