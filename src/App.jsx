@@ -390,7 +390,7 @@ const App = () => {
             />
             <Route path="/get-started" element={<NoIndexRoute><GetStarted /></NoIndexRoute>} />
             {/* round 8 (W1): Campus switch */}
-            <Route path={CAMPUS_BRIDGE_PATH} element={<SiteSwitchGate name="campusPublic" redirectTo={CAMPUS_OFF_REDIRECT}><NoIndexRoute><CampusBridge /></NoIndexRoute></SiteSwitchGate>} />
+            <Route path={CAMPUS_BRIDGE_PATH} element={<SiteSwitchGate name="campusPublic" redirectTo={CAMPUS_OFF_REDIRECT} adminsPass><NoIndexRoute><CampusBridge /></NoIndexRoute></SiteSwitchGate>} />
             <Route path="/signup" element={<NoIndexRoute><PublicRoute><LegacyLoginRedirect /></PublicRoute></NoIndexRoute>} />
             <Route path="/signin/phone" element={<NoIndexRoute><PublicRoute><PhoneAuthPage /></PublicRoute></NoIndexRoute>} />
             <Route path="/wa/continue" element={<NoIndexRoute><WhatsappContinue /></NoIndexRoute>} />

@@ -3,6 +3,7 @@ import BadgeCheck from "lucide-react/dist/esm/icons/badge-check";
 import ExternalLink from "lucide-react/dist/esm/icons/external-link";
 import { Card } from "@/components/ui/card";
 import { useAuth } from "@/shared/context/AuthContext";
+import { useSiteInfo } from "@/shared/hooks/use-site-info"; // round 9
 import {
   campusLevelLabel,
   campusSkillVerifyUrl,
@@ -41,6 +42,9 @@ const CampusVerifiedSkills = ({ userId, variant = "profile", className = "" }) =
   const { authFetch } = useAuth();
   const skills = useCampusVerifiedSkills(authFetch, userId);
   const styles = VARIANT_STYLES[variant] || VARIANT_STYLES.profile;
+  // round 9 (2 Jan): while Campus is off the badges stay, without links into Campus.
+  const { info, loaded } = useSiteInfo();
+  const linksOn = loaded && info.campusPublic;
 
   if (!skills.length) return null;
 
@@ -52,7 +56,7 @@ const CampusVerifiedSkills = ({ userId, variant = "profile", className = "" }) =
       </h3>
       <ul className="flex flex-wrap gap-2">
         {skills.map((verification) => {
-          const href = campusSkillVerifyUrl(verification);
+          const href = linksOn ? campusSkillVerifyUrl(verification) : null;
           const awarded = formatAwardedDate(verification.awardedAt);
           const label = `${verification.skill?.name || "Skill"} · ${campusLevelLabel(verification.level)}`;
 
@@ -62,7 +66,7 @@ const CampusVerifiedSkills = ({ userId, variant = "profile", className = "" }) =
                 href={href || undefined}
                 target="_blank"
                 rel="noopener noreferrer"
-                title={awarded ? `Verified ${awarded}. View verification.` : "View verification."}
+                title={linksOn ? (awarded ? `Verified ${awarded}. View verification.` : "View verification.") : awarded ? `Verified ${awarded}.` : undefined}
                 className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
               >
                 <BadgeCheck className="h-3.5 w-3.5 shrink-0" />
@@ -73,9 +77,11 @@ const CampusVerifiedSkills = ({ userId, variant = "profile", className = "" }) =
           );
         })}
       </ul>
-      <p className="mt-3 text-xs text-muted-foreground">
-        Assessed on Catalance Campus. Tap a badge to verify it.
-      </p>
+      {linksOn ? (
+        <p className="mt-3 text-xs text-muted-foreground">
+          Assessed on Catalance Campus. Tap a badge to verify it.
+        </p>
+      ) : null}
     </Card>
   );
 };

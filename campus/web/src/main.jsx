@@ -7,6 +7,7 @@ import { AuthProvider } from "@/context/AuthContext";
 import { ThemeProvider, useTheme } from "@/context/ThemeContext";
 import { TooltipProvider } from "@/components/ui/overlays";
 import App from "./App";
+import CampusSwitchGate from "@/components/layout/CampusSwitchGate"; // round 9: the main site's Campus switch
 import "./styles/index.css";
 
 const queryClient = new QueryClient({
@@ -27,7 +28,9 @@ createRoot(document.getElementById("root")).render(
         <ThemeProvider>
           <AuthProvider>
             <TooltipProvider>
-              <App />
+              <CampusSwitchGate>
+                <App />
+              </CampusSwitchGate>
               <ThemedToaster />
             </TooltipProvider>
           </AuthProvider>

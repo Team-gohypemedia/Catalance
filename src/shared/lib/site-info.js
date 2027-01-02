@@ -109,6 +109,14 @@ export const siteSwitchRedirect = (pathname, info, { campusPath = DEFAULT_CAMPUS
   return null;
 };
 
+// round 9 (2 Jan): while Campus is switched off it is hidden from everyone but the Catalance admins, so the
+// team can still open it and fix it (the same admin as the admin panel: role ADMIN).
+export const isSiteAdmin = (user) =>
+  [user?.role, ...(Array.isArray(user?.roles) ? user.roles : [])].some((role) => String(role || "").toUpperCase() === "ADMIN");
+
+/** Whether Campus may open for this user: its switch is on, or the user is an admin. */
+export const campusOpenFor = (info, user) => normalizePublicSiteInfo(info).campusPublic || isSiteAdmin(user);
+
 /**
  * A menu without the pages that are switched off. Works for { to } and { link } items; only the path
  * decides (the freelancer "Opportunity" item keeps its place, it is not the Marketplace page).

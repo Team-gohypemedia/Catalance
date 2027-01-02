@@ -6,6 +6,7 @@ import BookOpen from "lucide-react/dist/esm/icons/book-open";
 import Briefcase from "lucide-react/dist/esm/icons/briefcase";
 import GraduationCap from "lucide-react/dist/esm/icons/graduation-cap";
 import { useAuth } from "@/shared/context/AuthContext";
+import { useSiteInfo } from "@/shared/hooks/use-site-info"; // round 9
 import { campusApi, campusBridgeHref } from "@/shared/lib/campus-api";
 import { cn } from "@/shared/lib/utils";
 import { FreelancerDashboardPanel, FreelancerDashboardSkeletonBlock } from "./shared.jsx";
@@ -107,4 +108,10 @@ const CampusSummaryCard = ({ className = "" }) => {
   );
 };
 
-export default CampusSummaryCard;
+// round 9 (2 Jan): shown only while Campus is on (Admin → Website content → "Campus page public").
+const CampusSummaryCardWhenOn = (props) => {
+  const { info, loaded } = useSiteInfo();
+  return loaded && info.campusPublic ? <CampusSummaryCard {...props} /> : null;
+};
+
+export default CampusSummaryCardWhenOn;

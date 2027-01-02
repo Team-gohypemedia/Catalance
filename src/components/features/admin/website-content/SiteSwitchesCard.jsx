@@ -25,7 +25,7 @@ const SWITCHES = [
     name: "campusPublic",
     label: "Campus page public",
     on: "The Campus link shows in the menus and /campus-connect opens Campus.",
-    off: "Hidden from the menus. /campus-connect goes to the homepage.",
+    off: "Hidden from the menus and dashboards. Visitors to /campus-connect and the Campus app go to the homepage; admins can still open Campus.",
   },
 ];
 
