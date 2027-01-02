@@ -55,7 +55,15 @@ const SeoMeta = ({
       head = { title: seoName ? own.title : title || own.title, description: description || own.description };
       release = claimHead(pathname);
     } else if (page) {
-      head = seoForPage(page.page, overrides, page.params.name);
+      // round 8 (lead): the page's own title and description stay, as before round 8, unless the admin
+      // changed this page in Page titles.
+      const changed = overrides?.[page.page.key] || {};
+      const fromList = seoForPage(page.page, overrides, page.params.name, page.params);
+      head = {
+        title: changed.title ? fromList.title : title || fromList.title,
+        description: changed.description ? fromList.description : description || fromList.description
+      };
+      release = claimHead(pathname);
     }
 
     setTitleAndDescription(head.title, head.description);

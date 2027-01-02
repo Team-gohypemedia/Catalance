@@ -10,10 +10,13 @@
 //   validateBusiness / validateSwitches / validateLegalPage(input, slug) → { value, errors: [{ field, message }] }
 //   normalizeBusiness / normalizeSwitches / normalizeLegalPage(raw, slug) → value (lenient, never throws)
 //   toPublicSiteInfo(business, switches)   → what GET /api/site-content/site-info returns (public fields only)
-//   toPublicLegalPage(slug, page, business) → what GET /api/site-content/legal/:slug returns
+//   toPublicLegalPage(slug, page, business, { custom }) → what GET /api/site-content/legal/:slug returns
+//     (round 8 lead: custom = the team saved the page; business = null while the business name is empty)
 //
-// The default business details are the public details the senior asked for (2 Jan 2027, items 2.1 and
-// 6.2): they show on the website until the Catalance LLP is registered and the team changes them here.
+// round 8 (lead): the defaults are the details the website already showed before round 8 (the user asked
+// that the website text is not changed by code). The team sets the business name, GSTIN, full address,
+// email, numbers and hours in Admin → Website content when they decide; an empty business name hides the
+// "Business details" block on the legal pages.
 // src/shared/lib/site-info.js keeps the same defaults for the website (its test checks they match).
 
 import { DEFAULT_LEGAL_PAGES, LEGAL_PAGE_SLUGS } from "./legal-defaults.js";
@@ -21,19 +24,19 @@ import { DEFAULT_LEGAL_PAGES, LEGAL_PAGE_SLUGS } from "./legal-defaults.js";
 export { DEFAULT_LEGAL_PAGES, LEGAL_PAGE_SLUGS };
 
 export const DEFAULT_BUSINESS = Object.freeze({
-  businessName: "Go Hype Media",
-  gstin: "07BWXPG9832Q2ZA",
-  address: "1st Floor, 149, Kilokri Mandir Road, Kilokri, New Delhi 110014",
-  email: "gourav@gohypemedia.com",
-  // The Sales Bot's WhatsApp number (the one Admin → WhatsApp Inbox shows), with the country code.
-  whatsappNumber: "918882855425",
+  businessName: "",
+  gstin: "",
+  address: "New Delhi, India",
+  email: "support@catalance.in",
+  // The WhatsApp number the website showed before round 8, with the country code.
+  whatsappNumber: "917056063693",
   callNumber: "",
-  hours: "Monday to Saturday, 9am to 9pm",
+  hours: "10:00 am - 6:00 pm",
 });
 
 export const DEFAULT_SWITCHES = Object.freeze({
-  // Off for launch (6.6): the page lists experts and services that are switched off.
-  marketplacePublic: false,
+  // On, as before round 8 (the user's choice); the team can switch it off here (6.6).
+  marketplacePublic: true,
   // On: the Campus link and /campus-connect work as today.
   campusPublic: true,
 });
@@ -99,7 +102,7 @@ export const validateBusiness = (input) => {
 
   if (input.businessName !== undefined) {
     const name = oneLine(input.businessName);
-    if (!name) errors.push({ field: "businessName", message: "Add the business name." });
+    if (!name) value.businessName = ""; // round 8 (lead): optional; empty hides the business block
     else if (name.length > L.businessName) errors.push({ field: "businessName", message: `Keep the business name under ${L.businessName} characters.` });
     else value.businessName = name;
   }
@@ -271,7 +274,7 @@ export const toPublicSiteInfo = (rawBusiness, rawSwitches) => {
 };
 
 /** GET /api/site-content/legal/:slug: the page and the business details block shown with it. */
-export const toPublicLegalPage = (slug, rawPage, rawBusiness) => {
+export const toPublicLegalPage = (slug, rawPage, rawBusiness, options = {}) => {
   const page = normalizeLegalPage(rawPage, slug);
   const business = normalizeBusiness(rawBusiness);
   return {
@@ -279,6 +282,10 @@ export const toPublicLegalPage = (slug, rawPage, rawBusiness) => {
     title: page.title,
     lastUpdated: page.lastUpdated,
     sections: page.sections.map(({ heading, body }) => ({ heading, body })),
-    business: { businessName: business.businessName, gstin: business.gstin, address: business.address, email: business.email },
+    // round 8 (lead): false until the team saves this page in admin; the website then keeps showing the
+    // page exactly as it was before round 8.
+    custom: typeof options.custom === "boolean" ? options.custom : rawPage !== null && rawPage !== undefined,
+    // round 8 (lead): no business block while the business name is empty (as before round 8).
+    business: business.businessName ? { businessName: business.businessName, gstin: business.gstin, address: business.address, email: business.email } : null,
   };
 };

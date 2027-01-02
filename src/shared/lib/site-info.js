@@ -4,15 +4,16 @@
 // tested in __tests__/site-info.test.mjs (which also checks these defaults match the backend's).
 
 // The details shown until the API answers (or if it fails): the same defaults as the backend.
+// round 8 (lead): the details the website already showed before round 8. The team changes them in admin.
 export const DEFAULT_SITE_INFO = Object.freeze({
-  businessName: "Go Hype Media",
-  gstin: "07BWXPG9832Q2ZA",
-  address: "1st Floor, 149, Kilokri Mandir Road, Kilokri, New Delhi 110014",
-  email: "gourav@gohypemedia.com",
-  whatsappNumber: "918882855425",
-  callNumber: "918882855425",
-  hours: "Monday to Saturday, 9am to 9pm",
-  marketplacePublic: false,
+  businessName: "",
+  gstin: "",
+  address: "New Delhi, India",
+  email: "support@catalance.in",
+  whatsappNumber: "917056063693",
+  callNumber: "917056063693",
+  hours: "10:00 am - 6:00 pm",
+  marketplacePublic: true,
   campusPublic: true,
 });
 
@@ -44,7 +45,7 @@ export const normalizePublicSiteInfo = (data) => {
   const whatsappNumber = digitsOf(source.whatsappNumber) || DEFAULT_SITE_INFO.whatsappNumber;
   const email = text(source.email).toLowerCase();
   return {
-    businessName: text(source.businessName) || DEFAULT_SITE_INFO.businessName,
+    businessName: typeof source.businessName === "string" ? text(source.businessName) : DEFAULT_SITE_INFO.businessName, // round 8 (lead): may be empty
     gstin: typeof source.gstin === "string" ? text(source.gstin).toUpperCase() : DEFAULT_SITE_INFO.gstin,
     address: text(source.address) || DEFAULT_SITE_INFO.address,
     email: EMAIL_RE.test(email) ? email : DEFAULT_SITE_INFO.email,
@@ -56,11 +57,11 @@ export const normalizePublicSiteInfo = (data) => {
   };
 };
 
-/** "918882855425" → "+91 88828 55425" (Indian numbers in 5 + 5, others as "+<digits>"). */
+/** "917056063693" → "+91 7056063693" (as the site showed it before round 8; others as "+<digits>"). */
 export const formatPhoneDisplay = (value) => {
   const digits = String(value ?? "").replace(/\D/g, "");
   if (!digits) return "";
-  if (digits.length === 12 && digits.startsWith("91")) return `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
+  if (digits.length === 12 && digits.startsWith("91")) return `+91 ${digits.slice(2)}`;
   return `+${digits}`;
 };
 
@@ -184,18 +185,23 @@ export const normalizePublicLegalPage = (data) => {
     .map((section) => ({ heading: text(section?.heading), body: typeof section?.body === "string" ? section.body : "" }))
     .filter((section) => section.heading && section.body.trim());
   if (!title || !sections.length) return null;
-  const business = data.business && typeof data.business === "object" ? data.business : {};
-  const info = normalizePublicSiteInfo(business);
+  const business = data.business && typeof data.business === "object" ? data.business : null;
+  const info = business ? normalizePublicSiteInfo(business) : null;
   return {
     title,
     lastUpdated: text(data.lastUpdated),
     sections,
-    business: {
-      businessName: info.businessName,
-      gstin: typeof business.gstin === "string" ? text(business.gstin).toUpperCase() : info.gstin,
-      address: info.address,
-      email: info.email,
-    },
+    // round 8 (lead): false until the team saves the page in admin (the old page is shown until then).
+    custom: data.custom === true,
+    // round 8 (lead): no business block while the business name is empty.
+    business: info?.businessName
+      ? {
+          businessName: info.businessName,
+          gstin: typeof business.gstin === "string" ? text(business.gstin).toUpperCase() : info.gstin,
+          address: info.address,
+          email: info.email,
+        }
+      : null,
   };
 };
 

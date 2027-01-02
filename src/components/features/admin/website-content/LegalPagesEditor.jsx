@@ -257,8 +257,9 @@ const LegalPagesEditor = () => {
       <div className="flex gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-200">
         <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <p>
-          These texts are a first draft written to match our offer: 20/40/40 + 18% GST, the 20% back if no expert is assigned in 48 hours, refunds only by a Catalance manager and free changes until the client approves each part.
-          The team must read each page and save it here before launch.
+          {/* round 8 (lead): the defaults are the pages the website shows today */}
+          These are the texts the website shows today. Each page stays exactly as it is now until you save it here; after that the website shows your saved text.
+          When the team is ready, rewrite each page to match our offer (20/40/40 + 18% GST, the 20% back if no expert is assigned in 48 hours, refunds only by a Catalance manager, free changes until the client approves each part) and save it.
         </p>
       </div>
 

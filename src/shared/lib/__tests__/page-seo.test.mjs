@@ -22,19 +22,22 @@ test("routes match their own page", () => {
   assert.equal(matchSeoPage("/admin"), null);
 });
 
-test("every default is set, short and unique", () => {
-  const titles = new Set();
+// round 8 (lead): the defaults are the titles the site showed before round 8 (the user asked that code does
+// not change the website text); the admin changes them in Page titles.
+test("every default is set and short, and is the old title", () => {
   for (const page of prerenderPages()) {
     assert.ok(page.title && page.description, page.path);
     assert.ok(page.title.length <= TITLE_LIMIT, `${page.path}: ${page.title.length}`);
     assert.ok(page.description.length <= DESCRIPTION_LIMIT, `${page.path}: ${page.description.length}`);
-    assert.doesNotMatch(`${page.title} ${page.description}`, /hire .*freelancer|freelance marketplace|\{name\}/i, page.path);
-    if (!page.path.startsWith("/blog/")) {
-      assert.ok(!titles.has(page.title), page.title);
-      titles.add(page.title);
-    }
+    assert.doesNotMatch(`${page.title} ${page.description}`, /\{name\}/, page.path);
   }
   assert.equal(new Set(SEO_PAGES.map((page) => page.key)).size, SEO_PAGES.length);
+  assert.equal(resolvePageSeo("/").title, "Hire Verified Freelancers in India | Catalance");
+  assert.equal(resolvePageSeo("/terms").title, "Catalance Terms of Service");
+  assert.equal(resolvePageSeo("/marketplace/seo").title, "Hire SEO Freelancers in India | Catalance");
+  assert.equal(resolvePageSeo("/marketplace/unknown_thing").title, resolvePageSeo("/marketplace").title);
+  assert.equal(resolvePageSeo("/signin/phone").title, "Sign in | Catalance");
+  assert.equal(resolvePageSeo("/try").title, "Try the Catalance AI hiring assistant");
 });
 
 test("admin values replace the defaults and fill the template", () => {

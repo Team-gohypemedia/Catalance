@@ -93,7 +93,9 @@ test("business: cleans phone numbers, email and GSTIN; refuses bad ones with the
   assert.equal(value.callNumber, `91${FAKE_MOBILE}`);
 
   const bad = validateBusiness({ businessName: "", gstin: "123", email: "nope", whatsappNumber: "12", callNumber: "abc12", hours: "" });
-  assert.deepEqual(bad.errors.map((error) => error.field).sort(), ["businessName", "callNumber", "email", "gstin", "hours", "whatsappNumber"]);
+  assert.deepEqual(bad.errors.map((error) => error.field).sort(), ["callNumber", "email", "gstin", "hours", "whatsappNumber"]);
+  // round 8 (lead): the business name is optional (empty = no business block, as before round 8).
+  assert.equal(bad.value.businessName, "");
   assert.deepEqual(validateBusiness({ gstin: "", callNumber: "" }).errors, [], "GSTIN and the call number may be empty");
   assert.equal(validateBusiness("x").errors[0].field, "value");
 });
@@ -118,12 +120,13 @@ test("cleanPhoneNumber and isValidDateText", () => {
 
 // ---------------------------------------------------------------- switches
 
-test("switches: Marketplace off and Campus on by default; only true/false saved", () => {
-  assert.deepEqual(normalizeSwitches(null), { marketplacePublic: false, campusPublic: true });
-  assert.deepEqual(DEFAULT_SWITCHES, { marketplacePublic: false, campusPublic: true });
-  assert.deepEqual(validateSwitches({ marketplacePublic: true }).value, { marketplacePublic: true, campusPublic: true });
+// round 8 (lead): Marketplace stays on by default, as before round 8 (the user's choice).
+test("switches: Marketplace and Campus on by default; only true/false saved", () => {
+  assert.deepEqual(normalizeSwitches(null), { marketplacePublic: true, campusPublic: true });
+  assert.deepEqual(DEFAULT_SWITCHES, { marketplacePublic: true, campusPublic: true });
+  assert.deepEqual(validateSwitches({ marketplacePublic: false }).value, { marketplacePublic: false, campusPublic: true });
   assert.equal(validateSwitches({ campusPublic: "off" }).errors[0].field, "campusPublic");
-  assert.deepEqual(normalizeSwitches({ marketplacePublic: "yes", campusPublic: false }), { marketplacePublic: false, campusPublic: false });
+  assert.deepEqual(normalizeSwitches({ marketplacePublic: "yes", campusPublic: false }), { marketplacePublic: true, campusPublic: false });
 });
 
 // ---------------------------------------------------------------- legal pages
@@ -140,37 +143,19 @@ test("legal defaults: five pages, each valid, dated and with sections", () => {
   }
 });
 
-test("legal defaults match the offer and drop the old marketplace promises", () => {
+// round 8 (lead): the defaults are the old pages' text (the user asked that code does not change the website
+// text); the team rewrites them in admin.
+test("legal defaults are the text of the old pages, as plain text", () => {
   const all = LEGAL_PAGE_SLUGS.map((slug) => DEFAULT_LEGAL_PAGES[slug].sections.map((s) => `${s.heading}\n${s.body}`).join("\n")).join("\n");
   const text = (slug) => DEFAULT_LEGAL_PAGES[slug].sections.map((s) => `${s.heading}\n${s.body}`).join("\n");
-  // The offer
-  assert.match(text("fees"), /20% to start/);
-  assert.match(text("fees"), /40% at the middle step/);
-  assert.match(text("fees"), /40% before the final delivery/);
-  assert.match(text("fees"), /18% GST/);
-  assert.match(text("terms"), /18% GST/);
-  assert.match(text("refund"), /48 hours/);
-  assert.match(text("refund"), /20% back in full/);
-  assert.match(text("refund"), /Only a Catalance manager can approve a refund/);
-  assert.match(text("terms"), /Changes are free until you approve each part/);
-  assert.match(text("terms"), /project manager runs your project/);
-  assert.match(all, /Razorpay/);
-  assert.match(text("fees"), /ad spend is not part of our fee/i);
-  assert.match(text("fees"), /do not include the ad spend/);
-  // What the platform really does
-  assert.match(text("privacy"), /hidden/);
-  assert.match(text("security"), /one-time code \(OTP\)/);
-  assert.match(text("security"), /Catalance does not store them/);
-  // Nothing untrue from the old pages
-  assert.doesNotMatch(all, /180/);
-  assert.doesNotMatch(all, /hourly (contract|rate)s? (is|are) available/i);
-  assert.doesNotMatch(all, /non-refundable/i);
-  assert.doesNotMatch(all, /approved by the (freelancer|expert)/i);
-  assert.doesNotMatch(all, /Hall of Fame/i);
-  // Plain text: no HTML, no emojis, no dashes used as punctuation
+  assert.equal(DEFAULT_LEGAL_PAGES.terms.title, "Terms of Service");
+  assert.equal(DEFAULT_LEGAL_PAGES.refund.title, "Refund Policy and Fees & Pricing");
+  for (const slug of LEGAL_PAGE_SLUGS) assert.equal(DEFAULT_LEGAL_PAGES[slug].lastUpdated, "2026-02-23", slug);
+  assert.equal(DEFAULT_LEGAL_PAGES.terms.sections[0].heading, "Agreement to Terms");
+  assert.match(text("terms"), /^Agreement to Terms\nWelcome to Catalance\. By accessing our website/);
+  assert.equal(DEFAULT_LEGAL_PAGES.privacy.sections.length, 12);
   assert.doesNotMatch(all, /<[a-z/]/i);
-  assert.doesNotMatch(all, /[\u2013\u2014]| -- | - (?=[a-z])/);
-  assert.doesNotMatch(all, /\p{Extended_Pictographic}/u);
+  assert.doesNotMatch(all, /&(?:apos|quot|amp|nbsp);/);
 });
 
 test("legal page: validate cleans, refuses HTML and empty parts; normalize keeps the good sections", () => {
@@ -198,13 +183,18 @@ test("public payloads carry only public fields; calls fall back to the WhatsApp 
   assert.equal(info.callNumber, DEFAULT_BUSINESS.whatsappNumber);
   assert.equal(info.marketplacePublic, true);
   assert.equal(info.campusPublic, true);
-  assert.equal(toPublicSiteInfo(null, null).marketplacePublic, false);
+  assert.equal(toPublicSiteInfo(null, null).marketplacePublic, true);
 
   const page = toPublicLegalPage("refund", null, null);
   assert.equal(page.slug, "refund");
   assert.equal(page.title, DEFAULT_LEGAL_PAGES.refund.title);
-  assert.deepEqual(Object.keys(page.business).sort(), ["address", "businessName", "email", "gstin"]);
-  assert.equal(page.business.gstin, DEFAULT_BUSINESS.gstin);
+  // round 8 (lead): not saved yet, so the website shows the old page; no business name, no business block.
+  assert.equal(page.custom, false);
+  assert.equal(page.business, null);
+  const saved = toPublicLegalPage("refund", { title: "Refunds", sections: [{ heading: "One", body: "Text" }] }, { businessName: "Example LLP", gstin: "07ABCDE1234F1Z5" });
+  assert.equal(saved.custom, true);
+  assert.deepEqual(Object.keys(saved.business).sort(), ["address", "businessName", "email", "gstin"]);
+  assert.equal(saved.business.gstin, "07ABCDE1234F1Z5");
 });
 
 // ---------------------------------------------------------------- store
@@ -301,13 +291,20 @@ test("public routes: site info and legal pages, cached, public fields only, 404 
       assert.match(response.headers.get("cache-control"), /max-age=60/);
       let body = await response.json();
       assert.equal(body.data.businessName, "Example LLP");
-      assert.equal(body.data.marketplacePublic, false);
+      assert.equal(body.data.marketplacePublic, true);
       assert.equal(JSON.stringify(body).includes("updatedById"), false);
 
       response = await fetch(`${base}/site-content/legal/terms`);
       body = await response.json();
       assert.equal(body.data.title, DEFAULT_LEGAL_PAGES.terms.title);
+      assert.equal(body.data.custom, false, "not saved: the website keeps the old page");
       assert.equal(body.data.business.businessName, "Example LLP");
+
+      await getSettingStore("legal-terms").set({ ...DEFAULT_LEGAL_PAGES.terms, title: "Terms" }, { userId: "admin-1" });
+      getSettingStore("legal-terms").clearCache?.();
+      body = await (await fetch(`${base}/site-content/legal/terms`)).json();
+      assert.equal(body.data.custom, true, "saved in admin: the website shows the saved text");
+      assert.equal(body.data.title, "Terms");
 
       response = await fetch(`${base}/site-content/legal/cookies`);
       assert.equal(response.status, 404);
@@ -326,21 +323,21 @@ test("admin routes: get, save with errors, restore, unknown name", async () => {
       let body = await (await fetch(url)).json();
       assert.equal(body.data.name, "switches");
       assert.equal(body.data.isDefault, true);
-      assert.deepEqual(body.data.value, { marketplacePublic: false, campusPublic: true });
+      assert.deepEqual(body.data.value, { marketplacePublic: true, campusPublic: true });
       assert.deepEqual(body.data.history, []);
 
       let response = await fetch(url, json("PUT", { value: { marketplacePublic: "on" } }));
       assert.equal(response.status, 400);
       assert.equal((await response.json()).errors[0].field, "marketplacePublic");
 
-      response = await fetch(url, json("PUT", { value: { marketplacePublic: true, campusPublic: false }, note: "launch check" }));
+      response = await fetch(url, json("PUT", { value: { marketplacePublic: false, campusPublic: false }, note: "launch check" }));
       body = await response.json();
-      assert.deepEqual(body.data.value, { marketplacePublic: true, campusPublic: false });
+      assert.deepEqual(body.data.value, { marketplacePublic: false, campusPublic: false });
       assert.equal(body.data.history.length, 1);
 
       response = await fetch(`${url}/restore`, json("POST", { versionId: body.data.history[0].id }));
       body = await response.json();
-      assert.deepEqual(body.data.value, { marketplacePublic: false, campusPublic: true });
+      assert.deepEqual(body.data.value, { marketplacePublic: true, campusPublic: true });
 
       const legal = await (await fetch(`${base}/admin/site-content/settings/legal-refund`)).json();
       assert.equal(legal.data.value.title, DEFAULT_LEGAL_PAGES.refund.title);

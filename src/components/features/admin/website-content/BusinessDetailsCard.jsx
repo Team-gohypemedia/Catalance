@@ -17,11 +17,11 @@ import { formatDateTime } from "./format";
 import { useSiteSetting } from "./useSiteSetting";
 
 const FIELDS = [
-  { name: "businessName", label: "Business name", hint: "Shown as \"Catalance is run by ...\" on the legal pages and on the contact page." },
+  { name: "businessName", label: "Business name", hint: "Shown as \"Catalance is run by ...\" on the legal pages and before the address on the contact page. Leave it empty to show neither." }, // round 8 (lead)
   { name: "gstin", label: "GSTIN", hint: "Shown on the legal pages. Leave it empty to hide it." },
   { name: "address", label: "Address", hint: "The full address, shown on the contact page and the legal pages." },
   { name: "email", label: "Email", hint: "The contact email on the contact page and the legal pages." },
-  { name: "whatsappNumber", label: "WhatsApp number", hint: "With the country code. Used by every WhatsApp button on the website. Default: the Sales Bot number." },
+  { name: "whatsappNumber", label: "WhatsApp number", hint: "With the country code. Used by every WhatsApp button on the website. Default: the number the website showed before." }, // round 8 (lead)
   { name: "callNumber", label: "Phone for calls (optional)", hint: "Empty = calls go to the WhatsApp number. Add another number if that one cannot take calls." },
   { name: "hours", label: "Working hours", hint: "For example: Monday to Saturday, 9am to 9pm." },
 ];

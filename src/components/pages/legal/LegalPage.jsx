@@ -2,6 +2,8 @@
 // → Legal pages (round 8, W1). GET /api/site-content/legal/:slug gives the title, the "last updated" date,
 // the sections and the business details block. The text is plain: paragraphs and "- " bullets, shown as
 // text (never as HTML). The page file passes its SeoMeta as children.
+// round 8 (lead): `classic` is the page exactly as it was before round 8. It is shown until the team saves
+// this page in admin (custom: false), and also when the text cannot be loaded.
 import { useCallback, useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { Link } from "react-router-dom";
@@ -59,7 +61,7 @@ const BusinessDetails = ({ business }) => {
   );
 };
 
-const LegalPage = ({ slug, icon: Icon, children }) => {
+const LegalPage = ({ slug, icon: Icon, classic = null, children }) => {
   const [page, setPage] = useState(() => cache.get(slug) || null);
   const [status, setStatus] = useState(() => (cache.has(slug) ? "ready" : "loading"));
 
@@ -86,6 +88,9 @@ const LegalPage = ({ slug, icon: Icon, children }) => {
   useEffect(() => {
     if (!cache.has(slug)) void load();
   }, [load, slug]);
+
+  // round 8 (lead): nothing changes on the website until the team saves the page in admin.
+  if (classic && ((status === "ready" && page && !page.custom) || (status === "error" && !page))) return classic;
 
   return (
     <main className="relative min-h-screen w-full overflow-hidden bg-background text-gray-900 selection:bg-primary/30 dark:text-white">
@@ -148,6 +153,7 @@ BusinessDetails.propTypes = {
 LegalPage.propTypes = {
   slug: PropTypes.oneOf(["terms", "privacy", "refund", "fees", "security"]).isRequired,
   icon: PropTypes.elementType,
+  classic: PropTypes.node,
   children: PropTypes.node,
 };
 

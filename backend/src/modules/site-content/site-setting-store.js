@@ -17,6 +17,7 @@
 //   createSiteSettingStore({ key, validate, normalize, prisma | getPrisma, versions?, cacheMs?, now?, logger? })
 //     .read({ fresh? })                → value (never throws: the defaults when nothing is saved or the read fails)
 //     .get()                           → { value, defaults, isDefault, updatedAt, updatedById }
+//     .readState()                     → { value, isDefault } (cached like read, never throws; round 8 lead)
 //     .set(input, { userId, note })    → the new state (throws SiteSettingError 400 { errors } on bad input)
 //     .history({ limit })              → [{ id, note, createdById, createdByName, createdAt }]
 //     .restore(versionId, { userId })  → the new state
@@ -101,6 +102,18 @@ export const createSiteSettingStore = ({
     }
   };
 
+  // round 8 (lead): the value and whether the team ever saved it. The public legal route uses it: a page
+  // nobody saved is shown on the website exactly as it was before round 8.
+  const readState = async () => {
+    try {
+      const row = await loadRow();
+      return { value: normalize(row?.value), isDefault: !row };
+    } catch (error) {
+      logger?.warn?.(`[site-settings] "${key}" not read, using ${cache ? "the last read" : "the defaults"}: ${error?.message || error}`);
+      return { value: normalize(cache?.row?.value), isDefault: !cache?.row };
+    }
+  };
+
   const get = async () => toState(await loadRow({ fresh: true }));
 
   const keepCopy = async (value, note, userId) => {
@@ -168,7 +181,7 @@ export const createSiteSettingStore = ({
     cache = null;
   };
 
-  return { key, read, get, set, history, restore, clearCache };
+  return { key, read, readState, get, set, history, restore, clearCache };
 };
 
 const legalSetting = (slug) => ({

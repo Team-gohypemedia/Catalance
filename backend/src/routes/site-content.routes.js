@@ -13,8 +13,10 @@
 // Public (same router, cached 60 s, public fields only):
 //   GET  /site-info         → { data: { businessName, gstin, address, email, whatsappNumber, callNumber, hours,
 //                                        marketplacePublic, campusPublic } }
-//   GET  /legal/:slug       → { data: { slug, title, lastUpdated, sections: [{ heading, body }],
-//                                        business: { businessName, gstin, address, email } } }   (404 for other slugs)
+//   GET  /legal/:slug       → { data: { slug, title, lastUpdated, sections: [{ heading, body }], custom,
+//                                        business: { businessName, gstin, address, email } | null } }   (404 for other slugs)
+//                             round 8 (lead): custom = the team saved the page (until then the website shows the
+//                             old page); business is null while the business name is empty.
 // Admin (same admin router):
 //   GET  /settings/:name            → { data: { name, value, defaults, limits, isDefault, updatedAt, history } }
 //   PUT  /settings/:name            { value, note? } → same shape       (400 { message, errors } on bad input)
@@ -52,6 +54,15 @@ export const createPublicSiteContentRouter = ({
     }
   };
 
+  const readLegalState = async (name) => {
+    try {
+      const store = getSettingStore(name);
+      return typeof store.readState === "function" ? await store.readState() : null;
+    } catch {
+      return null;
+    }
+  };
+
   router.get("/site-info", async (_req, res) => {
     const [business, switches] = await Promise.all([readSetting("business"), readSetting("switches")]);
     res.set("Cache-Control", `public, max-age=${PUBLIC_MAX_AGE_SECONDS}`);
@@ -61,9 +72,10 @@ export const createPublicSiteContentRouter = ({
   router.get("/legal/:slug", async (req, res) => {
     const slug = String(req.params.slug || "").trim().toLowerCase();
     if (!isLegalPageSlug(slug)) return res.status(404).json({ message: "That page does not exist." });
-    const [page, business] = await Promise.all([readSetting(legalSettingName(slug)), readSetting("business")]);
+    // round 8 (lead): custom = the team saved this page; until then the website shows the old page.
+    const [state, business] = await Promise.all([readLegalState(legalSettingName(slug)), readSetting("business")]);
     res.set("Cache-Control", `public, max-age=${PUBLIC_MAX_AGE_SECONDS}`);
-    return res.json({ data: toPublicLegalPage(slug, page, business) });
+    return res.json({ data: toPublicLegalPage(slug, state?.value ?? null, business, { custom: Boolean(state && !state.isDefault) }) });
   });
 
   router.get("/", async (_req, res) => {

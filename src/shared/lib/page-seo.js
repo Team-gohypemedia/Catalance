@@ -1,6 +1,8 @@
 // round 8 (W2): the browser title and description of every public page (pure, no imports, so the app,
 // the build step and node:test share it). The admin changes them in Admin → Blogs and SEO → Page titles;
 // GET /api/page-seo returns only what was changed, everything else comes from here.
+// round 8 (lead): the defaults are the titles and descriptions the site already showed before round 8
+// (the old seo-config.js and the titles pages set themselves), so nothing changes until the admin saves.
 
 export const SITE_ORIGIN = "https://catalance.in";
 export const TITLE_LIMIT = 60;
@@ -8,80 +10,89 @@ export const DESCRIPTION_LIMIT = 155;
 
 const page = (key, path, label, title, description, extra = {}) => ({ key, path, label, title, description, ...extra });
 
+// round 8 (lead): the blog writer screens keep the titles they set before round 8.
+const BLOG_TOOL_SEO = {
+  manage: { title: "Manage Articles & Cards | Catalance Blog", description: "Manage all published and draft articles." },
+  articles: { title: "Manage Articles & Cards | Catalance Blog", description: "Manage all published and draft articles." },
+  write: { title: "Write & Upload Blog | Catalance", description: "Log in with admin credentials to author, edit, and publish SEO-optimized articles on Catalance." },
+  upload: { title: "Write & Upload Blog | Catalance", description: "Log in with admin credentials to author, edit, and publish SEO-optimized articles on Catalance." },
+  new: { title: "Write & Upload Blog | Catalance", description: "Log in with admin credentials to author, edit, and publish SEO-optimized articles on Catalance." },
+};
+
 // Order matters: the first match wins.
 export const SEO_PAGES = [
-  page("home", "/", "Home", "We get your work done, or your money back | Catalance",
-    "We don't just find you experts. We get your work done, or your money back. A dedicated project manager runs your project from start to finish."),
-  page("services", "/services", "Services", "Websites, apps and marketing, done for you | Catalance",
-    "Tell us what you need. A project manager runs your website, app, design or marketing project. Pay in parts, with our money-back promise."),
-  page("about", "/about", "About", "About Catalance | Managed projects",
-    "Catalance delivers your digital projects. A dedicated project manager runs the work from start to finish, with our money-back promise."),
-  page("contact", "/contact", "Contact", "Contact Catalance | Tell us about your project",
-    "Share what you need, your budget and your timeline. We reply with a plan, a price you can pay in parts and a project manager."),
-  page("enterprise", "/enterprise", "Enterprise", "Managed projects for larger teams | Catalance",
-    "Hand over bigger digital projects to us. A project manager plans and runs the work, you pay in parts, with our money-back promise."),
-  page("blog", "/blog", "Blog", "Business and project guides | Catalance Blog",
-    "Practical guides on planning websites, apps, design and marketing projects, and getting them delivered on time."),
-  page("help", "/help", "Help centre", "Catalance Help Centre",
-    "Answers about your project, your project manager, paying in parts, refunds and your account."),
-  page("feesPricing", "/fees-pricing", "Fees and pricing", "Fees and pricing | Catalance",
-    "How Catalance prices a project, how paying in parts works and which taxes and charges apply."),
-  page("security", "/security", "Security", "Security | Catalance",
-    "How Catalance protects your account, your payments and your project information."),
-  page("terms", "/terms", "Terms of service", "Terms of service | Catalance",
-    "The terms for using Catalance: projects, payments, delivery and what each side is responsible for."),
-  page("privacy", "/privacy", "Privacy policy", "Privacy policy | Catalance",
-    "What information Catalance collects, how we use it, how we protect it and the choices you have."),
-  page("refundPolicy", "/refund-policy", "Refund policy", "Refund policy | Catalance",
-    "When you get your money back, how to ask for a refund and how long it takes."),
-  page("marketplace", "/marketplace", "Marketplace", "Services and experts | Catalance",
-    "Browse services and experts. Every project is run by a project manager, paid in parts, with our money-back promise."),
-  page("opportunity", "/opportunity", "Opportunities (experts)", "Project opportunities for experts | Catalance",
-    "Projects for experts in development, design, marketing, content and AI. Create your profile and work with our project managers."),
-  page("serviceDetail", "/marketplace/service/:id", "Service page (template)", "{name} | Catalance",
-    "{name} done for you, with a dedicated project manager. Pay in parts, with our money-back promise.",
+  page("home", "/", "Home", "Hire Verified Freelancers in India | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery."),
+  page("services", "/services", "Services", "Freelance Services for Businesses | Catalance",
+    "Explore freelance services for websites, apps, SEO, branding, advertising, content and AI automation, with clear pricing and managed delivery support."),
+  page("about", "/about", "About", "About Catalance | Managed Freelance Marketplace",
+    "Learn how Catalance connects businesses with verified freelancers and agencies while supporting communication, milestones, quality and project delivery."),
+  page("contact", "/contact", "Contact", "Contact Catalance | Start Your Freelance Project",
+    "Contact Catalance to discuss your requirements, budget and timeline. Get help finding the right freelancer or expert agency for your business project."),
+  page("enterprise", "/enterprise", "Enterprise", "Enterprise Freelance Talent Solutions | Catalance",
+    "Build flexible teams with verified freelancers and specialist agencies. Get support with talent sourcing, project coordination, payments and delivery."),
+  page("blog", "/blog", "Blog", "Freelancing, Hiring & Business Guides | Catalance",
+    "Read practical guides about hiring freelancers, managing digital projects, choosing agencies, using AI tools and growing your business with expert talent."),
+  page("help", "/help", "Help centre", "Catalance Help Centre | Clients & Freelancers",
+    "Find answers about hiring, freelance projects, accounts, payments, milestones, communication and support for clients and freelancers on Catalance."),
+  page("feesPricing", "/fees-pricing", "Fees and pricing", "Catalance Fees & Pricing | Clients and Freelancers",
+    "Understand Catalance fees for clients and freelancers, including transaction charges, contract initiation fees, taxes and currency conversion costs."),
+  page("security", "/security", "Security", "Catalance Security | Safe Freelance Payments",
+    "Learn how Catalance protects accounts, payments and project information through secure processes, fraud prevention and dispute support."),
+  page("terms", "/terms", "Terms of service", "Catalance Terms of Service",
+    "Read the terms governing accounts, projects, payments, responsibilities and use of the Catalance freelance marketplace."),
+  page("privacy", "/privacy", "Privacy policy", "Catalance Privacy Policy",
+    "Learn how Catalance collects, uses, protects and manages personal information belonging to clients, freelancers and website visitors."),
+  page("refundPolicy", "/refund-policy", "Refund policy", "Catalance Refund and Cancellation Policy",
+    "Understand refund eligibility, cancellation conditions, payment disputes and the process for requesting support on Catalance projects."),
+  page("marketplace", "/marketplace", "Marketplace", "Hire Freelancers Online in India | Catalance",
+    "Compare verified freelancers for development, design, SEO, marketing and AI projects. Hire confidently with secure payments and managed project support."),
+  page("opportunity", "/opportunity", "Opportunities (experts)", "Freelance Opportunities and Projects | Catalance",
+    "Discover freelance projects across development, design, SEO, marketing, content and AI. Create your profile and connect with trusted clients."),
+  page("serviceDetail", "/marketplace/service/:id", "Service page (template)", "{name} | Catalance Marketplace",
+    "Hire a verified freelancer for {name} on Catalance Marketplace.",
     { ownTitle: true, fallbackName: "Service" }),
-  page("marketplaceCategory", "/marketplace/:name", "Service category (template)", "{name} with a project manager | Catalance",
-    "Get your {name} project done by a team led by a project manager. Pay in parts, with our money-back promise.",
+  page("marketplaceCategory", "/marketplace/:name", "Service category (template)", "Hire Freelancers Online in India | Catalance",
+    "Compare verified freelancers for development, design, SEO, marketing and AI projects. Hire confidently with secure payments and managed project support.",
     { fallbackName: "Services" }),
   page("signin", "/signin/phone", "Sign in (phone)", "Sign in | Catalance",
-    "Sign in to Catalance to see your projects, payments and messages.", { noIndex: true }),
-  page("signinEmail", "/signin/email", "Sign in (email)", "Sign in with email | Catalance",
-    "Sign in to Catalance with your email to see your projects, payments and messages.", { noIndex: true }),
-  page("login", "/login", "Log in", "Log in | Catalance",
-    "Log in to Catalance to see your projects, payments and messages.", { noIndex: true }),
-  page("signup", "/signup", "Sign up", "Create your account | Catalance",
-    "Create your Catalance account and start your project with a dedicated project manager.", { noIndex: true }),
-  page("getStarted", "/get-started", "Get started", "Get started | Catalance",
-    "Start your project on Catalance in a few steps.", { noIndex: true }),
-  page("forgotPassword", "/forgot-password", "Forgot password", "Forgot your password | Catalance",
-    "Get a link to set a new Catalance password.", { noIndex: true }),
-  page("resetPassword", "/reset-password", "Reset password", "Set a new password | Catalance",
-    "Set a new password for your Catalance account.", { noIndex: true }),
-  page("pmLogin", "/project-manager/login", "Project manager sign in", "Project manager sign in | Catalance",
-    "Sign in for Catalance project managers.", { noIndex: true }),
-  page("pmRegister", "/project-manager/register", "Project manager sign up", "Project manager sign up | Catalance",
-    "Create a Catalance project manager account.", { noIndex: true }),
-  page("adminLogin", "/admin/login", "Admin sign in", "Admin sign in | Catalance",
-    "Sign in for the Catalance team.", { noIndex: true, hidden: true }),
-  page("campus", "/campus-connect", "Campus Connect", "Campus Connect | Catalance",
-    "Catalance Campus Connect for colleges and students.", { noIndex: true }),
-  page("tryDemo", "/try", "WhatsApp demo", "Try the Catalance assistant | Catalance",
-    "See how our assistant understands your project and shares a price.", { noIndex: true }),
-  page("aiDemo", "/ai-demo", "Website chat demo", "Chat with Cata | Catalance",
-    "Chat with Cata about your project and get a price.", { noIndex: true }),
-  page("waContinue", "/wa/continue", "Continue from WhatsApp", "Continue from WhatsApp | Catalance",
-    "Continue your Catalance project from WhatsApp.", { noIndex: true, hidden: true }),
-  page("notepad", "/notepad", "Notepad", "Notepad | Catalance", "Catalance notepad.", { noIndex: true, hidden: true }),
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true }),
+  page("signinEmail", "/signin/email", "Sign in (email)", "Sign in | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true }),
+  page("login", "/login", "Log in", "Hire Verified Freelancers in India | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true }),
+  page("signup", "/signup", "Sign up", "Hire Verified Freelancers in India | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true }),
+  page("getStarted", "/get-started", "Get started", "Hire Verified Freelancers in India | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true }),
+  page("forgotPassword", "/forgot-password", "Forgot password", "Hire Verified Freelancers in India | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true }),
+  page("resetPassword", "/reset-password", "Reset password", "Hire Verified Freelancers in India | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true }),
+  page("pmLogin", "/project-manager/login", "Project manager sign in", "Hire Verified Freelancers in India | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true }),
+  page("pmRegister", "/project-manager/register", "Project manager sign up", "Hire Verified Freelancers in India | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true }),
+  page("adminLogin", "/admin/login", "Admin sign in", "Hire Verified Freelancers in India | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true, hidden: true }),
+  page("campus", "/campus-connect", "Campus Connect", "Hire Verified Freelancers in India | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true }),
+  page("tryDemo", "/try", "WhatsApp demo", "Try the Catalance AI hiring assistant",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true }),
+  page("aiDemo", "/ai-demo", "Website chat demo", "Freelance Services for Businesses | Catalance",
+    "Explore freelance services for websites, apps, SEO, branding, advertising, content and AI automation, with clear pricing and managed delivery support.", { noIndex: true }),
+  page("waContinue", "/wa/continue", "Continue from WhatsApp", "Hire Verified Freelancers in India | Catalance",
+    "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true, hidden: true }),
+  page("notepad", "/notepad", "Notepad", "Hire Verified Freelancers in India | Catalance", "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true, hidden: true }),
   ...["manage", "articles", "write", "upload", "new"].map((slug) =>
-    page(`blogTool_${slug}`, `/blog/${slug}`, "Blog writer", "Blog writer | Catalance",
-      "Write and manage Catalance articles.", { noIndex: true, hidden: true })),
+    page(`blogTool_${slug}`, `/blog/${slug}`, "Blog writer", BLOG_TOOL_SEO[slug].title,
+      BLOG_TOOL_SEO[slug].description, { noIndex: true, hidden: true })),
   page("blogPost", "/blog/:name", "Blog post (template)", "{name} | Catalance",
-    "Read this article on the Catalance blog.", { ownTitle: true, fallbackName: "Article" }),
+    "Read practical guides about hiring freelancers, managing digital projects, choosing agencies, using AI tools and growing your business with expert talent.", { ownTitle: true, fallbackName: "Article" }),
 ];
 
-export const NOT_FOUND_PAGE = page("notFound", "*", "Page not found", "Page not found | Catalance",
-  "This page does not exist. Go back to the Catalance homepage.", { noIndex: true });
+export const NOT_FOUND_PAGE = page("notFound", "*", "Page not found", "Hire Verified Freelancers in India | Catalance",
+  "Hire verified freelancers and expert agencies for web development, SEO, design, marketing and AI. Catalance manages communication, quality and delivery.", { noIndex: true });
 
 const PRIVATE_PATH = /^\/(client|freelancer|project-manager|admin|agency|account)(\/|$|-)/;
 
@@ -94,6 +105,31 @@ const CATEGORY_NAMES = {
   creative_design: "Creative design", "3d_modeling": "3D modelling", cgi_videos: "CGI video",
 };
 export const CATEGORY_KEYS = Object.keys(CATEGORY_NAMES);
+
+// round 8 (lead): each Marketplace category page keeps its old title and description until the admin
+// changes the "Service category" entry in Page titles.
+export const CATEGORY_SEO = Object.freeze({
+  web_development: { title: "Hire Freelance Web Developers in India | Catalance", description: "Hire verified web developers for business websites, ecommerce stores, landing pages and custom web applications, with managed delivery support." },
+  ai_automation: { title: "Hire AI Automation Experts in India | Catalance", description: "Hire AI automation experts for chatbots, workflow automation, integrations and intelligent business systems tailored to your operations." },
+  seo: { title: "Hire SEO Freelancers in India | Catalance", description: "Hire verified SEO freelancers for technical SEO, keyword research, content, local SEO, link building and rank tracking with managed support." },
+  lead_generation: { title: "Hire Lead Generation Specialists | Catalance", description: "Hire lead generation specialists for prospect research, database building, outreach and appointment setting to grow your sales pipeline." },
+  crm_erp: { title: "Hire CRM and ERP Specialists | Catalance", description: "Hire CRM and ERP specialists for setup, customisation, automation, data migration and integrations that improve business operations." },
+  voice_agent: { title: "Hire AI Voice Agent Developers | Catalance", description: "Hire voice AI specialists to build automated calling agents for lead qualification, customer support, bookings and business follow-ups." },
+  app_development: { title: "Hire Freelance App Developers in India | Catalance", description: "Hire app developers for Android, iOS and cross-platform applications, covering planning, UI development, testing and successful launch." },
+  customer_support: { title: "Hire Customer Support Professionals | Catalance", description: "Hire customer support professionals for chat, email, calls and ticket management to improve response times and customer satisfaction." },
+  branding: { title: "Hire Branding Freelancers in India | Catalance", description: "Hire branding freelancers for logos, visual identity, brand guidelines, packaging and marketing assets that create a consistent brand image." },
+  social_media_marketing: { title: "Hire Social Media Marketing Experts | Catalance", description: "Hire social media experts for strategy, content creation, publishing, community management and performance reporting across major platforms." },
+  paid_advertising: { title: "Hire Paid Advertising Specialists | Catalance", description: "Hire paid advertising specialists for Google, Meta and LinkedIn campaigns focused on qualified traffic, leads and measurable performance." },
+  software_development: { title: "Hire Freelance Software Developers | Catalance", description: "Hire software developers for custom applications, APIs, integrations, dashboards and scalable business platforms with managed delivery." },
+  video_services: { title: "Hire Freelance Video Professionals | Catalance", description: "Hire video professionals for editing, motion graphics, reels, corporate films, product videos and promotional content for your brand." },
+  writing_content: { title: "Hire Content Writers and Copywriters | Catalance", description: "Hire content writers and copywriters for websites, blogs, social media, product pages and marketing campaigns aligned with your brand." },
+  influencer_marketing: { title: "Hire Influencer Marketing Specialists | Catalance", description: "Hire influencer marketing specialists to identify creators, manage collaborations, coordinate campaigns and measure performance." },
+  ugc_marketing: { title: "Hire UGC Creators and Strategists | Catalance", description: "Hire UGC creators for authentic product videos, testimonials, demonstrations and social content designed to connect with your audience." },
+  whatsapp_chatbot: { title: "Hire WhatsApp Chatbot Developers | Catalance", description: "Hire WhatsApp chatbot experts to automate enquiries, lead qualification, customer support, order updates and business follow-ups." },
+  creative_design: { title: "Hire Freelance Creative Designers | Catalance", description: "Hire creative designers for social posts, advertisements, presentations, banners, brochures and professional branded marketing materials." },
+  "3d_modeling": { title: "Hire 3D Modelling Freelancers | Catalance", description: "Hire 3D modelling freelancers for product models, architectural assets, visualisations, prototypes and production-ready digital designs." },
+  cgi_videos: { title: "Hire CGI and VFX Specialists | Catalance", description: "Hire CGI and VFX specialists for product animations, 3D advertisements, visual effects and cinematic promotional videos." },
+});
 
 export const categoryName = (slug = "") => {
   const key = String(slug).toLowerCase().trim().replace(/-/g, "_");
@@ -123,7 +159,7 @@ export const matchSeoPage = (pathname) => {
     if (!matches) continue;
     if (entry.key === "marketplaceCategory") {
       if (params.name === "all") return { page: SEO_PAGES.find((item) => item.key === "marketplace"), params: {} };
-      return { page: entry, params: { name: categoryName(params.name) } };
+      return { page: entry, params: { name: categoryName(params.name), category: String(params.name).replace(/-/g, "_") } }; // round 8 (lead): category
     }
     // The slug or id is not a readable name; the page itself gives the name once it has loaded.
     return { page: entry, params: {} };
@@ -149,13 +185,15 @@ export const normalizeOverrides = (value) => {
 export const applyTemplate = (template, name) => String(template || "").replaceAll("{name}", () => String(name || ""));
 
 /** What a page shows: the admin's value, else the default, with {name} filled in. */
-export const seoForPage = (entry, overrides = {}, name = "") => {
+export const seoForPage = (entry, overrides = {}, name = "", params = {}) => {
   const changed = overrides?.[entry.key] || {};
+  // round 8 (lead): a Marketplace category page starts from its own old title and description.
+  const base = entry.key === "marketplaceCategory" && CATEGORY_SEO[params?.category] ? CATEGORY_SEO[params.category] : entry;
   const filled = name || entry.fallbackName || "";
   return {
     key: entry.key,
-    title: applyTemplate(changed.title || entry.title, filled),
-    description: applyTemplate(changed.description || entry.description, filled),
+    title: applyTemplate(changed.title || base.title, filled),
+    description: applyTemplate(changed.description || base.description, filled),
     noIndex: Boolean(entry.noIndex),
     ownTitle: Boolean(entry.ownTitle),
   };
@@ -163,7 +201,7 @@ export const seoForPage = (entry, overrides = {}, name = "") => {
 
 export const resolvePageSeo = (pathname, overrides = {}) => {
   const match = matchSeoPage(pathname);
-  return match ? seoForPage(match.page, overrides, match.params.name) : null;
+  return match ? seoForPage(match.page, overrides, match.params.name, match.params) : null;
 };
 
 export const canonicalFor = (pathname) => {

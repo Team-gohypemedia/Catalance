@@ -1,4 +1,4 @@
-// Admin → Website content → Pages on or off (round 8, W1): the Marketplace page (off for launch) and
+// Admin → Website content → Pages on or off (round 8, W1): the Marketplace page (on by default, round 8 lead) and
 // the Campus page (on). Off = the links leave the menus and the footer, and the page sends visitors on
 // (/marketplace → /services, /campus-connect → home). Save, History, Restore (setting "switches").
 import { useEffect, useMemo, useState } from "react";
@@ -18,7 +18,7 @@ const SWITCHES = [
   {
     name: "marketplacePublic",
     label: "Marketplace page public",
-    on: "The Marketplace shows in the top menu and the footer. Services switched off in Admin → Services are hidden on it.",
+    on: "The Marketplace shows in the top menu and the footer.", // round 8 (lead): the page itself is unchanged
     off: "Hidden from the menus and the footer. /marketplace and its pages go to the services page (/services).",
   },
   {
@@ -109,7 +109,7 @@ const SiteSwitchesCard = () => {
         onSave={(note) => setting.save(draft, note)}
         onRestore={(versionId) => setting.restore(versionId)}
         saveDescription="Visitors see the change within a minute or two. The current switches are kept in History, so this can be undone."
-        notePlaceholder="e.g. Marketplace ready for launch"
+        notePlaceholder="e.g. Marketplace hidden for launch"
       />
     </div>
   );

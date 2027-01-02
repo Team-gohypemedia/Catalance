@@ -44,7 +44,7 @@ describe("site info defaults", () => {
     assert.equal(info.email, DEFAULT_SITE_INFO.email);
     assert.equal(info.whatsappNumber, FAKE);
     assert.equal(info.callNumber, FAKE, "calls use the WhatsApp number when none is set");
-    assert.equal(info.marketplacePublic, false);
+    assert.equal(info.marketplacePublic, DEFAULT_SITE_INFO.marketplacePublic, "not a real true/false: the default");
     assert.equal(info.campusPublic, false);
     assert.equal(info.gstin, "", "an empty GSTIN stays empty (hidden)");
   });
@@ -56,7 +56,7 @@ describe("contact links", () => {
     assert.equal(whatsappHref(`+${FAKE}`, "Hi team"), `https://wa.me/${FAKE}?text=Hi%20team`);
     assert.equal(whatsappHref(""), "");
     assert.equal(telHref(FAKE), `tel:+${FAKE}`);
-    assert.equal(formatPhoneDisplay(FAKE), "+91 98765 43210");
+    assert.equal(formatPhoneDisplay(FAKE), "+91 9876543210", "as the site showed numbers before round 8");
     assert.equal(formatPhoneDisplay("442079460000"), "+442079460000");
     assert.equal(mailtoHref("team@example.com"), "mailto:team@example.com");
     assert.equal(mailtoHref("nope"), "");
@@ -78,7 +78,8 @@ describe("page switches", () => {
   it("sends switched-off pages on: Marketplace → /services, Campus → home", () => {
     assert.equal(MARKETPLACE_OFF_REDIRECT, "/services");
     assert.equal(CAMPUS_OFF_REDIRECT, "/");
-    assert.equal(siteSwitchRedirect("/marketplace/web_development", null), "/services", "off by default");
+    assert.equal(siteSwitchRedirect("/marketplace/web_development", null), null, "on by default, as before round 8");
+    assert.equal(siteSwitchRedirect("/marketplace/web_development", { marketplacePublic: false }), "/services");
     assert.equal(siteSwitchRedirect("/marketplace", { marketplacePublic: true }), null);
     assert.equal(siteSwitchRedirect(DEFAULT_CAMPUS_PATH, null), null, "Campus on by default");
     assert.equal(siteSwitchRedirect(DEFAULT_CAMPUS_PATH, { campusPublic: false }), "/");
@@ -93,7 +94,8 @@ describe("page switches", () => {
       { name: "Campus", link: DEFAULT_CAMPUS_PATH },
       { name: "Contact", link: "/contact" },
     ];
-    assert.deepEqual(filterSiteNavItems(desktop, null).map((item) => item.name), ["Home", "Service", "Campus", "Contact"]);
+    assert.deepEqual(filterSiteNavItems(desktop, null).map((item) => item.name), ["Home", "Service", "Marketplace", "Campus", "Contact"]);
+    assert.deepEqual(filterSiteNavItems(desktop, { marketplacePublic: false }).map((item) => item.name), ["Home", "Service", "Campus", "Contact"]);
     assert.deepEqual(filterSiteNavItems(desktop, { marketplacePublic: true, campusPublic: false }).map((item) => item.name), ["Home", "Service", "Marketplace", "Contact"]);
     const mobile = [
       { label: "Opportunity", key: "marketplace", to: "/opportunity" },

@@ -302,7 +302,7 @@ const Contact = () => {
         <div className="w-full grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 md:gap-4">
           {[
             // round 8 (W1): from Admin → Website content (business name and full address, email, call, WhatsApp, hours)
-            { title: "Address", value: `${siteInfo.businessName}, ${siteInfo.address}`, link: null, wrap: true },
+            { title: "Address", value: [siteInfo.businessName, siteInfo.address].filter(Boolean).join(", "), link: null, wrap: true },
             { title: "You Can Email Here", value: siteInfo.email, link: mailtoHref(siteInfo.email) },
             { title: "Call us on", value: formatPhoneDisplay(siteInfo.callNumber), link: telHref(siteInfo.callNumber) },
             { title: "WhatsApp Us", value: formatPhoneDisplay(siteInfo.whatsappNumber), link: whatsappHref(siteInfo.whatsappNumber) },
@@ -411,7 +411,7 @@ const Contact = () => {
                 </div>
                 
                 <p className={`text-sm md:text-base leading-relaxed ${mutedText}`}>
-                    Catalance spans a distributed network across all major Tier 1 hubs and fast-growing Tier 2 cities in India. Our team is available {siteInfo.hours}, bringing project coordination and expert talent to your work.{/* round 8 (W1): was "round-the-clock" */}
+                    Catalance spans a distributed network across all major Tier 1 hubs and fast-growing Tier 2 cities in India. Our support is available round-the-clock, bringing localized project coordination and elite talent to your operations.
                 </p>
 
                 {/* Quick Stats Grid */}
@@ -421,9 +421,8 @@ const Contact = () => {
                         <div className={`text-xs ${mutedText} mt-1`}>National Coverage</div>
                     </div>
                     <div className={`p-4 rounded-xl border ${borderColor} ${cardBg}`}>
-                        {/* round 8 (W1): the real support hours instead of "24/7" */}
-                        <div className={`text-sm md:text-base font-extrabold ${textColor}`}>{siteInfo.hours}</div>
-                        <div className={`text-xs ${mutedText} mt-1`}>Support hours</div>
+                        <div className={`text-xl md:text-2xl font-extrabold ${textColor}`}>24/7</div>
+                        <div className={`text-xs ${mutedText} mt-1`}>Client Support</div>
                     </div>
                 </div>
 

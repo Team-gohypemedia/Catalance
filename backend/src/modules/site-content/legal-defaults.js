@@ -1,329 +1,324 @@
-// Default texts of the five legal pages (round 8, W1; senior's final fix list 2.1 and 6.1, 2 Jan 2027).
-// Written to match the offer and what the platform really does:
-//   20/40/40 + 18% GST, the whole 20% back when no expert is assigned within 48 hours, refunds only by a
-//   Catalance manager, free changes until the client approves each part, a project manager runs the
-//   project, payments through Razorpay, ad spend paid by the client to the ad platform (our fee and its
-//   GST never include it), no hourly contracts and no refunds approved by experts.
-// The team reads and edits them in Admin → Website content → Legal pages before launch (each page has
-// Save, History and Restore). Body text is plain: an empty line starts a new paragraph and a line that
-// starts with "- " is a bullet. The business details block (name, GSTIN, address, email) is shown with
-// every page from Admin → Website content → Contact and business, so it is not repeated here.
+// Default texts of the five legal pages (round 8, W1), editable in Admin → Website content → Legal pages
+// (each page has Save, History and Restore).
+// round 8 (lead): these defaults are the texts the website already showed before round 8, copied from the
+// old page files (the user asked that code does not change the website text). Until the team saves a page
+// in admin, the website shows the old page file itself (custom: false in the public answer), so these texts
+// are only the starting point of the editor. Body text is plain: an empty line starts a new paragraph and a
+// line that starts with "- " is a bullet. The old pages' bold words and the one email link are plain text here.
 
 export const LEGAL_PAGE_SLUGS = Object.freeze(["terms", "privacy", "refund", "fees", "security"]);
 
-export const DEFAULT_LEGAL_UPDATED = "2027-01-02";
+// The "last updated" date of the old pages.
+export const DEFAULT_LEGAL_UPDATED = "2026-02-23";
 
-const page = (title, sections) =>
+const page = (title, sections, lastUpdated = DEFAULT_LEGAL_UPDATED) =>
   Object.freeze({
     title,
-    lastUpdated: DEFAULT_LEGAL_UPDATED,
+    lastUpdated,
     sections: Object.freeze(sections.map(([heading, lines]) => Object.freeze({ heading, body: lines.join("\n") }))),
   });
 
 const terms = page("Terms of Service", [
   [
-    "About these terms",
+    "Agreement to Terms",
     [
-      "These terms apply when you use the Catalance website, the Catalance WhatsApp chat or any Catalance service. By using Catalance you agree to them. If you do not agree, please do not use Catalance.",
+      "Welcome to Catalance. By accessing our website or using any Catalance services you agree to be bound by these Terms of Service. This agreement is legally binding and includes important information about your legal rights and obligations. If you do not agree to these Terms, please do not use our services.",
+    ],
+  ],
+  [
+    "Eligibility and account registration",
+    [
+      "You must be at least 18 years old (or the age of majority in your jurisdiction) and have legal capacity to enter into a contract.",
       "",
-      "Catalance is run by the business shown in the business details on this page.",
+      "You must create an account to access certain features; registration is subject to our approval for lawful reasons. You are responsible for maintaining the confidentiality of your login credentials, and if you register on behalf of a business, you must have authority to bind that entity.",
     ],
   ],
   [
-    "What Catalance does",
+    "Use of the platform",
     [
-      "Catalance gets digital work done for you, such as websites, apps, marketing and design.",
-      "- You tell us what you need, on our website or on WhatsApp.",
-      "- We send you a proposal with the scope, the price and the payment plan.",
-      "- When you accept the proposal and pay the first part, we assign a verified expert to your project.",
-      "- A Catalance project manager runs your project from start to finish and is your main contact.",
-    ],
-  ],
-  [
-    "Prices and payments",
-    [
-      "Every project has a fixed price for the agreed scope. We do not bill by the hour and there are no hourly contracts.",
-      "- Most projects are paid in three parts: 20% to start, 40% at the middle step and 40% before the final delivery. Your proposal shows the exact plan for your project.",
-      "- 18% GST is added to each part.",
-      "- You pay through Razorpay, our payment partner.",
+      "Catalance provides an online marketplace where clients post projects and freelancers offer services. We are not a party to the contracts between clients and freelancers. The contract for project delivery remains between the client and freelancer and may include escrow instructions and related documents.",
       "",
-      "The Fees and Pricing page explains this in more detail.",
-    ],
-  ],
-  [
-    "Ad spend for marketing services",
-    [
-      "For ads services, the money spent on the ads (the ad spend) is not part of our fee. You pay it directly to the ad platform, such as Meta or Google. Our fee and its GST do not include the ad spend.",
-    ],
-  ],
-  [
-    "Changes to the work",
-    [
-      "Changes are free until you approve each part of the work. When you approve a part, the free changes for that part end.",
+      "Catalance users remain responsible for taxes and legal compliance. Users grant Catalance a non-exclusive license to use any content they post, and agree not to:",
       "",
-      "Work that is outside the agreed scope is extra. We tell you the price first, and we add it only if you agree.",
-    ],
-  ],
-  [
-    "Refunds",
-    [
-      "If no expert is assigned to your project within 48 hours of your first payment (the 20%), you can ask for that 20% back in full.",
+      "- Violate applicable laws",
+      "- Submit false information",
+      "- Attempt to bypass platform policies",
+      "- Engage in fraud or spam",
+      "- Interfere with platform security",
       "",
-      "Every refund is checked and approved by a Catalance manager. Experts do not approve refunds. The Refund Policy explains how refunds work.",
+      "Users should keep communication and payments on-platform for security, auditability, and dispute support.",
     ],
   ],
   [
-    "What we need from you",
+    "Fees and payments",
     [
-      "- Give correct details and send what the project needs (content, logins, brand files) on time.",
-      "- Reply to questions and review the work, so the project keeps moving.",
-      "- Keep the project chat and all payments for the project on Catalance.",
-      "- Do not use Catalance for anything illegal or harmful.",
+      "Commercial terms and payment requirements are shown during the project flow and may vary by contract type.",
+      "",
+      "Users must keep payment activity on-platform and follow milestone and approval workflows as defined by the service.",
     ],
   ],
   [
-    "Experts",
+    "Refunds and disputes",
     [
-      "Experts are approved by our team before they can be assigned to a project. Your project manager stays in charge of the project and of the expert's work.",
+      "Clients may request refunds within 180 days of payment, but Catalance reserves the right to mediate disputes. In case of conflict, users should attempt resolution via messaging; Catalance may offer mediation but is not obligated to decide the dispute.",
+      "",
+      "Users agree to pursue arbitration or legal remedies in Delhi, India, unless prohibited by law.",
     ],
   ],
   [
-    "Your account",
+    "Limitation of liability",
     [
-      "You sign in with a one-time code (OTP) sent to your WhatsApp or your email. Keep your account to yourself, and tell us straight away if you think someone else has used it.",
+      "Catalance provides the platform as is and disclaims all warranties. We are not liable for indirect, incidental, or consequential damages.",
     ],
   ],
   [
-    "Changes to these terms",
+    "Modification and termination",
     [
-      "We may update these terms. The date at the top of this page shows when they last changed.",
-    ],
-  ],
-  [
-    "Questions",
-    [
-      "Write to us at the email in the business details on this page, or message us on WhatsApp.",
+      "Catalance may modify these Terms at any time and will update the Last Updated date. Continued use constitutes acceptance.",
+      "",
+      "Catalance may terminate or suspend accounts at its discretion. Users may close their accounts after fulfilling their obligations.",
     ],
   ],
 ]);
 
 const privacy = page("Privacy Policy", [
   [
-    "About this policy",
+    "Introduction",
     [
-      "This policy explains what information Catalance collects, why we collect it and how we protect it. It covers our website, our WhatsApp chat, our emails and the Catalance app.",
+      "This Privacy Policy explains how Catalance collects, uses, stores, and shares personal information. This policy applies to users and visitors, and Catalance may update it from time to time with a revised \"Last updated\" date.",
     ],
   ],
   [
-    "What we collect",
+    "Information we collect",
     [
-      "- Contact details: your name, phone number, email and business name.",
-      "- Project details: what you tell us about your project, your messages in the website chat, the WhatsApp chat and the project chat, and the files you share.",
-      "- Payment details: the amount, the status and the Razorpay reference of each payment. Razorpay handles your card, UPI and bank details. We do not store them.",
-      "- Usage details: the pages you visit and the device and browser you use, collected with cookies and similar tools.",
-    ],
-  ],
-  [
-    "How we use it",
-    [
-      "- To reply to you, prepare your proposal and run your project.",
-      "- To find a suitable expert and share with them the project details they need.",
-      "- To send you project updates, payment links and sign in codes by WhatsApp, email and in the app.",
-      "- To take payments and make refunds through Razorpay.",
-      "- To keep Catalance safe and to stop fraud and misuse.",
-      "- To improve our website and our services.",
-    ],
-  ],
-  [
-    "AI tools",
-    [
-      "Our website chat, our WhatsApp chat and our AI project manager use AI services to understand messages and to write replies, proposals and project updates. The text of these messages is sent to those AI services only for this purpose.",
-    ],
-  ],
-  [
-    "Who we share it with",
-    [
-      "- The expert on your project gets the project details they need. Phone numbers, emails and outside payment links typed in the project chat are hidden, so you and the expert talk on Catalance.",
-      "- Companies that help us run Catalance: Razorpay (payments), Meta (WhatsApp messages), email providers, cloud hosting and file storage, AI services, and analytics tools (Google Analytics, Meta Pixel and Microsoft Clarity).",
-      "- Government authorities, when the law requires it.",
+      "We collect information you provide directly, including name, email, password, profile details, payment information, identity documents, and uploaded content.",
       "",
-      "We do not sell your personal information.",
+      "We also collect data automatically, such as device details, IP address, log data, usage statistics, cookies, transaction data, and approximate geolocation.",
+      "",
+      "We may receive information from third parties such as identity verification and payment processors to detect fraud and support risk assessment.",
     ],
   ],
   [
-    "Cookies",
+    "Legal basis for processing",
     [
-      "We use cookies and your browser's storage to keep you signed in, to remember your settings and to see how the website is used. You can block cookies in your browser, but some parts of the website may then not work.",
+      "We process personal data to perform contracts (for example, payments and support), pursue legitimate interests (for example, improving and securing the platform), comply with legal obligations (for example, anti-money-laundering requirements), and obtain consent when required.",
+      "",
+      "As reflected in comparable marketplace policies, legitimate interest processing is balanced against users' rights.",
     ],
   ],
   [
-    "How long we keep it",
+    "How we use information",
     [
-      "We keep your information while your account is open and for as long as we need it for your projects, payments, tax records and legal duties.",
+      "We use information to:",
+      "",
+      "- Create and manage accounts",
+      "- Enable communications between users",
+      "- Process payments and provide support",
+      "- Improve and personalize services",
+      "- Conduct research and analytics",
+      "- Protect marketplace integrity and prevent fraud",
+      "- Send service and marketing communications with opt-out",
+      "- Comply with legal obligations",
     ],
   ],
   [
-    "Your choices",
+    "Sharing of information",
     [
-      "You can ask to see, correct or delete your information by writing to us at the email in the business details on this page. Some records, such as payment and tax records, must be kept by law.",
+      "Catalance shares data with service providers and other users as necessary to perform contracts. We may also share information with regulators or prospective buyers in corporate transactions.",
+      "",
+      "We do not sell personal information. Some marketplace platforms offer a \"Do Not Sell My Personal Information\" option under the CCPA; Catalance follows the principle of not selling personal data.",
     ],
   ],
   [
-    "Security",
+    "Data retention",
     [
-      "The Security page explains how we protect your information.",
+      "We retain personal information only as long as necessary for the purposes described in this policy or as required by law.",
     ],
   ],
   [
-    "Changes to this policy",
+    "Cookies and tracking technologies",
     [
-      "We may update this policy. The date at the top of this page shows when it last changed.",
+      "We use cookies to recognize users, improve functionality, analyze usage, and deliver targeted advertising. Users can manage cookie preferences via browser settings.",
+      "",
+      "Similar to major platform policies, Catalance may not respond to Do Not Track signals.",
+    ],
+  ],
+  [
+    "International data transfers",
+    [
+      "If personal data is transferred outside India, we will implement appropriate safeguards, including standard contractual clauses where required.",
+    ],
+  ],
+  [
+    "Data security",
+    [
+      "We implement administrative, technical, and physical safeguards to protect personal information.",
+      "",
+      "Industry best practices can include measures such as multi-factor authentication, HTTPS/HSTS encryption, malware and spam scanning, and controls aligned with standards like SOC 2, PCI DSS, and ISO 27001/27018. Catalance aims to follow similar best practices over time.",
+    ],
+  ],
+  [
+    "Your rights",
+    [
+      "Depending on your jurisdiction, you may have the right to access, rectify, delete, or port your personal data, object to or restrict processing, and withdraw consent where processing is based on consent.",
+    ],
+  ],
+  [
+    "Children's privacy",
+    [
+      "Our services are intended for users at least 18 years old. Catalance does not knowingly collect personal information from children under 13 and does not offer services intended for children.",
+    ],
+  ],
+  [
+    "Updates",
+    [
+      "We may update this Privacy Policy from time to time and will post the revised version with an updated \"Last updated\" date. Continued use of the service after updates constitutes acceptance.",
     ],
   ],
 ]);
 
-const refund = page("Refund Policy", [
+const refund = page("Refund Policy and Fees & Pricing", [
   [
-    "In short",
+    "Introduction",
     [
-      "- If no expert is assigned to your project within 48 hours of your first payment, you can get the 20% back in full.",
-      "- Every refund is checked and approved by a Catalance manager.",
-      "- Changes are free until you approve each part of the work.",
+      "Catalance aims for satisfaction but recognizes that refunds may be necessary.",
     ],
   ],
   [
-    "No expert within 48 hours",
+    "Eligibility and time frame",
     [
-      "You pay 20% to start your project. If we cannot assign an expert within 48 hours of that payment, you can ask for the 20% back in full. You can also choose to wait while we keep looking. Our team will contact you to ask what you prefer.",
-    ],
-  ],
-  [
-    "Other refund requests",
-    [
-      "If you are not happy with the work, tell your project manager first, so we can try to fix it with changes.",
+      "Clients may request a refund within 180 days of payment. Refunds may apply to fixed-price milestone payments or unused escrow funds.",
       "",
-      "If you still want a refund, a Catalance manager looks at the project, the work done and the payments made, and decides if a full or a part refund is fair. The manager tells you the decision and the reason.",
+      "Refunds for hourly contracts are at the freelancer's discretion. Depending on contract terms and work status, a freelancer may issue a full, partial, or no refund.",
     ],
   ],
   [
-    "Who approves refunds",
+    "Refund process",
     [
-      "Only a Catalance manager can approve a refund. Experts cannot approve or refuse refunds, and our AI assistant cannot make refunds.",
+      "1. Initiate request: The client selects \"Request Refund\" and provides a reason.",
+      "",
+      "2. Freelancer response: The freelancer may approve or decline. If approved, the refunded amount is credited back to the client's original payment method, typically within three to five business days.",
+      "",
+      "3. Dispute or mediation: If the freelancer declines, the client may open a dispute. Catalance offers mediation for eligible fixed-price contracts.",
     ],
   ],
   [
-    "How you get the money back",
+    "Refund of fees",
     [
-      "Approved refunds go back through Razorpay to the way you paid. It usually takes 5 to 7 working days to show in your account. If Razorpay can no longer refund a payment, we pay it back by bank transfer.",
+      "If a client receives a refund, Catalance will refund the corresponding freelancer service fee.",
+      "",
+      "Contract initiation fees and processing charges are non-refundable after payment.",
     ],
   ],
   [
-    "Ad spend",
+    "Refund to payment method or credit balance",
     [
-      "Ad spend that you pay directly to Meta, Google or another ad platform is not paid to Catalance, so we cannot refund it.",
+      "Funds are returned to the original payment method when possible. In some cases, funds may be added as account credit based on payment partner constraints and account settings.",
+      "",
+      "Catalance allows clients to choose either Catalance credit or a refund to the original payment method. Refunds cannot be sent to a different payment method.",
     ],
   ],
   [
-    "How to ask for a refund",
+    "Fees and Pricing",
     [
-      "Message your project manager in the project chat, or write to us at the email in the business details on this page. Tell us the project name and why you want a refund.",
+      "Catalance's fee structure covers payment processing, fraud prevention, and platform development.",
+    ],
+  ],
+  [
+    "For freelancers",
+    [
+      "A service fee is charged on each payment earned. The applicable fee is variable by contract.",
+      "",
+      "Catalance will display the applicable fee before a job is accepted and fix it for the contract's duration. If a payment is refunded to a client, Catalance will refund the corresponding service fee.",
+    ],
+  ],
+  [
+    "For clients",
+    [
+      "Clients pay a marketplace or transaction fee on each payment. Catalance may also charge a one-time contract initiation fee.",
+      "",
+      "Catalance's fee is disclosed at checkout and may vary by transaction size and payment method. Catalance charges a one-time contract initiation fee that is non-refundable once payment is made. This covers onboarding and dispute services.",
+    ],
+  ],
+  [
+    "Other costs",
+    [
+      "Currency conversion fees may apply when paying in currencies other than INR.",
+      "",
+      "Clients and freelancers are responsible for applicable taxes. GST or VAT may be added where required by law.",
     ],
   ],
 ]);
 
 const fees = page("Fees and Pricing", [
   [
-    "How pricing works",
+    "Overview",
     [
-      "Each project has one fixed price for the agreed scope. You see it in your proposal before you pay. There is no hourly billing and no extra contract fee.",
+      "Catalance's fee structure covers payment processing, fraud prevention, dispute support, and continued platform development. All applicable fees are displayed before payment confirmation.",
     ],
   ],
   [
-    "The payment plan",
+    "For freelancers",
     [
-      "Most projects are paid in three parts:",
-      "- 20% to start the project.",
-      "- 40% at the middle step, for example after the design is approved.",
-      "- 40% before the final delivery, for example before going live.",
+      "A service fee is charged on each payment earned through the platform. Catalance uses contract-based fee logic, and rates may vary by project type and agreement terms.",
       "",
-      "Your proposal shows the exact plan for your project.",
+      "The applicable fee is shown before a job is accepted and remains fixed for that contract's duration. If a payment is refunded to a client, Catalance refunds the corresponding freelancer service fee for that transaction.",
     ],
   ],
   [
-    "GST",
+    "For clients",
     [
-      "18% GST is added to each part for clients in India. Your proposal and your payment link show the amount with GST. For clients outside India, the proposal shows if GST applies.",
+      "Clients pay a marketplace or transaction fee on payments made through Catalance. Fees are disclosed at checkout and may vary based on transaction size, payment method, and contract setup.",
+      "",
+      "Catalance also charges a one-time contract initiation fee per contract. Once payment is completed, this initiation fee is non-refundable because it covers onboarding, platform operations, and dispute-support services.",
     ],
   ],
   [
-    "Clients outside India",
+    "Other costs",
     [
-      "We may show you prices in your own currency as a guide. You always pay in Indian rupees (INR), and your bank may use its own exchange rate.",
+      "Currency conversion fees may apply when paying in currencies other than INR. Clients and freelancers are responsible for applicable taxes, and GST or VAT may be added where required by law.",
     ],
   ],
   [
-    "How to pay",
+    "Fee transparency and updates",
     [
-      "You pay through Razorpay, with the payment methods Razorpay offers you (such as UPI, cards and net banking). You enter your card, UPI or bank details on Razorpay. Catalance does not see or store them.",
-    ],
-  ],
-  [
-    "Ad spend for marketing services",
-    [
-      "For ads services, the ad spend is not part of our fee. You pay it directly to the ad platform, such as Meta or Google. Our fee and its GST do not include the ad spend.",
-    ],
-  ],
-  [
-    "Extra work",
-    [
-      "Work that is outside the agreed scope is priced separately. We tell you the price first, and we charge it only if you agree.",
-    ],
-  ],
-  [
-    "Changes and refunds",
-    [
-      "Changes are free until you approve each part of the work. If no expert is assigned within 48 hours of your first payment, you can get the 20% back in full. Every refund is approved by a Catalance manager. The Refund Policy has the details.",
+      "Catalance may update fees from time to time. Any new fee schedule is published in-product and shown before a transaction is confirmed. Continued use after an update means the revised fees apply to future transactions.",
     ],
   ],
 ]);
 
 const security = page("Security", [
   [
-    "How we keep Catalance safe",
+    "Security commitment",
     [
-      "We protect your account, your payments and your project information. This page explains how, in simple words.",
+      "Catalance is committed to protecting accounts, transactions, and communication on the platform through layered administrative, technical, and operational controls.",
     ],
   ],
   [
-    "Signing in",
+    "How to report vulnerabilities",
     [
-      "You sign in with a one-time code (OTP) sent to your WhatsApp or your email. Each code works for a short time only. Where a password is used, we store it only in a scrambled (hashed) form, never as plain text.",
-    ],
-  ],
-  [
-    "Payments",
-    [
-      "All payments go through Razorpay. You enter your card, UPI or bank details on Razorpay, and Catalance does not store them. We check every payment with Razorpay before we mark it as paid.",
-    ],
-  ],
-  [
-    "Your information",
-    [
-      "Our website uses HTTPS, so what you send between your device and Catalance is encrypted. Files you upload are kept in cloud storage. Only the people who need your information for your project can see it: your project manager, the expert on your project and our admin team.",
-    ],
-  ],
-  [
-    "Project chats",
-    [
-      "Phone numbers, emails, outside payment links and other contact details typed in the project chat are hidden. This keeps your work and your payments on Catalance and protects you from fraud.",
+      "If you discover a vulnerability or security issue, email security@catalance.in .",
       "",
-      "Pay only through Catalance payment links (Razorpay). Never send money to a personal account.",
+      "Please include enough detail for triage, such as affected page or endpoint, reproduction steps, impact, and any proof-of-concept material that helps confirm the issue.",
+      "",
+      "Catalance follows responsible-disclosure principles, acknowledges valid reports, and may recognize contributors in a \"Security Hall of Fame\".",
     ],
   ],
   [
-    "Report a problem",
+    "Platform safeguards",
     [
-      "If you find a security problem, or get a message or payment request that looks suspicious, tell us straight away at the email in the business details on this page. Please share enough detail for us to check it, and do not access other people's data.",
+      "Catalance aims to follow recognized best practices such as encrypted transport, hardened authentication flows, suspicious activity monitoring, and secure infrastructure operations.",
+      "",
+      "Controls can include practices often used across modern marketplaces, such as multi-factor authentication support, HTTPS/HSTS protections, and malware/spam scanning workflows.",
+    ],
+  ],
+  [
+    "User security best practices",
+    [
+      "- Use strong, unique passwords and rotate them periodically.",
+      "- Enable multi-factor authentication when available.",
+      "- Keep communication and payments on-platform for protection and dispute traceability.",
+      "- Report suspicious messages, payment requests, or account activity immediately.",
     ],
   ],
 ]);
