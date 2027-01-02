@@ -7,19 +7,20 @@ import {
   expertSelectValue,
   managerFilterOptions,
   matchesProjectFilters,
-  needsAttention,
   parseExpertSelectValue,
   projectHealthFields,
+  waitsForDecision,
 } from "../../../modules/project-manager/lib/pm-projects-list.js";
 
 test("health comes from the list row first, then from the /pm/home row", () => {
   assert.deepEqual(
     projectHealthFields({ health: { status: "stuck", openIssues: { total: 2 }, reason: "Waiting", managedBy: { mode: "HUMAN", pmId: "pm1", pmName: "Asha" } } }, null),
-    { healthStatus: "STUCK", openIssuesTotal: 2, healthReason: "Waiting", managerPmId: "pm1", managerName: "Asha" }
+    { healthStatus: "STUCK", openIssuesTotal: 2, waitingForDecision: false, healthReason: "Waiting", managerPmId: "pm1", managerName: "Asha" }
   );
   assert.deepEqual(projectHealthFields({ healthStatus: "LATE", openIssues: 0 }, { health: { status: "STUCK" } }), {
     healthStatus: "LATE",
     openIssuesTotal: 0,
+    waitingForDecision: false,
     healthReason: "",
     managerPmId: null,
     managerName: "",
@@ -27,6 +28,7 @@ test("health comes from the list row first, then from the /pm/home row", () => {
   assert.deepEqual(projectHealthFields({}, { health: { status: "ON_TRACK", openIssues: { disputes: 1, decisions: 1 }, reason: "Fine" } }), {
     healthStatus: "ON_TRACK",
     openIssuesTotal: 2,
+    waitingForDecision: true,
     healthReason: "Fine",
     managerPmId: null,
     managerName: "",
@@ -34,20 +36,29 @@ test("health comes from the list row first, then from the /pm/home row", () => {
   assert.deepEqual(projectHealthFields({}, null), {
     healthStatus: null,
     openIssuesTotal: null,
+    waitingForDecision: null,
     healthReason: "",
     managerPmId: null,
     managerName: "",
   });
 });
 
-test("Needs attention means the same as Home: an open issue or STUCK", () => {
-  assert.equal(needsAttention({ healthStatus: "STUCK", openIssuesTotal: 0 }), true);
-  assert.equal(needsAttention({ healthStatus: "LATE", openIssuesTotal: 1 }), true);
-  assert.equal(needsAttention({ healthStatus: "ON_TRACK", openIssuesTotal: 0, status: "Issue Raised" }), false);
-  assert.equal(needsAttention({ healthStatus: "LATE", openIssuesTotal: 0 }), false);
-  // No health at all (older backend): an open dispute is the only sign.
-  assert.equal(needsAttention({ healthStatus: null, openIssuesTotal: null, status: "Issue Raised" }), true);
-  assert.equal(needsAttention({ healthStatus: null, openIssuesTotal: null, status: "In Progress" }), false);
+test("round 7: the Waiting for a decision tab counts the projects Home counts (an open AI decision)", () => {
+  const field = (health) => projectHealthFields({ health }, null);
+  // Stuck or a dispute alone is not a decision: Home counts neither under "Projects waiting for a decision".
+  assert.equal(waitsForDecision(field({ status: "STUCK", openIssues: { disputes: 1, decisions: 0, total: 1 }, decisionsWaiting: 0 })), false);
+  assert.equal(waitsForDecision(field({ status: "LATE", openIssues: { disputes: 0, decisions: 3, total: 3 }, decisionsWaiting: 3 })), true);
+  assert.equal(waitsForDecision(field({ status: "ON_TRACK", decisionsWaiting: 1 })), true);
+  // 3 decisions on 1 project and 1 on another: 2 projects, the same number as Home.
+  const rows = [
+    field({ decisionsWaiting: 3 }),
+    field({ decisionsWaiting: 1 }),
+    field({ status: "STUCK", decisionsWaiting: 0 }),
+  ];
+  assert.equal(rows.filter(waitsForDecision).length, 2);
+  // No health at all (older backend): never counted.
+  assert.equal(waitsForDecision(projectHealthFields({ status: "Issue Raised" }, null)), false);
+  assert.equal(waitsForDecision({}), false);
 });
 
 const rows = [

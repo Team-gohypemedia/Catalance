@@ -212,14 +212,17 @@ export const AiPmProjectList = ({ authFetch, resource, rows, onChanged }) => {
                     </div>
                   </div>
                   <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                    {/* round 7 (S1): the same task list and "done" as Home and the project page. */}
                     <span>
-                      <span className="font-semibold text-foreground">{project.counts?.completed ?? 0}</span> completed
-                    </span>
-                    <span>
-                      <span className="font-semibold text-foreground">{project.counts?.pending ?? 0}</span> pending
+                      <span className="font-semibold text-foreground">{project.counts?.tasksDone ?? project.counts?.completed ?? 0}</span> of{" "}
+                      <span className="font-semibold text-foreground">
+                        {project.counts?.tasksTotal ?? (project.counts?.completed ?? 0) + (project.counts?.pending ?? 0)}
+                      </span>{" "}
+                      tasks done
                     </span>
                     <span className={project.counts?.openEscalations ? "text-amber-700" : ""}>
-                      <span className="font-semibold">{project.counts?.openEscalations ?? 0}</span> need your decision
+                      <span className="font-semibold">{project.counts?.openEscalations ?? 0}</span>{" "}
+                      {project.counts?.openEscalations === 1 ? "decision" : "decisions"}
                     </span>
                     {/* Drafts are DRAFT messages only; blocked and failed ones are never counted as drafts. */}
                     <span className={project.counts?.draftsWaiting ? "text-blue-700" : ""}>

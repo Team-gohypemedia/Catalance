@@ -2,6 +2,7 @@
 // expert, what the client asked for, progress, the next meeting and the latest messages.
 import { useState } from "react";
 import PropTypes from "prop-types";
+import { Link } from "react-router-dom"; // round 7 (S3)
 import CalendarClock from "lucide-react/dist/esm/icons/calendar-clock";
 import ExternalLink from "lucide-react/dist/esm/icons/external-link";
 import Star from "lucide-react/dist/esm/icons/star";
@@ -74,6 +75,8 @@ export function ProjectOverviewPanel({
   clientCompany = "",
   clientAvatar = "",
   onClientProfile,
+  clientPageHref = "", // round 7 (S3): the client's page
+  expertPageHref = "", // round 7 (S3): the expert's page
   expert = null,
   expertHistory = [],
   onExpertProfile,
@@ -129,10 +132,15 @@ export function ProjectOverviewPanel({
         <div className="grid gap-5 md:grid-cols-2">
           <Card title="Client" labelId="pm-people-client">
             <PersonRow name={clientName || "Unknown client"} sub={clientCompany || null} avatar={clientAvatar} fallback="C" />
-            <div className="mt-4">
+            <div className="mt-4 flex flex-wrap gap-2">
               <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={onClientProfile}>
                 Client profile
               </Button>
+              {clientPageHref ? (
+                <Button asChild variant="outline" size="sm" className="rounded-full">
+                  <Link to={clientPageHref}>Client page</Link>
+                </Button>
+              ) : null}
             </div>
           </Card>
 
@@ -176,6 +184,11 @@ export function ProjectOverviewPanel({
                   <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={onExpertProfile}>
                     Full profile
                   </Button>
+                  {expertPageHref ? (
+                    <Button asChild variant="outline" size="sm" className="rounded-full">
+                      <Link to={expertPageHref}>Expert page</Link>
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     variant="ghost"
@@ -330,6 +343,8 @@ ProjectOverviewPanel.propTypes = {
   clientCompany: PropTypes.string,
   clientAvatar: PropTypes.string,
   onClientProfile: PropTypes.func.isRequired,
+  clientPageHref: PropTypes.string,
+  expertPageHref: PropTypes.string,
   expert: PropTypes.shape({
     freelancerName: PropTypes.string,
     avatar: PropTypes.string,

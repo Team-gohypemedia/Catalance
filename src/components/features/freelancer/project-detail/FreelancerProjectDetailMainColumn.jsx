@@ -435,13 +435,8 @@ const FreelancerProjectDetailMainColumn = ({
             </div>
           ) : null}
 
-          {project?.isSopApprovedByPM === false ? (
-            <div className="mt-4 rounded-2xl border border-dashed border-amber-200 bg-amber-50/50 p-8 flex flex-col items-center justify-center text-center">
-              <HelpCircle className="h-10 w-10 text-amber-500 mb-4" />
-              <h4 className="text-base font-semibold text-amber-900">SOP Pending Project Manager Approval</h4>
-              <p className="text-sm text-amber-700 mt-2 max-w-md">The Project Manager is currently finalizing the project phases and tasks. You will be able to proceed and view tasks once it is approved.</p>
-            </div>
-          ) : (
+          {/* round 7 (S2): no project manager approval of the work plan (user decision): the tasks show as soon as
+              the plan exists, and the work starts when the client pays. */}
           <Accordion
             type="single"
             collapsible
@@ -713,7 +708,6 @@ const FreelancerProjectDetailMainColumn = ({
               );
             })}
           </Accordion>
-          )}
         </CardContent>
       </Card>
     </div>

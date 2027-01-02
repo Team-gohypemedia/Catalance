@@ -26,6 +26,7 @@ import { serviceKindOf } from "../brain/messages-payments.js";
 import { OPEN_PERIOD_STATUSES, PERIOD_STATUS, periodAmounts, readProjectBilling } from "../../projects/monthly-billing/billing-periods.js";
 import { createBillingPeriodStore } from "../../projects/monthly-billing/period-store.js";
 import { longDate } from "../billing/monthly-billing.js";
+import { pmManagesProject } from "../pm-access.js"; // round 7 (lead)
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const SERVICE_KEY_PATTERN = /^[a-z0-9_]{2,60}$/;
@@ -110,7 +111,7 @@ export const createAiPmPaymentsRouters = ({
     const allowed =
       project &&
       actor.isStaff &&
-      (actor.isAdmin || String(project.managerId || "") === actor.id || String(aiProject?.humanPmId || "") === actor.id);
+      (actor.isAdmin || pmManagesProject(actor.id, { managerId: project.managerId, humanPmId: aiProject?.humanPmId })); // round 7 (lead)
     if (!allowed) throw new AppError("Project not found.", 404);
     return { prisma, actor, project, aiProject };
   };

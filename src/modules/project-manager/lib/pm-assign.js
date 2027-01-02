@@ -13,6 +13,12 @@ export const isAdminUser = (user) =>
     (role) => String(role ?? "").trim().toUpperCase() === "ADMIN"
   );
 
+/**
+ * round 7 (S3): who sees "Assign human PM" (Home lines, the side panel, More actions). Only an admin
+ * assigns or changes a project manager; the server refuses anyone else (pm-handover.js assignPm).
+ */
+export const canAssignPm = (user) => isAdminUser(user);
+
 const toCount = (value) => {
   const number = Math.floor(Number(value));
   return Number.isFinite(number) && number > 0 ? number : 0;

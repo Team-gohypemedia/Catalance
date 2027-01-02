@@ -13,6 +13,7 @@ import {
   formatChatDateTime,
   formatWaitingTime,
   isTeamMessage,
+  noReplyText,
   readChatCounts,
   withChatRowFields,
   withLoadedLastMessage,
@@ -100,10 +101,24 @@ test("the chat list preview: AI messages read 'AI:', never 'You:'", () => {
 // ------------------------------------------------------------------ chat list rows and filters
 
 test("filters and counts", () => {
-  assert.deepEqual(CHAT_FILTER_KEYS, ["active", "all", "no_reply", "client_unhappy", "ai_needs_help", "unread"]);
-  assert.deepEqual(CHAT_ATTENTION_FILTERS.map((option) => option.label), ["No reply", "Client unhappy", "AI needs help", "Unread"]);
-  assert.deepEqual(readChatCounts({ no_reply: 2, unread: "3", client_unhappy: -1 }), { no_reply: 2, client_unhappy: 0, ai_needs_help: 0, unread: 3 });
-  assert.deepEqual(readChatCounts(null), { no_reply: 0, client_unhappy: 0, ai_needs_help: 0, unread: 0 });
+  // round 7 (S1): "No reply" is Home's rule; the old "wrote last" filter is "Waiting for your reply".
+  assert.deepEqual(CHAT_FILTER_KEYS, ["active", "all", "no_reply", "needs_reply", "client_unhappy", "ai_needs_help", "unread"]);
+  assert.deepEqual(CHAT_ATTENTION_FILTERS.map((option) => option.label), ["No reply", "Waiting for your reply", "Client unhappy", "AI needs help", "Unread"]);
+  assert.deepEqual(readChatCounts({ no_reply: 2, unread: "3", client_unhappy: -1 }), { no_reply: 2, needs_reply: 0, client_unhappy: 0, ai_needs_help: 0, unread: 3 });
+  assert.deepEqual(readChatCounts(null), { no_reply: 0, needs_reply: 0, client_unhappy: 0, ai_needs_help: 0, unread: 0 });
+});
+
+test("round 7: a row Home calls No reply says who has gone quiet and for how long", () => {
+  const raw = { projectId: "p1", title: "Go hype", status: "IN_PROGRESS", lastMessage: null, noReply: true, noReplyFrom: "expert", quietDays: 3 };
+  const row = withChatRowFields(normalizeConversation(raw), raw);
+  assert.equal(row.noReply, true);
+  assert.equal(row.noReplyFrom, "EXPERT");
+  assert.equal(row.quietDays, 3);
+  assert.equal(noReplyText(row), "No reply from the expert for 3 days");
+  assert.equal(noReplyText({ noReply: true, noReplyFrom: "CLIENT", quietDays: 1 }), "No reply from the client for 1 day");
+  assert.equal(noReplyText({ noReply: false, noReplyFrom: "CLIENT", quietDays: 9 }), "");
+  const old = withChatRowFields(normalizeConversation({ projectId: "p2", title: "x" }), { projectId: "p2", title: "x" });
+  assert.deepEqual([old.noReply, old.noReplyFrom, old.quietDays], [false, null, 0], "an older server sends no flag");
 });
 
 test("a server row keeps its chat flags and its last message author after normalizeConversation", () => {

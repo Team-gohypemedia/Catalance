@@ -1,17 +1,20 @@
 // The PM home screen and one project's health (round 3 contracts):
-//   GET /api/pm/home?status=STUCK|LATE|ON_TRACK|WAITING_FOR_ME&clientId=&expertId=&managerId=&q=
+//   GET /api/pm/home?status=STUCK|LATE|ON_TRACK|WAITING_FOR_ME&clientId=&expertId=&managerId=&managedBy=AI|<pmId>&q=
 //     → { data: { counts, rows, filters, viewer } }
 //   GET /api/pm/projects/:id/health
 //     → { data: { health, problem, decisions, recentMessages, client, expert, manager } }
 // Scope: an admin (the lead PM) sees every project (managerId narrows the list to one PM); a project
 // manager sees only the projects whose managerId is them. A project outside the scope answers 404.
 // The health itself comes from modules/projects/project-health.js, so every page shows the same numbers.
+// round 7 (S1): WAITING_FOR_ME (the URL value is kept) is "Projects waiting for a decision": projects with an
+// open AI decision (src/shared/lib/project-attention.js), the same count as the AI page and the Projects list.
 
 import { asyncHandler } from "../utils/async-handler.js";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/app-error.js";
 import { chatSenderLabel, resolveChatSenderKind } from "../lib/chat-sender-kind.js";
 import { getExpertLoad } from "../lib/expert-load.js";
+import { isWaitingForDecision } from "../../../src/shared/lib/project-attention.js"; // round 7 (S1)
 import {
   RUNNING_PROJECT_STATUSES,
   canViewProject,
@@ -52,16 +55,12 @@ const managerCard = (entry) => ({
   mode: entry.health?.managedBy?.mode || "HUMAN",
 });
 
-/**
- * True when a decision of the PM waits on the project and that PM is the viewer (a PM: always their own project):
- * the project waits on the PM, or the AI has an open decision for its PM while the project waits on someone else.
- */
-export const isWaitingForViewer = (entry, scope = {}) => {
-  const health = entry?.health || {};
-  if (health.waitingOn !== "PM" && !(Number(health.decisionsWaiting) > 0)) return false;
-  if (!scope.isLead) return true;
-  const pmId = entry.health?.managedBy?.pmId || entry.project?.managerId || null;
-  return !pmId || String(pmId) === String(scope.viewerId);
+/** round 7 (S1): "Managed by" matches the line's column: "AI", or the project manager who runs it by hand. */
+const matchesManagedBy = (entry, managedBy) => {
+  if (!managedBy) return true;
+  const card = managerCard(entry);
+  if (managedBy.toUpperCase() === "AI") return card.mode === "AI";
+  return card.mode !== "AI" && String(card.id || "") === managedBy;
 };
 
 const matchesSearch = (entry, q) => {
@@ -72,24 +71,33 @@ const matchesSearch = (entry, q) => {
     .some((value) => String(value).toLowerCase().includes(needle));
 };
 
-/** Client / expert / PM filters and the search box, applied in memory to the scoped entries. */
-export const filterHomeEntries = (entries = [], { clientId = "", expertId = "", managerId = "", q = "" } = {}) =>
+/** Client / expert / PM / managed-by filters and the search box, applied in memory to the scoped entries. */
+export const filterHomeEntries = (entries = [], { clientId = "", expertId = "", managerId = "", managedBy = "", q = "" } = {}) =>
   entries.filter(
     (entry) =>
       (!clientId || String(entry.client?.id || "") === clientId) &&
       (!expertId || String(entry.expert?.id || "") === expertId) &&
       (!managerId || String(entry.project?.managerId || "") === managerId) &&
+      matchesManagedBy(entry, managedBy) &&
       matchesSearch(entry, q)
   );
 
-/** { stuck, late, onTrack, waitingForMe, total } over the entries. */
-export const countHomeEntries = (entries = [], scope = {}) => ({
-  stuck: entries.filter((entry) => entry.health?.status === "STUCK").length,
-  late: entries.filter((entry) => entry.health?.status === "LATE").length,
-  onTrack: entries.filter((entry) => entry.health?.status === "ON_TRACK").length,
-  waitingForMe: entries.filter((entry) => isWaitingForViewer(entry, scope)).length,
-  total: entries.length,
-});
+/**
+ * { stuck, late, onTrack, waitingForDecision, waitingForMe, total } over the entries (projects).
+ * round 7 (S1): waitingForDecision = projects with an open AI decision; waitingForMe is the same number
+ * under its old name, for a page that still reads it.
+ */
+export const countHomeEntries = (entries = []) => {
+  const waitingForDecision = entries.filter((entry) => isWaitingForDecision(entry.health)).length;
+  return {
+    stuck: entries.filter((entry) => entry.health?.status === "STUCK").length,
+    late: entries.filter((entry) => entry.health?.status === "LATE").length,
+    onTrack: entries.filter((entry) => entry.health?.status === "ON_TRACK").length,
+    waitingForDecision,
+    waitingForMe: waitingForDecision,
+    total: entries.length,
+  };
+};
 
 /** The filter lists: every client, expert and (for the lead) PM of the scoped projects, by name. */
 export const buildHomeFilters = (entries = [], { isLead = false } = {}) => {
@@ -101,16 +109,22 @@ export const buildHomeFilters = (entries = [], { isLead = false } = {}) => {
     }
     return [...map.values()].sort(byName);
   };
+  // round 7 (S1): "Managed by": AI first, then every project manager who runs a project by hand.
+  const byHand = collect((entry) => {
+    const card = managerCard(entry);
+    return card.mode === "AI" ? null : card;
+  });
   return {
     clients: collect((entry) => entry.client),
     experts: collect((entry) => entry.expert),
     managers: isLead ? collect((entry) => entry.manager) : [],
+    managedBy: [{ id: "AI", name: "AI" }, ...byHand],
   };
 };
 
-const statusMatches = (entry, status, scope) => {
+const statusMatches = (entry, status) => {
   if (!status) return true;
-  if (status === "WAITING_FOR_ME") return isWaitingForViewer(entry, scope);
+  if (status === "WAITING_FOR_ME") return isWaitingForDecision(entry.health);
   return entry.health?.status === status;
 };
 
@@ -126,6 +140,7 @@ export const getPmHome = asyncHandler(async (req, res) => {
     clientId: queryText(query.clientId, 64),
     expertId: queryText(query.expertId, 64),
     managerId: scope.isLead ? queryText(query.managerId, 64) : "",
+    managedBy: queryText(query.managedBy, 64),
     q: queryText(query.q, 100),
   };
 
@@ -136,7 +151,7 @@ export const getPmHome = asyncHandler(async (req, res) => {
   );
   const filtered = filterHomeEntries(scoped, filters);
   const shown = filtered
-    .filter((entry) => statusMatches(entry, STATUS_FILTERS.has(status) ? status : "", scope))
+    .filter((entry) => statusMatches(entry, STATUS_FILTERS.has(status) ? status : ""))
     .sort((left, right) => compareHealth(left.health, right.health));
 
   const expertIds = [...new Set(shown.map((entry) => entry.expert?.id).filter(Boolean))];
@@ -147,7 +162,7 @@ export const getPmHome = asyncHandler(async (req, res) => {
 
   res.json({
     data: {
-      counts: countHomeEntries(filtered, scope),
+      counts: countHomeEntries(filtered),
       rows: shown.map((entry) => ({
         projectId: entry.project.id,
         title: entry.project.title,

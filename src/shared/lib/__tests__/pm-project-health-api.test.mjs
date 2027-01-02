@@ -81,6 +81,10 @@ test("normalizeHealth: fills safe defaults for missing or odd fields", () => {
   assert.equal(normalizeHealth({ status: "WHAT", progressPercent: 140 }).status, "ON_TRACK");
   assert.equal(normalizeHealth({ progressPercent: 140 }).progressPercent, 100);
   assert.equal(normalizeHealth({ silent: { flagged: true, party: "PM" } }).silent, null);
+  // round 7 (S1): the part that names who blocks reaches the Work plan as text; none is null.
+  assert.equal(normalizeHealth({ currentPartId: 2 }).currentPartId, "2");
+  assert.equal(normalizeHealth({ currentPartId: " 1 " }).currentPartId, "1");
+  assert.equal(normalizeHealth({}).currentPartId, null);
 });
 
 test("readHealthPayload: health plus the people, or null without a health", () => {
@@ -231,9 +235,11 @@ test("splitOutbox: drafts are DRAFT only; blocked and failed are their own list"
 });
 
 test("aiPmCountsLine: decisions and drafts, failed or blocked only when there are any", () => {
-  assert.equal(aiPmCountsLine({ decisions: 2, drafts: 1 }), "2 need your decision · 1 draft to check");
-  assert.equal(aiPmCountsLine({ decisions: 0, drafts: 3, failedOrBlocked: 1 }), "0 need your decision · 3 drafts to check · 1 failed or blocked message");
-  assert.equal(aiPmCountsLine(), "0 need your decision · 0 drafts to check");
+  // round 7 (S1): a count of decisions is called "decisions".
+  assert.equal(aiPmCountsLine({ decisions: 2, drafts: 1 }), "2 decisions · 1 draft to check");
+  assert.equal(aiPmCountsLine({ decisions: 1, drafts: 0 }), "1 decision · 0 drafts to check");
+  assert.equal(aiPmCountsLine({ decisions: 0, drafts: 3, failedOrBlocked: 1 }), "0 decisions · 3 drafts to check · 1 failed or blocked message");
+  assert.equal(aiPmCountsLine(), "0 decisions · 0 drafts to check");
 });
 
 test("aiTaskWaitingLabel: the stored party in plain words, saying expert", () => {

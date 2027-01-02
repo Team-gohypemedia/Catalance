@@ -19,6 +19,7 @@ import { PAYMENT_STEP, PHASE_STATUS, TASK_STATUS, WAITING_ON } from "./constants
 // nonsense numbers, so with no limit a part can take many changes.
 const REVISION_ROUND_CEILING = 200;
 import { atIst, isWorkingDay, istDateKey, istParts } from "./clock.js";
+import { cleanPlanItemName } from "../../../../src/shared/lib/plan-item-name.js"; // round 7 (S2)
 
 export const DUE_HOUR = 18; // 6 pm IST on the due day
 export const DEFAULT_TIMELINE_DAYS = 42; // 6 weeks
@@ -506,7 +507,7 @@ const cleanText = (value, field, { max, allowEmpty = false, nullable = false }) 
 };
 
 const TASK_EDIT_FIELDS = {
-  title: (v) => cleanText(v, "title", { max: 300 }),
+  title: (v) => cleanPlanItemName(cleanText(v, "title", { max: 300 })), // round 7 (S2): no status word on the end
   description: (v) => cleanText(v, "description", { max: 5000, nullable: true }),
   doneDefinition: (v) => cleanText(v, "doneDefinition", { max: 600, nullable: true }),
   dueDate: (v) => parseDueDate(v),
@@ -528,7 +529,8 @@ const TASK_EDIT_FIELDS = {
 };
 
 const PHASE_EDIT_FIELDS = {
-  name: (v) => cleanText(v, "name", { max: 160 }),
+  // Round 7 (S2): a renamed part keeps no status word on its end ("... In progress").
+  name: (v) => cleanPlanItemName(cleanText(v, "name", { max: 160 })),
   dueDate: (v) => parseDueDate(v),
 };
 

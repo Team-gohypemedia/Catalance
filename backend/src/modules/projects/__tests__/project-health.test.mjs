@@ -11,6 +11,7 @@ import {
   describeProblem,
   isPastDue,
   loadChatStats,
+  loadTaskProgress,
   loadProjectConversations,
   loadProjectHealth,
   managedByOf,
@@ -22,6 +23,7 @@ import {
   resolveViewerScope,
   scopeWhere,
   taskLeadRole,
+  taskProgress,
 } from "../project-health.js";
 
 // 31 Dec 2026, 12:00 IST.
@@ -240,6 +242,7 @@ test("exact Health of a LATE project", () => {
     waitingOn: "EXPERT",
     waitingSince: "2026-12-30T10:00:00.000Z",
     daysWaiting: 0,
+    currentPartId: "2",
     tasks: { total: 3, done: 1, late: 1 },
     lateTasks: [{ title: "Build homepage", dueDate: "2026-12-28T12:30:00.000Z", role: "EXPERT" }],
     progressPercent: 33,
@@ -297,6 +300,7 @@ test("exact Health of a STUCK project (AI project, finished work waiting for the
     waitingOn: "CLIENT",
     waitingSince: "2026-12-28T06:30:00.000Z",
     daysWaiting: 3,
+    currentPartId: "2",
     tasks: { total: 4, done: 3, late: 0 },
     lateTasks: [],
     progressPercent: 75,
@@ -435,7 +439,9 @@ test("a part the client approved waits for the PM's confirmation", () => {
   assert.equal(health.reason, "Waiting on the project manager for 2 days: 1 part needs confirming.");
 });
 
-test("late items come first: a late expert task beats an older finished task waiting for the client", () => {
+// round 7 (S1): who blocks is one rule (src/shared/lib/project-attention.js): in the current part the client's
+// check comes before a late expert task. The late task still makes the project late and is listed.
+test("round 7: in the current part the client's check comes first, even before a late expert task", () => {
   const health = computeProjectHealth(
     runningInput({
       project: {
@@ -451,8 +457,10 @@ test("late items come first: a late expert task beats an older finished task wai
     }),
     { now: NOW }
   );
-  assert.equal(health.waitingOn, "EXPERT");
-  assert.equal(health.status, "LATE");
+  assert.equal(health.waitingOn, "CLIENT");
+  assert.equal(health.status, "STUCK", "the check has waited 10 days");
+  assert.equal(health.currentPartId, "2");
+  assert.equal(health.tasks.late, 1);
   assert.deepEqual(health.lateTasks, [{ title: "Footer", dueDate: "2026-12-20T12:30:00.000Z", role: "EXPERT" }]);
 });
 
@@ -770,4 +778,124 @@ test("chat stats: unread like the dashboard (not the viewer, not a PM account), 
   });
   assert.deepEqual(seen[0].where.NOT, [{ senderId: "pm1" }, { senderRole: "PROJECT_MANAGER" }]);
   assert.deepEqual(seen[2].where, { OR: [{ conversationId: "b", createdAt: ago(1) }] });
+});
+
+// ---------------------------------------------------------------- round 7 (S1): one blocker, one progress
+
+// Go hype Media (senior's check, 31 Dec): part 1's finished work waits for the client's approval, and part
+// 2's expert tasks are already past due. Home and the Overview said "the expert"; the Work plan said "the
+// client" (part 2 cannot start until part 1 is approved). Every page now names the client.
+const goHypeInput = () => {
+  const part1 = Array.from({ length: 6 }, (_, index) => ({ id: `a${index + 1}`, phase: "1", title: `Brief ${index + 1}` }));
+  const part2 = Array.from({ length: 12 }, (_, index) => ({ id: `b${index + 1}`, phase: "2", title: `Design ${index + 1}`, timeline: "2026-12-20" }));
+  return runningInput({
+    project: {
+      id: "gohype",
+      title: "Go hype Media",
+      customSop: sop([...part1, ...part2], [{ id: "1" }, { id: "2" }]),
+      completedTasks: part1.map((task) => `1-${task.id}`),
+      verifiedTasks: [],
+    },
+    activity: { CLIENT: ago(3), EXPERT: ago(0, 2) },
+    startedAt: ago(20),
+  });
+};
+
+test("round 7: Go hype Media waits on the client (part 1's approval), not on the expert's late part 2 tasks", () => {
+  const health = computeProjectHealth(goHypeInput(), { now: NOW });
+  assert.equal(health.waitingOn, "CLIENT");
+  assert.equal(health.currentPartId, "1", "the Work plan names the client on part 1; part 2 waits for it");
+  assert.equal(health.status, "STUCK", "the client has not answered for 3 days");
+  assert.equal(health.tasks.late, 12, "the late tasks are still counted and listed");
+  assert.deepEqual(health.tasks, { total: 18, done: 6, late: 12 });
+  assert.equal(health.lateTasks[0].role, "EXPERT");
+});
+
+test("round 7: a part waiting for the client's payment blocks on the client", () => {
+  const done = ["1-a", "1-b", "1-c"];
+  const health = computeProjectHealth(
+    runningInput({
+      project: { completedTasks: done, verifiedTasks: done },
+      ai: { status: "ACTIVE", humanPmId: "pm1" },
+      aiPhases: [{ id: "ph2", sopPhaseId: "2", name: "Build", status: "AWAITING_PAYMENT", updatedAt: ago(1) }],
+      activity: { CLIENT: ago(1), EXPERT: ago(0, 2) },
+    }),
+    { now: NOW }
+  );
+  assert.equal(health.waitingOn, "CLIENT", "the payment comes before the expert's task in the same part");
+  assert.equal(health.currentPartId, "2");
+  assert.match(health.reason, /payment/);
+});
+
+test("round 7: an open decision waits on the PM only when the client and the expert owe nothing", () => {
+  const withWork = computeProjectHealth(
+    runningInput({
+      project: { completedTasks: ["1-a", "1-b", "1-c"], verifiedTasks: ["1-a", "1-b", "1-c"] },
+      ai: { status: "ACTIVE", humanPmId: "pm1" },
+      decisions: [{ id: "e1", title: "Scope", createdAt: ago(1) }],
+      activity: { EXPERT: ago(0, 2) },
+    }),
+    { now: NOW }
+  );
+  assert.equal(withWork.waitingOn, "EXPERT", "the expert's open task in the current part comes first");
+  assert.equal(withWork.decisionsWaiting, 1, "the project still counts as waiting for a decision");
+});
+
+test("round 7: taskProgress counts the plan's tasks (not the AI's extras); done when either side says so", () => {
+  assert.deepEqual(taskProgress([{ done: true }, { done: false }, { done: true, extra: true }, null]), { total: 2, done: 1, percent: 50 });
+  assert.deepEqual(taskProgress([]), { total: 0, done: 0, percent: 0 });
+});
+
+test("round 7: loadTaskProgress gives the AI page the same count as Home (Royal optics 18 of 24, Go hype 6 of 18)", async () => {
+  const royalTasks = Array.from({ length: 24 }, (_, index) => ({ id: `t${index + 1}`, phase: String(Math.floor(index / 6) + 1), title: `Task ${index + 1}` }));
+  const key = (task) => `${task.phase}-${task.id}`;
+  // The project page marked tasks 1-12 done; the AI marked tasks 7-18 done (12, what the AI page used to show).
+  const aiTasks = royalTasks.map((task, index) => ({
+    id: `ai${index + 1}`,
+    aiProjectId: "aiRoyal",
+    phaseId: "phx",
+    sopTaskKey: key(task),
+    title: task.title,
+    status: index >= 6 && index < 18 ? "COMPLETED" : "TODO",
+    order: index,
+  }));
+  const goHype = goHypeInput().project;
+  const calls = [];
+  const db = {
+    project: {
+      findMany: async (args) => {
+        calls.push(["project.findMany", args]);
+        return [
+          { id: "royal", title: "Royal optics", customSop: sop(royalTasks), completedTasks: royalTasks.slice(0, 12).map(key), verifiedTasks: [], aiPm: { id: "aiRoyal" } },
+          { id: goHype.id, title: goHype.title, customSop: goHype.customSop, completedTasks: goHype.completedTasks, verifiedTasks: [], aiPm: { id: "aiGo" } },
+        ];
+      },
+    },
+    aiPmTask: {
+      findMany: async (args) => {
+        calls.push(["aiPmTask.findMany", args]);
+        return aiTasks;
+      },
+    },
+  };
+  const progress = await loadTaskProgress(db, ["royal", "gohype", "royal"]);
+  assert.deepEqual(progress.get("royal"), { total: 24, done: 18, percent: 75 });
+  assert.deepEqual(progress.get("gohype"), { total: 18, done: 6, percent: 33 }, "the AI page showed 0: no AI task was marked done");
+  assert.equal(aiTasks.filter((task) => task.status === "COMPLETED").length, 12, "the old AI page count");
+  assert.deepEqual(calls.map(([name]) => name), ["project.findMany", "aiPmTask.findMany"], "two queries for the whole list");
+  assert.deepEqual(calls[0][1].where, { id: { in: ["royal", "gohype"] } });
+  assert.equal((await loadTaskProgress(db, [])).size, 0);
+  // The same 18 of 24 as Home's health for the same project.
+  const health = computeProjectHealth(
+    {
+      project: { id: "royal", status: "IN_PROGRESS", customSop: sop(royalTasks), completedTasks: royalTasks.slice(0, 12).map(key), verifiedTasks: [] },
+      expert: { id: "exp1" },
+      ai: { status: "ACTIVE", humanPmId: "pm1" },
+      aiTasks,
+      aiPhases: [],
+    },
+    { now: NOW }
+  );
+  assert.equal(health.tasks.done, 18);
+  assert.equal(health.tasks.total, 24);
 });

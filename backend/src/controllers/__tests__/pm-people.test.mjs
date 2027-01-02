@@ -4,12 +4,14 @@ import assert from "node:assert/strict";
 import {
   __resetPmPeopleDepsForTests,
   __setPmPeopleDepsForTests,
+  attachPaymentLinks,
   computeAverageReplyHours,
-  countExpertLoadLocally,
+  currentPartOf,
   getPmClientPage,
   getPmExpertLoads,
   getPmExpertWork,
   pendingApprovalsForProject,
+  REPLY_WINDOW_DAYS,
   summarizeClientPayments,
 } from "../pm-people.controller.js";
 import { AI_PM_SENDER_NAME } from "../../modules/ai-pm/constants.js";
@@ -44,7 +46,15 @@ const at = (hoursAgo) => new Date(NOW.getTime() - hoursAgo * HOUR);
 const USERS = {
   pm1: { id: "pm1", role: "PROJECT_MANAGER", roles: [], status: "ACTIVE" },
   admin1: { id: "admin1", role: "ADMIN", roles: [], status: "ACTIVE" },
-  exp1: { id: "exp1", fullName: "Asha Expert", role: "FREELANCER", roles: [], status: "ACTIVE" },
+  exp1: {
+    id: "exp1",
+    fullName: "Asha Expert",
+    avatar: "https://cdn.test/asha.png",
+    role: "FREELANCER",
+    roles: [],
+    status: "ACTIVE",
+    freelancerProfile: { services: ["web_development", "seo", "web_development", " "] },
+  },
   client1: {
     id: "client1",
     fullName: "Ravi Client",
@@ -140,10 +150,24 @@ describe("computeAverageReplyHours", () => {
   });
 });
 
+// The work plan used by the expert page, the part tests and the client page.
+const sop = {
+  phases: [
+    { id: "1", name: "Start" },
+    { id: "2", name: "Build" },
+  ],
+  tasks: [
+    { id: "a", phase: "1", title: "Brief" },
+    { id: "b", phase: "1", title: "Sitemap" },
+    { id: "c", phase: "2", title: "Homepage" },
+    { id: "d", phase: "2", title: "About page" },
+  ],
+};
+
 // ------------------------------------------------------------------------------- expert page
 
-const expertWorld = ({ viewer = "pm1", health = "rows", conversations, messages } = {}) => {
-  const calls = { projectWhere: null, healthScope: null, messageWhere: null, loadIds: null };
+const expertWorld = ({ viewer = "pm1", health = "rows", conversations, messages, brokenPlan = false } = {}) => {
+  const calls = { projectWhere: null, projectSelect: null, projectQueries: 0, healthScope: null, messageWhere: null, loadIds: null };
   const projects = [
     {
       id: "p1",
@@ -151,8 +175,12 @@ const expertWorld = ({ viewer = "pm1", health = "rows", conversations, messages 
       status: "IN_PROGRESS",
       ownerId: "client1",
       managerId: "pm1",
+      // Part 1's two tasks are done, so the project is on part 2 ("Build").
+      customSop: sop,
+      completedTasks: ["1-a", "1-b"],
+      verifiedTasks: ["1-a"],
       owner: { id: "client1", fullName: "Ravi Client" },
-      aiPm: { humanPmId: "pm1" },
+      aiPm: { humanPmId: "pm1", tasks: [], phases: [] },
     },
     {
       id: "p2",
@@ -173,11 +201,22 @@ const expertWorld = ({ viewer = "pm1", health = "rows", conversations, messages 
       aiPm: null,
     },
   ];
+  if (brokenPlan) {
+    // A customSop whose task list throws when read.
+    projects[0].customSop = {
+      phases: [{ id: "1", name: "Start" }],
+      get tasks() {
+        throw new Error("bad plan");
+      },
+    };
+  }
   const db = {
     user: { findUnique: async ({ where }) => USERS[where.id] || null },
     project: {
-      findMany: async ({ where }) => {
+      findMany: async ({ where, select }) => {
         calls.projectWhere = where;
+        calls.projectSelect = select;
+        calls.projectQueries += 1;
         return projects;
       },
     },
@@ -214,6 +253,9 @@ const expertWorld = ({ viewer = "pm1", health = "rows", conversations, messages 
         waitingOn: "EXPERT",
         daysWaiting: 2,
         progressPercent: 40,
+        tasks: { total: 4, done: 2, late: 1 },
+        endDate: "2027-01-20T12:30:00.000Z",
+        managedBy: { mode: "AI", pmId: "pm1", pmName: "Priya PM" },
         lateTasks: [
           { title: "Homepage", dueDate: "2026-12-28T12:30:00.000Z", role: "EXPERT" },
           { title: "Send logo files", dueDate: "2026-12-20T12:30:00.000Z", role: "CLIENT" },
@@ -272,7 +314,8 @@ describe("GET /pm/experts/:id/work", () => {
     const { req, calls } = expertWorld();
     const res = await invoke(getPmExpertWork, req);
     const { data } = res.body;
-    assert.deepEqual(data.expert, { id: "exp1", name: "Asha Expert" });
+    // Name, photo and services (no duplicates or blanks).
+    assert.deepEqual(data.expert, { id: "exp1", name: "Asha Expert", avatar: "https://cdn.test/asha.png", services: ["web_development", "seo"] });
     assert.deepEqual(
       data.projects.map((row) => [row.id, row.health?.status]),
       [
@@ -281,13 +324,28 @@ describe("GET /pm/experts/:id/work", () => {
         ["p3", "FINISHED"],
       ]
     );
+    // Round 7: status, part, tasks done, end date and who manages it, as on the Home line.
     assert.deepEqual(data.projects[1], {
       id: "p1",
       title: "Shop website",
       rawStatus: "IN_PROGRESS",
-      health: { status: "LATE", reason: "1 task is late.", waitingOn: "EXPERT", daysWaiting: 2, progressPercent: 40 },
+      health: {
+        status: "LATE",
+        reason: "1 task is late.",
+        waitingOn: "EXPERT",
+        daysWaiting: 2,
+        progressPercent: 40,
+        tasks: { total: 4, done: 2, late: 1 },
+        endDate: "2027-01-20T12:30:00.000Z",
+        managedBy: { mode: "AI", pmId: "pm1", pmName: "Priya PM" },
+      },
+      part: { number: 2, total: 2, name: "Build", allDone: false },
       client: { id: "client1", name: "Ravi Client" },
     });
+    // p2 has no work plan of its own: the service template from its title, still on part 1.
+    assert.deepEqual(data.projects[0].part, { number: 1, total: 4, name: "Onboarding & Requirements", allDone: false });
+    assert.equal(data.projects[0].health.tasks, null);
+    assert.equal(data.projects[0].health.managedBy, null);
     // The client's late task is not the expert's; another project's task never leaks in.
     assert.deepEqual(data.lateTasks, [
       { projectId: "p2", projectTitle: "Logo", title: "First draft", dueDate: "2026-12-25T12:30:00.000Z" },
@@ -295,13 +353,29 @@ describe("GET /pm/experts/:id/work", () => {
     ]);
     // 4 h, 2 h and 6 h; the old expert's chat is not counted.
     assert.equal(data.avgReplyHours, 4);
+    assert.equal(data.replyCount, 3);
+    assert.equal(data.replyWindowDays, 30);
     assert.deepEqual(data.load, { active: 6, limit: 5, over: true });
     assert.deepEqual(calls.loadIds, ["exp1"]);
     assert.equal(calls.messageWhere.conversationId.in.includes("c-old"), false);
-    assert.equal(calls.messageWhere.createdAt.gte.toISOString(), new Date(NOW.getTime() - 60 * 24 * HOUR).toISOString());
+    // Round 7: the last 30 days.
+    assert.equal(REPLY_WINDOW_DAYS, 30);
+    assert.equal(calls.messageWhere.createdAt.gte.toISOString(), new Date(NOW.getTime() - 30 * 24 * HOUR).toISOString());
+    // One project query with the work plan inside it (no query per project).
+    assert.equal(calls.projectQueries, 1);
+    assert.equal(calls.projectSelect.customSop, true);
+    assert.ok(calls.projectSelect.aiPm.select.tasks);
   });
 
-  test("health is null and no late tasks while project-health.js is missing", async () => {
+  test("a broken work plan on one project leaves its part empty, not the page", async () => {
+    const { req } = expertWorld({ brokenPlan: true });
+    const res = await invoke(getPmExpertWork, req);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.data.projects.length, 3);
+    assert.equal(res.body.data.projects.find((row) => row.id === "p1").part, null);
+  });
+
+  test("health is null and no late tasks when the health loader gives nothing", async () => {
     const { req } = expertWorld({ health: "missing" });
     const res = await invoke(getPmExpertWork, req);
     assert.equal(res.statusCode, 200);
@@ -363,50 +437,54 @@ describe("GET /pm/experts/load", () => {
   });
 });
 
-describe("countExpertLoadLocally (until lib/expert-load.js exists)", () => {
-  test("counts active projects with an accepted proposal, against the profile limit or 5", async () => {
-    let projectWhere = null;
-    const db = {
-      project: {
-        findMany: async ({ where }) => {
-          projectWhere = where;
-          return [
-            ...Array.from({ length: 6 }, () => ({ proposals: [{ freelancerId: "exp1" }] })),
-            { proposals: [{ freelancerId: "exp2" }, { freelancerId: "exp2" }] }, // one project, counted once
-            { proposals: [{ freelancerId: "exp3" }] },
-          ];
+// ------------------------------------------------------------------------------- part of the plan
+
+describe("currentPartOf (round 7)", () => {
+  const plan = (extra = {}) => ({ title: "Shop website", customSop: sop, completedTasks: [], verifiedTasks: [], ...extra });
+
+  test("the first part with a task still open, numbered in plan order", () => {
+    assert.deepEqual(currentPartOf(plan()), { number: 1, total: 2, name: "Start", allDone: false });
+    assert.deepEqual(currentPartOf(plan({ completedTasks: ["1-a"] })), { number: 1, total: 2, name: "Start", allDone: false });
+    assert.deepEqual(currentPartOf(plan({ completedTasks: ["1-a"], verifiedTasks: ["1-b"] })), { number: 2, total: 2, name: "Build", allDone: false });
+  });
+
+  test("every task done: the last part, allDone", () => {
+    assert.deepEqual(currentPartOf(plan({ completedTasks: JSON.stringify(["1-a", "1-b", "2-c", "2-d"]) })), {
+      number: 2,
+      total: 2,
+      name: "Build",
+      allDone: true,
+    });
+  });
+
+  test("a task on hold does not keep its part open", () => {
+    const heldSop = { ...sop, tasks: sop.tasks.map((task) => (task.id === "b" ? { ...task, isHeld: true } : task)) };
+    assert.equal(currentPartOf(plan({ customSop: heldSop, completedTasks: ["1-a"] })).number, 2);
+  });
+
+  test("the AI task state counts, as in the health", () => {
+    const part = currentPartOf(
+      plan({
+        aiPm: {
+          tasks: [
+            { id: "t1", sopTaskKey: "1-a", status: "VERIFIED", title: "Brief" },
+            { id: "t2", sopTaskKey: "1-b", status: "COMPLETED", title: "Sitemap" },
+            { id: "t3", sopTaskKey: null, status: "TODO", title: "Change: bigger logo" }, // extra work: no part
+          ],
+          phases: [],
         },
-      },
-      freelancerProfile: {
-        findMany: async () => [
-          { userId: "exp2", customProjectLimit: 1 },
-          { userId: "exp3", customProjectLimit: null },
-        ],
-      },
-    };
-    const loads = await countExpertLoadLocally(db, ["exp1", "exp2", "exp3", "exp4"]);
-    assert.deepEqual(projectWhere.status, { notIn: ["COMPLETED", "PAUSED", "DRAFT"] });
-    assert.deepEqual(loads.get("exp1"), { active: 6, limit: 5, over: true });
-    assert.deepEqual(loads.get("exp2"), { active: 1, limit: 1, over: false });
-    assert.deepEqual(loads.get("exp3"), { active: 1, limit: 5, over: false });
-    assert.deepEqual(loads.get("exp4"), { active: 0, limit: 5, over: false });
+      })
+    );
+    assert.deepEqual(part, { number: 2, total: 2, name: "Build", allDone: false });
+  });
+
+  test("no plan, or a plan with no tasks: null", () => {
+    assert.equal(currentPartOf(plan({ customSop: { phases: [{ id: "1", name: "Only" }], tasks: [] } })), null);
+    assert.equal(currentPartOf(plan({ customSop: { phases: [], tasks: [{ id: "a", phase: "1", title: "Brief" }] } })), null);
   });
 });
 
 // ------------------------------------------------------------------------------- client page
-
-const sop = {
-  phases: [
-    { id: "1", name: "Start" },
-    { id: "2", name: "Build" },
-  ],
-  tasks: [
-    { id: "a", phase: "1", title: "Brief" },
-    { id: "b", phase: "1", title: "Sitemap" },
-    { id: "c", phase: "2", title: "Homepage" },
-    { id: "d", phase: "2", title: "About page" },
-  ],
-};
 
 describe("pendingApprovalsForProject", () => {
   test("groups tasks the client has not checked into one row", () => {
@@ -517,20 +595,38 @@ describe("summarizeClientPayments", () => {
     assert.deepEqual(result, {
       paidTotal: 20000,
       paidGst: 3600,
-      dueNow: [{ projectId: "p1", projectTitle: "Website development", label: "Phase 2 completion payment", amount: 40000, gst: 7200 }],
+      remainingTotal: 80000,
+      dueNow: [
+        { projectId: "p1", projectTitle: "Website development", sequence: 2, label: "Phase 2 completion payment", amount: 40000, gst: 7200 },
+      ],
+      next: [],
     });
   });
 
   test("a part already paid towards the due installment is taken off", () => {
     const result = summarizeClientPayments([websiteProject({ spent: 30000 })]);
     assert.equal(result.paidTotal, 30000);
+    assert.equal(result.remainingTotal, 70000);
     assert.deepEqual(result.dueNow[0], {
       projectId: "p1",
       projectTitle: "Website development",
+      sequence: 2,
       label: "Phase 2 completion payment",
       amount: 30000,
       gst: 5400,
     });
+  });
+
+  test("round 7: nothing due yet gives the next payment and when it falls due", () => {
+    // Only part 1 is checked, so the 40% after part 2 is not due yet.
+    const result = summarizeClientPayments([websiteProject({ verifiedTasks: ["1-w1", "1-w2", "1-w3", "1-w4"] })]);
+    assert.deepEqual(result.dueNow, []);
+    assert.deepEqual(result.next, [
+      { projectId: "p1", projectTitle: "Website development", sequence: 2, label: "Phase 2 completion payment", amount: 40000, gst: 7200, afterParts: 2 },
+    ]);
+    // Fully paid: no next payment.
+    const paid = summarizeClientPayments([websiteProject({ spent: 100000 })]);
+    assert.deepEqual([paid.dueNow, paid.next, paid.remainingTotal], [[], [], 0]);
   });
 
   test("a project with no plan or a broken one is skipped, not fatal", () => {
@@ -541,12 +637,42 @@ describe("summarizeClientPayments", () => {
         return null;
       }
     );
-    assert.deepEqual(result, { paidTotal: 0, paidGst: 0, dueNow: [] });
+    assert.deepEqual(result, { paidTotal: 0, paidGst: 0, remainingTotal: 0, dueNow: [], next: [] });
   });
 });
 
-const clientWorld = ({ viewer = "pm1", projects } = {}) => {
-  const calls = { projectWhere: null, appointmentWhere: null, healthScope: null };
+describe("attachPaymentLinks (round 7)", () => {
+  const due = [
+    { projectId: "p1", projectTitle: "Shop", sequence: 2, label: "Part 2", amount: 40000, gst: 7200 },
+    { projectId: "p2", projectTitle: "Logo", sequence: 3, label: "Part 3", amount: 5000, gst: 900 },
+  ];
+  const link = (extra) => ({ projectId: "p1", installment: 2, status: "CREATED", shortUrl: "https://rzp.io/l/new", createdAt: at(2), sentAt: at(2), expiresAt: null, ...extra });
+
+  test("the newest open link of that payment, as the Payments card finds it", () => {
+    const rows = attachPaymentLinks(
+      due,
+      [
+        link({ shortUrl: "https://rzp.io/l/old", createdAt: at(50), sentAt: at(50) }),
+        link({}),
+        link({ shortUrl: "https://rzp.io/l/expired", createdAt: at(1), expiresAt: at(0.5) }),
+        link({ shortUrl: "https://rzp.io/l/paid", status: "PAID", createdAt: at(0.2) }),
+        link({ shortUrl: "https://rzp.io/l/other-part", installment: 3, createdAt: at(0.1) }),
+      ],
+      NOW
+    );
+    assert.deepEqual(rows[0].link, { url: "https://rzp.io/l/new", sentAt: at(2).toISOString(), expiresAt: null });
+    assert.equal(rows[1].link, null, "no link sent for the other project yet");
+    assert.equal(rows[0].amount, 40000, "the rest of the row is kept");
+  });
+
+  test("no links: every payment says no link was sent", () => {
+    assert.deepEqual(attachPaymentLinks(due, [], NOW).map((row) => row.link), [null, null]);
+    assert.deepEqual(attachPaymentLinks([], [link({})], NOW), []);
+  });
+});
+
+const clientWorld = ({ viewer = "pm1", projects, links } = {}) => {
+  const calls = { projectWhere: null, appointmentWhere: null, healthScope: null, linkWhere: null };
   const rows = projects || [
     websiteProject({
       managerId: "pm1",
@@ -593,6 +719,12 @@ const clientWorld = ({ viewer = "pm1", projects } = {}) => {
         return [{ id: "m1", projectId: "p1", title: "Kick-off call", createdAt: at(1) }];
       },
     },
+    projectPaymentLink: {
+      findMany: async ({ where }) => {
+        calls.linkWhere = where;
+        return links || [{ projectId: "p1", installment: 2, status: "CREATED", shortUrl: "https://rzp.io/l/abc", sentAt: at(3), expiresAt: null, createdAt: at(3) }];
+      },
+    },
   };
   __setPmPeopleDepsForTests({
     prisma: db,
@@ -614,12 +746,29 @@ describe("GET /pm/clients/:id", () => {
     const res = await invoke(getPmClientPage, req);
     assert.equal(res.statusCode, 200);
     const { data } = res.body;
-    assert.deepEqual(data.client, { id: "client1", name: "Ravi Client", company: "Kite Logistics" });
+    // Round 7: the email and phone only masked, as the portal masks them elsewhere.
+    assert.deepEqual(data.client, {
+      id: "client1",
+      name: "Ravi Client",
+      company: "Kite Logistics",
+      avatar: null,
+      email: "r***@example.com",
+      phone: "91******9999",
+    });
     assert.deepEqual(data.projects[0], {
       id: "p1",
       title: "Website development",
       rawStatus: "IN_PROGRESS",
-      health: { status: "ON_TRACK", reason: "", waitingOn: "CLIENT", daysWaiting: 1, progressPercent: 50 },
+      health: {
+        status: "ON_TRACK",
+        reason: "",
+        waitingOn: "CLIENT",
+        daysWaiting: 1,
+        progressPercent: 50,
+        tasks: null,
+        endDate: null,
+        managedBy: null,
+      },
       expert: { id: "exp1", name: "Asha Expert" },
     });
     assert.equal(data.projects[1].expert, null);
@@ -633,20 +782,59 @@ describe("GET /pm/clients/:id", () => {
         since: null,
       },
     ]);
+    // Paid, still to pay, due now with its payment link, and the next payment.
     assert.deepEqual(data.payments, {
       paidTotal: 20000,
       paidGst: 3600,
-      dueNow: [{ projectId: "p1", projectTitle: "Website development", label: "Phase 2 completion payment", amount: 40000, gst: 7200 }],
+      remainingTotal: 80000,
+      dueNow: [
+        {
+          projectId: "p1",
+          projectTitle: "Website development",
+          sequence: 2,
+          label: "Phase 2 completion payment",
+          amount: 40000,
+          gst: 7200,
+          link: { url: "https://rzp.io/l/abc", sentAt: at(3).toISOString(), expiresAt: null },
+        },
+      ],
+      next: [],
     });
+    // One query for the links, of the projects with a payment due only.
+    assert.deepEqual(calls.linkWhere, { projectId: { in: ["p1"] }, status: "CREATED" });
     // Meeting requests: someone else asked, still open, from today on, on open projects only.
     assert.deepEqual(calls.appointmentWhere.projectId, { in: ["p1"] });
     assert.equal(calls.appointmentWhere.status, "PENDING");
     assert.deepEqual(calls.appointmentWhere.bookedById, { not: "client1" });
     assert.equal(calls.appointmentWhere.date.gte.toISOString(), "2026-12-31T00:00:00.000Z");
-    // No email or phone number on this page.
+    // The full email and phone number never leave the server.
     const text = JSON.stringify(res.body);
     assert.equal(text.includes("ravi@example.com"), false);
     assert.equal(text.includes("9999999999"), false);
+  });
+
+  test("a payment link that fails to load leaves the payment, with no link", async () => {
+    const { req } = clientWorld();
+    const res0 = await invoke(getPmClientPage, req);
+    assert.equal(res0.body.data.payments.dueNow[0].link.url, "https://rzp.io/l/abc");
+    __setPmPeopleDepsForTests({
+      prisma: {
+        user: { findUnique: async ({ where }) => USERS[where.id] || null },
+        project: { findMany: async () => [websiteProject({ managerId: "pm1", ownerId: "client1", aiPm: null })] },
+        appointment: { findMany: async () => [] },
+        projectPaymentLink: {
+          findMany: async () => {
+            throw new Error("table missing");
+          },
+        },
+      },
+      now: () => NOW,
+      loadProjectHealth: async () => [],
+    });
+    const res = await invoke(getPmClientPage, req);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.data.payments.dueNow[0].amount, 40000);
+    assert.equal(res.body.data.payments.dueNow[0].link, null);
   });
 
   test("a PM sees only the client's projects they manage, and no page when they manage none", async () => {
@@ -664,7 +852,8 @@ describe("GET /pm/clients/:id", () => {
     assert.equal(res.statusCode, 200);
     assert.deepEqual(res.body.data.projects, []);
     assert.deepEqual(res.body.data.pendingApprovals, []);
-    assert.deepEqual(res.body.data.payments, { paidTotal: 0, paidGst: 0, dueNow: [] });
+    assert.deepEqual(res.body.data.payments, { paidTotal: 0, paidGst: 0, remainingTotal: 0, dueNow: [], next: [] });
+    assert.equal(calls.linkWhere, null, "no payment due, no link query");
   });
 
   test("404 for an unknown client", async () => {

@@ -58,9 +58,9 @@ const fixtures = () => ({
     { id: "pmBlocked", role: "PROJECT_MANAGER", roles: [], status: "SUSPENDED", fullName: "Blocked" },
   ],
   project: [
-    { id: "p1", title: "Website", status: "IN_PROGRESS", managerId: "pm1", ownerId: "client1", budget: 50000 },
-    { id: "p2", title: "SEO", status: "IN_PROGRESS", managerId: "pm2", ownerId: "client2", budget: 9000 },
-    { id: "p3", title: "Ads", status: "IN_PROGRESS", managerId: "pm1", ownerId: "client1", budget: 1 },
+    { id: "p1", title: "Website", status: "IN_PROGRESS", managerId: "pm1", ownerId: "client1", budget: 50000, deletedAt: null },
+    { id: "p2", title: "SEO", status: "IN_PROGRESS", managerId: "pm2", ownerId: "client2", budget: 9000, deletedAt: null },
+    { id: "p3", title: "Ads", status: "IN_PROGRESS", managerId: "pm1", ownerId: "client1", budget: 1, deletedAt: null },
   ],
   aiPmProject: [
     { id: "a1", projectId: "p1", humanPmId: "pm1", status: "ACTIVE", freelancerId: "free1", takeoverById: null, updatedAt: 2 },
@@ -206,7 +206,9 @@ test("PM lists only their own AI projects with counts; admin sees all", async ()
   const pm = await call("pm1", "GET", "/projects");
   assert.equal(pm.status, 200);
   assert.deepEqual(pm.json.data.map((p) => p.projectId), ["p1"]);
-  assert.deepEqual(pm.json.data[0].counts, { pending: 2, completed: 1, openEscalations: 1, draftsWaiting: 1 });
+  // round 7 (S1): tasks done of all tasks is the project health's count (the "Website" SOP's 16 tasks; the AI
+  // tasks here have no SOP key, so they are extra work and not counted), the same number as Home.
+  assert.deepEqual(pm.json.data[0].counts, { pending: 16, completed: 0, tasksDone: 0, tasksTotal: 16, openEscalations: 1, draftsWaiting: 1 });
   assert.equal(pm.json.data[0].freelancerName, "Free One");
   assert.equal(JSON.stringify(pm.json).includes("budget"), false);
   const admin = await call("admin1", "GET", "/projects");
@@ -317,7 +319,25 @@ test("status returns flags and scoped counts", async () => {
   assert.equal(res.status, 200);
   assert.equal(res.json.data.enabled, true);
   assert.equal(res.json.data.model, "test-model");
-  assert.deepEqual(res.json.data.counts, { activeProjects: 1, totalProjects: 1, openEscalations: 1, draftsWaiting: 1 });
+  assert.deepEqual(res.json.data.counts, { activeProjects: 1, totalProjects: 1, openEscalations: 1, draftsWaiting: 1, projectsWaitingForDecision: 1 });
+});
+
+// round 7 (S1): the AI page's "Projects waiting for a decision" counts projects, like Home and the Projects list.
+// Senior's case: decisions 12 on the AI page against 8 projects on Home; here 5 decisions on 2 live projects.
+test("round 7: status counts projects waiting for a decision (not decisions), deleted projects left out", async () => {
+  data.project[2].deletedAt = new Date("2026-12-01T00:00:00.000Z");
+  data.aiPmProject.push({ id: "a3", projectId: "p3", humanPmId: "pm1", status: "ACTIVE", freelancerId: "free1", takeoverById: null, updatedAt: 0 });
+  data.aiPmEscalation.push(
+    { id: "e4", aiProjectId: "a1", status: "OPEN", title: "Second", createdAt: 3 },
+    { id: "e5", aiProjectId: "a1", status: "OPEN", title: "Third", createdAt: 4 },
+    { id: "e6", aiProjectId: "a3", status: "OPEN", title: "Deleted project", createdAt: 5 }
+  );
+  const res = await call("admin1", "GET", "/status");
+  assert.equal(res.status, 200);
+  assert.equal(res.json.data.counts.projectsWaitingForDecision, 2, "a1 (3 decisions) and a2 (1); a3's project is deleted");
+  assert.equal(res.json.data.counts.openEscalations, 5, "the decisions themselves stay a separate number");
+  const pm = await call("pm1", "GET", "/status");
+  assert.equal(pm.json.data.counts.projectsWaitingForDecision, 1, "a PM counts only their own projects");
 });
 
 test("SOP endpoints are admin only", async () => {

@@ -58,8 +58,17 @@ export const PhaseAccordionItem = ({
   const verifiedCount = Number(milestone.verifiedCount || 0);
   const pendingCount = Math.max(totalTasks - verifiedCount, 0);
   const isLocked = milestone.status === "Locked";
-  const statusText = phaseStatusLabel(milestone.status, previousPhase);
   const tasks = Array.isArray(milestone.tasks) ? milestone.tasks : [];
+  // round 7: the server marks the part after an approved one "Pending Approval" even while its tasks are
+  // still open. Then it reads "In progress" here, so it never says "Waiting for your check" beside
+  // "Blocked by" the expert. Display only: the Approve button and the payout rules do not change.
+  const openTaskCount = tasks.filter((task) => !task.isHeld && task.status === "PENDING").length;
+  const stillOpen = milestone.status === "Pending Approval" && openTaskCount > 0;
+  const shownStatus = stillOpen ? "Pending" : milestone.status;
+  const statusText = phaseStatusLabel(shownStatus, previousPhase);
+  const partNote = stillOpen
+    ? `${openTaskCount} ${openTaskCount === 1 ? "task is" : "tasks are"} still open in this part. Approve it when they are done.`
+    : String(milestone.validationNotes || "").trim();
 
   return (
     <AccordionItem
@@ -76,7 +85,7 @@ export const PhaseAccordionItem = ({
             </div>
             <Badge
               variant="outline"
-              className={`rounded-full border px-2 py-0.5 text-xs font-medium ${getStatusClass(milestone.status)}`}
+              className={`rounded-full border px-2 py-0.5 text-xs font-medium ${getStatusClass(shownStatus)}`}
             >
               {isLocked ? (
                 <span className="inline-flex items-center gap-1">
@@ -89,7 +98,10 @@ export const PhaseAccordionItem = ({
           </div>
 
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-            <span>Worth {formatRupees(milestone.amount || 0)}</span>
+            {/* round 7 (S2): the part's share of the payment plan; hidden while it is not known (null) */}
+            {typeof milestone.amount === "number" ? (
+              <span>{milestone.amount > 0 ? `Worth ${formatRupees(milestone.amount)}` : "No payment tied to this part"}</span>
+            ) : null}
             <span>
               {verifiedCount} of {totalTasks} tasks checked
             </span>
@@ -120,7 +132,7 @@ export const PhaseAccordionItem = ({
             <p className="text-xs font-medium text-muted-foreground">Status</p>
             <Badge
               variant="outline"
-              className={`mt-1.5 inline-flex rounded-full border px-2 py-0.5 text-xs font-medium ${getStatusClass(milestone.status)}`}
+              className={`mt-1.5 inline-flex rounded-full border px-2 py-0.5 text-xs font-medium ${getStatusClass(shownStatus)}`}
             >
               {statusText}
             </Badge>
@@ -130,10 +142,10 @@ export const PhaseAccordionItem = ({
           </div>
         </div>
 
-        {String(milestone.validationNotes || "").trim() ? (
+        {partNote ? (
           <div className="mt-2 rounded-xl border border-border/60 bg-muted/30 p-3">
             <p className="text-xs font-medium text-muted-foreground">Notes on this part</p>
-            <p className="mt-1 whitespace-pre-line text-sm text-foreground break-words">{String(milestone.validationNotes).trim()}</p>
+            <p className="mt-1 whitespace-pre-line text-sm text-foreground break-words">{partNote}</p>
           </div>
         ) : null}
 

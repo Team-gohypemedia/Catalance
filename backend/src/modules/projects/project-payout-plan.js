@@ -123,6 +123,27 @@ const partApprovalPhase = (installment, phaseCount) => {
   return phaseCount > 0 ? Math.min(gate, phaseCount) : gate;
 };
 
+/**
+ * Round 7 (S2): what each part of the work plan is worth (the "Worth" on the PM's Work plan): the computed
+ * payment plan's installments (resolveProjectPaymentPlan, the amounts the payment tracker shows, client price
+ * before GST), each on the part whose approval makes it payable to the expert (partApprovalPhase above: a
+ * payment due after part N is part N's, the payment before the work starts is part 1's). The parts add up to
+ * the project price. → [{ amount, percentage }] one per part, or null when the plan has no installments
+ * (no accepted expert or price yet, an internal or staff-assigned project): the amount is unknown then.
+ */
+export const partAmountsFromPlan = (plan, partCount) => {
+  const count = Math.max(0, Math.floor(Number(partCount) || 0));
+  const installments = Array.isArray(plan?.installments) ? plan.installments : [];
+  if (!count || !installments.length) return null;
+  const parts = Array.from({ length: count }, () => ({ amount: 0, percentage: 0 }));
+  for (const installment of installments) {
+    const part = parts[partApprovalPhase(installment, count) - 1];
+    part.amount += Math.max(0, Math.round(Number(installment?.amount) || 0));
+    part.percentage += Math.max(0, Number(installment?.percentage) || 0);
+  }
+  return parts;
+};
+
 // A copy that resolveProjectPaymentPlan computes real installments for (a staff-assigned "bypassed"
 // project is treated as fully paid by the client, since its installments are not tracked).
 const planFor = (project) => {

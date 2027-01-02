@@ -2,6 +2,8 @@
 // No aliases, so node:test covers the readers (src/shared/lib/__tests__/pm-chat-api.test.mjs).
 // Errors carry .status and .payload (a 404 means the server does not have the endpoint yet).
 
+import { CHAT_ATTENTION_FILTERS } from "../../../shared/lib/chat-labels.js";
+
 const asQuery = (params = {}) => {
   const search = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => {
@@ -28,7 +30,8 @@ const send = async (authFetch, path) => {
   return payload;
 };
 
-const COUNT_KEYS = ["no_reply", "client_unhappy", "ai_needs_help", "unread"];
+// round 7 (S1): the keys are the chat filters' own (chat-labels.js), so a new filter gets its count.
+const COUNT_KEYS = CHAT_ATTENTION_FILTERS.map((option) => option.key);
 
 /** { rows, counts } from GET /pm/conversations (an older server answers rows only: counts are 0). */
 export const readConversationList = (payload) => {

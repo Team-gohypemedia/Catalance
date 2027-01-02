@@ -77,6 +77,10 @@ const ManagerMarketplace = lazy(
 const ManagerClientPage = lazy(
   () => import("@/modules/project-manager/pages/ClientPage"),
 );
+// round 7 (S3): one page for each expert
+const ManagerExpertPage = lazy(
+  () => import("@/modules/project-manager/pages/ExpertPage"),
+);
 const ManagerReports = lazy(
   () => import("@/modules/project-manager/pages/ReportsPage"),
 );
@@ -729,6 +733,18 @@ const App = () => {
                   allowedRoles={["PROJECT_MANAGER", "ADMIN"]}
                 >
                   <ManagerClientPage />
+                </ProtectedRoute>
+              }
+            />
+            {/* round 7 (S3): one page for each expert */}
+            <Route
+              path="/project-manager/experts/:id"
+              element={
+                <ProtectedRoute
+                  loginPath="/project-manager/login"
+                  allowedRoles={["PROJECT_MANAGER", "ADMIN"]}
+                >
+                  <ManagerExpertPage />
                 </ProtectedRoute>
               }
             />

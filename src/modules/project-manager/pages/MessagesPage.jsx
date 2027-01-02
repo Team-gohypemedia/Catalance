@@ -37,6 +37,7 @@ import {
   conversationPreview,
   formatWaitingTime,
   isTeamMessage,
+  noReplyText,
   readChatCounts,
   withChatRowFields,
   withLoadedLastMessage,
@@ -914,6 +915,7 @@ const MessagesPage = () => {
                 const timeStr = formatListTime(row.lastMessage?.createdAt || row.updatedAt);
                 const inactiveInfo = isActiveProjectStatus(row.status) ? null : projectStatusInfo(row.status);
                 const waitingText = row.needsReply ? formatWaitingTime(row.waitingSince) : "";
+                const quietText = noReplyText(row); // round 7 (S1): Home's "No reply from the expert"
 
                 return (
                   <button
@@ -966,8 +968,16 @@ const MessagesPage = () => {
                           ) : null}
                         </div>
                       </div>
-                      {waitingText || row.clientUnhappy || row.aiNeedsHelp ? (
+                      {waitingText || quietText || row.clientUnhappy || row.aiNeedsHelp ? (
                         <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                          {quietText ? (
+                            <span
+                              className="inline-flex items-center rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-300"
+                              title="The work waits on them and they have not replied (the same rule as Home)"
+                            >
+                              {quietText}
+                            </span>
+                          ) : null}
                           {waitingText ? (
                             <span
                               className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300"

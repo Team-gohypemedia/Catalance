@@ -399,7 +399,8 @@ const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                {phase.dueDate ? `Due ${formatDate(phase.dueDate)}` : "No due date"} · {completed.length} of {tasks.length} completed ·
+                {/* round 7 (S1): the AI's own working list (AI task rows, with its extras); the shared count is at the top. */}
+                {phase.dueDate ? `Due ${formatDate(phase.dueDate)}` : "No due date"} · {completed.length} of {tasks.length} AI tasks completed ·
                 {roundsIncluded > 0 ? (
                   <>
                     Changes used {Math.min(revisions, roundsIncluded)} of {roundsIncluded}
@@ -430,7 +431,7 @@ const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="space-y-2">
-            <p className={LABEL}>Pending ({pending.length})</p>
+            <p className={LABEL}>Pending AI tasks ({pending.length})</p>
             {pending.length === 0 ? (
               <p className="text-sm text-muted-foreground">Nothing pending.</p>
             ) : (
@@ -438,7 +439,7 @@ const PhaseCard = ({ phase, onSaveTask, onSavePhase, onAddTask, onConfirmPayment
             )}
           </div>
           <div className="space-y-2">
-            <p className={LABEL}>Completed ({completed.length})</p>
+            <p className={LABEL}>Completed AI tasks ({completed.length})</p>
             {completed.length === 0 ? (
               <p className="text-sm text-muted-foreground">Nothing completed yet.</p>
             ) : (
@@ -850,7 +851,7 @@ const AiPmProjectPage = () => {
             <>
               <p className="mt-1 text-2xl font-semibold text-foreground">{openIssues.total}</p>
               <p className="text-xs text-muted-foreground">
-                {health ? openIssuesBreakdown(openIssues) : `${openIssues.decisions} need your decision`}
+                {health ? openIssuesBreakdown(openIssues) : `${openIssues.decisions} ${openIssues.decisions === 1 ? "decision" : "decisions"}` /* round 7 (S1) */}
               </p>
             </>
           )}
@@ -896,7 +897,7 @@ const AiPmProjectPage = () => {
       {openEscalations.length ? (
         <Card className="rounded-3xl border border-amber-300/60 shadow-xs">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Needs your decision ({openEscalations.length})</CardTitle>
+            <CardTitle className="text-base">Decisions ({openEscalations.length})</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             {openEscalations.map((escalation) => (
@@ -941,6 +942,10 @@ const AiPmProjectPage = () => {
 
       <div className="space-y-4">
         <h2 className="text-lg font-semibold text-foreground">Plan</h2>
+        {/* round 7 (S1) */}
+        <p className="text-xs text-muted-foreground">
+          The AI project manager&apos;s own tasks for each phase. The task count at the top is the one Home and the project page show.
+        </p>
         {phases.length === 0 ? (
           <p className="text-sm text-muted-foreground">No phases yet.</p>
         ) : (

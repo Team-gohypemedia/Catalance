@@ -1,53 +1,46 @@
-// PM portal pages for one expert and one client (round 3, agent G).
+// PM portal pages for one expert and one client (round 3, agent G; round 7, S3).
 //
-// GET /api/pm/experts/:id/work  -> { data: { expert, projects, lateTasks, avgReplyHours, load } }
+// GET /api/pm/experts/:id/work  -> { data: { expert, projects, lateTasks, avgReplyHours, replyCount, replyWindowDays, load } }
 // GET /api/pm/experts/load?ids= -> { data: { [expertId]: { active, limit, over } } }  (Find experts cards)
 // GET /api/pm/clients/:id       -> { data: { client, projects, pendingApprovals, payments } }
 //
 // Who sees what: ADMIN is the lead PM and sees every project; a PROJECT_MANAGER sees only the projects
-// whose managerId is them. The expert's load counts every active project (it is a warning about the
-// expert, not about the viewer's projects).
+// whose managerId is them (the same rule as the PM project endpoints, pm.module.controller.js
+// ensureAssignedPm). The expert's load counts every active project (it is a warning about the expert, not
+// about the viewer's projects).
 //
-// Project health comes from modules/projects/project-health.js and the load from lib/expert-load.js
-// (agent B, built in parallel). Both are imported on first use. Until expert-load.js exists, the load is
-// counted here with the rule and limits of lib/freelancer-open-to-work.js. Until project-health.js
-// exists, health is null and the late task list is empty.
+// Project health comes from modules/projects/project-health.js (the numbers Home shows) and the load from
+// lib/expert-load.js (the same limit as "open to work", which the admin sets per expert).
+//
+// round 7 (S3): the expert page also gets the expert's photo and services, and each project's part of the
+// work plan, end date, tasks done and who manages it; the reply time is over the last 30 days. The client
+// page gets the client's email and phone masked (ai-pm/contacts.js, as the portal masks them elsewhere),
+// what is still to pay, the payment link of the payment due now and the next payment.
 
 import { asyncHandler } from "../utils/async-handler.js";
 import { prisma } from "../lib/prisma.js";
 import { AppError } from "../utils/app-error.js";
 import { resolveChatSenderKind, SENDER_KIND } from "../lib/chat-sender-kind.js";
 import { CHAT_SIDE, isChatMessageVisibleToSide } from "../lib/chat-message-scope.js";
-import {
-  NON_ACTIVE_PROJECT_STATUSES,
-  OPEN_TO_WORK_MIN_ACTIVE_PROJECT_COUNT,
-} from "../lib/freelancer-open-to-work.js";
+import { OPEN_TO_WORK_MIN_ACTIVE_PROJECT_COUNT } from "../lib/freelancer-open-to-work.js";
+import { getExpertLoad } from "../lib/expert-load.js";
 import { gstFor, resolveProjectPaymentPlan } from "../modules/projects/project-payment-plan.js";
+import { loadProjectHealth, mergeTaskLists, projectSop } from "../modules/projects/project-health.js";
+import { maskEmail, maskedPhoneOf } from "../modules/ai-pm/contacts.js";
 import { istDateKey } from "../modules/ai-pm/clock.js";
 import { getSopFromTitle } from "../../../src/shared/data/sopTemplates.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-export const REPLY_WINDOW_DAYS = 60;
+// round 7 (S3): the expert's average reply time is over the last 30 days (was 60).
+export const REPLY_WINDOW_DAYS = 30;
 export const MIN_REPLIES = 3;
 const MAX_PROJECTS = 200;
 const MAX_MESSAGES = 5000;
 const MAX_LATE_TASKS = 20;
 const MAX_LOAD_IDS = 100;
+const MAX_SERVICES = 5;
 const TASK_TITLES_SHOWN = 3;
-
-// A file this controller imports on first use is missing (another agent has not added it yet).
-const isOwnImportMissing = (error) =>
-  error?.code === "ERR_MODULE_NOT_FOUND" && String(error?.message || "").includes("pm-people.controller");
-
-const importOptional = async (load) => {
-  try {
-    return await load();
-  } catch (error) {
-    if (isOwnImportMissing(error)) return null;
-    throw error;
-  }
-};
 
 const normalizeText = (value) => String(value ?? "").trim();
 const upper = (value) => normalizeText(value).toUpperCase();
@@ -69,50 +62,6 @@ const isActiveAdmin = (user) => upper(user?.status) === "ACTIVE" && roleList(use
 
 // ------------------------------------------------------------------------------------------ load
 
-/**
- * The load of each expert: { active, limit, over } with over = more active projects than the limit.
- * Same rule as lib/freelancer-open-to-work.js: a project is active when its status is not COMPLETED,
- * PAUSED or DRAFT and the expert's proposal on it is ACCEPTED; the limit is the profile's
- * customProjectLimit, else OPEN_TO_WORK_MIN_ACTIVE_PROJECT_COUNT (5).
- */
-export const countExpertLoadLocally = async (db, expertIds) => {
-  const ids = uniqueIds(expertIds);
-  const loads = new Map();
-  if (!ids.length) return loads;
-  const [projects, profiles] = await Promise.all([
-    db.project.findMany({
-      where: {
-        status: { notIn: NON_ACTIVE_PROJECT_STATUSES },
-        proposals: { some: { status: "ACCEPTED", freelancerId: { in: ids } } },
-      },
-      select: {
-        proposals: { where: { status: "ACCEPTED", freelancerId: { in: ids } }, select: { freelancerId: true } },
-      },
-    }),
-    db.freelancerProfile.findMany({
-      where: { userId: { in: ids } },
-      select: { userId: true, customProjectLimit: true },
-    }),
-  ]);
-  const counts = new Map();
-  for (const project of projects || []) {
-    for (const freelancerId of uniqueIds((project?.proposals || []).map((row) => row?.freelancerId))) {
-      counts.set(freelancerId, (counts.get(freelancerId) || 0) + 1);
-    }
-  }
-  const limits = new Map((profiles || []).map((row) => [normalizeText(row?.userId), row?.customProjectLimit]));
-  for (const id of ids) {
-    const custom = limits.get(id);
-    // Same as the open-to-work rule: customProjectLimit ?? 5.
-    const limit = custom === null || custom === undefined || !Number.isFinite(Number(custom))
-      ? OPEN_TO_WORK_MIN_ACTIVE_PROJECT_COUNT
-      : Number(custom);
-    const active = counts.get(id) || 0;
-    loads.set(id, { active, limit, over: active > limit });
-  }
-  return loads;
-};
-
 const readLoad = (loads, id) => {
   const raw = loads instanceof Map ? loads.get(id) : loads?.[id];
   if (!raw || typeof raw !== "object") return null;
@@ -130,17 +79,8 @@ const readLoad = (loads, id) => {
 const REAL_DEPS = Object.freeze({
   prisma,
   now: () => new Date(),
-  // null when project-health.js is not there yet.
-  loadProjectHealth: async (db, scope, options) => {
-    const health = await importOptional(() => import("../modules/projects/project-health.js"));
-    if (typeof health?.loadProjectHealth !== "function") return null;
-    return health.loadProjectHealth(db, scope, options);
-  },
-  getExpertLoad: async (db, expertIds) => {
-    const shared = await importOptional(() => import("../lib/expert-load.js"));
-    if (typeof shared?.getExpertLoad === "function") return shared.getExpertLoad(db, expertIds);
-    return countExpertLoadLocally(db, expertIds);
-  },
+  loadProjectHealth,
+  getExpertLoad,
 });
 let deps = REAL_DEPS;
 export const __setPmPeopleDepsForTests = (overrides = {}) => {
@@ -184,6 +124,9 @@ const loadHealthByProject = async (db, viewer, projectIds, now) => {
   return byId;
 };
 
+const countOf = (value) => Math.max(0, Math.floor(Number(value) || 0));
+
+/** The health fields the two pages show (round 7: also the end date, tasks done and who manages it). */
 const shortHealth = (health) =>
   health
     ? {
@@ -192,6 +135,18 @@ const shortHealth = (health) =>
         waitingOn: health.waitingOn || "NONE",
         daysWaiting: Number(health.daysWaiting) || 0,
         progressPercent: Number.isFinite(Number(health.progressPercent)) ? Number(health.progressPercent) : null,
+        // round 7 (S3): the same numbers and names as the Home line.
+        tasks: health.tasks
+          ? { total: countOf(health.tasks.total), done: countOf(health.tasks.done), late: countOf(health.tasks.late) }
+          : null,
+        endDate: toIsoOrNull(health.endDate),
+        managedBy: health.managedBy
+          ? {
+              mode: upper(health.managedBy.mode) === "AI" ? "AI" : "HUMAN",
+              pmId: normalizeText(health.managedBy.pmId) || null,
+              pmName: normalizeText(health.managedBy.pmName) || null,
+            }
+          : null,
       }
     : null;
 
@@ -222,6 +177,43 @@ export const collectLateTasks = (projects, healthById) =>
     .sort((left, right) => (toTime(left.dueDate) || Infinity) - (toTime(right.dueDate) || Infinity))
     .slice(0, MAX_LATE_TASKS);
 
+// ------------------------------------------------------------------------------------------ part of the plan
+
+/**
+ * round 7 (S3): the part of the work plan a project is on, read from the same merged task list as the
+ * health (project-health.js mergeTaskLists: the SOP tasks with the AI's tasks when the AI runs it). It is the
+ * first part, in plan order, with a task still open (not done, cancelled or on hold).
+ * project: { title, customSop, completedTasks, verifiedTasks, aiPm?: { tasks, phases } }
+ * -> { number, total, name, allDone } | null (no work plan, or a plan with no tasks)
+ */
+export const currentPartOf = (project = {}) => {
+  const sop = projectSop(project);
+  const phases = (Array.isArray(sop?.phases) ? sop.phases : []).filter(
+    (phase) => phase && phase.id !== undefined && phase.id !== null
+  );
+  if (!phases.length) return null;
+  const tasks = mergeTaskLists({
+    sop,
+    completedTasks: project.completedTasks,
+    verifiedTasks: project.verifiedTasks,
+    aiTasks: project.aiPm ? project.aiPm.tasks || [] : [],
+    aiPhases: project.aiPm ? project.aiPm.phases || [] : [],
+  }).filter((task) => !task.extra);
+  if (!tasks.length) return null;
+  const open = new Set(
+    tasks.filter((task) => !task.done && !task.cancelled && !task.held).map((task) => normalizeText(task.phaseId))
+  );
+  const index = phases.findIndex((phase) => open.has(normalizeText(phase.id)));
+  const at = index === -1 ? phases.length - 1 : index;
+  const phase = phases[at];
+  return {
+    number: at + 1,
+    total: phases.length,
+    name: normalizeText(phase?.name || phase?.title) || `Part ${at + 1}`,
+    allDone: index === -1,
+  };
+};
+
 // ------------------------------------------------------------------------------------------ reply time
 
 const PROMPT_KINDS = new Set([SENDER_KIND.CLIENT, SENDER_KIND.PM, SENDER_KIND.AI]);
@@ -230,9 +222,10 @@ const PROMPT_KINDS = new Set([SENDER_KIND.CLIENT, SENDER_KIND.PM, SENDER_KIND.AI
  * Average hours the expert takes to answer. threads: [{ people, messages }], where people is what
  * resolveChatSenderKind takes ({ ownerId, freelancerId, managerId, humanPmId }) and messages are
  * { senderId, senderName, content, createdAt }.
- * One reply = the expert's next message after a message from the client, the PM or the AI; it is timed
- * from the first message the expert had not answered yet, so three quick client messages and one answer
- * count once. Messages private to the client ("[SCOPE:CLIENT]") are not something the expert could answer.
+ * One reply = the expert's next message after a message from the client or the project manager (the AI
+ * project manager included: it is the PM on an AI-run project); it is timed from the first message the
+ * expert had not answered yet, so three quick client messages and one answer count once. Messages private
+ * to the client ("[SCOPE:CLIENT]") are not something the expert could answer.
  * Waits the expert has not answered yet are not counted. -> { avgHours (1 decimal) | null, replies }
  */
 export const computeAverageReplyHours = (threads, { minReplies = MIN_REPLIES } = {}) => {
@@ -314,6 +307,25 @@ const loadReplyThreads = async (db, projects, expertId, now) => {
 
 // ------------------------------------------------------------------------------------------ expert page
 
+// round 7 (S3): the AI task and part fields mergeTaskLists reads (the same as project-health.js loads).
+const PLAN_AI_TASK_SELECT = Object.freeze({
+  id: true,
+  phaseId: true,
+  sopTaskKey: true,
+  isChangeRequest: true,
+  title: true,
+  order: true,
+  status: true,
+  waitingOn: true,
+  dueDate: true,
+  completedAt: true,
+  verifiedAt: true,
+  clientApprovedAt: true,
+  createdAt: true,
+  updatedAt: true,
+});
+const PLAN_AI_PHASE_SELECT = Object.freeze({ id: true, sopPhaseId: true, name: true, order: true, status: true, dueDate: true });
+
 export const getPmExpertWork = asyncHandler(async (req, res) => {
   const db = deps.prisma;
   const viewer = await loadViewer(db, req);
@@ -322,7 +334,14 @@ export const getPmExpertWork = asyncHandler(async (req, res) => {
 
   const expert = await db.user.findUnique({
     where: { id: expertId },
-    select: { id: true, fullName: true, role: true, roles: true },
+    select: {
+      id: true,
+      fullName: true,
+      avatar: true,
+      role: true,
+      roles: true,
+      freelancerProfile: { select: { services: true } },
+    },
   });
   if (!expert || !hasFreelancerRole(expert)) throw new AppError("Expert not found.", 404);
 
@@ -335,8 +354,18 @@ export const getPmExpertWork = asyncHandler(async (req, res) => {
       status: true,
       ownerId: true,
       managerId: true,
+      // round 7 (S3): the work plan, for the part each project is on.
+      customSop: true,
+      completedTasks: true,
+      verifiedTasks: true,
       owner: { select: { id: true, fullName: true } },
-      aiPm: { select: { humanPmId: true } },
+      aiPm: {
+        select: {
+          humanPmId: true,
+          tasks: { select: PLAN_AI_TASK_SELECT },
+          phases: { select: PLAN_AI_PHASE_SELECT, orderBy: { order: "asc" } },
+        },
+      },
     },
     orderBy: { updatedAt: "desc" },
     take: MAX_PROJECTS,
@@ -349,23 +378,40 @@ export const getPmExpertWork = asyncHandler(async (req, res) => {
     deps.getExpertLoad(db, [expertId]),
   ]);
 
+  const partOf = (project) => {
+    try {
+      return currentPartOf(project);
+    } catch {
+      return null; // a broken work plan on one project must not hide the page
+    }
+  };
+
   const rows = sortProjectRows(
     projects.map((project) => ({
       id: project.id,
       title: project.title || "Project",
       rawStatus: project.status || null,
       health: shortHealth(healthById.get(project.id)),
+      part: partOf(project),
       // So the page can link to the client's page.
       client: project.owner ? { id: project.owner.id, name: project.owner.fullName || "Client" } : null,
     }))
   );
+  const reply = computeAverageReplyHours(threads);
 
   res.json({
     data: {
-      expert: { id: expert.id, name: expert.fullName || "Expert" },
+      expert: {
+        id: expert.id,
+        name: expert.fullName || "Expert",
+        avatar: normalizeText(expert.avatar) || null,
+        services: uniqueIds(expert.freelancerProfile?.services).slice(0, MAX_SERVICES),
+      },
       projects: rows,
       lateTasks: collectLateTasks(projects, healthById),
-      avgReplyHours: computeAverageReplyHours(threads).avgHours,
+      avgReplyHours: reply.avgHours,
+      replyCount: reply.replies,
+      replyWindowDays: REPLY_WINDOW_DAYS,
       load: readLoad(loads, expertId) || { active: 0, limit: OPEN_TO_WORK_MIN_ACTIVE_PROJECT_COUNT, over: false },
     },
   });
@@ -504,14 +550,19 @@ const sortBySince = (items) =>
   [...items].sort((left, right) => (toTime(left.since) || Infinity) - (toTime(right.since) || Infinity));
 
 /**
- * Money from each project's payment plan (resolveProjectPaymentPlan), before GST with the GST beside it:
- * { paidTotal, paidGst, dueNow: [{ projectId, projectTitle, label, amount, gst }] }.
- * dueNow is the installment due now on each project, less what was already paid towards it.
+ * Money from each project's payment plan (resolveProjectPaymentPlan, as the project page and the Payments
+ * card read it), before GST with the GST beside it:
+ * { paidTotal, paidGst, remainingTotal, dueNow: [{ projectId, projectTitle, sequence, label, amount, gst }],
+ *   next: [{ projectId, projectTitle, sequence, label, amount, gst, afterParts }] }.
+ * dueNow is the installment due now on each project, less what was already paid towards it. round 7 (S3):
+ * next is the project's next payment when nothing is due on it yet; remainingTotal is what is still to pay.
  */
 export const summarizeClientPayments = (projects, resolvePlan = resolveProjectPaymentPlan) => {
   let paidTotal = 0;
   let paidGst = 0;
+  let remainingTotal = 0;
   const dueNow = [];
+  const next = [];
   for (const project of projects) {
     let plan = null;
     try {
@@ -522,20 +573,80 @@ export const summarizeClientPayments = (projects, resolvePlan = resolveProjectPa
     if (!plan) continue;
     paidTotal += Number(plan.paidAmount) || 0;
     paidGst += Number(plan.paidGstAmount) || 0;
+    remainingTotal += Math.max(0, Number(plan.remainingAmount) || 0);
     const installment = plan.nextDueInstallment;
-    if (!installment) continue;
-    const full = Number(installment.amount) || 0;
-    const owed = Math.max(0, Math.min(full, (Number(installment.cumulativeAmount) || 0) - (Number(plan.paidAmount) || 0)));
-    if (owed <= 0) continue;
-    dueNow.push({
+    const full = Number(installment?.amount) || 0;
+    const owed = installment
+      ? Math.max(0, Math.min(full, (Number(installment.cumulativeAmount) || 0) - (Number(plan.paidAmount) || 0)))
+      : 0;
+    if (installment && owed > 0) {
+      dueNow.push({
+        projectId: project.id,
+        projectTitle: project.title || "Project",
+        sequence: Number(installment.sequence) || null,
+        label: normalizeText(installment.label) || "Payment",
+        amount: owed,
+        gst: owed === full && Number.isFinite(Number(installment.gstAmount)) ? Number(installment.gstAmount) : gstFor(owed),
+      });
+      continue;
+    }
+    // round 7 (S3): nothing due on this project now; its next payment, if one is left.
+    const upcoming = (Array.isArray(plan.installments) ? plan.installments : []).find(
+      (row) => row && !row.isPaid && !row.isDue && Number(row.amount) > 0
+    );
+    if (!upcoming) continue;
+    next.push({
       projectId: project.id,
       projectTitle: project.title || "Project",
-      label: normalizeText(installment.label) || "Payment",
-      amount: owed,
-      gst: owed === full && Number.isFinite(Number(installment.gstAmount)) ? Number(installment.gstAmount) : gstFor(owed),
+      sequence: Number(upcoming.sequence) || null,
+      label: normalizeText(upcoming.label) || "Payment",
+      amount: Number(upcoming.amount) || 0,
+      gst: Number.isFinite(Number(upcoming.gstAmount)) ? Number(upcoming.gstAmount) : gstFor(Number(upcoming.amount) || 0),
+      afterParts: countOf(upcoming.dueAfterCompletedPhases) || null,
     });
   }
-  return { paidTotal, paidGst, dueNow };
+  return { paidTotal, paidGst, remainingTotal, dueNow, next };
+};
+
+/**
+ * round 7 (S3): the open payment link of each payment due now, the way the Payments card finds it
+ * (ai-pm/payments/tracker.js: a CREATED link of that installment that has not expired, the newest first).
+ * dueNow items get link: { url, sentAt, expiresAt } | null.
+ */
+export const attachPaymentLinks = (dueNow = [], links = [], now = new Date()) => {
+  const nowMs = toTime(now);
+  return dueNow.map((item) => {
+    const open = (Array.isArray(links) ? links : [])
+      .filter(
+        (row) =>
+          normalizeText(row?.projectId) === normalizeText(item.projectId) &&
+          Number(row?.installment) === Number(item.sequence) &&
+          upper(row?.status) === "CREATED" &&
+          (!row?.expiresAt || toTime(row.expiresAt) > nowMs)
+      )
+      .sort((left, right) => (toTime(right.createdAt) || 0) - (toTime(left.createdAt) || 0))[0];
+    return {
+      ...item,
+      link: open
+        ? { url: normalizeText(open.shortUrl) || null, sentAt: toIsoOrNull(open.sentAt || open.createdAt), expiresAt: toIsoOrNull(open.expiresAt) }
+        : null,
+    };
+  });
+};
+
+/** The open links of the payments due now, in one query. [] when the table is not there. */
+const loadOpenPaymentLinks = async (db, dueNow) => {
+  const projectIds = uniqueIds(dueNow.map((item) => item.projectId));
+  if (!projectIds.length || typeof db.projectPaymentLink?.findMany !== "function") return [];
+  try {
+    return await db.projectPaymentLink.findMany({
+      where: { projectId: { in: projectIds }, status: "CREATED" },
+      select: { projectId: true, installment: true, status: true, shortUrl: true, sentAt: true, expiresAt: true, createdAt: true },
+      orderBy: { createdAt: "desc" },
+    });
+  } catch {
+    return []; // the links are extra; the page still shows what is due
+  }
 };
 
 const companyOf = (client, projects) => {
@@ -563,6 +674,11 @@ export const getPmClientPage = asyncHandler(async (req, res) => {
     select: {
       id: true,
       fullName: true,
+      avatar: true,
+      // round 7 (S3): only sent masked.
+      email: true,
+      phone: true,
+      phoneNumber: true,
       clientProfile: { select: { profileDetails: true } },
       freelancerProfile: { select: { companyName: true } },
     },
@@ -647,14 +763,25 @@ export const getPmClientPage = asyncHandler(async (req, res) => {
     })
   );
 
+  const money = summarizeClientPayments(projects.filter((project) => upper(project.status) !== "DRAFT"));
+  const links = await loadOpenPaymentLinks(db, money.dueNow);
+
   res.json({
     data: {
-      client: { id: client.id, name: client.fullName || "Client", company: companyOf(client, projects) },
+      client: {
+        id: client.id,
+        name: client.fullName || "Client",
+        company: companyOf(client, projects),
+        avatar: normalizeText(client.avatar) || null,
+        // round 7 (S3): masked, as the portal shows contact details elsewhere ("r***@example.com", "91******9999").
+        email: maskEmail(client.email) || null,
+        phone: maskedPhoneOf(client) || null,
+      },
       projects: rows,
       pendingApprovals: sortBySince(
         openProjects.flatMap((project) => pendingApprovalsForProject(project, { meetings: meetings || [] }))
       ),
-      payments: summarizeClientPayments(projects.filter((project) => upper(project.status) !== "DRAFT")),
+      payments: { ...money, dueNow: attachPaymentLinks(money.dueNow, links, now) },
     },
   });
 });

@@ -26,10 +26,12 @@ import {
   toFreelancerQuote,
   usesQuotePricing,
 } from "../modules/projects/project-pricing.js";
-import { resolveProjectPayoutPlan } from "../modules/projects/project-payout-plan.js";
+import { partAmountsFromPlan, resolveProjectPayoutPlan } from "../modules/projects/project-payout-plan.js"; // round 7 (S2): partAmountsFromPlan
+import { cleanPlanItemName } from "../../../src/shared/lib/plan-item-name.js"; // round 7 (S2)
 import { stripUserSecrets } from "../modules/projects/freelancer-view.js";
 import { describeLimit, getMaxActiveProjects, isCountAtCapacity } from "../modules/projects/pm-capacity.js";
 import { loadChatStats, loadProjectHealth, resolveViewerScope, scopeWhere } from "../modules/projects/project-health.js";
+import { noReplyParty } from "../../../src/shared/lib/project-attention.js"; // round 7 (S1)
 import { atIst, istDateKey, istParts } from "../modules/ai-pm/clock.js";
 import { APPROVED_FREELANCER_WHERE, isApprovedExpert } from "../modules/experts/approval.js";
 import {
@@ -58,6 +60,7 @@ const REAL_DEPS = Object.freeze({
   getInstallmentLinks: async () =>
     (await import("../modules/ai-pm/payments/real-service.js")).getRealInstallmentLinkService(),
   now: () => new Date(),
+  loadHealth: loadProjectHealth, // round 7 (S1): the chat list's "No reply" reads the project health
 });
 let deps = REAL_DEPS;
 export const __setPmModuleDepsForTests = (overrides = {}) => {
@@ -1060,20 +1063,29 @@ const buildMilestonesForProject = (project) => {
   if (project?.customSop?.phases && Array.isArray(project.customSop.phases) && project.customSop.phases.length > 0) {
     phaseRows = project.customSop.phases.map((p, index) => ({
       phase: Number(p.id) || (index + 1),
-      title: p.name || `Phase ${index + 1}`,
-      percent: p.progress || 0
+      title: cleanPlanItemName(p.name) || `Phase ${index + 1}`, // round 7 (S2): no status word on the name
     }));
   } else {
     phaseRows = [
-      { phase: 1, title: "Kickoff & UI Design", percent: 0 },
-      { phase: 2, title: "Core Development", percent: 25 },
-      { phase: 3, title: "Integration & Testing", percent: 25 },
-      { phase: 4, title: "Launch & Documentation", percent: 50 },
+      { phase: 1, title: "Kickoff & UI Design" },
+      { phase: 2, title: "Core Development" },
+      { phase: 3, title: "Integration & Testing" },
+      { phase: 4, title: "Launch & Documentation" },
     ];
   }
 
+  // Round 7 (S2): what each part is worth comes from the project's payment plan (partAmountsFromPlan: the
+  // payment tracker's installments on the part whose approval pays them out). It was the SOP phase's
+  // "progress" (0 in every saved work plan, so every part showed "Worth ₹0"). null = not known yet.
+  let planParts = null;
+  try {
+    planParts = partAmountsFromPlan(resolveProjectPaymentPlan(project), phaseRows.length);
+  } catch {
+    planParts = null;
+  }
+
   return phaseRows.map((entry, index) => {
-    const amount = Math.round((Number(project?.budget || 0) * entry.percent) / 100);
+    const amount = planParts ? planParts[index].amount : null;
     const isApproved = entry.phase === 1 ? phase1Done : approved.has(entry.phase);
 
     let status = "Locked";
@@ -1095,7 +1107,7 @@ const buildMilestonesForProject = (project) => {
     return {
       phase: entry.phase,
       title: entry.title,
-      percentage: entry.percent,
+      percentage: planParts ? planParts[index].percentage : null,
       amount,
       status,
       eligibleForApproval,
@@ -1890,9 +1902,34 @@ export const announcePmProjectUpdate = async ({ projectId, actorId, title, text 
   return result;
 };
 
-const CONVERSATION_FILTERS = ["active", "all", "no_reply", "client_unhappy", "ai_needs_help", "unread"];
+const CONVERSATION_FILTERS = ["active", "all", "no_reply", "needs_reply", "client_unhappy", "ai_needs_help", "unread"];
 // The attention filters. Each has a count, over every project that is not finished (paused ones too).
-const ATTENTION_FILTERS = ["no_reply", "client_unhappy", "ai_needs_help", "unread"];
+// round 7 (S1): "no_reply" is Home's "No reply from the client / expert" (the project health's silent flag,
+// src/shared/lib/project-attention.js noReplyParty); "needs_reply" is the old one: the client or the expert
+// wrote last and waits for an answer from us.
+const ATTENTION_FILTERS = ["no_reply", "needs_reply", "client_unhappy", "ai_needs_help", "unread"];
+// The list is polled every 10 seconds and the silent flag moves in days: each viewer's answer is kept a minute.
+const NO_REPLY_CACHE_MS = 60 * 1000;
+const noReplyCaches = new WeakMap(); // loadHealth function -> Map(viewerId -> { at, ids, byProject })
+
+/** round 7 (S1): Map(projectId -> { party: "CLIENT" | "EXPERT", days }) of the projects Home calls "No reply". */
+const loadNoReply = async (db, viewerId, projectIds, nowMs) => {
+  const loadHealth = deps.loadHealth;
+  if (typeof loadHealth !== "function" || !projectIds.length) return new Map();
+  if (!noReplyCaches.has(loadHealth)) noReplyCaches.set(loadHealth, new Map());
+  const cache = noReplyCaches.get(loadHealth);
+  const cached = cache.get(viewerId);
+  if (cached && nowMs - cached.at < NO_REPLY_CACHE_MS && projectIds.every((id) => cached.ids.has(id))) return cached.byProject;
+  const entries = await loadHealth(db, { projectIds }, { now: new Date(nowMs) });
+  const byProject = new Map();
+  for (const entry of asArray(entries)) {
+    const party = noReplyParty(entry?.health);
+    if (party) byProject.set(String(entry.project.id), { party, days: Math.max(0, Math.floor(Number(entry.health.silent?.days) || 0)) });
+  }
+  if (cache.size > 500) cache.clear();
+  cache.set(viewerId, { at: nowMs, ids: new Set(projectIds), byProject });
+  return byProject;
+};
 // Open AI decisions that mean "the client is unhappy": escalations.js qualityEscalation ("The client is
 // unhappy with the quality…", "The client rejected … again").
 const CLIENT_UNHAPPY_DECISION_TYPES = new Set(["QUALITY"]);
@@ -1975,16 +2012,16 @@ const findReplyWaitingSince = async (db, entries = []) => {
 };
 
 /**
- * GET /pm/conversations?filter=active|all|no_reply|client_unhappy|ai_needs_help|unread&q=&limit=
- * → { data: [row], counts: { no_reply, client_unhappy, ai_needs_help, unread } }
+ * GET /pm/conversations?filter=active|all|no_reply|needs_reply|client_unhappy|ai_needs_help|unread&q=&limit=
+ * → { data: [row], counts: { no_reply, needs_reply, client_unhappy, ai_needs_help, unread } }
  * One row per project: an admin (the lead PM) sees every project, a project manager the projects they
  * manage. Newest activity first; "no_reply" puts the longest wait first. Uses the same chat
  * conversations as the PM message endpoints: the project chat (CHAT:<projectId>:…, project:<projectId>)
  * and, when a project has none, its legacy client↔expert chat (CHAT:<clientId>:<expertId>). Read only:
  * nothing is migrated or marked read here.
  * Each row: { projectId, title, status, client, freelancer, lastMessage: { content, senderRole,
- * senderKind, senderLabel, isMine, createdAt } | null, unreadCount, needsReply, waitingSince,
- * clientUnhappy, aiNeedsHelp, updatedAt }.
+ * senderKind, senderLabel, isMine, createdAt } | null, unreadCount, needsReply, waitingSince, noReply,
+ * noReplyFrom, quietDays, clientUnhappy, aiNeedsHelp, updatedAt }.
  * The counts cover every project that is not finished and match the search.
  */
 export const listPmConversations = asyncHandler(async (req, res) => {
@@ -2175,9 +2212,21 @@ export const listPmConversations = asyncHandler(async (req, res) => {
       }))
   );
 
+  // round 7 (S1): "No reply" is Home's rule, read from the project health of the projects not finished.
+  const noReplyByProject = await loadNoReply(
+    db,
+    String(userId),
+    projects.filter((project) => normalizeText(project.status).toUpperCase() !== "COMPLETED").map((project) => String(project.id)),
+    new Date(deps.now()).getTime()
+  ).catch((error) => {
+    console.warn("[PM] The project health for the chat list could not be read:", error?.message || error);
+    return new Map();
+  });
+
   const rows = projects.map((project) => {
     const projectId = String(project.id);
     const conversations = conversationsByProject.get(projectId) || [];
+    const quiet = noReplyByProject.get(projectId) || null;
     const latest = latestByProject.get(projectId);
     const sender = senderByProject.get(projectId);
     const decisions = asArray(aiByProject.get(projectId)?.escalations);
@@ -2211,19 +2260,24 @@ export const listPmConversations = asyncHandler(async (req, res) => {
         ),
         needsReply,
         waitingSince,
+        noReply: Boolean(quiet),
+        noReplyFrom: quiet?.party || null,
+        quietDays: quiet?.days || 0,
         clientUnhappy: decisions.some((decision) => CLIENT_UNHAPPY_DECISION_TYPES.has(normalizeText(decision?.type).toUpperCase())),
         aiNeedsHelp: decisions.length > 0,
         updatedAt: activityAt ? new Date(activityAt).toISOString() : null,
       },
       activityAt,
       waitingAt: waitingSince ? new Date(waitingSince).getTime() : 0,
+      quietDays: quiet?.days || 0,
     };
   });
 
   const statusOf = (row) => normalizeText(row.status).toUpperCase();
   const isOpen = (row) => statusOf(row) !== "COMPLETED";
   const attention = {
-    no_reply: (row) => isOpen(row) && row.needsReply,
+    no_reply: (row) => isOpen(row) && row.noReply,
+    needs_reply: (row) => isOpen(row) && row.needsReply,
     client_unhappy: (row) => isOpen(row) && row.clientUnhappy,
     ai_needs_help: (row) => isOpen(row) && row.aiNeedsHelp,
     unread: (row) => isOpen(row) && row.unreadCount > 0,
@@ -2236,6 +2290,9 @@ export const listPmConversations = asyncHandler(async (req, res) => {
     (filter === "active" ? (row) => !NON_ACTIVE_PROJECT_STATUSES.includes(statusOf(row)) : () => true);
   const visible = rows.filter((entry) => matchesFilter(entry.row));
   if (filter === "no_reply") {
+    // round 7 (S1): the longest quiet first, like Home.
+    visible.sort((left, right) => right.quietDays - left.quietDays || right.activityAt - left.activityAt);
+  } else if (filter === "needs_reply") {
     visible.sort((left, right) => left.waitingAt - right.waitingAt);
   } else {
     visible.sort((left, right) => right.activityAt - left.activityAt);
@@ -2255,7 +2312,8 @@ export const getPmProjectMilestones = asyncHandler(async (req, res) => {
     where: { id: projectId },
     include: {
       milestoneApprovals: { select: { phase: true } },
-      proposals: { where: { status: "ACCEPTED" }, select: { id: true } },
+      // round 7 (S2): what resolveProjectPaymentPlan reads, for each part's amount
+      proposals: { where: { status: "ACCEPTED" }, select: { id: true, status: true, amount: true, coverLetter: true, freelancerId: true } },
     },
   });
 
@@ -3716,10 +3774,13 @@ export const updatePmProjectSop = asyncHandler(async (req, res) => {
 
   const project = await ensureAssignedPm({ projectId, pmId: userId });
 
-  // Save the custom SOP
+  // Save the custom SOP. Round 7 (S2): a status word stuck on a part or task name ("... In progress") is
+  // taken off (src/shared/lib/plan-item-name.js), so it never reaches a message.
+  const withCleanName = (item, field) =>
+    item && typeof item === "object" && typeof item[field] === "string" ? { ...item, [field]: cleanPlanItemName(item[field]) || item[field] } : item;
   const customSop = {
-    phases: Array.isArray(phases) ? phases : [],
-    tasks: Array.isArray(tasks) ? tasks : [],
+    phases: Array.isArray(phases) ? phases.map((phase) => withCleanName(phase, "name")) : [],
+    tasks: Array.isArray(tasks) ? tasks.map((task) => withCleanName(task, "title")) : [],
   };
 
   await prisma.project.update({

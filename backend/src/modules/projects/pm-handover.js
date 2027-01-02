@@ -13,6 +13,9 @@
 // history (managerHistory: the audit entries merged with the AI's take-over and hand-back run-log entries).
 //
 // Who may act: an ADMIN (the lead PM) on any project; a project manager only on a project they manage.
+// round 7 (S3): only an admin assigns or changes the project manager. A project manager may only take the
+// chat of their own project over from the AI (assign-pm with pmId = themselves); give back and the history
+// stay open to them.
 //
 // The take-over and hand-back writes are the engine's own (engine.js manualChange): the same AiPmProject
 // fields and the same MANUAL run-log entry ({ action: "take_over" | "hand_back", by, set }), plus the reason
@@ -43,6 +46,12 @@ export const HISTORY_KIND = Object.freeze({
   AUTO_REASSIGNED: "AUTO_REASSIGNED",
 });
 export const REASON_MIN_LENGTH = 3;
+// round 7 (S3): the answer to a project manager who tries to assign or change the project manager.
+export const ONLY_ADMIN_ASSIGNS_MESSAGE = "Only an admin can assign or change the project manager.";
+
+/** round 7 (S3): an admin may choose any project manager; anyone else only themselves (a take-over). */
+export const canChooseProjectManager = ({ isAdmin = false, actorId = "", pmId = "" } = {}) =>
+  Boolean(isAdmin) || (Boolean(String(actorId ?? "").trim()) && String(actorId).trim() === String(pmId ?? "").trim());
 export const REASON_MAX_LENGTH = 300;
 // The default limit (10). The live limit is the admin setting "Max active projects per manager"
 // (pm-capacity.js getMaxActiveProjects; blank = no limit), read on every check below.
@@ -730,6 +739,10 @@ export const createPmHandover = (deps = {}) => {
     }
     if (force !== undefined && force !== null && typeof force !== "boolean") throw new AppError("force must be true or false.", 400);
     if (force === true && !actor.isAdmin) throw new AppError("Only an admin can skip the capacity and service checks.", 403);
+    // round 7 (S3): a project manager may not hand a project to someone else.
+    if (!canChooseProjectManager({ isAdmin: actor.isAdmin, actorId: actor.id, pmId: targetId })) {
+      throw new AppError(ONLY_ADMIN_ASSIGNS_MESSAGE, 403);
+    }
 
     const project = await loadProjectFor(prisma, projectId, actor);
     const limit = await maxActive(prisma);

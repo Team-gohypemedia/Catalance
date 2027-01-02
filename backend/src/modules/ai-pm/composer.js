@@ -23,6 +23,8 @@ import { bestFaqAnswer, pickKnowledge, styleFor } from "./brain/runtime.js";
 import { ruleAnswerFor } from "./client-replies.js"; // WS-B1
 import { isVerbFirst } from "./client-wording.js";
 import { istDateKey, istParts } from "./clock.js";
+// Round 7 (S2): a part or task name in a message never carries a status word ("... Planning In progress").
+import { cleanPlanItemName } from "../../../../src/shared/lib/plan-item-name.js";
 
 // ------------------------------------------------------------------ language
 
@@ -312,12 +314,12 @@ const isChangeTask = (task) => Boolean(task?.isChangeRequest || task?.changeRequ
 const CHANGE_LABEL_RE = /^\s*(?:extra\s+change\s*\([^)]*\)|change)\s*:\s*/i;
 /** The task title as shown in the numbered line (no deadline; no repeated change label). */
 const shownTitle = (task) => {
-  const title = stripDeadlines(task?.title || task?.name || "");
+  const title = cleanPlanItemName(stripDeadlines(task?.title || task?.name || "")); // round 7 (S2)
   if (!isChangeTask(task)) return title;
   return title.replace(CHANGE_LABEL_RE, "").trim() || title;
 };
 /** The title words the AI wording step must keep (what the person reads in the line). */
-const titleToKeep = (task) => (isChangeTask(task) ? shownTitle(task) : task?.title || "");
+const titleToKeep = (task) => (isChangeTask(task) ? shownTitle(task) : cleanPlanItemName(task?.title || "")); // round 7 (S2)
 
 /** One numbered task line: "1. Carried over: fix the menu page on mobile, the client says the prices overlap." */
 // WS-B2: with `showDue` and `now`, the task's own due date follows in brackets: "2. Add the contact form (by Thursday)."
@@ -340,10 +342,14 @@ const dueTextsOf = (tasks, language, w, options) => (Array.isArray(tasks) ? task
 
 const phaseNames = (phases) =>
   (Array.isArray(phases) ? phases : [])
-    .map((p) => clean(typeof p === "string" ? p : p?.name))
+    .map((p) => cleanPlanItemName(clean(typeof p === "string" ? p : p?.name))) // round 7 (S2)
     .filter(Boolean);
 
-const asItem = (item) => (typeof item === "string" ? { name: item } : item || {});
+// Round 7 (S2): the item's name without a status word stuck on its end.
+const asItem = (item) => {
+  if (typeof item === "string") return { name: cleanPlanItemName(item) };
+  return item && typeof item.name === "string" ? { ...item, name: cleanPlanItemName(item.name) } : item || {};
+};
 const safeLink = (link) => {
   const value = clean(link);
   return /^https?:\/\/\S+$/i.test(value) ? value : "";
@@ -601,7 +607,7 @@ const waitingLine = (items, language, w) => {
 
 /** Daily update: "The home page is on hold for now while our team sorts it out.", or "". */
 const onHoldLine = (item, language, w) => {
-  const name = stripEndPunct(stripDeadlines(typeof item === "string" ? item : item?.name || item?.label || ""));
+  const name = stripEndPunct(stripDeadlines(cleanPlanItemName(typeof item === "string" ? item : item?.name || item?.label || ""))); // round 7 (S2)
   if (!name) return "";
   return capitalize(w.line("progress.on_hold", () => ({ item: withThe(name) }), () => INPUT_LOCAL.onHold[language]({ item: name })));
 };
@@ -876,7 +882,7 @@ export const createComposer = ({ llm = null, logger = console, polish = true, no
     const name = firstName(person);
     const names = phaseNames(phases);
     if (joining) {
-      const currentName = clean(currentPhase?.name);
+      const currentName = cleanPlanItemName(clean(currentPhase?.name)); // round 7 (S2)
       const current = currentName && Number(currentPhase?.order) > 0 ? { name: currentName, order: Number(currentPhase.order) } : null;
       const count = names.length;
       if (String(role).toUpperCase() === "CLIENT") {
@@ -1011,7 +1017,7 @@ export const createComposer = ({ llm = null, logger = console, polish = true, no
     // Round 5 (P1): a whole part with several links lists every one of them (item.pieces: [{ name, link }]),
     // and every request ends with the one fixed reply line (approval.reply, locked by default).
     const pieces = (Array.isArray(entry.pieces) ? entry.pieces : [])
-      .map((piece) => ({ name: stripEndPunct(stripDeadlines(clean(piece?.name))), link: safeLink(piece?.link) }))
+      .map((piece) => ({ name: stripEndPunct(stripDeadlines(cleanPlanItemName(clean(piece?.name)))), link: safeLink(piece?.link) })) // round 7 (S2)
       .filter((piece, index, all) => piece.link && all.findIndex((other) => other.link === piece.link) === index);
     const many = pieces.length > 1;
     const link = many ? "" : safeLink(entry.link) || pieces[0]?.link || "";

@@ -4,16 +4,26 @@ import assert from "node:assert/strict";
 import {
   amountWithGstText,
   clientPagePath,
+  duePaymentLinkInfo,
   expertLoadInfo,
   expertPagePath,
+  expertProfilePath,
   lateTaskText,
+  nextPaymentWhenText,
+  partText,
+  peopleLinksOf,
+  peopleProjectRowView,
   pmPeopleApi,
   projectHealthInfo,
   projectPagePath,
+  replyBasisText,
   replyTimeText,
+  serviceLabel,
+  servicesText,
   waitingOnText,
   waitingSinceText,
 } from "../../../modules/project-manager/services/pm-people-api.js";
+import { safeHttpUrl } from "../../../modules/project-manager/services/pm-files-api.js";
 
 const jsonResponse = (status, body) => ({
   ok: status >= 200 && status < 300,
@@ -31,10 +41,100 @@ describe("replyTimeText", () => {
     assert.equal(replyTimeText(60), "Usually replies in about 3 days");
   });
 
-  it("says when there are not enough replies to tell", () => {
-    assert.equal(replyTimeText(null), "Not enough replies in the last 60 days to tell yet");
-    assert.equal(replyTimeText(undefined), "Not enough replies in the last 60 days to tell yet");
-    assert.equal(replyTimeText("abc"), "Not enough replies in the last 60 days to tell yet");
+  it("says when there are not enough replies to tell (round 7: the last 30 days)", () => {
+    assert.equal(replyTimeText(null), "Not enough replies in the last 30 days to tell yet");
+    assert.equal(replyTimeText(undefined), "Not enough replies in the last 30 days to tell yet");
+    assert.equal(replyTimeText("abc"), "Not enough replies in the last 30 days to tell yet");
+    assert.equal(replyTimeText(null, 14), "Not enough replies in the last 14 days to tell yet");
+  });
+
+  it("says what the reply time is based on", () => {
+    assert.equal(replyBasisText(4, 30), "From 4 replies to the client or project manager in the last 30 days");
+    assert.equal(replyBasisText(1), "From 1 reply to the client or project manager in the last 30 days");
+    assert.equal(replyBasisText(0), "");
+    assert.equal(replyBasisText(undefined), "");
+  });
+});
+
+describe("round 7: expert and client page words", () => {
+  it("names services plainly", () => {
+    assert.equal(serviceLabel("web_development"), "Web development");
+    assert.equal(serviceLabel("seo"), "SEO");
+    assert.equal(serviceLabel("ui-ux_design"), "UI UX design");
+    assert.equal(serviceLabel("Web Development"), "Web Development");
+    assert.equal(serviceLabel(""), "");
+    assert.equal(servicesText(["web_development", "seo", ""]), "Web development · SEO");
+    assert.equal(servicesText(null), "");
+  });
+
+  it("says which part of the work plan the project is on", () => {
+    assert.equal(partText({ number: 2, total: 4, name: "Build", allDone: false }), "Part 2 of 4: Build");
+    assert.equal(partText({ number: 1, total: 3, name: "", allDone: false }), "Part 1 of 3");
+    assert.equal(partText({ number: 4, total: 4, name: "QA", allDone: true }), "All 4 parts done");
+    assert.equal(partText({ number: 1, total: 1, name: "Only", allDone: true }), "The only part is done");
+    assert.equal(partText({ number: 2, total: 4, name: "Build" }, { status: "FINISHED" }), "Finished");
+    assert.equal(partText(null), "No work plan yet");
+  });
+
+  it("builds a project line with the same words as Home", () => {
+    const view = peopleProjectRowView(
+      {
+        id: "p1",
+        title: "Shop website",
+        rawStatus: "IN_PROGRESS",
+        part: { number: 2, total: 4, name: "Build", allDone: false },
+        health: {
+          status: "LATE",
+          reason: "1 task is late.",
+          waitingOn: "EXPERT",
+          daysWaiting: 2,
+          tasks: { total: 24, done: 18, late: 1 },
+          endDate: "2027-01-20T12:30:00.000Z",
+          managedBy: { mode: "HUMAN", pmId: "pm1", pmName: "Priya PM" },
+        },
+        client: { id: "c1", name: "Ravi" },
+      },
+      "pm1"
+    );
+    assert.deepEqual(view, {
+      id: "p1",
+      title: "Shop website",
+      status: { label: "Running late", tone: "amber" },
+      reason: "1 task is late.",
+      waiting: "Waiting on the expert for 2 days",
+      tasksDone: "18 of 24 tasks done",
+      part: "Part 2 of 4: Build",
+      endDate: "20 Jan 2027",
+      managedBy: "Priya PM (you)",
+      client: { id: "c1", name: "Ravi" },
+      expert: null,
+    });
+    const ai = peopleProjectRowView({ id: "p2", health: { status: "ON_TRACK", managedBy: { mode: "AI", pmId: "pm1", pmName: "Priya PM" } } });
+    assert.equal(ai.managedBy, "AI");
+    assert.equal(ai.endDate, "No end date");
+    assert.equal(ai.tasksDone, "");
+    const bare = peopleProjectRowView({ id: "p3", rawStatus: "COMPLETED", health: null, expert: { id: "e1", name: "" } });
+    assert.equal(bare.status.label, "Finished");
+    assert.equal(bare.managedBy, "Not known");
+    assert.deepEqual(bare.expert, { id: "e1", name: "Expert" });
+  });
+
+  it("says whether the payment due now has a link, with safe links only", () => {
+    const sent = duePaymentLinkInfo({ link: { url: "https://rzp.io/l/abc", sentAt: "2026-12-30T06:30:00.000Z" } }, safeHttpUrl);
+    assert.deepEqual(sent, { status: "Link sent, waiting for the client", url: "https://rzp.io/l/abc", sent: "Link sent 30 Dec 2026" });
+    assert.equal(duePaymentLinkInfo({ link: { url: "javascript:alert(1)", sentAt: null } }, safeHttpUrl).url, "");
+    assert.deepEqual(duePaymentLinkInfo({ link: null }), { status: "Due now, no link sent yet", url: "", sent: "" });
+    assert.equal(nextPaymentWhenText({ afterParts: 2 }), "Due after part 2 is done");
+    assert.equal(nextPaymentWhenText({ afterParts: null }), "");
+  });
+
+  it("links a project line's client and expert to their pages", () => {
+    assert.deepEqual(peopleLinksOf({ client: { id: "c1" }, expert: { id: "e 1" } }), {
+      client: "/project-manager/clients/c1",
+      expert: "/project-manager/experts/e%201",
+    });
+    assert.deepEqual(peopleLinksOf({ client: null, expert: { name: "No id" } }), { client: null, expert: null });
+    assert.deepEqual(peopleLinksOf(undefined), { client: null, expert: null });
   });
 });
 
@@ -109,7 +209,9 @@ describe("project words", () => {
 
   it("builds the page links", () => {
     assert.equal(clientPagePath("c 1"), "/project-manager/clients/c%201");
-    assert.equal(expertPagePath("e1"), "/project-manager/profile/e1");
+    // Round 7: the expert's page is its own route; the full profile stays where it was.
+    assert.equal(expertPagePath("e1"), "/project-manager/experts/e1");
+    assert.equal(expertProfilePath("e1"), "/project-manager/profile/e1");
     assert.equal(projectPagePath("p1"), "/project-manager/projects/p1");
   });
 });

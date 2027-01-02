@@ -18,6 +18,7 @@ import { buildAiUsageContext, recordAiUsageEventSafe } from "./ai-usage.service.
 import { chatFeatureKey } from "./ai-feature-keys.js";
 import { buildProjectFreelancerMatchingSeed } from "../../../src/shared/lib/project-proposal-fields.js";
 import { getSopFromTitle } from "../../../src/shared/data/sopTemplates.js";
+import { cleanPlanItemName } from "../../../src/shared/lib/plan-item-name.js"; // round 7 (S2)
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -4105,8 +4106,9 @@ const sanitizeProjectSopText = (value = "") =>
     .replace(/\s+/g, " ")
     .trim();
 
+// Round 7 (S2): a status word the AI put on the name ("Creative Brief & Planning In progress") goes too.
 const stripProjectSopPhaseSuffix = (value = "") =>
-  sanitizeProjectSopText(value).replace(/\s*\(\s*phase[-\s]?\d+\s*\)\s*$/i, "").trim();
+  cleanPlanItemName(sanitizeProjectSopText(value).replace(/\s*\(\s*phase[-\s]?\d+\s*\)\s*$/i, "").trim());
 
 const countProjectSopWords = (value = "") =>
   sanitizeProjectSopText(value)
@@ -4193,7 +4195,7 @@ const normalizeProjectSopPhaseName = (
 };
 
 const normalizeProjectSopTaskTitle = (value = "") => {
-  let title = sanitizeProjectSopText(value);
+  let title = cleanPlanItemName(sanitizeProjectSopText(value)); // round 7 (S2): no status word on the end
   if (!title) return null;
 
   title = title

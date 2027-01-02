@@ -15,9 +15,9 @@ test("chat list: rows and counts, with the filter in the query", async () => {
     { filter: "no_reply", q: "  shop ", limit: 50 }
   );
   assert.equal(calls[0].path, "/pm/conversations?filter=no_reply&q=shop&limit=50");
-  assert.deepEqual(result, { rows: [{ projectId: "p1" }], counts: { no_reply: 2, client_unhappy: 1, ai_needs_help: 3, unread: 4 } });
+  assert.deepEqual(result, { rows: [{ projectId: "p1" }], counts: { no_reply: 2, needs_reply: 0, client_unhappy: 1, ai_needs_help: 3, unread: 4 } });
   // An older server: rows only.
-  assert.deepEqual(readConversationList({ data: [] }), { rows: [], counts: { no_reply: 0, client_unhappy: 0, ai_needs_help: 0, unread: 0 } });
+  assert.deepEqual(readConversationList({ data: [] }), { rows: [], counts: { no_reply: 0, needs_reply: 0, client_unhappy: 0, ai_needs_help: 0, unread: 0 } });
 });
 
 test("chat list: a 404 keeps its status so the page can fall back", async () => {

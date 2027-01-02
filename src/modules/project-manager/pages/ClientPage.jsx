@@ -1,108 +1,49 @@
+// The client's page in the PM portal (/project-manager/clients/:id): who they are (email and phone masked),
+// what waits on them, their payments and all their projects. A project manager sees the projects they
+// manage; an admin sees them all (GET /pm/clients/:id). round 7 (S3): masked contacts, still to pay, the
+// payment link of the payment due now, the next payment, and the shared project list.
 import { useParams, Link, useNavigate } from "react-router-dom";
 import AlertCircle from "lucide-react/dist/esm/icons/alert-circle";
 import Building2 from "lucide-react/dist/esm/icons/building-2";
 import ClipboardCheck from "lucide-react/dist/esm/icons/clipboard-check";
+import ExternalLink from "lucide-react/dist/esm/icons/external-link";
 import FolderKanban from "lucide-react/dist/esm/icons/folder-kanban";
 import IndianRupee from "lucide-react/dist/esm/icons/indian-rupee";
+import Mail from "lucide-react/dist/esm/icons/mail";
+import Phone from "lucide-react/dist/esm/icons/phone";
 import ChevronRight from "lucide-react/dist/esm/icons/chevron-right";
 import { PmShell } from "@/modules/project-manager/components/PmShell";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useAuth } from "@/shared/context/AuthContext";
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
-import { STATUS_DOT_CLASS } from "@/modules/project-manager/lib/pm-files-display";
+import { isAdminUser } from "@/modules/project-manager/lib/pm-assign";
 import { formatRupees } from "@/modules/project-manager/lib/pm-plain";
+import { safeHttpUrl } from "@/modules/project-manager/services/pm-files-api";
 import {
-  TONE_PILL_CLASS,
+  PeopleEmptyNote,
+  PeopleProjectList,
+  PeopleSection,
+  ProjectPageLink,
+} from "@/modules/project-manager/components/people/PeopleParts";
+import {
   amountWithGstText,
-  expertPagePath,
+  duePaymentLinkInfo,
+  nextPaymentWhenText,
   pmPeopleApi,
-  projectHealthInfo,
-  projectPagePath,
-  waitingOnText,
   waitingSinceText,
 } from "@/modules/project-manager/services/pm-people-api";
 import { cn } from "@/shared/lib/utils";
 
 const asList = (value) => (Array.isArray(value) ? value : []);
 
-const Section = ({ icon: Icon, title, description, children }) => (
-  <Card className="min-w-0 space-y-4 rounded-2xl border-border bg-card p-4 shadow-xs sm:p-6">
-    <div className="border-b border-border pb-3">
-      <h2 className="flex items-center gap-2 text-lg font-bold text-foreground">
-        <Icon className="size-5 shrink-0 text-primary" aria-hidden="true" />
-        {title}
-      </h2>
-      {description ? <p className="mt-0.5 text-sm text-muted-foreground">{description}</p> : null}
-    </div>
-    {children}
-  </Card>
-);
-
-const EmptyNote = ({ text, help }) => (
-  <div className="rounded-xl border border-dashed border-border p-5 text-center">
-    <p className="text-sm font-semibold text-foreground">{text}</p>
-    {help ? <p className="mt-1 text-xs text-muted-foreground">{help}</p> : null}
-  </div>
-);
-
-const ProjectLink = ({ id, title }) => (
-  <Link
-    to={projectPagePath(id)}
-    className="break-words font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-  >
-    {title || "Project"}
-  </Link>
-);
-
-const ProjectRows = ({ rows }) => (
-  <ul className="space-y-3">
-    {rows.map((row) => {
-      const status = projectHealthInfo(row);
-      const waiting = waitingOnText(row.health);
-      const progress = row.health?.progressPercent;
-      return (
-        <li key={row.id} className="min-w-0 rounded-xl border border-border bg-background p-4">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <ProjectLink id={row.id} title={row.title} />
-            <span
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold",
-                TONE_PILL_CLASS[status.tone] || TONE_PILL_CLASS.grey
-              )}
-            >
-              <span className={cn("size-2 rounded-full", STATUS_DOT_CLASS[status.tone] || STATUS_DOT_CLASS.grey)} aria-hidden="true" />
-              {status.label}
-            </span>
-          </div>
-          {row.health?.reason ? <p className="mt-1 break-words text-sm text-muted-foreground">{row.health.reason}</p> : null}
-          <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
-            {waiting ? <span className="font-medium text-foreground">{waiting}</span> : null}
-            {Number.isFinite(progress) ? <span>{Math.round(progress)}% done</span> : null}
-            {row.expert ? (
-              <span>
-                Expert:{" "}
-                <Link
-                  to={expertPagePath(row.expert.id)}
-                  className="font-medium text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {row.expert.name}
-                </Link>
-              </span>
-            ) : (
-              <span>No expert yet</span>
-            )}
-          </p>
-        </li>
-      );
-    })}
-  </ul>
-);
-
 const ClientPage = () => {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { authFetch } = useAuth();
+  const { authFetch, user } = useAuth();
+  const viewerId = user?.id ? String(user.id) : null;
+  const isAdmin = isAdminUser(user);
   const { data, loading, error, refresh } = useAsyncResource(() => pmPeopleApi.getClient(authFetch, id), [authFetch, id]);
 
   const title = data?.client?.name || "Client";
@@ -152,10 +93,12 @@ const ClientPage = () => {
     );
   }
 
+  const client = data.client || {};
   const projects = asList(data.projects);
   const approvals = asList(data.pendingApprovals);
   const payments = data.payments || {};
   const dueNow = asList(payments.dueNow);
+  const next = asList(payments.next);
   const dueTotal = dueNow.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
   const dueGst = dueNow.reduce((sum, item) => sum + (Number(item.gst) || 0), 0);
 
@@ -163,15 +106,29 @@ const ClientPage = () => {
     <PmShell title={title} subtitle={subtitle} actions={backButton}>
       <Card className="min-w-0 rounded-2xl border-border bg-card p-4 shadow-xs sm:p-6">
         <div className="flex min-w-0 items-start gap-3">
-          <span className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-lg font-bold text-primary">
-            {String(title)[0]?.toUpperCase() || "C"}
-          </span>
-          <div className="min-w-0">
+          <Avatar className="size-12 shrink-0 rounded-xl border border-border bg-primary/10">
+            <AvatarImage src={safeHttpUrl(client.avatar || "")} alt="" className="object-cover" />
+            <AvatarFallback className="rounded-xl bg-primary/10 text-lg font-bold text-primary">
+              {String(title)[0]?.toUpperCase() || "C"}
+            </AvatarFallback>
+          </Avatar>
+          <div className="min-w-0 space-y-0.5">
             <p className="break-words text-lg font-bold text-foreground">{title}</p>
             <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
               <Building2 className="size-4 shrink-0" aria-hidden="true" />
-              <span className="break-words">{data.client?.company || "No company name given"}</span>
+              <span className="break-words">{client.company || "No company name given"}</span>
             </p>
+            <p className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-sm text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <Mail className="size-4 shrink-0" aria-hidden="true" />
+                <span className="break-all">{client.email || "No email"}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Phone className="size-4 shrink-0" aria-hidden="true" />
+                {client.phone || "No phone number"}
+              </span>
+            </p>
+            <p className="text-xs text-muted-foreground">Contact details are partly hidden. Reach the client in the project chat.</p>
           </div>
         </div>
         <dl className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -197,7 +154,7 @@ const ClientPage = () => {
       </Card>
 
       <div className="grid min-w-0 gap-6 lg:grid-cols-2">
-        <Section
+        <PeopleSection
           icon={ClipboardCheck}
           title="Waiting on the client"
           description="Finished tasks to check, phases to approve and meeting requests to answer."
@@ -208,56 +165,102 @@ const ClientPage = () => {
                 <li key={`${item.projectId}-${index}`} className="min-w-0 rounded-xl border border-border bg-background p-4">
                   <p className="break-words text-sm font-semibold text-foreground">{item.what}</p>
                   <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                    <ProjectLink id={item.projectId} title={item.projectTitle} />
+                    <ProjectPageLink id={item.projectId} title={item.projectTitle} />
                     {waitingSinceText(item.since) ? <span>{waitingSinceText(item.since)}</span> : null}
                   </p>
                 </li>
               ))}
             </ul>
           ) : (
-            <EmptyNote
+            <PeopleEmptyNote
               text="Nothing is waiting on this client right now."
               help="Tasks they need to check, phases to approve and meeting requests show here."
             />
           )}
-        </Section>
+        </PeopleSection>
 
-        <Section icon={IndianRupee} title="Payments" description="Amounts before GST, with the GST beside them.">
-          <div className="rounded-xl border border-border bg-muted/30 p-4">
-            <p className="text-xs font-medium text-muted-foreground">Paid so far</p>
-            <p className="break-words text-lg font-bold text-foreground">
-              {amountWithGstText(payments.paidTotal || 0, payments.paidGst || 0)}
-            </p>
-          </div>
+        <PeopleSection icon={IndianRupee} title="Payments" description="Amounts before GST, with the GST beside them.">
+          <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="rounded-xl border border-border bg-muted/30 p-4">
+              <dt className="text-xs font-medium text-muted-foreground">Paid so far</dt>
+              <dd className="break-words text-lg font-bold text-foreground">
+                {amountWithGstText(payments.paidTotal || 0, payments.paidGst || 0)}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-border bg-muted/30 p-4">
+              <dt className="text-xs font-medium text-muted-foreground">Still to pay (before GST)</dt>
+              <dd className="break-words text-lg font-bold text-foreground">{formatRupees(payments.remainingTotal || 0)}</dd>
+            </div>
+          </dl>
+
           <h3 className="text-sm font-bold text-foreground">Due now</h3>
           {dueNow.length ? (
             <ul className="space-y-3">
-              {dueNow.map((item) => (
-                <li key={`${item.projectId}-${item.label}`} className="min-w-0 rounded-xl border border-border bg-background p-4">
-                  <p className="break-words text-sm font-semibold text-foreground">{item.label}</p>
-                  <p className="mt-0.5 text-base font-bold text-foreground">{amountWithGstText(item.amount, item.gst)}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    <ProjectLink id={item.projectId} title={item.projectTitle} />
-                  </p>
-                </li>
-              ))}
+              {dueNow.map((item) => {
+                const link = duePaymentLinkInfo(item, safeHttpUrl);
+                return (
+                  <li key={`${item.projectId}-${item.label}`} className="min-w-0 rounded-xl border border-border bg-background p-4">
+                    <p className="break-words text-sm font-semibold text-foreground">{item.label}</p>
+                    <p className="mt-0.5 text-base font-bold text-foreground">{amountWithGstText(item.amount, item.gst)}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      <ProjectPageLink id={item.projectId} title={item.projectTitle} />
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                      <span className={cn("font-medium", item.link ? "text-foreground" : "text-amber-800 dark:text-amber-300")}>
+                        {link.status}
+                      </span>
+                      {link.sent ? <span className="text-muted-foreground">{link.sent}</span> : null}
+                      {link.url ? (
+                        <a
+                          href={link.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          Open the payment link
+                          <ExternalLink className="size-3.5" aria-hidden="true" />
+                          <span className="sr-only">(opens in a new tab)</span>
+                        </a>
+                      ) : null}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           ) : (
-            <EmptyNote
+            <PeopleEmptyNote
               text="Nothing is due from this client right now."
               help="A payment shows here once the work it pays for is approved."
             />
           )}
-        </Section>
+
+          {next.length ? (
+            <>
+              <h3 className="text-sm font-bold text-foreground">Next payment</h3>
+              <ul className="space-y-3">
+                {next.map((item) => (
+                  <li key={`${item.projectId}-${item.label}`} className="min-w-0 rounded-xl border border-border bg-background p-4">
+                    <p className="break-words text-sm font-semibold text-foreground">{item.label}</p>
+                    <p className="mt-0.5 text-sm font-bold text-foreground">{amountWithGstText(item.amount, item.gst)}</p>
+                    <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                      <ProjectPageLink id={item.projectId} title={item.projectTitle} />
+                      {nextPaymentWhenText(item) ? <span>{nextPaymentWhenText(item)}</span> : null}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+        </PeopleSection>
       </div>
 
-      <Section icon={FolderKanban} title="Projects" description="Stuck and late ones first.">
+      <PeopleSection icon={FolderKanban} title="Projects" description="Stuck and late ones first.">
         {projects.length ? (
-          <ProjectRows rows={projects} />
+          <PeopleProjectList rows={projects} viewerId={viewerId} person="expert" />
         ) : (
-          <EmptyNote
+          <PeopleEmptyNote
             text="No projects to show for this client yet."
-            help="Their projects show here once one is set up with a project manager."
+            help={isAdmin ? "Their projects show here once one is set up." : "You see the projects you manage. An admin sees all of them."}
           />
         )}
         {projects.length ? (
@@ -268,7 +271,7 @@ const ClientPage = () => {
             </Link>
           </Button>
         ) : null}
-      </Section>
+      </PeopleSection>
     </PmShell>
   );
 };

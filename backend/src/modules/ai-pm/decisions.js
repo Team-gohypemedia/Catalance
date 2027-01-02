@@ -36,6 +36,8 @@ import {
   lateSignalKey,
   lateWorkEscalation,
   lateWorkSignals,
+  openLateWork, // round 7 (S2)
+  pastDueTasks, // round 7 (S2)
   shortDateTime,
   trackExpertSilence,
 } from "./escalations.js";
@@ -392,19 +394,23 @@ export const createDecisions = (deps) => {
       .filter((row) => row.type === ESCALATION_TYPE.WORK_SLIPPING && String(row.dedupeKey || "").startsWith(base) && !closed.has(row.id))
       .sort((a, b) => toTime(b.createdAt) - toTime(a.createdAt));
     const covered = new Set(Array.isArray(ctx.settings.lateWorkCovered) ? ctx.settings.lateWorkCovered : []);
+    // Round 7 (S2): an open decision lists, and stays open for, every task still late: the alert rule's tasks
+    // plus any open task past its due date in a part the client has not approved (parts not started too), so
+    // it closes only when each one is done or its date moved later. The alert rule alone opens a new one.
+    const late = openLateWork({ signals, phases: ctx.phases, tasks: ctx.tasks, now: ctx.now });
 
-    if (!signals.keys.length) {
+    if (!late.keys.length) {
       for (const row of current) await autoClose(ctx, row, "Nothing is late any more.", closed);
       if (covered.size) ctx.settings.lateWorkCovered = [];
       return;
     }
-    const remember = () => {
-      ctx.settings.lateWorkCovered = [...new Set([...covered, ...signals.keys])].slice(-MAX_COVERED_SIGNALS);
+    const remember = (listed = signals) => {
+      ctx.settings.lateWorkCovered = [...new Set([...covered, ...listed.keys])].slice(-MAX_COVERED_SIGNALS);
     };
     if (current.length) {
       const [row, ...extra] = current;
       for (const old of extra) await autoClose(ctx, old, "Folded into one late work decision for the project.", closed);
-      const spec = lateWorkEscalation({ projectTitle: ctx.project.title, signals, dedupeKey: row.dedupeKey });
+      const spec = lateWorkEscalation({ projectTitle: ctx.project.title, signals: late, dedupeKey: row.dedupeKey });
       if (row.title !== spec.title || row.whatHappened !== spec.whatHappened) {
         await prisma.aiPmEscalation.update({
           where: { id: row.id },
@@ -412,10 +418,10 @@ export const createDecisions = (deps) => {
         });
         logChange(ctx, { entity: "escalation", id: row.id, type: row.type, why: "the list of late work changed", set: { title: spec.title } });
       }
-      remember();
+      remember(late);
       return;
     }
-    // Nothing open: a new decision only for lateness the project manager has not seen yet.
+    // Nothing open: a new decision only for lateness the project manager has not seen yet (the alert rule).
     if (!signals.keys.some((key) => !covered.has(key))) return;
     const spec = lateWorkEscalation({ projectTitle: ctx.project.title, signals, dedupeKey: await freeLateKey(ctx, base) });
     if (quiet) await createQuietly(ctx, spec);
@@ -750,6 +756,10 @@ export const createDecisions = (deps) => {
         const task = taskById(ctx, item.id);
         if (task && OPEN_TASK_STATUSES.includes(task.status)) ids.add(task.id);
       }
+    }
+    // Round 7 (S2): every task a late work decision stays open for (openLateWork), also in parts not started.
+    if (escalation.type === ESCALATION_TYPE.WORK_SLIPPING) {
+      for (const task of pastDueTasks({ phases: ctx.phases, tasks: ctx.tasks, now: ctx.now })) ids.add(task.id);
     }
     const tasks = [...ids].map((id) => taskById(ctx, id)).filter((task) => task?.dueDate && new Date(task.dueDate) < due);
     const phaseIds = new Set(tasks.map((task) => task.phaseId));

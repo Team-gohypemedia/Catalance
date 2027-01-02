@@ -5,6 +5,7 @@ import {
   assignFormError,
   assignRequestBody,
   assignToast,
+  canAssignPm,
   capacityPercent,
   capacityText,
   giveBackRequestBody,
@@ -26,6 +27,15 @@ test("an admin is the lead PM, by role or extra roles", () => {
   assert.equal(isAdminUser({ role: "PROJECT_MANAGER", roles: ["admin"] }), true);
   assert.equal(isAdminUser({ role: "PROJECT_MANAGER" }), false);
   assert.equal(isAdminUser(null), false);
+});
+
+test("round 7: only an admin sees Assign human PM", () => {
+  assert.equal(canAssignPm({ role: "ADMIN" }), true);
+  assert.equal(canAssignPm({ role: "PROJECT_MANAGER", roles: ["ADMIN"] }), true);
+  assert.equal(canAssignPm({ role: "PROJECT_MANAGER" }), false);
+  assert.equal(canAssignPm({ role: "PROJECT_MANAGER", roles: ["PROJECT_MANAGER"] }), false);
+  assert.equal(canAssignPm({ role: "CLIENT" }), false);
+  assert.equal(canAssignPm(undefined), false);
 });
 
 test("capacity bar and load words", () => {

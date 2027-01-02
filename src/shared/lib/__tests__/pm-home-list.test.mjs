@@ -6,6 +6,7 @@ import {
   countFor,
   daysWaitingText,
   endDateText,
+  expertLoadWarning,
   filterRowsByStatus,
   healthChip,
   homeEmptyState,
@@ -82,11 +83,13 @@ const rows = [
 
 const counts = { stuck: 1, late: 1, onTrack: 12, waitingForMe: 2, total: 15 };
 
-test("the four count cards are Stuck, Late, On track and Waiting for my decision", () => {
+test("the four count cards are Stuck, Late, On track and Projects waiting for a decision", () => {
   assert.deepEqual(
     HOME_COUNT_CARDS.map((card) => card.label),
-    ["Stuck", "Late", "On track", "Waiting for my decision"]
+    ["Stuck", "Late", "On track", "Projects waiting for a decision"]
   );
+  // round 7 (S1): the server's waitingForDecision wins; an older server's waitingForMe is read when it is alone.
+  assert.equal(countFor({ waitingForDecision: 3, waitingForMe: 9 }, "WAITING_FOR_ME"), 3);
   assert.equal(countFor(counts, "STUCK"), 1);
   assert.equal(countFor(counts, "on_track"), 12);
   assert.equal(countFor(counts, "WAITING_FOR_ME"), 2);
@@ -186,7 +189,7 @@ test("empty states say something useful", () => {
   });
   assert.equal(homeEmptyState({ counts: { total: 0 } }).action, "create");
   assert.equal(homeEmptyState({ counts: { total: 4 }, status: "LATE", hasOtherFilters: true }).action, "clear");
-  assert.equal(homeEmptyState({ counts: { total: 4 }, status: "WAITING_FOR_ME" }).title, "Nothing waits for your decision.");
+  assert.equal(homeEmptyState({ counts: { total: 4 }, status: "WAITING_FOR_ME" }).title, "No project is waiting for a decision.");
   assert.equal(homeEmptyState({ counts: { total: 4, onTrack: 0 }, status: "LATE" }).text, "No open task is past its due date.");
 });
 
@@ -223,4 +226,20 @@ test("pmHomeApi reads /pm/home and the project health", async () => {
     () => pmHomeApi.getHome(fakeFetch(404, { message: "Not found" }, []), {}),
     (error) => isNotFound(error) && error.message === "Not found"
   );
+});
+
+// round 7 (S1): one expert had 6 of the 10 active projects and Home showed no warning.
+test("round 7: a warning chip when the project's expert is at or over the admin's limit", () => {
+  assert.deepEqual(expertLoadWarning({ active: 6, limit: 5, over: true }), {
+    text: "Expert has 6 active projects (limit 5)",
+    tone: "red",
+    help: "The expert runs more projects than the limit the admin set. Check they have time for this one.",
+  });
+  assert.equal(expertLoadWarning({ active: 4, limit: 4, over: false }).text, "Expert has 4 active projects (limit 4)");
+  assert.equal(expertLoadWarning({ active: 4, limit: 4, over: false }).tone, "amber");
+  assert.equal(expertLoadWarning({ active: 2, limit: 5, over: false }), null, "under the limit: no chip");
+  assert.equal(expertLoadWarning(null), null);
+  const row = { projectId: "p1", title: "Go hype Media", health: { status: "LATE" }, expert: { id: "e1", name: "Ravi" }, expertLoad: { active: 6, limit: 5, over: true } };
+  assert.equal(homeRowView(row, "pm1").expertLoad.text, "Expert has 6 active projects (limit 5)");
+  assert.equal(homeRowView({ ...row, expertLoad: null }, "pm1").expertLoad, null);
 });

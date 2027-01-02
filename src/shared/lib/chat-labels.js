@@ -163,8 +163,12 @@ export const CHAT_LIST_FILTERS = Object.freeze([
 ]);
 
 // Each has a count from GET /pm/conversations (projects that are not finished, matching the search).
+// round 7 (S1): "No reply" is Home's "No reply from the client / expert" (the project health: the client
+// quiet 7 days, the expert 2 days, while the project waits on them). "Waiting for your reply" is the old
+// filter: the client or the expert wrote last.
 export const CHAT_ATTENTION_FILTERS = Object.freeze([
-  { key: "no_reply", label: "No reply", title: "The client or the expert wrote last and is waiting for an answer" },
+  { key: "no_reply", label: "No reply", title: "The client or the expert has not replied while the work waits on them (the same projects as Home)" },
+  { key: "needs_reply", label: "Waiting for your reply", title: "The client or the expert wrote last and is waiting for an answer" },
   { key: "client_unhappy", label: "Client unhappy", title: "The AI flagged a quality complaint from the client" },
   { key: "ai_needs_help", label: "AI needs help", title: "The AI is waiting for your decision on this project" },
   { key: "unread", label: "Unread", title: "Messages you have not opened yet" },
@@ -172,13 +176,14 @@ export const CHAT_ATTENTION_FILTERS = Object.freeze([
 
 export const CHAT_FILTER_KEYS = Object.freeze([...CHAT_LIST_FILTERS, ...CHAT_ATTENTION_FILTERS].map((option) => option.key));
 
-/** { no_reply, client_unhappy, ai_needs_help, unread }, whole numbers ≥ 0. */
+/** { no_reply, needs_reply, client_unhappy, ai_needs_help, unread }, whole numbers ≥ 0. */
 export const readChatCounts = (counts) =>
   Object.fromEntries(CHAT_ATTENTION_FILTERS.map(({ key }) => [key, Math.max(0, Math.floor(Number(counts?.[key]) || 0))]));
 
 /**
  * Adds a GET /pm/conversations row's chat fields to a row normalizeConversation (pm-workspace.js) made:
- * needsReply, waitingSince, clientUnhappy, aiNeedsHelp and lastMessage.senderKind / senderLabel / isMine.
+ * needsReply, waitingSince, noReply, noReplyFrom, quietDays, clientUnhappy, aiNeedsHelp and
+ * lastMessage.senderKind / senderLabel / isMine.
  */
 export const withChatRowFields = (normalized, raw) => {
   const lastRaw = raw?.lastMessage && typeof raw.lastMessage === "object" ? raw.lastMessage : null;
@@ -186,6 +191,9 @@ export const withChatRowFields = (normalized, raw) => {
     ...normalized,
     needsReply: Boolean(raw?.needsReply),
     waitingSince: raw?.needsReply ? raw?.waitingSince || null : null,
+    noReply: Boolean(raw?.noReply),
+    noReplyFrom: raw?.noReply && ["CLIENT", "EXPERT"].includes(String(raw?.noReplyFrom || "").toUpperCase()) ? String(raw.noReplyFrom).toUpperCase() : null,
+    quietDays: raw?.noReply ? Math.max(0, Math.floor(Number(raw?.quietDays) || 0)) : 0,
     clientUnhappy: Boolean(raw?.clientUnhappy),
     aiNeedsHelp: Boolean(raw?.aiNeedsHelp),
     lastMessage: normalized?.lastMessage
@@ -197,6 +205,14 @@ export const withChatRowFields = (normalized, raw) => {
         }
       : null,
   };
+};
+
+/** round 7 (S1): "No reply from the expert for 3 days" on a chat row Home also calls No reply; "" otherwise. */
+export const noReplyText = (row) => {
+  if (!row?.noReply) return "";
+  const who = row.noReplyFrom === "CLIENT" ? "the client" : row.noReplyFrom === "EXPERT" ? "the expert" : "them";
+  const days = Math.max(0, Math.floor(Number(row.quietDays) || 0));
+  return days > 0 ? `No reply from ${who} for ${days} ${days === 1 ? "day" : "days"}` : `No reply from ${who}`;
 };
 
 /**

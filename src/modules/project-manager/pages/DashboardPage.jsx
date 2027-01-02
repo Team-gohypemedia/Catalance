@@ -1,6 +1,6 @@
 // PM Home: every project on one screen, stuck ones at the top, who each one waits on, and a
 // one-step hand-over to a human PM. Data: GET /pm/home (counts, rows, filters, viewer).
-// Filters and the open side panel live in the URL query (?status=&clientId=&expertId=&managerId=&q=&project=).
+// Filters and the open side panel live in the URL query (?status=&clientId=&expertId=&managerId=&managedBy=&q=&project=).
 // On an older backend (404) it shows the simple project list instead.
 import { useCallback, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -21,6 +21,7 @@ import { HomeFallbackList } from "@/modules/project-manager/components/home/Home
 import { ProjectSidePanel } from "@/modules/project-manager/components/home/ProjectSidePanel";
 import { SafePmWhatsAppPrompt } from "@/modules/project-manager/components/home/SafeParts";
 import { AssignPmDialog } from "@/modules/project-manager/components/assign/AssignPmDialog";
+import { canAssignPm } from "@/modules/project-manager/lib/pm-assign"; // round 7 (S3)
 import { useAsyncResource } from "@/modules/project-manager/hooks/use-async-resource";
 import { isNotFound, pmHomeApi } from "@/modules/project-manager/services/pm-home-api";
 import {
@@ -34,6 +35,7 @@ import {
   hasHomeFilters,
   hasOtherHomeFilters,
   homeApiParams,
+  managedByOptions as toManagedByOptions,
   readHomeFilters,
   toFilterOptions,
   withHomeParams,
@@ -110,6 +112,8 @@ const DashboardPage = () => {
     () => toFilterOptions(data?.filters?.managers, "Any project manager"),
     [data?.filters?.managers]
   );
+  // round 7 (S1): "Managed by": AI, then each project manager who runs a project by hand.
+  const managedByOptions = useMemo(() => toManagedByOptions(data?.filters?.managedBy), [data?.filters?.managedBy]);
   const panelRow = useMemo(
     () => (Array.isArray(allRows) ? allRows : []).find((row) => String(row?.projectId ?? "") === filters.project) || null,
     [allRows, filters.project]
@@ -120,6 +124,8 @@ const DashboardPage = () => {
   const allClear = !filters.status && !otherFilters ? allClearText(counts) : "";
   const firstLoad = loading && !data;
 
+  // round 7 (S3): only an admin assigns or changes the PM, so only an admin gets the button.
+  const canAssign = canAssignPm(user);
   const openAssign = useCallback((row) => {
     setAssignTarget({
       projectId: String(row?.projectId ?? ""),
@@ -170,6 +176,7 @@ const DashboardPage = () => {
                 clientOptions={clientOptions}
                 expertOptions={expertOptions}
                 managerOptions={managerOptions}
+                managedByOptions={managedByOptions}
                 showManager={isLead}
                 showClear={hasHomeFilters(filters)}
                 onSearch={handleSearch}
@@ -208,7 +215,7 @@ const DashboardPage = () => {
                     selectedId={filters.project}
                     busy={loading}
                     onOpen={openPanel}
-                    onAssign={openAssign}
+                    onAssign={canAssign ? openAssign : undefined}
                   />
                 )}
               </section>
@@ -224,7 +231,7 @@ const DashboardPage = () => {
           viewerId={viewerId}
           reloadSignal={panelReload}
           onClose={closePanel}
-          onAssign={() => openAssign(panelRow || { projectId: filters.project })}
+          onAssign={canAssign ? () => openAssign(panelRow || { projectId: filters.project }) : undefined}
           onChanged={refreshList}
         />
 

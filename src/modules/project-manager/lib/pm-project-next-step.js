@@ -114,7 +114,7 @@ export const readProjectFacts = ({ details = null, record = null, meetings = [],
     finishedAt: closureComplete ? record?.closureVerifiedAt || null : null,
     closureComplete,
     hasExpert: hasExpert === undefined ? Boolean(details?.freelancerProfile) : Boolean(hasExpert),
-    planApproved: Boolean(project.isSopApprovedByPM),
+    // round 7 (S2): no "plan approved" fact: the project manager does not approve the work plan (user decision).
     milestones,
     partsTotal: milestones.length,
     partsDone,
@@ -223,8 +223,8 @@ const healthStep = (f) => {
  * kind: link (href), resume, sop-editor, work-plan, messages (scope: CLIENT | FREELANCER, the chat
  * audience), phase (phase), payments, close, meetings.
  * Order: open issue, paused, then from the shared health: silent, stuck, late; then finished, no
- * expert, work plan not approved, a part waiting for the PM's check, a payment due, everything done
- * but not closed, then the next meeting or nothing.
+ * expert, a part waiting for the PM's check, a payment due, everything done but not closed, then the
+ * next meeting or nothing. Round 7 (S2): a work plan is never "waiting for your approval" (no PM approval).
  */
 export const pickNextStep = (facts, { now = Date.now() } = {}) => {
   const f = facts || {};
@@ -274,16 +274,6 @@ export const pickNextStep = (facts, { now = Date.now() } = {}) => {
       title: "Find an expert",
       detail: "No expert works on this project yet. Invite one from the marketplace.",
       action: link("Invite an expert", `/project-manager/marketplace?projectId=${id}`),
-    };
-  }
-
-  if (!f.planApproved) {
-    return {
-      key: "approve-plan",
-      tone: "amber",
-      title: "Check and approve the work plan",
-      detail: "The client and the expert can't start until you approve it.",
-      action: { label: "Check the work plan", kind: "sop-editor" },
     };
   }
 

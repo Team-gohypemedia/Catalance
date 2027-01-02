@@ -138,7 +138,8 @@ export function AiPmDecisionQueue({ authFetch, refreshKey = 0, onChanged }) {
         <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
           <span className="flex items-center gap-2">
             <Bot className="h-4 w-4 text-primary" />
-            Needs your decision
+            {/* round 7 (S1): this counts decisions; the "Projects waiting for a decision" stat counts projects. */}
+            Decisions
             {rows.length ? <span className="text-sm font-normal text-muted-foreground">({rows.length})</span> : null}
           </span>
         </CardTitle>

@@ -18,6 +18,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { HealthChip } from "@/modules/project-manager/components/home/HealthChip";
 import { SafeChatSummary } from "@/modules/project-manager/components/home/SafeParts";
 import { GiveBackToAiButton } from "@/modules/project-manager/components/assign/GiveBackToAiButton";
+import { PersonPageLink } from "@/modules/project-manager/components/people/PeopleParts"; // round 7 (S3)
+import { peopleLinksOf } from "@/modules/project-manager/services/pm-people-api"; // round 7 (S3)
 import { pmHomeApi } from "@/modules/project-manager/services/pm-home-api";
 import { aiPmApi } from "@/modules/project-manager/services/ai-pm-api";
 import {
@@ -29,7 +31,8 @@ import {
   resolveAiState,
   sidePanelActions,
 } from "@/modules/project-manager/lib/pm-home-panel";
-import { isViewerPm, managedByText, unreadText } from "@/modules/project-manager/lib/pm-home";
+import { expertLoadWarning, isViewerPm, managedByText, unreadText } from "@/modules/project-manager/lib/pm-home";
+import { ExpertLoadChip } from "@/modules/project-manager/components/home/HomeProjectList"; // round 7 (S1)
 
 const Section = ({ title, children }) => (
   <section className="space-y-2">
@@ -102,6 +105,8 @@ export const ProjectSidePanel = ({ projectId: openId, row: openRow, viewerId, re
   const title = String(current?.project?.title || current?.title || row?.title || "").trim() || "Project";
   const clientName = String(current?.client?.name || row?.client?.name || "").trim();
   const expertName = String(current?.expert?.name || row?.expert?.name || "").trim();
+  // round 7 (S3): the names open the client's and the expert's pages.
+  const people = peopleLinksOf({ client: current?.client || row?.client, expert: current?.expert || row?.expert });
   const manager = current?.manager || row?.manager || null;
   const viewerIsPm = isViewerPm({ manager, health }, viewerId);
 
@@ -118,6 +123,8 @@ export const ProjectSidePanel = ({ projectId: openId, row: openRow, viewerId, re
   const links = panelLinks(projectId);
   const problem = String(current?.problem || health?.reason || "").trim();
   const unread = unreadText(row?.unreadMessages);
+  // round 7 (S1): the expert is at or over the limit the admin set.
+  const expertLoad = expertLoadWarning(row?.expertLoad);
 
   const afterChange = () => {
     reload();
@@ -148,10 +155,23 @@ export const ProjectSidePanel = ({ projectId: openId, row: openRow, viewerId, re
           </div>
           <SheetTitle className="text-lg leading-snug">{title}</SheetTitle>
           <SheetDescription>
-            {clientName ? `Client: ${clientName}` : "Client not known"}
+            {clientName ? (
+              <>
+                Client: <PersonPageLink href={people.client} className="text-foreground">{clientName}</PersonPageLink>
+              </>
+            ) : (
+              "Client not known"
+            )}
             {" · "}
-            {expertName ? `Expert: ${expertName}` : "No expert yet"}
+            {expertName ? (
+              <>
+                Expert: <PersonPageLink href={people.expert} className="text-foreground">{expertName}</PersonPageLink>
+              </>
+            ) : (
+              "No expert yet"
+            )}
           </SheetDescription>
+          <ExpertLoadChip load={expertLoad} className="w-fit" />
         </SheetHeader>
 
         <div className="space-y-6 p-5">
@@ -266,7 +286,8 @@ export const ProjectSidePanel = ({ projectId: openId, row: openRow, viewerId, re
                   </Link>
                 </Button>
               ) : null}
-              {actions.assignPm ? (
+              {/* round 7 (S3): only an admin gets onAssign */}
+              {actions.assignPm && onAssign ? (
                 <Button type="button" size="sm" variant="outline" className="rounded-full" onClick={onAssign}>
                   <UserPlus className="size-4" aria-hidden="true" />
                   Assign human PM
@@ -304,7 +325,7 @@ ProjectSidePanel.propTypes = {
   viewerId: PropTypes.string,
   reloadSignal: PropTypes.number,
   onClose: PropTypes.func.isRequired,
-  onAssign: PropTypes.func.isRequired,
+  onAssign: PropTypes.func, // round 7 (S3): only for an admin
   onChanged: PropTypes.func,
 };
 

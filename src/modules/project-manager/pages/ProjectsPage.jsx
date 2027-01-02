@@ -30,9 +30,9 @@ import {
   expertSelectValue,
   managerFilterOptions,
   matchesProjectFilters,
-  needsAttention,
   parseExpertSelectValue,
   projectHealthFields,
+  waitsForDecision, // round 7 (S1)
 } from "@/modules/project-manager/lib/pm-projects-list";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/shared/lib/utils";
@@ -132,7 +132,8 @@ const UPDATE_OPTIONS = [
 
 const TABS = [
   { key: "ACTIVE", label: "Running" },
-  { key: "ISSUES", label: "Needs attention" },
+  // round 7 (S1): the same projects as Home's "Projects waiting for a decision" (the URL value stays ISSUES).
+  { key: "ISSUES", label: "Waiting for a decision" },
   { key: "ALL", label: "All" },
 ];
 
@@ -359,8 +360,8 @@ const ProjectsPage = () => {
     () =>
       filterProjectRows(rows, searchQuery).filter((row) => {
         if (presetFilter === "ACTIVE" && !RUNNING_STATUSES.has(row.status)) return false;
-        // Same meaning as Home: an open issue (dispute or AI decision) or stuck.
-        if (presetFilter === "ISSUES" && !needsAttention(row)) return false;
+        // round 7 (S1): the same meaning as Home: at least one open AI decision.
+        if (presetFilter === "ISSUES" && !waitsForDecision(row)) return false;
         if (isPastProjectsView) {
           if (!PAST_STATUSES.has(row.status)) return false;
         } else if (statusFilter !== "ALL" && row.status !== statusFilter) {
@@ -403,7 +404,7 @@ const ProjectsPage = () => {
   const tabCounts = useMemo(
     () => ({
       ACTIVE: rows.filter((row) => RUNNING_STATUSES.has(row.status)).length,
-      ISSUES: rows.filter(needsAttention).length,
+      ISSUES: rows.filter(waitsForDecision).length,
       ALL: rows.length,
     }),
     [rows]
@@ -529,8 +530,8 @@ const ProjectsPage = () => {
       return (
         <EmptyState
           icon={CircleCheckBig}
-          title="No projects need attention. Nice work."
-          text="A project shows up here when it has an open issue or has been stuck for 2 days."
+          title="No project is waiting for a decision."
+          text="A project shows up here when the AI project manager asks you to decide something. Stuck projects: use the health filter."
           action={
             <Button type="button" variant="outline" className={outlineButton} onClick={() => handleSelectTab("ACTIVE")}>
               See running projects

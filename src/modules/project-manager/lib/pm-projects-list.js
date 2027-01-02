@@ -1,10 +1,12 @@
 // Health and the extra filters on the Projects page (ProjectsPage).
-// "Needs attention" means the same as on Home: an open issue (dispute or AI decision) or status STUCK.
+// Round 7 (S1): the "Waiting for a decision" tab counts the same projects as Home's "Projects waiting for a
+// decision" (isWaitingForDecision in src/shared/lib/project-attention.js: at least one open AI decision).
 // A /pm/projects row may carry its own health (health: { status, openIssues } or healthStatus /
 // openIssues); otherwise the /pm/home row with the same project id gives it.
 // Pure, so node:test covers it (src/shared/lib/__tests__/pm-projects-list.test.mjs).
 
 import { toFilterOptions } from "./pm-home-filters.js";
+import { isWaitingForDecision } from "../../../shared/lib/project-attention.js"; // round 7 (S1)
 
 const upper = (value) => String(value ?? "").trim().toUpperCase();
 
@@ -32,30 +34,28 @@ const readIssueTotal = (value) => {
   return null;
 };
 
-/** { healthStatus, openIssuesTotal, healthReason, managerPmId, managerName } for a project; null when nothing says. */
+/**
+ * { healthStatus, openIssuesTotal, waitingForDecision, healthReason, managerPmId, managerName } for a project;
+ * null when nothing says.
+ */
 export const projectHealthFields = (project, homeRow) => {
   const own = project?.health && typeof project.health === "object" ? project.health : null;
   const fromHome = homeRow?.health && typeof homeRow.health === "object" ? homeRow.health : null;
   const status = upper(own?.status ?? project?.healthStatus ?? fromHome?.status);
   const managedBy = own?.managedBy || fromHome?.managedBy || null;
+  const health = own || fromHome;
   return {
     healthStatus: status || null,
     openIssuesTotal: readIssueTotal(own?.openIssues ?? project?.openIssues ?? fromHome?.openIssues),
+    waitingForDecision: health ? isWaitingForDecision(health) : null, // round 7 (S1)
     healthReason: String(own?.reason ?? fromHome?.reason ?? "").trim(),
     managerPmId: managedBy?.pmId ?? null,
     managerName: String(managedBy?.pmName ?? "").trim(),
   };
 };
 
-/**
- * True when the project needs attention: an open issue, or status STUCK.
- * With no health at all (an older backend), an open dispute ("Issue Raised") is the only sign.
- */
-export const needsAttention = (row) => {
-  if (upper(row?.healthStatus) === "STUCK") return true;
-  if (row?.openIssuesTotal !== null && row?.openIssuesTotal !== undefined) return Number(row.openIssuesTotal) > 0;
-  return row?.status === "Issue Raised";
-};
+/** True when the project waits for a decision (the same projects Home counts). No health: false. */
+export const waitsForDecision = (row) => row?.waitingForDecision === true;
 
 const entriesFrom = (rows, idKey, nameKey) =>
   (Array.isArray(rows) ? rows : [])

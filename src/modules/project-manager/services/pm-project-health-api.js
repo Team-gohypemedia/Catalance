@@ -104,6 +104,8 @@ export const normalizeHealth = (raw) => {
     waitingOn: PARTIES.has(waitingOn) ? waitingOn : "NONE",
     waitingSince: raw.waitingSince || null,
     daysWaiting: count(raw.daysWaiting),
+    // round 7 (S1): the part that names who blocks; the Work plan shows the same person on it.
+    currentPartId: raw.currentPartId === null || raw.currentPartId === undefined ? null : String(raw.currentPartId).trim() || null,
     tasks: { total, done, late: count(raw.tasks?.late) },
     lateTasks: asArray(raw.lateTasks)
       .filter((task) => task && typeof task === "object")
@@ -307,11 +309,11 @@ export const splitOutbox = (outbox) => {
 };
 
 /**
- * "2 need your decision · 1 draft to check", with " · 1 failed or blocked message" only when there
- * are any.
+ * "2 decisions · 1 draft to check", with " · 1 failed or blocked message" only when there are any.
+ * Round 7 (S1): a count of decisions says "decisions" (a count of projects says "projects waiting for a decision").
  */
 export const aiPmCountsLine = ({ decisions = 0, drafts = 0, failedOrBlocked = 0 } = {}) => {
-  const parts = [`${count(decisions)} need your decision`, `${plural(count(drafts), "draft")} to check`];
+  const parts = [plural(count(decisions), "decision"), `${plural(count(drafts), "draft")} to check`];
   if (count(failedOrBlocked)) parts.push(plural(count(failedOrBlocked), "failed or blocked message"));
   return parts.join(" · ");
 };

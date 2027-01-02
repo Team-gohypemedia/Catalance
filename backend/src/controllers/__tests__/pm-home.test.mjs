@@ -3,7 +3,7 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 
-import { __resetPmHomeDepsForTests, __setPmHomeDepsForTests, getPmHome, getPmProjectHealth, isWaitingForViewer } from "../pm-home.controller.js";
+import { __resetPmHomeDepsForTests, __setPmHomeDepsForTests, countHomeEntries, getPmHome, getPmProjectHealth } from "../pm-home.controller.js";
 
 const NOW = new Date("2026-12-31T06:30:00.000Z");
 const DAY = 24 * 60 * 60 * 1000;
@@ -241,7 +241,7 @@ test("a PM sees all their own projects (not started ones too), sorted STUCK, LAT
       ["p4", "PAUSED"],
     ]
   );
-  assert.deepEqual(counts, { stuck: 1, late: 1, onTrack: 1, waitingForMe: 0, total: 4 });
+  assert.deepEqual(counts, { stuck: 1, late: 1, onTrack: 1, waitingForDecision: 0, waitingForMe: 0, total: 4 });
   assert.deepEqual(viewer, { isLead: false });
   assert.deepEqual(filters.managers, [], "only the lead gets the PM filter");
   assert.deepEqual(filters.clients, [{ id: "c2", name: "Kabir" }, { id: "c1", name: "Meera" }]);
@@ -267,7 +267,9 @@ test("the lead (admin) sees every project, can narrow to one PM, and gets the PM
   assert.deepEqual(all.rows.map((row) => row.projectId), ["p1", "p3", "p2", "p5", "p4"]);
   assert.deepEqual(all.viewer, { isLead: true });
   assert.deepEqual(all.filters.managers, [{ id: "pm1", name: "Asha" }, { id: "pm2", name: "Vikram" }]);
-  assert.equal(all.counts.waitingForMe, 0, "p3 waits on its own PM, not on the lead");
+  // round 7 (S1): projects waiting for a decision = every project in scope with an open AI decision (p3).
+  assert.equal(all.counts.waitingForDecision, 1);
+  assert.equal(all.counts.waitingForMe, 1, "the old name carries the same number");
   const p3 = all.rows.find((row) => row.projectId === "p3");
   assert.deepEqual(p3.manager, { id: "pm2", name: "Vikram", mode: "AI" });
   assert.equal(p3.health.waitingOn, "PM");
@@ -346,13 +348,29 @@ test("project health: the last 5 messages, oldest first, with who wrote them by 
   assert.equal(res.body.data.recentMessages[0].at, ago(4).toISOString());
 });
 
-test("waiting for my decision: the project waits on the PM, or the AI has an open decision for the PM while it waits on someone else", () => {
-  const pm = { viewerId: "pm1", isLead: false, managerId: "pm1" };
-  assert.equal(isWaitingForViewer({ health: { waitingOn: "PM", decisionsWaiting: 0 } }, pm), true);
-  assert.equal(isWaitingForViewer({ health: { waitingOn: "CLIENT", decisionsWaiting: 1 } }, pm), true, "a decision 3 days old while the client checks work");
-  assert.equal(isWaitingForViewer({ health: { waitingOn: "CLIENT", decisionsWaiting: 0 } }, pm), false);
-  // The lead (an admin) counts only decisions of projects they manage themselves, or that have no PM.
-  const lead = { viewerId: "admin1", isLead: true };
-  assert.equal(isWaitingForViewer({ project: { managerId: "pm1" }, health: { waitingOn: "EXPERT", decisionsWaiting: 2, managedBy: { pmId: "pm1" } } }, lead), false);
-  assert.equal(isWaitingForViewer({ project: { managerId: "admin1" }, health: { waitingOn: "EXPERT", decisionsWaiting: 2 } }, lead), true);
+// round 7 (S1): one meaning on Home, the AI page and Projects: projects (not decisions) with an open AI decision.
+test("round 7: waiting for a decision counts projects with an open AI decision, whoever the project waits on", () => {
+  const counts = countHomeEntries([
+    { health: { status: "STUCK", waitingOn: "PM", decisionsWaiting: 3 } },
+    { health: { status: "LATE", waitingOn: "CLIENT", decisionsWaiting: 1 } },
+    { health: { status: "ON_TRACK", waitingOn: "PM", decisionsWaiting: 0 }, note: "a part to confirm is not a decision" },
+    { health: { status: "ON_TRACK", waitingOn: "EXPERT", openIssues: { decisions: 2 } } },
+  ]);
+  assert.deepEqual(counts, { stuck: 1, late: 1, onTrack: 2, waitingForDecision: 3, waitingForMe: 3, total: 4 });
+});
+
+test("round 7: the Managed by filter lists AI and each project manager who runs a project by hand", async () => {
+  const all = (await home("admin1")).res.body.data;
+  assert.deepEqual(all.filters.managedBy, [{ id: "AI", name: "AI" }, { id: "pm1", name: "Asha" }], "Vikram only has the AI's project");
+  const ai = (await home("admin1", { managedBy: "AI" })).res.body.data;
+  assert.deepEqual(ai.rows.map((row) => row.projectId), ["p3"]);
+  assert.equal(ai.counts.total, 1, "the counts follow the filter, like the client and expert filters");
+  const asha = (await home("admin1", { managedBy: "pm1" })).res.body.data;
+  assert.deepEqual(asha.rows.map((row) => row.projectId), ["p1", "p2", "p5", "p4"]);
+  assert.ok(asha.rows.every((row) => row.manager.mode === "HUMAN" && row.manager.id === "pm1"));
+  const pmView = (await home("pm2", { managedBy: "AI" })).res.body.data;
+  assert.deepEqual(pmView.rows.map((row) => row.projectId), ["p3"], "a PM filters their own projects");
+  const nobody = (await home("pm2", { managedBy: "pm2" })).res.body.data;
+  assert.deepEqual(nobody.rows, []);
+  assert.deepEqual(nobody.filters.managedBy, [{ id: "AI", name: "AI" }], "the list comes from the PM's own projects");
 });

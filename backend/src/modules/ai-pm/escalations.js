@@ -288,6 +288,30 @@ export const lateWorkSignals = ({ aiProject = null, phases = [], tasks = [], now
   return { tasks: lateTasks, phases: latePhases, keys };
 };
 
+/**
+ * Round 7 (S2): what an OPEN late work decision lists and stays open for. The signals above decide when a
+ * decision opens (running parts, Rules taskLateDays); once open it also keeps every other open task past its
+ * due date in a part the client has not approved (pastDueTasks: the rule of the client's update and of the
+ * project pages), so it never says "Nothing is late any more" while a task is late. It closes only when each
+ * late task is done or its date moved to a day that has not passed.
+ * → the signals shape { tasks, phases, keys } (tasks once each, oldest due date first)
+ */
+export const openLateWork = ({ signals = null, phases = [], tasks = [], now } = {}) => {
+  const base = signals || { tasks: [], phases: [], keys: [] };
+  const listed = new Set(base.tasks.map((task) => task.id));
+  const names = new Map(phases.map((phase) => [phase.id, phase.name]));
+  const more = pastDueTasks({ phases, tasks, now })
+    .filter((task) => !listed.has(task.id))
+    .map((task) => ({ ...task, phaseName: names.get(task.phaseId) || null }));
+  if (!more.length) return base;
+  const all = [...base.tasks, ...more].sort((a, b) => toTime(a.dueDate) - toTime(b.dueDate));
+  return {
+    tasks: all,
+    phases: base.phases,
+    keys: [...all.map((task) => lateSignalKey("task", task.id, task.dueDate)), ...base.phases.map((phase) => lateSignalKey("phase", phase.id, phase.dueDate))],
+  };
+};
+
 /** The project's one late work decision (WORK_SLIPPING), listing every late task and phase. */
 export const lateWorkEscalation = ({ projectTitle, signals, dedupeKey }) => {
   const title = projectTitle || "this project";

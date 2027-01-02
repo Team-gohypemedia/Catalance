@@ -58,9 +58,12 @@ import { ClientProfileDialog, ProjectBriefDialog } from "@/modules/project-manag
 import { ProjectHealthCard } from "@/modules/project-manager/components/project/ProjectHealthCard";
 import { ManagerHistoryList } from "@/modules/project-manager/components/project/ManagerHistoryList";
 import { AssignPmDialog } from "@/modules/project-manager/components/assign/AssignPmDialog";
+import { canAssignPm } from "@/modules/project-manager/lib/pm-assign"; // round 7 (S3)
+import { clientPagePath, expertPagePath } from "@/modules/project-manager/services/pm-people-api"; // round 7 (S3)
 import { GiveBackToAiButton } from "@/modules/project-manager/components/assign/GiveBackToAiButton";
 import { aiPmApi } from "@/modules/project-manager/services/ai-pm-api";
 import { defaultSopTaskRole } from "@/shared/lib/sop-task-roles";
+import { partBlockers } from "@/shared/lib/project-attention"; // round 7 (S1)
 import {
   AI_MANAGER_LABEL,
   managedByText,
@@ -94,7 +97,6 @@ const ProjectDetailsPage = () => {
   const [messageScope, setMessageScope] = useState("BOTH");
   const [pendingFile, setPendingFile] = useState(null);
   const [uploading, setUploading] = useState(false);
-  const [sopBusy, setSopBusy] = useState(false);
   const [clientProfileOpen, setClientProfileOpen] = useState(false);
   const [freelancerProfileOpen, setFreelancerProfileOpen] = useState(false);
   const [projectSummaryOpen, setProjectSummaryOpen] = useState(false);
@@ -372,31 +374,7 @@ const ProjectDetailsPage = () => {
     setProjectSummaryOpen(true);
   };
 
-  const handleApproveSop = async () => {
-    try {
-      setSopBusy(true);
-      await pmApi.approveSop(authFetch, projectId);
-      toast.success("Work plan approved and released.");
-      refreshDetails();
-    } catch (err) {
-      toast.error(err.message || "The work plan could not be approved.");
-    } finally {
-      setSopBusy(false);
-    }
-  };
-
-  const handleHoldSop = async () => {
-    try {
-      setSopBusy(true);
-      await pmApi.holdSop(authFetch, projectId);
-      toast.success("Work plan paused.");
-      refreshDetails();
-    } catch (err) {
-      toast.error(err.message || "The work plan could not be paused.");
-    } finally {
-      setSopBusy(false);
-    }
-  };
+  // round 7 (S2): no "approve / pause the work plan" (user decision: no project manager approval of the plan).
 
   const handleApproveTask = async (taskId, phaseId) => {
     const taskKey = `${phaseId}-${taskId}`;
@@ -690,7 +668,34 @@ const ProjectDetailsPage = () => {
     };
   }, [sopTaskRows]);
 
+  // round 7 (S1): one blocker for the whole plan, the same person Home and the Overview name
+  // (src/shared/lib/project-attention.js). The server's health decides; the page's own task rows only
+  // when there is none. Later parts wait for the current part; earlier parts block nothing.
+  const planHealth = healthResource.data?.health || null;
+  const hasExpertHired = Boolean(freelancerProfile);
+  const planBlockers = useMemo(() => {
+    const sopPhases = Array.isArray(sopTemplate?.phases) ? sopTemplate.phases : [];
+    const phaseOrder = (sopPhases.length ? sopPhases.map((phase) => phase?.id) : milestoneRows.map((milestone) => milestone.phase))
+      .map((id) => String(id ?? "").trim())
+      .filter(Boolean);
+    return partBlockers({ phaseOrder, health: planHealth, rows: sopTaskRows, hasExpert: hasExpertHired });
+  }, [sopTemplate?.phases, milestoneRows, planHealth, sopTaskRows, hasExpertHired]);
+
   const phaseInsightRows = useMemo(() => {
+    const blockerNames = {
+      CLIENT: assigneeNames.CLIENT,
+      EXPERT: hasExpertHired ? assigneeNames.FREELANCER : "No expert yet",
+      PM: assigneeNames.PROJECT_MANAGER,
+    };
+    const blockerNotes = {
+      CLIENT: "This part waits for the client: an approval, a payment or something they must send.",
+      EXPERT: "This part waits for the expert's work.",
+      PM: hasExpertHired ? "This part waits for the project manager." : "This part waits for the project manager to hire an expert.",
+    };
+    const currentMilestone = milestoneRows.find((milestone) => String(milestone.phase ?? "") === String(planBlockers.currentPhaseId ?? ""));
+    const currentPartName = currentMilestone
+      ? String(currentMilestone.title || "").trim() || `Part ${currentMilestone.phase}`
+      : "";
     const tasksByPhase = sopTaskRows.reduce((acc, task) => {
       const phaseKey = String(task.phaseId || "");
       if (!acc[phaseKey]) acc[phaseKey] = [];
@@ -710,24 +715,26 @@ const ProjectDetailsPage = () => {
       // Everyone this part waits on, by the shared rule: a done task that is not checked waits on the
       // client; a task still to do waits on its lead. Both are named when both hold, so the part never
       // blames only one side.
+      // round 7 (S1): "Blocked by" names one person, from planBlockers (the same as Home and the Overview).
       let stuckOn = "Nothing";
       let stuckNote = "All tasks in this part are clear.";
-      const blockers = [];
       const notes = [];
       if (completedPendingVerification.length > 0) {
-        blockers.push(clientProfile.clientName || "Client");
         notes.push(`${completedPendingVerification.length} ${completedPendingVerification.length === 1 ? "task is" : "tasks are"} done and waiting for a check by the client.`);
       }
       if (pendingTasks.length > 0) {
-        pendingLeads.forEach((name) => {
-          if (!blockers.includes(name)) blockers.push(name);
-        });
-        notes.push(`${pendingTasks.length} ${pendingTasks.length === 1 ? "task" : "tasks"} still to do in this part.`);
+        notes.push(`${pendingTasks.length} ${pendingTasks.length === 1 ? "task" : "tasks"} still to do in this part${pendingLeads.length ? ` (${pendingLeads.join(", ")})` : ""}.`);
       }
-      if (blockers.length > 0 || notes.length > 0) {
-        const preview = blockers.slice(0, 2).join(", ");
-        stuckOn = blockers.length > 2 ? `${preview} +${blockers.length - 2}` : preview || "The people on this part";
-        stuckNote = notes.join(" ");
+      const part = planBlockers.parts[phaseKey] || null;
+      if (part?.state === "current" && part.party) {
+        stuckOn = blockerNames[part.party] || "The people on this part";
+        stuckNote = notes.join(" ") || blockerNotes[part.party] || "";
+      } else if (part?.state === "later" && currentPartName) {
+        stuckOn = currentPartName;
+        stuckNote = `This part starts after "${currentPartName}" is done.${notes.length ? ` ${notes.join(" ")}` : ""}`;
+      } else if (notes.length) {
+        stuckOn = "Nobody right now"; // round 7: not "Nothing" beside open tasks
+        stuckNote = notes.join(" "); // open tasks, but the project waits on nobody (not started, paused)
       }
 
       return {
@@ -740,7 +747,7 @@ const ProjectDetailsPage = () => {
         verifierName: clientProfile.clientName || "Client",
       };
     });
-  }, [milestoneRows, sopTaskRows, clientProfile.clientName]);
+  }, [milestoneRows, sopTaskRows, clientProfile.clientName, assigneeNames, hasExpertHired, planBlockers]);
 
   useEffect(() => {
     if (phaseInsightRows.length === 0) {
@@ -986,7 +993,7 @@ const ProjectDetailsPage = () => {
             onInviteExpert={inviteExpert}
             onEscalate={() => setEscalateOpen(true)}
             onCopyId={handleCopyId}
-            onAssignPm={() => setAssignOpen(true)}
+            onAssignPm={canAssignPm(user) ? () => setAssignOpen(true) : undefined /* round 7 (S3): only an admin */}
             isPaused={isPaused}
             isFinished={isFinished}
             hasExpert={Boolean(freelancerProfile)}
@@ -1055,6 +1062,8 @@ const ProjectDetailsPage = () => {
             clientCompany={clientCompany}
             clientAvatar={clientProfile.avatar || ""}
             onClientProfile={handleViewClientProfile}
+            clientPageHref={clientProfile.id ? clientPagePath(clientProfile.id) : "" /* round 7 (S3) */}
+            expertPageHref={freelancerProfile?.id ? expertPagePath(freelancerProfile.id) : "" /* round 7 (S3) */}
             expert={freelancerProfile}
             expertHistory={freelancerAssignmentHistory}
             onExpertProfile={handleViewFreelancerProfile}
@@ -1083,10 +1092,6 @@ const ProjectDetailsPage = () => {
           <TabIntro value="work-plan" />
           <WorkPlanPanel
             projectId={projectId}
-            planApproved={Boolean(project.isSopApprovedByPM)}
-            sopBusy={sopBusy}
-            onApproveSop={handleApproveSop}
-            onHoldSop={handleHoldSop}
             onEditPlan={() => setSopEditorOpen(true)}
             phaseRows={phaseInsightRows}
             completedPhases={completedPhases}

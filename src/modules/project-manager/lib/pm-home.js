@@ -4,6 +4,7 @@
 // Pure, so node:test covers it (src/shared/lib/__tests__/pm-home.test.mjs).
 
 import { formatDateIST } from "./pm-plain.js";
+import { expertLoadInfo } from "../services/pm-people-api.js"; // round 7 (S1): the limit the admin sets
 
 const MINUTE_MS = 60 * 1000;
 const SOON_MS = 30 * MINUTE_MS;
@@ -153,12 +154,16 @@ const CHIPS = {
 /** The chip for health.status: red Stuck, amber Late, green On track, grey Paused or Finished. */
 export const healthChip = (status) => CHIPS[upper(status)] || { label: "Not known", tone: "grey" };
 
-/** The four counts at the top, in order. `key` is the field in counts, `status` the filter it sets. */
+/**
+ * The four counts at the top, in order. `key` is the field in counts (`oldKey` an older server's name for it),
+ * `status` the filter it sets. round 7 (S1): the fourth counts projects with an open AI decision, the same
+ * number as the AI page and the Projects list (src/shared/lib/project-attention.js).
+ */
 export const HOME_COUNT_CARDS = [
   { status: "STUCK", key: "stuck", label: "Stuck", tone: "red" },
   { status: "LATE", key: "late", label: "Late", tone: "amber" },
   { status: "ON_TRACK", key: "onTrack", label: "On track", tone: "green" },
-  { status: "WAITING_FOR_ME", key: "waitingForMe", label: "Waiting for my decision", tone: "blue" },
+  { status: "WAITING_FOR_ME", key: "waitingForDecision", oldKey: "waitingForMe", label: "Projects waiting for a decision", tone: "blue" },
 ];
 
 const toCount = (value) => {
@@ -169,7 +174,9 @@ const toCount = (value) => {
 /** The number on a count card (0 when the API left it out). */
 export const countFor = (counts, status) => {
   const card = HOME_COUNT_CARDS.find((entry) => entry.status === upper(status));
-  return card ? toCount(counts?.[card.key]) : 0;
+  if (!card) return 0;
+  const value = counts?.[card.key] ?? (card.oldKey ? counts?.[card.oldKey] : undefined);
+  return toCount(value);
 };
 
 /** Clicking a count sets its filter; clicking the active one clears it (""). */
@@ -236,6 +243,24 @@ export const managedByText = (row, viewerId) => {
   return you ? `${name} (you)` : name;
 };
 
+/**
+ * round 7 (S1): the warning chip when the project's expert is at or over the limit the admin sets
+ * (Admin → Freelancer Limits, else the default; backend lib/expert-load.js): { text, tone, help }, or null.
+ * "Expert has 6 active projects (limit 5)". Only a warning: nothing is blocked.
+ */
+export const expertLoadWarning = (load) => {
+  const info = expertLoadInfo(load);
+  if (!info?.warning) return null;
+  return {
+    text: `Expert has ${plural(info.active, "active project", "active projects")}${info.limit !== null ? ` (limit ${info.limit})` : ""}`,
+    tone: info.tone,
+    help:
+      info.tone === "red"
+        ? "The expert runs more projects than the limit the admin set. Check they have time for this one."
+        : "The expert is at the limit of active projects the admin set. Check they have time for this one.",
+  };
+};
+
 /** "3 unread messages", or "" when there are none. */
 export const unreadText = (count) => {
   const unread = toCount(count);
@@ -264,6 +289,7 @@ export const homeRowView = (row, viewerId) => {
     managedBy: managedByText(row, viewerId),
     managerId: row?.manager?.id ?? health?.managedBy?.pmId ?? null,
     unread: unreadText(row?.unreadMessages),
+    expertLoad: expertLoadWarning(row?.expertLoad), // round 7 (S1)
   };
 };
 
@@ -311,7 +337,7 @@ export const homeEmptyState = ({ counts, status, hasOtherFilters = false } = {})
     return { title: "No project is on track right now.", text: "Look at the stuck and late projects first.", action: "show-all" };
   }
   if (wanted === "WAITING_FOR_ME") {
-    return { title: "Nothing waits for your decision.", text: onTrackLine, action: "show-all" };
+    return { title: "No project is waiting for a decision.", text: onTrackLine, action: "show-all" };
   }
   return { title: "No projects to show", text: "", action: wanted ? "show-all" : "" };
 };

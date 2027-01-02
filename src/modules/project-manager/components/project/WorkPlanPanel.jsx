@@ -1,12 +1,11 @@
-// "Work plan" tab of the PM project page: whether the plan is live, the parts of the work (one
-// accordion item per part, PhaseAccordionItem) and all tasks with plain filters. Every action is the
-// page's own handler (approve / pause the plan, approve a part, approve or hold a task).
+// "Work plan" tab of the PM project page: the plan is active, the parts of the work (one accordion item
+// per part, PhaseAccordionItem) and all tasks with plain filters. Every action is the page's own handler
+// (approve a part, approve or hold a task).
+// Round 7 (S2, user decision): no project manager approval of the plan. The client and the expert see it
+// and start their tasks when the client pays, so there is no "approve and release" or "pause" here.
 import { useEffect, useMemo, useState } from "react";
 import PropTypes from "prop-types";
-import AlertTriangle from "lucide-react/dist/esm/icons/alert-triangle";
 import CircleCheck from "lucide-react/dist/esm/icons/circle-check";
-import Loader2 from "lucide-react/dist/esm/icons/loader-2";
-import Lock from "lucide-react/dist/esm/icons/lock";
 import Pencil from "lucide-react/dist/esm/icons/pencil";
 import Sparkles from "lucide-react/dist/esm/icons/sparkles";
 import { Accordion } from "@/components/ui/accordion";
@@ -61,10 +60,6 @@ TaskActions.propTypes = {
 
 export function WorkPlanPanel({
   projectId,
-  planApproved,
-  sopBusy = false,
-  onApproveSop,
-  onHoldSop,
   onEditPlan,
   phaseRows,
   completedPhases,
@@ -97,44 +92,27 @@ export function WorkPlanPanel({
   const visibleRows = showAll ? filteredRows : filteredRows.slice(0, TASK_PREVIEW);
 
   const money = useMemo(() => {
+    // Round 7 (S2): a part's amount is null while the project's payment plan is not known (no price or expert
+    // yet): then no money line at all, never "worth ₹0".
+    const known = phaseRows.some((row) => typeof row.amount === "number");
     const done = phaseRows.filter((row) => ["Approved", "Completed", "Paid"].includes(row.status));
     const sum = (rows) => rows.reduce((total, row) => total + Number(row.amount || 0), 0);
-    return { done: sum(done), left: sum(phaseRows) - sum(done) };
+    return { known, done: sum(done), left: sum(phaseRows) - sum(done) };
   }, [phaseRows]);
 
   const chips = [totalSummary, ...roleRows];
 
   return (
     <div className="space-y-6">
-      {planApproved ? (
-        <div className="flex flex-col gap-3 rounded-2xl border border-border/70 bg-card p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3">
-            <CircleCheck className="mt-0.5 size-5 shrink-0 text-emerald-600" aria-hidden="true" />
-            <div>
-              <h3 className="text-sm font-semibold text-foreground">Work plan is live: the client and expert can see it</h3>
-              <p className="mt-0.5 text-xs text-muted-foreground">Pause it if you need to change something before they go on.</p>
-            </div>
-          </div>
-          <Button type="button" variant="outline" className="rounded-full" disabled={sopBusy} onClick={onHoldSop}>
-            {sopBusy ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Lock className="size-4" aria-hidden="true" />}
-            Pause work plan
-          </Button>
+      <div className="flex items-start gap-3 rounded-2xl border border-border/70 bg-card p-4 shadow-xs">
+        <CircleCheck className="mt-0.5 size-5 shrink-0 text-emerald-600" aria-hidden="true" />
+        <div>
+          <h3 className="text-sm font-semibold text-foreground">Work plan is active</h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            The client and the expert see this plan. They start their tasks once the client pays. You can still edit it.
+          </p>
         </div>
-      ) : (
-        <div className="flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50/60 p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between dark:border-amber-500/30 dark:bg-amber-500/10">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" aria-hidden="true" />
-            <div>
-              <h3 className="text-sm font-semibold text-foreground">The work plan is waiting for your approval</h3>
-              <p className="mt-0.5 text-xs text-muted-foreground">The client and the expert can&apos;t start until you approve it.</p>
-            </div>
-          </div>
-          <Button type="button" className="rounded-full" disabled={sopBusy} onClick={onApproveSop}>
-            {sopBusy ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <CircleCheck className="size-4" aria-hidden="true" />}
-            Approve and release the plan
-          </Button>
-        </div>
-      )}
+      </div>
 
       <section aria-labelledby="pm-parts-title" className="space-y-4 rounded-2xl border border-border/70 bg-card p-4 shadow-xs sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -146,7 +124,7 @@ export function WorkPlanPanel({
               {phaseRows.length} {phaseRows.length === 1 ? "part" : "parts"} · {completedPhases} done ·{" "}
               {Math.max(phaseRows.length - completedPhases, 0)} to go
             </p>
-            {phaseRows.length > 0 ? (
+            {phaseRows.length > 0 && money.known ? (
               <p className="mt-0.5 text-xs text-muted-foreground">
                 Done parts are worth {formatRupees(money.done)} · parts still to do {formatRupees(money.left)}
               </p>
@@ -330,10 +308,6 @@ export function WorkPlanPanel({
 
 WorkPlanPanel.propTypes = {
   projectId: PropTypes.string.isRequired,
-  planApproved: PropTypes.bool.isRequired,
-  sopBusy: PropTypes.bool,
-  onApproveSop: PropTypes.func.isRequired,
-  onHoldSop: PropTypes.func.isRequired,
   onEditPlan: PropTypes.func.isRequired,
   phaseRows: PropTypes.arrayOf(PropTypes.object).isRequired,
   completedPhases: PropTypes.number.isRequired,

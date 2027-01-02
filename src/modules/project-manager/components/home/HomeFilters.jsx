@@ -1,5 +1,6 @@
 // The filters above the Home list: search (waits 300 ms after the last key), client, expert,
-// project manager (only for the lead PM) and status. The page keeps them in the URL query.
+// project manager (only for the lead PM), managed by (AI or a project manager; round 7) and status.
+// The page keeps them in the URL query.
 import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import Search from "lucide-react/dist/esm/icons/search";
@@ -70,6 +71,7 @@ export const HomeFilters = ({
   clientOptions,
   expertOptions,
   managerOptions,
+  managedByOptions = [],
   showManager,
   showClear,
   onSearch,
@@ -129,6 +131,15 @@ export const HomeFilters = ({
           onChange={(value) => onChange({ managerId: value })}
         />
       ) : null}
+      {managedByOptions.length ? (
+        <FilterSelect
+          id="home-managed-by-filter"
+          label="Managed by"
+          value={filters.managedBy || ""}
+          options={managedByOptions}
+          onChange={(value) => onChange({ managedBy: value })}
+        />
+      ) : null}
       <FilterSelect
         id="home-status-filter"
         label="Status"
@@ -152,11 +163,13 @@ HomeFilters.propTypes = {
     clientId: PropTypes.string,
     expertId: PropTypes.string,
     managerId: PropTypes.string,
+    managedBy: PropTypes.string,
     q: PropTypes.string,
   }).isRequired,
   clientOptions: PropTypes.array.isRequired,
   expertOptions: PropTypes.array.isRequired,
   managerOptions: PropTypes.array.isRequired,
+  managedByOptions: PropTypes.array,
   showManager: PropTypes.bool,
   showClear: PropTypes.bool,
   onSearch: PropTypes.func.isRequired,

@@ -20,10 +20,11 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
-const Stat = ({ label, value }) => (
+const Stat = ({ label, value, note = "" }) => (
   <div className="rounded-2xl border border-border/60 bg-card p-4">
     <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">{label}</p>
     <p className="mt-1 text-2xl font-semibold text-foreground">{value}</p>
+    {note ? <p className="mt-0.5 text-xs text-muted-foreground">{note}</p> : null}
   </div>
 );
 
@@ -87,7 +88,12 @@ const AiPmPage = () => {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="Running projects" value={counts.activeProjects ?? "-"} />
         <Stat label="All AI projects" value={counts.totalProjects ?? "-"} />
-        <Stat label="Need your decision" value={counts.openEscalations ?? "-"} />
+        {/* round 7 (S1): projects, the same number as Home; the decisions themselves are the note. */}
+        <Stat
+          label="Projects waiting for a decision"
+          value={counts.projectsWaitingForDecision ?? "-"}
+          note={Number.isFinite(Number(counts.openEscalations)) ? `${counts.openEscalations} ${Number(counts.openEscalations) === 1 ? "decision" : "decisions"} in all` : ""}
+        />
         <Stat label="Drafts to check" value={counts.draftsWaiting ?? "-"} />
       </div>
 

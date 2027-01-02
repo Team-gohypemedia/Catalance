@@ -149,11 +149,17 @@ test("pickNextStep: no expert links to the marketplace invite", () => {
   assert.equal(step({ details: baseDetails({ rest: { freelancerProfile: null } }), hasExpert: true }).key, "idle");
 });
 
-test("pickNextStep: a work plan that is not approved opens the editor", () => {
+test("pickNextStep: round 7: a work plan the PM never approved is not a next step (no PM approval of the plan)", () => {
   const result = step({ details: baseDetails({ project: { isSopApprovedByPM: false } }), record: baseRecord() });
-  assert.equal(result.key, "approve-plan");
-  assert.equal(result.title, "Check and approve the work plan");
-  assert.equal(result.action.kind, "sop-editor");
+  assert.equal(result.key, "idle");
+  assert.doesNotMatch(JSON.stringify(result), /approve the work plan|can't start until you approve/i);
+  assert.equal("planApproved" in readProjectFacts({ details: baseDetails({ project: { isSopApprovedByPM: false } }) }), false);
+  // A part waiting for the PM's check still comes up with the flag off.
+  const part = step({
+    details: baseDetails({ project: { isSopApprovedByPM: false }, rest: { milestones: milestones(["Completed", "Pending Approval", "Locked", "Locked"]) } }),
+    record: baseRecord(),
+  });
+  assert.equal(part.key, "check-part");
 });
 
 test("pickNextStep: a part waiting for the PM's check comes before a payment", () => {
@@ -301,7 +307,7 @@ test("pickNextStep: no reply from the expert comes right after a dispute and a p
     daysWaiting: 3,
     reason: "Waiting on the expert: 4 tasks are still to do.",
   });
-  // Before "approve the work plan" and "a part waiting for your check".
+  // Before "a part waiting for your check".
   const result = step({
     details: baseDetails({
       project: { isSopApprovedByPM: false },
@@ -417,7 +423,7 @@ test("pickNextStep: late tasks open the work plan", () => {
 
 test("pickNextStep: on track health keeps the old order; no health is the old behaviour", () => {
   const onTrack = step({ details: baseDetails({ project: { isSopApprovedByPM: false } }), record: baseRecord(), health: health() });
-  assert.equal(onTrack.key, "approve-plan");
+  assert.equal(onTrack.key, "idle"); // round 7 (S2): no plan approval step
   const paused = step({ details: baseDetails(), record: baseRecord(), health: health({ status: "PAUSED" }) });
   assert.equal(paused.key, "idle");
   assert.equal(step({ details: baseDetails(), record: baseRecord(), health: null }).key, "idle");

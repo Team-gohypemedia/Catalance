@@ -10,8 +10,11 @@
 //   - LATE: an open task is past its due date. ON_TRACK: neither.
 //   - Who we wait on: a task not done waits on its lead role (the SOP task's assignedRole, else the default
 //     in src/shared/lib/sop-task-roles.js, today the expert); a task done but not checked waits on the client; an
-//     open AI decision or a part waiting for the PM's confirmation waits on the PM. The project waits on
-//     the party with the oldest open item, late items first.
+//     open AI decision or a part waiting for the PM's confirmation waits on the PM.
+//     round 7 (S1): which party the project waits on is src/shared/lib/project-attention.js pickBlocker, the
+//     one rule of Home, the Overview and the Work plan: the current part (the first with open work) waits on
+//     the client (its approval, payment, a client step or input), else the expert, else the PM. Within that
+//     party the oldest item, late items first, gives the wait.
 //   - Tasks: the SOP tasks (customSop, else the service template) with done / checked from
 //     Project.completedTasks / verifiedTasks, merged with the AI's AiPmTask rows when the AI runs on the
 //     project (done when either says so). The merge rule is agent A's mergeTaskState (ai-pm/task-sync.js),
@@ -38,6 +41,7 @@ import { SENDER_KIND, resolveChatSenderKind } from "../../lib/chat-sender-kind.j
 import { atIst, istDateKey } from "../ai-pm/clock.js";
 import { mergeTaskState, taskKeySet } from "../ai-pm/task-sync.js";
 import { phaseLeadRole as sharedPhaseLeadRole, projectSop as sharedProjectSop, sopTaskLeadRole } from "../ai-pm/task-roles.js";
+import { pickBlocker } from "../../../../src/shared/lib/project-attention.js"; // round 7 (S1)
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -56,7 +60,7 @@ export const PARTY = Object.freeze({ CLIENT: "CLIENT", EXPERT: "EXPERT", PM: "PM
 export const RUNNING_PROJECT_STATUSES = Object.freeze(["IN_PROGRESS", "AWAITING_PAYMENT"]);
 const NOT_STARTED_STATUSES = new Set(["DRAFT", "OPEN"]);
 // Items whose own start counts even when the party is active elsewhere ("an approval pending 48 hours").
-const APPROVAL_KINDS = new Set(["check", "approval", "decision", "confirm"]);
+const APPROVAL_KINDS = new Set(["check", "approval", "payment", "decision", "confirm"]);
 // Notices project.controller.js sends when the expert ticks a task done or the client checks one.
 export const TASK_NOTICE_TYPES = Object.freeze(["task_completed", "task_verified", "task_unverified"]);
 const LATE_LIST_LIMIT = 5;
@@ -250,10 +254,12 @@ export const mergeTaskLists = ({ sop, completedTasks, verifiedTasks, aiTasks = [
 // ---- who the project waits on ----------------------------------------------------------------------------
 
 /**
- * Every open item: [{ party, kind, since, late, dueDate, title, position }].
+ * Every open item: [{ party, kind, since, late, dueDate, title, position, phaseId }].
  * kind: "task" (not done), "no_expert" (an expert task with no expert hired: the PM's), "check" (done, not
- * checked), "approval" (an AI part waiting for the client's approval), "decision" (an open AI decision),
- * "confirm" (a part the client approved, waiting for the PM's confirmation).
+ * checked), "approval" (an AI part waiting for the client's approval), "payment" (an AI part waiting for the
+ * client's installment), "decision" (an open AI decision), "confirm" (a part the client approved, waiting
+ * for the PM's confirmation). phaseId: the SOP part of a task, approval or payment; null for decisions,
+ * confirmations and AI tasks outside the plan (round 7: pickBlocker reads it).
  */
 export const buildOpenItems = ({ tasks = [], decisions = [], aiPhases = [], hasExpert = true, now = new Date() } = {}) => {
   const items = [];
@@ -267,7 +273,7 @@ export const buildOpenItems = ({ tasks = [], decisions = [], aiPhases = [], hasE
       if (task.verified || task.held) continue;
       const party = partyOf(task, PARTY.CLIENT);
       if (party === PARTY.CLIENT) {
-        items.push({ party, kind: "check", since: task.doneAt || null, late: false, dueDate: null, title: task.title, position: task.position });
+        items.push({ party, kind: "check", since: task.doneAt || null, late: false, dueDate: null, title: task.title, position: task.position, phaseId: task.phaseId || null });
       } else if (party !== PARTY.NONE) {
         // The client asked for a change on finished work: the expert's to redo, from when that was asked.
         items.push({
@@ -278,6 +284,7 @@ export const buildOpenItems = ({ tasks = [], decisions = [], aiPhases = [], hasE
           dueDate: task.dueDate || null,
           title: task.title,
           position: task.position,
+          phaseId: task.phaseId || null,
         });
       }
       continue;
@@ -294,17 +301,23 @@ export const buildOpenItems = ({ tasks = [], decisions = [], aiPhases = [], hasE
       dueDate: task.dueDate || null,
       title: task.title,
       position: task.position,
+      phaseId: task.phaseId || null,
     });
   }
   for (const decision of asArray(decisions)) {
-    items.push({ party: PARTY.PM, kind: "decision", since: toDate(decision?.createdAt), late: false, dueDate: null, title: text(decision?.title), position: null });
+    items.push({ party: PARTY.PM, kind: "decision", since: toDate(decision?.createdAt), late: false, dueDate: null, title: text(decision?.title), position: null, phaseId: null });
   }
   for (const phase of asArray(aiPhases)) {
+    const phaseId = text(phase?.sopPhaseId) || null;
     if (upper(phase?.paymentStepStatus) === "READY_FOR_PM") {
-      items.push({ party: PARTY.PM, kind: "confirm", since: toDate(phase.clientApprovedAt) || toDate(phase.updatedAt), late: false, dueDate: null, title: text(phase.name), position: null });
+      items.push({ party: PARTY.PM, kind: "confirm", since: toDate(phase.clientApprovedAt) || toDate(phase.updatedAt), late: false, dueDate: null, title: text(phase.name), position: null, phaseId: null });
     }
     if (upper(phase?.status) === "AWAITING_APPROVAL") {
-      items.push({ party: PARTY.CLIENT, kind: "approval", since: toDate(phase.approvalRequestedAt) || toDate(phase.updatedAt), late: false, dueDate: null, title: text(phase.name), position: null });
+      items.push({ party: PARTY.CLIENT, kind: "approval", since: toDate(phase.approvalRequestedAt) || toDate(phase.updatedAt), late: false, dueDate: null, title: text(phase.name), position: null, phaseId });
+    }
+    // round 7 (S1): the next part waits for the client's installment (no tasks go out): the client's step.
+    if (upper(phase?.status) === "AWAITING_PAYMENT") {
+      items.push({ party: PARTY.CLIENT, kind: "payment", since: toDate(phase.updatedAt), late: false, dueDate: null, title: text(phase.name), position: null, phaseId });
     }
   }
   return items;
@@ -341,7 +354,7 @@ const joinList = (parts) => {
 };
 
 const countKinds = (items) => {
-  const counts = { task: 0, late: 0, no_expert: 0, check: 0, approval: 0, decision: 0, confirm: 0 };
+  const counts = { task: 0, late: 0, no_expert: 0, check: 0, approval: 0, payment: 0, decision: 0, confirm: 0 };
   for (const item of items) {
     counts[item.kind] = (counts[item.kind] || 0) + 1;
     if (item.late) counts.late += 1;
@@ -356,6 +369,7 @@ const owedWords = (party, items) => {
   if (party === PARTY.CLIENT) {
     if (c.check) parts.push(`${plural(c.check, "finished task")} ${c.check === 1 ? "needs" : "need"} their check`);
     if (c.approval) parts.push(`${plural(c.approval, "part")} ${c.approval === 1 ? "needs" : "need"} their approval`);
+    if (c.payment) parts.push(`${plural(c.payment, "part")} ${c.payment === 1 ? "waits" : "wait"} for their payment`);
     if (c.task) parts.push(`${plural(c.task, "task")} ${c.task === 1 ? "is" : "are"} theirs to do`);
   } else if (party === PARTY.EXPERT) {
     if (c.task) parts.push(`${plural(c.task, "task")} to do${c.late ? `, ${c.late} of them late` : ""}`);
@@ -431,6 +445,17 @@ export const managedByOf = ({ ai = null, manager = null, humanPm = null, takeove
 };
 
 /**
+ * Tasks done of all tasks, over the one merged list: the SOP tasks (the AI's extra tasks are open work, not
+ * counted), done when either side says so (task-sync.js mergeTaskState). The count Home, the project page,
+ * the AI page and the AI list all show. → { total, done, percent }
+ */
+export const taskProgress = (tasks = []) => {
+  const counted = asArray(tasks).filter((task) => task && !task.extra);
+  const done = counted.filter((task) => task.done).length;
+  return { total: counted.length, done, percent: counted.length ? Math.round((done / counted.length) * 100) : 0 };
+};
+
+/**
  * The Health of one project. Pure: everything it needs is in `input`.
  *
  * @param input.project      { id, title, status, timeline, createdAt, customSop, completedTasks, verifiedTasks }
@@ -464,9 +489,7 @@ export const computeProjectHealth = (input = {}, { now = new Date() } = {}) => {
   const running = !NOT_STARTED_STATUSES.has(rawStatus) && rawStatus !== "PAUSED" && rawStatus !== "COMPLETED";
   const startedAt = toDate(input.startedAt) || toDate(project.createdAt);
   // The count is the SOP list (as on the project page); the AI's extra tasks are open work, not counted.
-  const counted = tasks.filter((task) => !task.extra);
-  const total = counted.length;
-  const done = counted.filter((task) => task.done).length;
+  const { total, done, percent } = taskProgress(tasks);
   const lateTasks = running
     ? tasks
         .filter((task) => !task.done && !task.held && !task.cancelled && isPastDue(task.dueDate, at))
@@ -477,7 +500,7 @@ export const computeProjectHealth = (input = {}, { now = new Date() } = {}) => {
   const tail = {
     tasks: { total, done, late: lateTasks.length },
     lateTasks: lateTasks.slice(0, LATE_LIST_LIMIT).map((task) => ({ title: task.title, dueDate: iso(task.dueDate), role: task.role })),
-    progressPercent: total ? Math.round((done / total) * 100) : 0,
+    progressPercent: percent,
     endDate: iso(projectEndDate({ project, ai: input.ai, aiPhases, sop, startedAt })),
     openIssues: { disputes, decisions: decisions.length, total: disputes + decisions.length },
     decisionsWaiting: decisions.length,
@@ -490,6 +513,8 @@ export const computeProjectHealth = (input = {}, { now = new Date() } = {}) => {
     waitingOn: waiting?.party || PARTY.NONE,
     waitingSince: waiting ? iso(waiting.since) : null,
     daysWaiting: waiting?.days || 0,
+    // round 7 (S1): the part that names who blocks (the Work plan shows the same person on it); null for none.
+    currentPartId: waiting?.currentPartId || null,
     ...tail,
     silent: waiting?.silent || null,
     managedBy,
@@ -500,7 +525,9 @@ export const computeProjectHealth = (input = {}, { now = new Date() } = {}) => {
   if (!running) return shape(HEALTH_STATUS.ON_TRACK, "Not started yet: the client has not hired and paid an expert.");
 
   const items = buildOpenItems({ tasks, decisions, aiPhases, hasExpert: Boolean(input.expert?.id), now: at });
-  const top = pickWaitingItem(items, startedAt);
+  // round 7 (S1): one rule names who blocks (project-attention.js); the wait is that party's oldest item.
+  const blocker = pickBlocker(items, { phaseOrder: asArray(sop?.phases).map((phase) => text(phase?.id)) });
+  const top = blocker ? pickWaitingItem(blocker.items, startedAt) : null;
   if (!top) {
     return shape(
       HEALTH_STATUS.ON_TRACK,
@@ -520,12 +547,13 @@ export const computeProjectHealth = (input = {}, { now = new Date() } = {}) => {
   const stuck = waitedMs >= STUCK_AFTER_HOURS * HOUR_MS || Boolean(silent?.flagged);
   const status = stuck ? HEALTH_STATUS.STUCK : lateTasks.length ? HEALTH_STATUS.LATE : HEALTH_STATUS.ON_TRACK;
   const daysWaiting = Math.floor(waitedMs / DAY_MS);
-  const partyItems = items.filter((item) => item.party === party);
+  const partyItems = blocker.items;
   return shape(status, healthReason({ status, party, daysWaiting, silent, items: partyItems, lateTasks }), {
     party,
     since: waitingSince,
     days: daysWaiting,
     silent,
+    currentPartId: blocker.currentPhaseId,
   });
 };
 
@@ -861,6 +889,36 @@ export const loadProjectHealth = async (db, scope = {}, { now = new Date() } = {
   if (!asArray(projects).length) return [];
   const facts = await loadHealthFacts(db, projects);
   return projects.map((project) => buildEntry(project, facts, now));
+};
+
+/**
+ * round 7 (S1): tasks done of all tasks per project, the same count as the health (taskProgress over the
+ * merged SOP + AI list), in two queries: Map(projectId → { total, done, percent }). For the AI list, which
+ * has no other use for a whole health.
+ */
+export const loadTaskProgress = async (db, projectIds = []) => {
+  const ids = [...new Set(asArray(projectIds).map(idOf).filter(Boolean))];
+  const result = new Map();
+  if (!ids.length) return result;
+  const projects = await db.project.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, title: true, customSop: true, completedTasks: true, verifiedTasks: true, aiPm: { select: { id: true } } },
+  });
+  const aiIds = asArray(projects).map((project) => project?.aiPm?.id).filter(Boolean);
+  const aiTasks = aiIds.length
+    ? await db.aiPmTask.findMany({ where: { aiProjectId: { in: aiIds } }, select: AI_TASK_SELECT, orderBy: [{ order: "asc" }, { createdAt: "asc" }] })
+    : [];
+  const tasksByAi = groupRows(aiTasks, "aiProjectId");
+  for (const project of asArray(projects)) {
+    const tasks = mergeTaskLists({
+      sop: projectSop(project),
+      completedTasks: project.completedTasks,
+      verifiedTasks: project.verifiedTasks,
+      aiTasks: project.aiPm?.id ? tasksByAi.get(project.aiPm.id) || [] : [],
+    });
+    result.set(String(project.id), taskProgress(tasks));
+  }
+  return result;
 };
 
 /**

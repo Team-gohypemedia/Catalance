@@ -288,8 +288,9 @@ const conversationsWorld = ({
   conversations = defaultConversations(),
   messages = defaultMessages(),
   aiRows = [],
+  health = {}, // round 7 (S1): { [projectId]: health } the fake project health answers with
 } = {}) => {
-  const state = { projectQueries: [], conversationQueries: [], unreadQueries: [], groupQueries: [], aiQueries: [] };
+  const state = { projectQueries: [], conversationQueries: [], unreadQueries: [], groupQueries: [], aiQueries: [], healthQueries: [] };
   const latestOf = (conversationId) =>
     messages
       .filter((message) => message.conversationId === conversationId)
@@ -343,7 +344,12 @@ const conversationsWorld = ({
       },
     },
   };
-  __setPmModuleDepsForTests({ prisma: db });
+  // A fresh fake per world, so no cached answer leaks from one test to the next.
+  const loadHealth = async (_db, scope) => {
+    state.healthQueries.push(scope);
+    return (scope.projectIds || []).filter((id) => health[id]).map((id) => ({ project: { id }, health: health[id] }));
+  };
+  __setPmModuleDepsForTests({ prisma: db, loadHealth });
   return state;
 };
 
@@ -408,14 +414,17 @@ test("/pm/conversations: rows carry people, last message with its author, unread
     "freelancer",
     "lastMessage",
     "needsReply",
+    "noReply",
+    "noReplyFrom",
     "projectId",
+    "quietDays",
     "status",
     "title",
     "unreadCount",
     "updatedAt",
     "waitingSince",
   ]);
-  assert.deepEqual(Object.keys(res.body.counts).sort(), ["ai_needs_help", "client_unhappy", "no_reply", "unread"]);
+  assert.deepEqual(Object.keys(res.body.counts).sort(), ["ai_needs_help", "client_unhappy", "needs_reply", "no_reply", "unread"]);
 
   conversationsWorld();
   const limited = await listChats({ filter: "all", limit: "1" });
@@ -424,7 +433,7 @@ test("/pm/conversations: rows carry people, last message with its author, unread
 
 // Three running projects and one finished: pW (client waiting since 2 messages ago), pX (the AI wrote last,
 // open QUALITY decision), pY (expert waiting, older), pF (finished, client waiting: never counted).
-const attentionWorld = () => {
+const attentionWorld = (health = {}) => {
   const project = (id, status, ownerId, expertId, updatedAt) => ({
     id,
     title: `Project ${id}`,
@@ -474,6 +483,7 @@ const attentionWorld = () => {
       { projectId: "pY", humanPmId: "pm1", escalations: [{ type: "UNCLEAR", status: "OPEN" }] },
       { projectId: "pF", humanPmId: "pm1", escalations: [{ type: "QUALITY", status: "OPEN" }] },
     ],
+    health,
   });
 };
 
@@ -501,13 +511,15 @@ test("/pm/conversations: no reply, client unhappy, AI needs help and unread, wit
   assert.equal(byId.pY.aiNeedsHelp, true);
   // Finished projects show their flags in "All" but are never counted.
   assert.equal(byId.pF.needsReply, true);
-  assert.deepEqual(res.body.counts, { no_reply: 2, client_unhappy: 1, ai_needs_help: 2, unread: 1 });
+  // round 7 (S1): "needs_reply" is the old "the client or the expert wrote last"; "no_reply" is Home's rule
+  // (no project health here: nobody has gone quiet).
+  assert.deepEqual(res.body.counts, { no_reply: 0, needs_reply: 2, client_unhappy: 1, ai_needs_help: 2, unread: 1 });
 
   attentionWorld();
-  res = await listChats({ filter: "no_reply" });
+  res = await listChats({ filter: "needs_reply" });
   // Longest wait first.
   assert.deepEqual(res.body.data.map((row) => row.projectId), ["pY", "pW"]);
-  assert.deepEqual(res.body.counts, { no_reply: 2, client_unhappy: 1, ai_needs_help: 2, unread: 1 });
+  assert.deepEqual(res.body.counts, { no_reply: 0, needs_reply: 2, client_unhappy: 1, ai_needs_help: 2, unread: 1 });
 
   attentionWorld();
   res = await listChats({ filter: "client_unhappy" });
@@ -526,7 +538,38 @@ test("/pm/conversations: no reply, client unhappy, AI needs help and unread, wit
   attentionWorld();
   res = await listChats({});
   assert.deepEqual(res.body.data.map((row) => row.projectId).sort(), ["pW", "pX"]);
+  assert.equal(res.body.counts.needs_reply, 2);
+});
+
+// round 7 (S1): the senior saw "No reply" at 0 while Home listed 6 projects with "No reply from the expert".
+// The chat filter now reads the same project health as Home (the silent flag).
+test("round 7: the chat's No reply counts the projects Home shows as No reply from the client or the expert", async () => {
+  const quiet = (party, days) => ({ status: "STUCK", waitingOn: party, silent: { flagged: true, party, days } });
+  // pX: the AI wrote last, but the expert has been quiet 3 days; pW: the client quiet 9 days; pY paused.
+  const health = { pX: quiet("EXPERT", 3), pW: quiet("CLIENT", 9), pY: { status: "PAUSED", silent: null }, pF: quiet("EXPERT", 40) };
+  const state = attentionWorld(health);
+  let res = await listChats({ filter: "all" });
+  const byId = Object.fromEntries(res.body.data.map((row) => [row.projectId, row]));
+  assert.equal(byId.pX.noReply, true);
+  assert.equal(byId.pX.noReplyFrom, "EXPERT");
+  assert.equal(byId.pX.quietDays, 3);
+  assert.equal(byId.pX.needsReply, false, "nobody owes the expert an answer");
+  assert.equal(byId.pW.noReplyFrom, "CLIENT");
+  assert.equal(byId.pY.noReply, false, "a paused project is not quiet");
+  assert.equal(byId.pF.noReply, false, "finished projects are not read for the health");
+  assert.deepEqual([...state.healthQueries[0].projectIds].sort(), ["pW", "pX", "pY"]);
   assert.equal(res.body.counts.no_reply, 2);
+  assert.equal(res.body.counts.needs_reply, 2);
+
+  attentionWorld(health);
+  res = await listChats({ filter: "no_reply" });
+  assert.deepEqual(res.body.data.map((row) => row.projectId), ["pW", "pX"], "the longest quiet first");
+
+  // A second poll within a minute reuses the answer: the list is polled every 10 seconds.
+  const again = attentionWorld(health);
+  await listChats({ filter: "no_reply" });
+  await listChats({ filter: "no_reply" });
+  assert.equal(again.healthQueries.length, 1);
 });
 
 test("/pm/conversations: the author comes from the account id, never from the name the browser sent", async () => {

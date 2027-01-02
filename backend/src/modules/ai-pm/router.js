@@ -57,6 +57,8 @@ import {
 } from "./constants.js";
 import { registerAiPmOpsRoutes } from "./ops-router.js"; // WS-A
 import { clientWaitsForExpert } from "./client-inputs.js"; // round 5 (P4)
+import { loadTaskProgress } from "../projects/project-health.js"; // round 7 (S1): one "tasks done" count
+import { pmManagesProject, pmVisibleAiProjectsWhere } from "./pm-access.js"; // round 7 (lead)
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const SERVICE_KEY_PATTERN = /^[a-z0-9_]{2,60}$/; // same rule as sop-library.js
@@ -311,16 +313,12 @@ export const createAiPmRouter = ({
   });
 
   /** Prisma where-clause for AI projects the actor may see. */
-  const visibleWhere = (actor) =>
-    actor.isAdmin
-      ? {}
-      : { OR: [{ humanPmId: actor.id }, { project: { managerId: actor.id } }] };
+  // round 7 (lead): the project's manager, like every other PM page (pm-access.js)
+  const visibleWhere = (actor) => (actor.isAdmin ? {} : pmVisibleAiProjectsWhere(actor.id));
 
   const canSeeAiProject = (actor, aiProject) =>
     Boolean(aiProject) &&
-    (actor.isAdmin ||
-      String(aiProject.humanPmId || "") === actor.id ||
-      String(aiProject.project?.managerId || "") === actor.id);
+    (actor.isAdmin || pmManagesProject(actor.id, { managerId: aiProject.project?.managerId, humanPmId: aiProject.humanPmId }));
 
   const aiProjectAccessSelect = {
     id: true,
@@ -562,13 +560,21 @@ export const createAiPmRouter = ({
       const where = visibleWhere(actor);
       // One meaning on every PM page (project-health.js): open decisions = OPEN escalations; drafts = DRAFT
       // rows only; BLOCKED and FAILED rows are their own count ("failed or blocked"), never drafts.
-      const [activeProjects, totalProjects, openEscalations, draftsWaiting, failedOrBlocked] = await Promise.all([
+      // round 7 (S1): "Projects waiting for a decision" counts projects (not decisions), like Home and the
+      // Projects list (src/shared/lib/project-attention.js); deleted projects are left out, as on Home.
+      const [activeProjects, totalProjects, openEscalations, draftsWaiting, failedOrBlocked, decisionRows] = await Promise.all([
         client.aiPmProject.count({ where: { ...where, status: "ACTIVE" } }),
         client.aiPmProject.count({ where }),
         client.aiPmEscalation.count({ where: { status: ESCALATION_STATUS.OPEN, aiProject: where } }),
         client.aiPmOutbox.count({ where: { status: OUTBOX_STATUS.DRAFT, aiProject: where } }),
         client.aiPmOutbox.count({ where: { status: { in: [OUTBOX_STATUS.BLOCKED, OUTBOX_STATUS.FAILED] }, aiProject: where } }),
+        client.aiPmEscalation.findMany({
+          where: { status: ESCALATION_STATUS.OPEN, aiProject: { ...where, project: { deletedAt: null } } },
+          select: { aiProjectId: true },
+          distinct: ["aiProjectId"],
+        }),
       ]);
+      const projectsWaitingForDecision = new Set((Array.isArray(decisionRows) ? decisionRows : []).map((row) => row.aiProjectId)).size;
       let model = String(env.AI_PM_MODEL || "").trim();
       if (!model && resolveModel) {
         try {
@@ -582,7 +588,7 @@ export const createAiPmRouter = ({
         autoStart: isAiPmAutoStartEnabled(env),
         llm: Boolean(String(env.OPENROUTER_API_KEY || env.OPENAI_API_KEY || "").trim()),
         model: model || null,
-        counts: { activeProjects, totalProjects, openEscalations, draftsWaiting },
+        counts: { activeProjects, totalProjects, openEscalations, draftsWaiting, projectsWaitingForDecision },
         failedOrBlocked,
       });
     })
@@ -694,6 +700,22 @@ export const createAiPmRouter = ({
         else failedOrBlocked.set(group.aiProjectId, (failedOrBlocked.get(group.aiProjectId) || 0) + countOf(group));
       }
       const freelancerNames = new Map(freelancers.map((user) => [user.id, user.fullName]));
+      // round 7 (S1): tasks done of all tasks is the project health's count (the merged SOP + AI list, done
+      // when either side says so), so the list shows the same number as Home and the project page. The old
+      // count (AI tasks COMPLETED only, over every AI task) is used only when that cannot be read.
+      const progress = await loadTaskProgress(client, aiProjects.map((entry) => entry.projectId)).catch((error) => {
+        console.warn("[ai-pm] task progress for the AI list could not be read:", error?.message || error);
+        return new Map();
+      });
+      for (const entry of aiProjects) {
+        const shared = progress.get(String(entry.projectId));
+        const counts = byProject.get(entry.id);
+        if (!shared || !counts) continue;
+        counts.completed = shared.done;
+        counts.pending = Math.max(0, shared.total - shared.done);
+        counts.tasksDone = shared.done;
+        counts.tasksTotal = shared.total;
+      }
 
       return send(
         res,

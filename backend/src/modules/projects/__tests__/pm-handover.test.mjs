@@ -9,7 +9,15 @@ process.env.DATABASE_URL = "postgresql://localhost:5432/catalance_test_unused";
 process.env.JWT_SECRET = process.env.JWT_SECRET || "12345678901234567890123456789012";
 process.env.PASSWORD_PEPPER = process.env.PASSWORD_PEPPER || "1234567890abcdef";
 
-const { createPmHandover, HISTORY_KIND, MANAGER_CHANGE_SOURCE, PM_ASSIGNED_AUDIT_ACTION, PM_CAPACITY } = await import("../pm-handover.js");
+const {
+  createPmHandover,
+  canChooseProjectManager,
+  HISTORY_KIND,
+  MANAGER_CHANGE_SOURCE,
+  ONLY_ADMIN_ASSIGNS_MESSAGE,
+  PM_ASSIGNED_AUDIT_ACTION,
+  PM_CAPACITY,
+} = await import("../pm-handover.js");
 const { createFakeDb } = await import("./pm-handover-fake-db.mjs");
 
 const NOW = new Date("2026-12-31T06:30:00.000Z");
@@ -138,11 +146,11 @@ test("managers: running projects, waiting decisions, capacity and isYou", async 
 
 // ------------------------------------------------------------------ assign
 
-test("assign-pm: the project's PM hands over; the AI takes over, history written, everyone told", async () => {
+test("assign-pm: an admin hands the project over; the AI takes over, history written, everyone told", async () => {
   const { db, service, notes, emails, emitted } = setup();
   const result = await service.assignPm({
     projectId: "p1",
-    actorId: "pmA",
+    actorId: "admin1", // round 7 (S3): only an admin assigns or changes the PM
     pmId: "pmB",
     reason: "  Expert silent,   needs a senior PM ",
     waitForNotices: true,
@@ -160,9 +168,9 @@ test("assign-pm: the project's PM hands over; the AI takes over, history written
   assert.equal(runLogs(db).length, 1);
   const log = runLogs(db)[0];
   assert.equal(log.kind, "MANUAL");
-  assert.equal(log.trigger, "take_over:pmA");
+  assert.equal(log.trigger, "take_over:admin1");
   assert.equal(log.changes[0].action, "take_over");
-  assert.equal(log.changes[0].by, "pmA");
+  assert.equal(log.changes[0].by, "admin1");
   assert.equal(log.changes[0].set.takeoverById, "pmB");
   assert.equal(log.changes[0].auditLogged, true);
 
@@ -172,7 +180,7 @@ test("assign-pm: the project's PM hands over; the AI takes over, history written
   assert.equal(audit.action, PM_ASSIGNED_AUDIT_ACTION);
   assert.equal(audit.entityType, "PROJECT");
   assert.equal(audit.entityId, "p1");
-  assert.equal(audit.adminId, "pmA");
+  assert.equal(audit.adminId, "admin1");
   assert.equal(audit.targetUserId, "pmB");
   assert.equal(audit.oldValue.managerId, "pmA");
   assert.equal(audit.newValue.managerId, "pmB");
@@ -183,7 +191,7 @@ test("assign-pm: the project's PM hands over; the AI takes over, history written
     kind: HISTORY_KIND.ASSIGNED,
     from: { id: "pmA", name: "Priya Sharma" },
     to: { id: "pmB", name: "Rahul Verma" },
-    by: { id: "pmA", name: "Priya Sharma" },
+    by: { id: "admin1", name: "Asha Admin" },
     reason: "Expert silent, needs a senior PM",
   });
 
@@ -216,7 +224,7 @@ test("assign-pm: the project's PM hands over; the AI takes over, history written
   assert.equal(emails[0].to, "pmB@example.test");
   const body = emails[0].text;
   assert.match(body, /You are now the project manager for "Shop website"/);
-  assert.match(body, /Why: Expert silent, needs a senior PM \(by Priya Sharma\)/);
+  assert.match(body, /Why: Expert silent, needs a senior PM \(by Asha Admin\)/);
   assert.match(body, /What is stuck:\n- The expert has not replied for 3 days\.\n- Waiting on the expert since 28 Dec\./);
   assert.match(body, /What was tried:\n- Sent two reminders on WhatsApp/);
   assert.doesNotMatch(body, /old try/, "resolved decisions are not in the handover");
@@ -235,6 +243,41 @@ test("assign-pm: an admin may assign on any project", async () => {
   assert.equal(projectRow(db, "p2").managerId, "pmA");
   assert.equal(audits(db)[0].adminId, "admin1");
   assert.equal(audits(db)[0].oldValue.managerId, "pmB");
+});
+
+test("assign-pm (round 7): a project manager can't assign or change the project manager", async () => {
+  const { db, service, notes } = setup();
+  // The project's own PM handing it to someone else, and another PM taking a project that is not theirs.
+  await rejects(service.assignPm({ projectId: "p1", actorId: "pmA", pmId: "pmB", reason: "Hand over" }), 403, /^Only an admin can assign or change the project manager\.$/);
+  await rejects(service.assignPm({ projectId: "p1", actorId: "pmB", pmId: "pmB", reason: "Taking it" }), 403);
+  await rejects(service.assignPm({ projectId: "p2", actorId: "pmB", pmId: "pmA", reason: "Going on leave" }), 403, /Only an admin/);
+  // Nothing changed and nobody was told.
+  assert.equal(projectRow(db).managerId, "pmA");
+  assert.equal(projectRow(db, "p2").managerId, "pmB");
+  assert.equal(aiRow(db).takeoverById, null);
+  assert.equal(audits(db).length, 0);
+  assert.equal(runLogs(db).length, 0);
+  assert.equal(notes.length, 0);
+
+  // The project's own PM may still take the chat over from the AI (pmId = themselves).
+  const takeOver = await service.assignPm({ projectId: "p1", actorId: "pmA", pmId: "pmA", reason: "I will talk to the client" });
+  assert.equal(takeOver.data.mode, "HUMAN");
+  assert.equal(aiRow(db).takeoverById, "pmA");
+  assert.equal(projectRow(db).managerId, "pmA");
+  // ... and give it back.
+  const back = await service.giveBackToAi({ projectId: "p1", actorId: "pmA" });
+  assert.equal(back.data.mode, "AI");
+  assert.equal(aiRow(db).takeoverById, null);
+});
+
+test("canChooseProjectManager (round 7): an admin any PM, anyone else only themselves", () => {
+  assert.equal(canChooseProjectManager({ isAdmin: true, actorId: "admin1", pmId: "pmB" }), true);
+  assert.equal(canChooseProjectManager({ isAdmin: false, actorId: "pmA", pmId: "pmA" }), true);
+  assert.equal(canChooseProjectManager({ isAdmin: false, actorId: " pmA ", pmId: "pmA" }), true);
+  assert.equal(canChooseProjectManager({ isAdmin: false, actorId: "pmA", pmId: "pmB" }), false);
+  assert.equal(canChooseProjectManager({ isAdmin: false, actorId: "", pmId: "" }), false);
+  assert.equal(canChooseProjectManager(), false);
+  assert.equal(ONLY_ADMIN_ASSIGNS_MESSAGE, "Only an admin can assign or change the project manager.");
 });
 
 test("assign-pm: a project manager can't act on a project they don't manage", async () => {
@@ -268,7 +311,7 @@ test("assign-pm: a PM to choose and a reason of 3 to 300 characters", async () =
 
 test("assign-pm: capacity; only an admin may force", async () => {
   const { db, service } = setup();
-  await rejects(service.assignPm({ projectId: "p1", actorId: "pmA", pmId: "pmFull", reason: "Busy PM" }), 409, /10 active projects/);
+  await rejects(service.assignPm({ projectId: "p1", actorId: "admin1", pmId: "pmFull", reason: "Busy PM" }), 409, /10 active projects/);
   await rejects(service.assignPm({ projectId: "p1", actorId: "pmA", pmId: "pmFull", reason: "Busy PM", force: true }), 403, /Only an admin/);
   assert.equal(projectRow(db).managerId, "pmA");
 
@@ -317,7 +360,7 @@ test("assign-pm: the current manager on a project without the AI has nothing to 
 
 test("assign-pm: a project without the AI changes manager, with no take-over", async () => {
   const { db, service, notes } = setup();
-  const result = await service.assignPm({ projectId: "p2", actorId: "pmB", pmId: "pmA", reason: "Going on leave", waitForNotices: true });
+  const result = await service.assignPm({ projectId: "p2", actorId: "admin1", pmId: "pmA", reason: "Going on leave", waitForNotices: true });
   assert.equal(projectRow(db, "p2").managerId, "pmA");
   assert.doesNotMatch(result.message, /AI/);
   assert.equal(runLogs(db).length, 0);
@@ -331,14 +374,14 @@ test("assign-pm: a project without the AI changes manager, with no take-over", a
 test("assign-pm: a change made by someone else in the meantime is refused", async () => {
   const { db, service } = setup();
   db.project.updateMany = async () => ({ count: 0 });
-  await rejects(service.assignPm({ projectId: "p1", actorId: "pmA", pmId: "pmB", reason: "Hand over" }), 409, /a moment ago/);
+  await rejects(service.assignPm({ projectId: "p1", actorId: "admin1", pmId: "pmB", reason: "Hand over" }), 409, /a moment ago/);
   assert.equal(audits(db).length, 0);
   assert.equal(aiRow(db).takeoverById, null);
 });
 
 test("assign-pm: the notices go out in the background; notified lists who is told", async () => {
   const { service, notes } = setup();
-  const result = await service.assignPm({ projectId: "p1", actorId: "pmA", pmId: "pmB", reason: "Hand over" });
+  const result = await service.assignPm({ projectId: "p1", actorId: "admin1", pmId: "pmB", reason: "Hand over" });
   assert.deepEqual(result.notified, { newPm: true, client: true, expert: true });
   const sent = await result.noticesDone;
   assert.deepEqual(sent, { newPm: true, client: true, expert: true });
@@ -347,7 +390,7 @@ test("assign-pm: the notices go out in the background; notified lists who is tol
 
 test("handover: without project health the open AI decisions say what is stuck", async () => {
   const { service, emails } = setup({ loadHealth: async () => null });
-  await service.assignPm({ projectId: "p1", actorId: "pmA", pmId: "pmB", reason: "Hand over", waitForNotices: true });
+  await service.assignPm({ projectId: "p1", actorId: "admin1", pmId: "pmB", reason: "Hand over", waitForNotices: true });
   assert.match(emails[0].text, /What is stuck:\n- Expert silent: No reply for 3 days/);
   assert.match(emails[0].text, /- Home page design \(due 28 Dec, late\)/);
 });
@@ -358,7 +401,7 @@ test("handover: a failing project-health module never stops the assignment", asy
       throw new Error("health broke");
     },
   });
-  await service.assignPm({ projectId: "p1", actorId: "pmA", pmId: "pmB", reason: "Hand over", waitForNotices: true });
+  await service.assignPm({ projectId: "p1", actorId: "admin1", pmId: "pmB", reason: "Hand over", waitForNotices: true });
   assert.equal(projectRow(db).managerId, "pmB");
   assert.match(emails[0].text, /Expert silent: No reply for 3 days/);
 });
@@ -378,7 +421,7 @@ test("handover: by default project-health.js is read lazily and its sentence say
     emitChat: async () => null,
     frontendUrl: async () => "https://app.test",
   });
-  await service.assignPm({ projectId: "p1", actorId: "pmA", pmId: "pmB", reason: "Hand over", waitForNotices: true });
+  await service.assignPm({ projectId: "p1", actorId: "admin1", pmId: "pmB", reason: "Hand over", waitForNotices: true });
   assert.equal(projectRow(db).managerId, "pmB");
   assert.ok(
     db.calls.some((call) => call.model === "project" && call.op === "findMany" && JSON.stringify(call.args.where?.id) === JSON.stringify({ in: ["p1"] })),
@@ -391,7 +434,7 @@ test("handover: by default project-health.js is read lazily and its sentence say
 
 test("give-back: clears the take-over and logs it with the note", async () => {
   const { db, service } = setup();
-  await service.assignPm({ projectId: "p1", actorId: "pmA", pmId: "pmB", reason: "Hand over" });
+  await service.assignPm({ projectId: "p1", actorId: "admin1", pmId: "pmB", reason: "Hand over" });
   const result = await service.giveBackToAi({ projectId: "p1", actorId: "pmB", note: "Expert replied, all fine" });
 
   assert.deepEqual(result.data, { projectId: "p1", mode: "AI" });
@@ -474,7 +517,7 @@ test("history: audit entries and the AI's take-over / hand-back merged, newest f
     { id: "l4", aiProjectId: "ai1", kind: "DAILY", trigger: "take_over_like", startedAt: at(13), changes: [{ action: "take_over", by: "x", set: { takeoverById: "x" } }] },
   ];
   const { service, clock } = setup({ data });
-  await service.assignPm({ projectId: "p1", actorId: "pmA", pmId: "pmB", reason: "Senior needed" }); // 31 Dec 12:00 IST
+  await service.assignPm({ projectId: "p1", actorId: "admin1", pmId: "pmB", reason: "Senior needed" }); // 31 Dec 12:00 IST
   clock.now = new Date(NOW.getTime() + 60 * 60 * 1000);
   await service.giveBackToAi({ projectId: "p1", actorId: "pmB", note: "Solved" }); // an hour later
 

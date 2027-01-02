@@ -24,6 +24,7 @@ import { createRequire } from "node:module";
 import { z } from "zod";
 
 import { SOP_TEMPLATES, getSopFromTitle } from "../../../../src/shared/data/sopTemplates.js";
+import { cleanPlanItemName } from "../../../../src/shared/lib/plan-item-name.js"; // round 7 (S2)
 import { checkOutgoing } from "./guard.js";
 import {
   DEFAULT_INPUT_DUE_DAYS,
@@ -215,13 +216,16 @@ const GUARD_SAFE_WORDING = [
 ];
 
 export const cleanStepTitle = (title) => {
-  const text = String(title || "")
-    .replace(/\bbudget allocation\b/gi, "campaign split")
-    .replace(/\bcampaign budget\b/gi, "campaign size")
-    .replace(/\bbudgets?\b/gi, "plan")
-    .replace(/\bpayouts?\b/gi, "plan")
-    .replace(/\s{2,}/g, " ")
-    .trim();
+  // Round 7 (S2): a status word stuck on the end of a title ("... In progress") is no part of the step.
+  const text = cleanPlanItemName(
+    String(title || "")
+      .replace(/\bbudget allocation\b/gi, "campaign split")
+      .replace(/\bcampaign budget\b/gi, "campaign size")
+      .replace(/\bbudgets?\b/gi, "plan")
+      .replace(/\bpayouts?\b/gi, "plan")
+      .replace(/\s{2,}/g, " ")
+      .trim()
+  );
   if (!text || passesGuard(text)) return text;
   const reworded = GUARD_SAFE_WORDING.reduce((value, [pattern, words]) => value.replace(pattern, words), text)
     .replace(/\s{2,}/g, " ")
@@ -656,9 +660,12 @@ const buildResolvedPhases = (base, library, { mode, keepTitle = false }) => {
       else if (mode === "position") enrich = libPhase?.steps?.[sIndex] || null;
       return toStep(task, phaseId, enrich, { keepTitle });
     });
-    const name = String((!keepTitle && libPhase?.name) || phase.name || `Phase ${pIndex + 1}`)
-      .replace(/\s*\(\s*Phase-\d+\s*\)/i, "")
-      .trim();
+    // Round 7 (S2): nor a status word ("Creative Brief & Planning In progress" → "Creative Brief & Planning").
+    const name = cleanPlanItemName(
+      String((!keepTitle && libPhase?.name) || phase.name || `Phase ${pIndex + 1}`)
+        .replace(/\s*\(\s*Phase-\d+\s*\)/i, "")
+        .trim()
+    ) || `Phase ${pIndex + 1}`;
     return {
       sopPhaseId: phaseId,
       name,

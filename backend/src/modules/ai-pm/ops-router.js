@@ -23,6 +23,7 @@ import { loadOpsFlags } from "./ops-alerts.js";
 import { isTestProject, listTestProjectIds, setTestProjects } from "./test-projects.js";
 import { loadTimeline, parseTimelineTypes } from "./timeline.js";
 import { plainRowReasons } from "./contacts.js";
+import { pmManagesProject } from "./pm-access.js"; // round 7 (lead)
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -323,7 +324,7 @@ export const registerAiPmOpsRoutes = (router, h) => {
         if (!project) return false;
         if (actor.isAdmin) return true;
         const ai = aiByProjectId.get(projectId);
-        return String(project.managerId || "") === actor.id || String(ai?.humanPmId || "") === actor.id;
+        return pmManagesProject(actor.id, { managerId: project.managerId, humanPmId: ai?.humanPmId }); // round 7 (lead)
       };
 
       const results = [];
@@ -457,7 +458,7 @@ export const registerAiPmOpsRoutes = (router, h) => {
           .filter((project) => {
             if (actor.isAdmin) return true;
             const ai = aiByProjectId.get(project.id);
-            return String(project.managerId || "") === actor.id || String(ai?.humanPmId || "") === actor.id;
+            return pmManagesProject(actor.id, { managerId: project.managerId, humanPmId: ai?.humanPmId }); // round 7 (lead)
           })
           .map((project) => {
             const ai = aiByProjectId.get(project.id) || null;
