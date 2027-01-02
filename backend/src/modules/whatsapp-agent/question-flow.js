@@ -8,7 +8,7 @@
 import { buildButtons, buildList, buildText, clamp, LIMITS } from "./whatsapp-payloads.js";
 import { createTexts } from "./brain/messages.js";
 // round 6 (R4): built-in words found by the service's group too ("app_dev" = "app_development").
-import { canonicalServiceKey } from "../../lib/service-aliases.js";
+import { SELLS_ONLINE_RE, canonicalServiceKey } from "../../lib/service-aliases.js"; // round 9: SELLS_ONLINE_RE
 
 const BUILT_IN_TEXT = createTexts();
 
@@ -630,7 +630,8 @@ export const builtInServiceWords = (service = {}) => {
  * saved, its built-in words. The service's own name always counts.
  */
 export const guessServiceFromText = (text, services = []) => {
-  const padded = ` ${normToken(text)} `;
+  // round 9: "sell sarees online" reads as "online store" (the website service's words).
+  const padded = ` ${normToken(text)} ${SELLS_ONLINE_RE.test(String(text || "")) ? "online store " : ""}`;
   if (padded.trim().length < 2) return null;
   const has = (phrase) => {
     const key = normToken(phrase);

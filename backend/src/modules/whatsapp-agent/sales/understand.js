@@ -11,6 +11,7 @@
 
 import { BUSINESS_KEYS, COVERAGE, FORBIDDEN_TOPICS, SERVICE_KEYS, TOPIC_HINTS } from "./constants.js";
 import { detectLanguage, looksLikeRealName } from "./language.js";
+import { SELLS_ONLINE_RE } from "../../../lib/service-aliases.js"; // round 9
 import {
   askJsonWithin,
   clampText,
@@ -109,7 +110,8 @@ export const matchTrustKey = (text, { questionLike = true } = {}) => {
 // ---------------------------------------------------------------- field extraction (rules)
 
 const SERVICE_PATTERNS = [
-  ["store", /\b(?:shopify|woo ?commerce|online (?:store|shop|dukaan|dukan)|e-?commerce|ecommerce|sell (?:products|online|my products|clothes|items)|selling online|products? bech\w*|saman bech\w*|online bech\w*|store)\b|ऑनलाइन स्टोर|ऑनलाइन दुकान/i],
+  // round 9: + "sell sarees online" (lib/service-aliases.js SELLS_ONLINE_RE), whatever is sold.
+  ["store", new RegExp(`${SELLS_ONLINE_RE.source}|${/\b(?:shopify|woo ?commerce|online (?:store|shop|dukaan|dukan)|e-?commerce|ecommerce|sell (?:products|online|my products|clothes|items)|selling online|products? bech\w*|saman bech\w*|online bech\w*|store)\b|ऑनलाइन स्टोर|ऑनलाइन दुकान/.source}`, "iu")],
   ["fix", /\b(?:fix|broken|not working|band ho gayi|error|bug|repair|maintenance|website (?:slow|down|hack\w*)|theek karna|theek karwana|sahi karna|chal nahi rahi)\b|ठीक करना|खराब/i],
   ["chatbot", /\b(?:chat ?bot|whatsapp bot|ai bot|ai agent|auto(?:mated)? replies)\b|चैटबॉट/i],
   ["voice_agent", /\b(?:voice agent|voice ?bot|ai call\w*|calling agent|calling bot|ivr|voice assistant|phone agent)\b|वॉइस एजेंट/i],

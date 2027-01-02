@@ -9,6 +9,11 @@
 // (Admin → Services) are listed too, so a single-service project such as
 // { serviceKey: "website_uiux", serviceType: "Website Development" } resolves to ONE service.
 
+// round 9 (senior's live check, 2 Jan): "I want to sell sarees online", "online saree bechna hai" is an online
+// store, whatever is sold. "sell more on Instagram" is not (on, via, through, using, more, with never sit between).
+export const SELLS_ONLINE_RE =
+  /\b(?:sell|selling|sale of)\s+(?:(?!(?:on|via|through|using|more|with|to|in)\b)[\p{L}'-]+\s+){0,3}?online\b|\bonline\s+(?:(?!(?:on|via|through)\b)[\p{L}'-]+\s+){0,2}?(?:sell\w*|bech\w*)/iu;
+
 export const SERVICE_EQUIVALENCE_GROUPS = Object.freeze([
   [
     "web_development",

@@ -9,6 +9,7 @@
 // v1/v3 + Math.round(base * 0.18) per part), so installment 1 here equals what the website charges.
 
 import { ALL_SERVICES, DEFAULT_PRICE_ROWS, GST_RATE, INSTALLMENTS } from "./constants.js";
+import { SELLS_ONLINE_RE } from "../../../lib/service-aliases.js"; // round 9
 
 // ------------------------------------------------------------------ table helpers
 const toInt = (value) => {
@@ -367,6 +368,8 @@ const SCENARIO_HINT = Object.freeze({
 
 const STORE_STRONG = /\b(shopify|woo ?commerce|e-?commerce|online (store|shop|dukaan)|sell (my |our )?products( online)?|food ordering|ordering (system|website|site|app))\b/;
 const STORE_WEAK = /\b(store|shop online)\b/;
+// round 9: "sell sarees online" is an online store too (lib/service-aliases.js SELLS_ONLINE_RE).
+const storeStrong = (text) => STORE_STRONG.test(text) || SELLS_ONLINE_RE.test(text);
 
 const SERVICE_HINTS = [
   ["automation", /\b(chat ?bot|whatsapp bot|ai bot|auto ?reply)\b/],
@@ -456,7 +459,7 @@ const RULES = Object.freeze({
 const FIX_HINT = SERVICE_HINTS.find(([service]) => service === "fix")[1];
 const inferService = (haystack) => {
   const cleaned = haystack.replace(/\b(play|app|google play) ?store\b/g, " ");
-  if (STORE_STRONG.test(cleaned) || STORE_WEAK.test(cleaned)) return "store";
+  if (storeStrong(cleaned) || STORE_WEAK.test(cleaned)) return "store";
   let best = null;
   for (const [service, pattern] of SERVICE_HINTS) {
     const match = pattern.exec(cleaned);
@@ -492,7 +495,7 @@ export const pickRow = (table, { service = null, brief = null, text = "" } = {})
   const cleaned = haystack.replace(/\b(play|app|google play) ?store\b/g, " ");
   let salesKey = String(service || brief?.services?.[0] || "").trim().toLowerCase() || null;
   if (!salesKey || salesKey === "other") salesKey = inferService(haystack) || salesKey;
-  else if (salesKey === "website" && STORE_STRONG.test(cleaned)) salesKey = "store";
+  else if (salesKey === "website" && storeStrong(cleaned)) salesKey = "store";
   const priceService = toPriceService(salesKey);
   if (!priceService) return null;
   const rows = rowsFor(table, priceService);
@@ -515,7 +518,7 @@ const ONE_PAGE_ROW_RE = /landing|1 page|one page/i;
 export const ruleRowOf = (table, text = "") => {
   const h = String(text || "").toLowerCase().replace(/\b(play|app|google play) ?store\b/g, " ");
   if (!h.trim()) return null;
-  if (STORE_STRONG.test(h) || STORE_WEAK.test(h) || STORE_FEATURE_RE.test(h)) {
+  if (storeStrong(h) || STORE_WEAK.test(h) || STORE_FEATURE_RE.test(h)) {
     for (const [id, test] of RULES.store) if (test(h)) return resolveRow(table, "store", id);
     return resolveRow(table, "store", DEFAULT_ROW.store);
   }

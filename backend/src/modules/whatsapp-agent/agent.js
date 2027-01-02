@@ -18,12 +18,14 @@ import { anythingElseIn, budgetAskIn, questionSentences, repeatedQuestion, sameQ
 // round 6 (R4): "Android, iPhone or both?" before an app's price.
 import { PLATFORMS, isAppWork, platformFromText, platformOfDraft, platformQuestion, platformRow } from "./app-platform.js";
 import { ALL_SERVICES as SALES_SERVICES } from "./sales/constants.js";
+import { extractFields } from "./sales/understand.js"; // round 9: the business of a quote a service is added to
 import * as salesOptions from "./sales/options-api.js";
 import { findRow, formatRange, formatRupees, toSalesService } from "./sales/pricing.js";
 import { budgetFromText, chooseQuote, isPriceHighText, singleIncludes, smallerOffer } from "./quote.js";
 // round 8 (B2): several services, a budget in any words, a question or a discount ask at the price, Premium.
 import {
   BUDGET_TALK_RULE,
+  addedServices, // round 9
   biggerOffer,
   discountAsk,
   isNextServiceText,
@@ -2044,6 +2046,11 @@ export const createAgent = ({
       return null;
     }
     return queue;
+  };
+
+  /** round 9: "restart" or a New project tap: the services kept from the old request are forgotten. */
+  const forgetKeptServices = (turn) => {
+    if (turn.session.state) delete turn.session.state.serviceQueue;
   };
 
   /** What this project's budget is when it is one of several services (its share, or its own amount). */
@@ -4489,6 +4496,7 @@ export const createAgent = ({
         return sendWebsiteLink(turn, SITE_PAGES[arg0] || "dashboard", { projectId: arg1 || null });
       // client
       case "new":
+        forgetKeptServices(turn); // round 9: New project / Start over: the old request's kept services are gone
         return startNewProject(turn);
       case "newseed": {
         const seed = turn.session.state.pendingSeed || "";
@@ -4774,6 +4782,9 @@ export const createAgent = ({
         return askService(turn, answer ? `${answer}\n\n${turn.t("services.after_side_answer")}` : undefined);
       }
       const list = await services(turn);
+      // round 9: "website, Instagram and logo, budget 20k" typed on the service list (after "restart" or
+      // "Start a project") is several services, each priced in turn, exactly as in a first message.
+      if (servicesAskedFor(turn.text, list).length >= 2) return startNewProject(turn, turn.text);
       const service = findService(list, turn.text) || guessServiceFromText(turn.text, list);
       keepTypedRequest(turn, turn.text, service); // round 6 (R4)
       if (service) {
@@ -5265,13 +5276,34 @@ export const createAgent = ({
     if (turn.session.mode !== "client" || turn.buttonId || !turn.text || MEDIA_PLACEHOLDER_RE.test(turn.text)) return false;
     if (!["draft_review", "edit"].includes(turn.session.step) || !draft?.quote || draft.quote.accepted || !draft.serviceKey) return false;
     if (isComplaintText(turn.text)) return false;
-    const wanted = requestedNewService(turn.text, await services(turn).catch(() => []));
+    const list = await services(turn).catch(() => []);
+    const asked = requestedNewService(turn.text, list);
+    // round 9 (senior's live check, 2 Jan): "I also need Instagram ads" adds a different service: its own quote
+    // too (the old one is kept), with the business of this quote. A feature of this project is not one.
+    const added = asked ? [] : addedServices(turn.text, list, draft.serviceKey);
+    const wanted = asked || added[0] || null;
     if (!wanted || sameService(wanted.id, draft.serviceKey)) return false;
+    const seed = asked ? turn.text : addOnSeed(turn.text, draft);
     keepSavedQuote(turn.session.state, draft, now());
     const price = quotePrice(turn, draft.quote.amount, draft.quote.unit);
     await turn.reply(buildText(turn.t("newquote.saved", { service: clamp(draft.serviceName || turn.t("labels.your_project"), 60), price })));
-    await startNewProject(turn, turn.text, { serviceId: wanted.id });
+    await startNewProject(turn, seed, { serviceId: wanted.id });
     return true;
+  };
+
+  /** round 9: an added service's own words with the business of the quote it is added to ("… for my bakery, Sweet Crumbs"). */
+  const addOnSeed = (text, draft) => {
+    const value = String(text || "").trim();
+    if (FOR_WHOM_RE.test(value)) return value;
+    let business = "";
+    try {
+      business = extractFields(String(draft?.seed || draft?.description || "")).businessText || "";
+    } catch {
+      business = "";
+    }
+    const name = cleanBusinessName(draft?.businessName || "") || "";
+    const about = [business ? `my ${business}` : "", name].filter(Boolean).join(", ");
+    return about ? `${value.replace(/[.!\s]+$/, "")} for ${about}` : value;
   };
 
   /** An older [Accept ₹X] of a kept quote: that quote comes back so Accept takes it (the newer one is kept). */
@@ -5877,6 +5909,7 @@ export const createAgent = ({
             })
           );
       } else if (RESTART_RE.test(turn.text) && turn.session.mode === "client") {
+        forgetKeptServices(turn); // round 9: never "Next: <a service of the old request>" after a restart
         await startNewProject(turn, "");
       } else if (MENU_RE.test(turn.text)) {
         turn.session.step = null;

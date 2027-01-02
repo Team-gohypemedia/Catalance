@@ -34,7 +34,7 @@ import { asciiDigits } from "./sales/validate.js"; // round 8 (B2)
 import { extractFields, requestedServiceKeys } from "./sales/understand.js"; // round 8 (B2)
 import { ALL_SERVICES } from "./sales/constants.js"; // round 8 (B2)
 import { sameService } from "../../lib/service-aliases.js"; // round 8 (B2)
-import { cleanFeatureText, countOf, sameCountNoun, sameMeaning } from "./included-items.js"; // round 8 (B3)
+import { cleanFeatureText, countKind, countOf, sameCountKind, sameMeaning } from "./included-items.js"; // round 8 (B3); round 9: countKind, sameCountKind
 
 const toAmount = (value) => {
   const n = typeof value === "number" ? value : Number(String(value ?? "").replace(/[,₹\s]/g, ""));
@@ -384,6 +384,31 @@ export const servicesAskedFor = (text, services = []) => {
   });
 };
 
+// round 9 (senior's live check, 2 Jan): "I also need Instagram ads" while a price waits adds a DIFFERENT service.
+// It needs an add-on word ("also", "too", "bhi") and a request word ("need", "want", "chahiye"): "also add our
+// Instagram link" is a feature of this project, never a new one.
+const ADD_ON_WORD_RE = /\b(?:also|too|as well|bhi|plus|along with|in addition|additionally|saath)\b|भी|साथ/i;
+const REQUEST_WORD_RE = /\b(?:need|needs|want|wants|require|looking for|would like|'d like|interested in|chahiye|chahie|chaiye|karwana|karwani|banwana|banwani)\b|चाहिए|बनवाना|करवाना/i;
+
+/**
+ * The catalog services (`services`: [{ id, name }]) a message adds to the current project's, in order. [] when it
+ * adds none, asks a question ("Is SEO also included?"), or names the current service too ("I also want an
+ * Instagram feed on the website" is a feature of the website). currentId: the current project's service.
+ */
+export const addedServices = (text, services = [], currentId = null) => {
+  const raw = String(text ?? "").trim();
+  if (raw.length < 6 || /\?\s*$/.test(raw) || !ADD_ON_WORD_RE.test(raw) || !REQUEST_WORD_RE.test(raw)) return [];
+  if (!Array.isArray(services) || !services.length) return [];
+  const found = [];
+  for (const key of requestedServiceKeys(raw)) {
+    const service = catalogServiceFor(key, services);
+    if (!service) continue;
+    if (currentId && sameService(service.id, currentId)) return [];
+    if (!found.some((entry) => entry.id === service.id)) found.push(service);
+  }
+  return found;
+};
+
 /**
  * The budget of each service asked for at once (servicesAskedFor entries; weights: their usual prices):
  * an amount written for that service is its own; a total ("total budget 20k", or one amount at the end of
@@ -470,7 +495,7 @@ export const singleIncludes = ({ base = [], features = [], max = 8 } = {}) => {
     // round 8 (B3, 3.4): one count of a thing; the client's own number replaces a range ("200 products", never
     // next to "20 to 50 products"); else the first one they gave stays.
     const count = countOf(item);
-    const clash = count ? out.findIndex((kept) => countOf(kept)?.noun === count.noun) : -1;
+    const clash = count ? out.findIndex((kept) => countKind(kept) === countKind(item)) : -1; // round 9: the same kind (products, items, SKUs)
     if (clash >= 0) {
       if (count.exact && !countOf(out[clash]).exact) out[clash] = item;
       continue;
@@ -485,7 +510,7 @@ export const singleIncludes = ({ base = [], features = [], max = 8 } = {}) => {
     if (out.length >= limit) break;
     const item = cleanItem(raw);
     if (!item || item.length > 60) continue;
-    if (out.some((kept) => same(kept, item) || sameKeyWord(kept, item) || sameCount(kept, item) || sameCountNoun(kept, item) || sameMeaning(kept, item))) continue; // round 8 (B3): + same count noun, same meaning
+    if (out.some((kept) => same(kept, item) || sameKeyWord(kept, item) || sameCount(kept, item) || sameCountKind(kept, item) || sameMeaning(kept, item))) continue; // round 8 (B3): + same count noun, same meaning; round 9: same kind in other words
     out.push(item);
   }
   return out;

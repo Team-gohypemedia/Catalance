@@ -94,6 +94,31 @@ export const sameCountNoun = (a, b) => {
   return Boolean(left) && left.noun === countOf(b)?.noun;
 };
 
+// round 9 (senior's live check, 2 Jan): "What's included" still said "200 products" with a count of the same
+// thing in other words. Products, items, SKUs and listings are one kind; a count whose noun is not next to the
+// number ("Product setup (up to 20)", "Products: up to 20") counts as that kind too.
+const KIND_GROUPS = Object.freeze([["product", "item", "sku", "listing", "catalog", "catalogue", "variant"]]);
+const kindOf = (noun) => KIND_GROUPS.find((group) => group.includes(noun))?.[0] || noun;
+const wordsOf = (text) => (oneLine(text).toLowerCase().match(/\p{L}+/gu) || []).map(singular);
+
+/** The kind of thing an item counts ("Up to 20 items" → "product"); null when it gives no count. */
+export const countKind = (item) => {
+  const count = countOf(item);
+  return count ? kindOf(count.noun) : null;
+};
+
+/** Both items give a count of the same kind of thing ("200 products", "Upload up to 20 items", "Product setup (up to 20)"). */
+export const sameCountKind = (a, b) => {
+  const left = countOf(a);
+  const right = countOf(b);
+  if (left && right) return kindOf(left.noun) === kindOf(right.noun);
+  const one = left || right;
+  const other = left ? b : a;
+  if (!one || !/\d/.test(oneLine(other))) return false;
+  const kind = kindOf(one.noun);
+  return wordsOf(other).some((word) => kindOf(word) === kind);
+};
+
 // ------------------------------------------------------------------ a raw answer → its features
 // "I want", "we need", "please add", "mujhe", "also" at the start; "chahiye", "please" at the end.
 // "I have 200 products" / "there are 50 pages": the count is the detail ("200 products").
@@ -171,7 +196,7 @@ export const tidyFeatures = (items = []) => {
     const item = oneLine(raw);
     if (!item || out.some((kept) => kept.toLowerCase() === item.toLowerCase())) continue;
     const count = countOf(item);
-    const clash = count ? out.findIndex((kept) => countOf(kept)?.noun === count.noun) : -1;
+    const clash = count ? out.findIndex((kept) => countKind(kept) === kindOf(count.noun)) : -1; // round 9: the same kind
     if (clash >= 0) {
       if (count.exact && !countOf(out[clash]).exact) out[clash] = item;
       continue;
