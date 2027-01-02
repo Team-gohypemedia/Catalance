@@ -6,6 +6,13 @@ import { stripEmojis } from "../modules/admin-ops/emails/email-text.js";
 
 // round 6 (R3): the SMTP password is read only from the server environment (SMTP_PASS). Without it, SMTP
 // is off (one warning, key name only) and emails fall back to Resend when configured; nothing crashes.
+//
+// Round 6 (lead): the live logs show Hostinger refusing bursts with "451 4.7.1 Ratelimit hostinger_out_ratelimit
+// exceeded" (26 and 31 Dec: an alert to the whole team at once). Emails now go out one at a time over one
+// connection at a steady pace (SMTP_MAX_PER_MINUTE, default 10), and an email Hostinger refuses for a short while
+// (a 4xx answer) waits and is sent again automatically (createMailRetryQueue below).
+export const smtpPerMinute = (config = env) => Math.min(120, Math.max(1, Math.trunc(Number(config?.SMTP_MAX_PER_MINUTE) || 10)));
+
 export const createSmtpTransporter = ({ config = env, createTransport = (options) => nodemailer.createTransport(options), logger = console } = {}) => {
   const host = config.SMTP_HOST || "smtp.hostinger.com";
   const user = config.SMTP_USER || "info@catalance.in";
@@ -28,13 +35,93 @@ export const createSmtpTransporter = ({ config = env, createTransport = (options
       },
       tls: {
         rejectUnauthorized: false
-      }
+      },
+      // one connection, a steady pace: no burst for Hostinger's rate limit
+      pool: true,
+      maxConnections: 1,
+      maxMessages: 100,
+      rateDelta: 60 * 1000,
+      rateLimit: smtpPerMinute(config)
     });
   }
   return null;
 };
 
 export const smtpTransporter = createSmtpTransporter();
+
+const TEMPORARY_CODES = new Set(["ECONNECTION", "ETIMEDOUT", "ESOCKET", "ECONNRESET", "EDNS"]);
+/** A refusal that passes (Hostinger's rate limit 451, a busy server, a dropped connection): worth sending again later. */
+export const isTemporaryMailError = (error) => {
+  const code = Number(error?.responseCode);
+  if (code >= 400 && code < 500) return true;
+  if (TEMPORARY_CODES.has(String(error?.code || ""))) return true;
+  return /\b4\d\d\s+4\.\d+\.\d+|rate ?limit/i.test(String(error?.message || ""));
+};
+
+const MINUTE = 60 * 1000;
+/**
+ * Emails Hostinger refused for a short while, sent again later: after 1, 3, 10, 30 and 60 minutes. While Hostinger
+ * says "too fast", new emails wait too (cooldown) instead of being refused one by one. In memory: a restart drops
+ * what is still waiting (logged as given up only when every try failed).
+ */
+export const createMailRetryQueue = ({
+  send,
+  delaysMs = [1, 3, 10, 30, 60].map((minutes) => minutes * MINUTE),
+  cooldownMs = 3 * MINUTE,
+  maxWaiting = 500,
+  now = () => Date.now(),
+  setTimer = (fn, ms) => {
+    const timer = setTimeout(fn, ms);
+    timer?.unref?.();
+    return timer;
+  },
+  logger = console,
+} = {}) => {
+  let pausedUntil = 0;
+  let waiting = 0;
+  const pause = () => {
+    pausedUntil = Math.max(pausedUntil, now() + cooldownMs);
+  };
+  const isPaused = () => now() < pausedUntil;
+  const later = (item, attempt) => {
+    const wait = Math.max(delaysMs[attempt] ?? delaysMs[delaysMs.length - 1], isPaused() ? pausedUntil - now() : 0);
+    setTimer(() => tryAgain(item, attempt), wait);
+  };
+  const tryAgain = async (item, attempt) => {
+    if (isPaused()) return later(item, attempt);
+    try {
+      await send(item.mail);
+      waiting -= 1;
+      logger?.log?.(`[EmailService] Sent on try ${attempt + 2}: ${item.label}`);
+    } catch (error) {
+      const temporary = isTemporaryMailError(error);
+      if (temporary) pause();
+      if (temporary && attempt + 1 < delaysMs.length) return later(item, attempt + 1);
+      waiting -= 1;
+      logger?.error?.(`[EmailService] Gave up after ${attempt + 2} tries: ${item.label}:`, describeMailError(error));
+    }
+  };
+  return {
+    pause,
+    isPaused,
+    waitingCount: () => waiting,
+    /** true when the email will be tried again later; false when too many already wait. */
+    enqueue: (mail, label = "email") => {
+      if (waiting >= maxWaiting) return false;
+      waiting += 1;
+      later({ mail, label }, 0);
+      return true;
+    },
+  };
+};
+
+// The transporter is read at send time (a test may replace its sendMail).
+let mailRetry = createMailRetryQueue({ send: (mail) => smtpTransporter.sendMail(mail) });
+/** Tests only: a queue with short delays or fake timers. */
+export const setMailRetryQueueForTesting = (options = null) => {
+  mailRetry = createMailRetryQueue({ send: (mail) => smtpTransporter.sendMail(mail), ...(options || {}) });
+  return mailRetry;
+};
 
 // Helper to wrap content in a basic responsive HTML template
 const wrapHtml = (title, content) => `
@@ -103,21 +190,37 @@ export const sendEmailNow = async ({ to, subject: rawSubject, title: rawTitle, h
   const fromEmail = env.SMTP_FROM_EMAIL || env.RESEND_FROM_EMAIL || `"Catalance" <${env.SMTP_USER || "info@catalance.in"}>`;
   const finalHtml = rawHtml ? (html || text) : wrapHtml(title || subject, html || `<p>${text}</p>`);
 
+  const mail = {
+    from: fromEmail,
+    to,
+    subject,
+    html: finalHtml,
+    text: text || undefined,
+    ...(reply ? { replyTo: reply } : {})
+  };
+  const label = `${maskEmailAddress(to)}: ${maskEmailsInText(subject)}`;
+  // Round 6 (lead): Hostinger refused for a short while (rate limit): Resend if set up, else it is sent again later.
+  let retryLater = false;
+  const queueForLater = () => {
+    if (!retryLater || !smtpTransporter || !mailRetry.enqueue(mail, label)) return false;
+    console.warn(`[EmailService] Hostinger asked us to slow down: will send again in a few minutes: ${label}`);
+    return true;
+  };
+
   // Try SMTP (Hostinger) first
-  if (smtpTransporter) {
+  if (smtpTransporter && mailRetry.isPaused()) {
+    retryLater = true; // Hostinger said "too fast" a moment ago: do not add another refusal
+  } else if (smtpTransporter) {
     try {
-      const info = await smtpTransporter.sendMail({
-        from: fromEmail,
-        to,
-        subject,
-        html: finalHtml,
-        text: text || undefined,
-        ...(reply ? { replyTo: reply } : {})
-      });
-      console.log(`[EmailService] 📧 Hostinger SMTP Email sent to ${maskEmailAddress(to)}: ${maskEmailsInText(subject)} (ID: ${info.messageId})`);
+      const info = await smtpTransporter.sendMail(mail);
+      console.log(`[EmailService] 📧 Hostinger SMTP Email sent to ${label} (ID: ${info.messageId})`);
       return true;
     } catch (smtpError) {
       console.error("[EmailService] Hostinger SMTP error:", describeMailError(smtpError));
+      if (isTemporaryMailError(smtpError)) {
+        mailRetry.pause();
+        retryLater = true;
+      }
     }
   }
 
@@ -135,16 +238,18 @@ export const sendEmailNow = async ({ to, subject: rawSubject, title: rawTitle, h
 
       if (data.error) {
         console.error("[EmailService] Resend API Error:", describeMailError(data.error));
-        return false;
+        return queueForLater();
       }
 
       console.log(`[EmailService] 📧 Resend Email sent to ${maskEmailAddress(to)}: ${maskEmailsInText(subject)} (ID: ${data.data?.id})`);
       return true;
     } catch (error) {
       console.error("[EmailService] Failed to send email via Resend:", describeMailError(error));
-      return false;
+      return queueForLater();
     }
   }
+
+  if (queueForLater()) return true;
 
   console.warn("[EmailService] No active email provider (SMTP or Resend). Skipping email:", maskEmailsInText(subject));
   return false;
