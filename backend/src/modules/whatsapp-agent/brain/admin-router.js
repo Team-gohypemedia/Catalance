@@ -39,7 +39,7 @@ import { normalizeQuestions } from "../question-flow.js";
 import { getBrainStore } from "./store.js";
 import { previewReply, teachBrain } from "./teach.js";
 import { PERSONAS, initialPreviewState, runPreviewTurn } from "./preview.js";
-import { TEST_CHECKS, TEST_CHAT_BUDGET_MS, runTestChat, starterTests } from "./test-chats.js";
+import { EXPECT_CHECKS, TEST_CHECKS, TEST_CHAT_BUDGET_MS, launchTests, runTestChat, starterTests } from "./test-chats.js"; // round 8 (lead): EXPECT_CHECKS, launchTests
 import { withStarterContent } from "./starter-content.js";
 import { isAgentEnabled, parseAllowlist, resolveAgentModel, resolveFrontendUrl } from "../config.js";
 import { liveChangeRounds } from "../change-rounds.js";
@@ -106,6 +106,8 @@ export const createBrainAdminRouter = ({
   getChangeRounds = () => liveChangeRounds(),
   // round 4 (B1): Bot Control → Sales flow for the preview (null → the built-in flow; the live router reads the saved one).
   getSalesFlow = null,
+  // round 8 (lead): Admin → Sales Bot → International clients for the preview and the saved tests, as live.
+  getInternational = async () => (await import("../sales/settings.js")).getSettingsStore().get("international"),
 } = {}) => {
   const router = Router();
   router.use(express.json({ limit: "2mb" }));
@@ -280,6 +282,7 @@ export const createBrainAdminRouter = ({
         getChangeRounds,
         // round 4 (B1): the admin's Sales flow, as the live bot runs it.
         getSalesFlow,
+        getInternational, // round 8 (lead)
       });
       res.json({ data: { ...result, errors: res.locals.previewErrors || [] } });
     })
@@ -305,7 +308,7 @@ export const createBrainAdminRouter = ({
     asyncRoute(async (_req, res) => {
       const [saved, services] = await Promise.all([savedTests(), listServices()]);
       res.json({
-        data: { ...saved, starters: starterTests(), checks: TEST_CHECKS, services: services.map(({ id, name }) => ({ id, name })), limits: { tests: LIMITS.tests, steps: LIMITS.testSteps } },
+        data: { ...saved, starters: starterTests(), launch: launchTests(), checks: [...TEST_CHECKS, ...EXPECT_CHECKS], services: services.map(({ id, name }) => ({ id, name })), limits: { tests: LIMITS.tests, steps: LIMITS.testSteps } },
       });
     })
   );
@@ -340,7 +343,7 @@ export const createBrainAdminRouter = ({
     asyncRoute(async (req, res) => {
       const body = req.body || {};
       const [content, basePlatform, llm] = await Promise.all([runContent(body), getPlatform(), getLlm()]);
-      const shared = { content, basePlatform, llm, frontendUrl: frontendUrl || resolveFrontendUrl(), getPriceTable, getChangeRounds };
+      const shared = { content, basePlatform, llm, frontendUrl: frontendUrl || resolveFrontendUrl(), getPriceTable, getChangeRounds, getInternational }; // round 8 (lead): getInternational
 
       if (body.all || Array.isArray(body.tests)) {
         let list = Array.isArray(body.tests) ? body.tests.map(oneTest) : (await savedTests()).tests;

@@ -6,6 +6,9 @@ import MessageCircle from "lucide-react/dist/esm/icons/message-circle";
 import Phone from "lucide-react/dist/esm/icons/phone";
 import { FamilyButton } from "@/components/ui/family-button";
 import { cn } from "@/shared/lib/utils";
+// round 8 (W1): WhatsApp and call links from Admin → Website content (the old number is gone).
+import { useSiteInfo } from "@/shared/hooks/use-site-info";
+import { telHref, whatsappHref } from "@/shared/lib/site-info";
 
 const STORAGE_KEY = "cata-button-position";
 const DEFAULT_BOTTOM = 32; // 8 * 4 = 32px (bottom-8)
@@ -19,6 +22,7 @@ export const CataButton = () => {
       : location.pathname;
 
   const isOnboarding = normalizedPathname.includes("/onboarding");
+  const { info: siteInfo } = useSiteInfo(); // round 8 (W1)
 
   // Vertical position state (distance from bottom in pixels)
   const [bottomPosition, setBottomPosition] = useState(() => {
@@ -133,7 +137,7 @@ export const CataButton = () => {
           </h4>
 
           <a
-            href="https://wa.me/917056063693"
+            href={whatsappHref(siteInfo.whatsappNumber)}
             target="_blank"
             rel="noopener noreferrer"
             className={cn(
@@ -159,7 +163,7 @@ export const CataButton = () => {
           </a>
 
           <a
-            href="tel:+917056063693"
+            href={telHref(siteInfo.callNumber)}
             className={cn(
               "flex items-center gap-3 p-3 rounded-xl w-full",
               "bg-white/60 dark:bg-neutral-800/50",

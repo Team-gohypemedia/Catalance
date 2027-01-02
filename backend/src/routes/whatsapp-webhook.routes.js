@@ -197,6 +197,16 @@ whatsappWebhookRouter.post("/", async (req, res) => {
           where: { wamid: status.id },
           data: { status: status.status.toUpperCase() }
         }).catch(() => null);
+        // round 8 (P3): Meta's billing flag for this message (billable, category), saved once on the message so
+        // WhatsApp Analytics can show what Meta really charges. Best effort.
+        if (status.pricing && typeof status.pricing.billable === "boolean") {
+          const row = await prisma.whatsAppMessage.findUnique({ where: { wamid: status.id }, select: { id: true, rawPayload: true } }).catch(() => null);
+          const saved = row?.rawPayload && typeof row.rawPayload === "object" && !Array.isArray(row.rawPayload) ? row.rawPayload : {};
+          if (row && !saved.pricing) {
+            const pricing = { billable: status.pricing.billable, category: String(status.pricing.category || "").slice(0, 40) || null, model: String(status.pricing.pricing_model || "").slice(0, 20) || null, type: String(status.pricing.type || "").slice(0, 40) || null };
+            await prisma.whatsAppMessage.update({ where: { id: row.id }, data: { rawPayload: { ...saved, pricing } } }).catch(() => null);
+          }
+        }
       }
     }
   } catch (error) {

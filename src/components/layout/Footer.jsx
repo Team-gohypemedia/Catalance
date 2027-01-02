@@ -6,9 +6,13 @@ import ArrowRight from "lucide-react/dist/esm/icons/arrow-right";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/shared/lib/utils";
 import logo from "@/assets/logos/logo.svg";
+// round 8 (W1): the WhatsApp link and the Marketplace link follow Admin → Website content.
+import { useSiteInfo } from "@/shared/hooks/use-site-info";
+import { whatsappHref } from "@/shared/lib/site-info";
 
 const Footer = () => {
   const currentYear = new Date().getFullYear();
+  const { info: siteInfo } = useSiteInfo(); // round 8 (W1)
   const [newsletterEmail, setNewsletterEmail] = useState("");
   const [isSubmittingNewsletter, setIsSubmittingNewsletter] = useState(false);
 
@@ -54,7 +58,7 @@ const Footer = () => {
             <div className="flex items-center gap-4 text-muted-foreground">
               {[
                 {
-                  href: "https://wa.me/917056063693",
+                  href: whatsappHref(siteInfo.whatsappNumber), // round 8 (W1)
                   label: "WhatsApp",
                   icon: (props) => (
                     <svg viewBox="0 0 24 24" {...props}>
@@ -125,9 +129,15 @@ const Footer = () => {
             <div className="flex flex-col gap-5">
               <h3 className="text-sm font-semibold text-foreground">Platform</h3>
               <nav className="flex flex-col gap-3">
-                <Link to="/marketplace" className="text-sm text-muted-foreground transition-colors hover:text-foreground">
-                  Marketplace
-                </Link>
+                {siteInfo.marketplacePublic ? ( // round 8 (W1): hidden while the Marketplace page is off
+                  <Link to="/marketplace" className="text-sm text-muted-foreground transition-colors hover:text-foreground">
+                    Marketplace
+                  </Link>
+                ) : (
+                  <Link to="/services" className="text-sm text-muted-foreground transition-colors hover:text-foreground">
+                    Services
+                  </Link>
+                )}
                 <button 
                   type="button"
                   onClick={() => toast.info("Coming soon!")}

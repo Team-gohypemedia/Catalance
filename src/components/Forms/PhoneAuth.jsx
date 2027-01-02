@@ -265,13 +265,6 @@ function PhoneAuth() {
   });
 
   useEffect(() => {
-    document.title = "Sign in | Catalance";
-    return () => {
-      document.title = "Catalance";
-    };
-  }, []);
-
-  useEffect(() => {
     if (authStep !== "otp" || !otpExpiresAt) {
       setCountdownNow(Date.now());
       return undefined;

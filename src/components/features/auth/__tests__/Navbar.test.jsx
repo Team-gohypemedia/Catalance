@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockUseAuth = vi.fn();
 const mockUseDashboardSwitcher = vi.fn();
+const mockUseSiteInfo = vi.fn(); // round 8 (W1): the Marketplace and Campus switches
 
 vi.mock("@/shared/context/AuthContext", () => ({
   useAuth: () => mockUseAuth(),
@@ -11,6 +12,10 @@ vi.mock("@/shared/context/AuthContext", () => ({
 
 vi.mock("@/shared/hooks/use-dashboard-switcher", () => ({
   useDashboardSwitcher: () => mockUseDashboardSwitcher(),
+}));
+
+vi.mock("@/shared/hooks/use-site-info", () => ({
+  useSiteInfo: () => mockUseSiteInfo(),
 }));
 
 vi.mock("@/components/layout/WorkspaceProfileDropdown", () => ({
@@ -65,11 +70,30 @@ beforeEach(() => {
     dashboardPath: "/freelancer",
     profilePath: "/freelancer/profile",
   });
+  // These tests are about the Service tab: the Marketplace page is switched on here.
+  mockUseSiteInfo.mockReturnValue({ info: { marketplacePublic: true, campusPublic: true }, loaded: true });
 });
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+describe("Navbar page switches (round 8, W1)", () => {
+  it("hides Marketplace and Campus while they are switched off", () => {
+    mockUseDashboardSwitcher.mockReturnValue({
+      currentDashboard: "client",
+      dashboardPath: "/client",
+      profilePath: "/client/profile",
+    });
+    mockUseSiteInfo.mockReturnValue({ info: { marketplacePublic: false, campusPublic: false }, loaded: true });
+
+    renderNavbar("/client");
+
+    expect(screen.getByText("Service")).toBeTruthy();
+    expect(screen.queryByText("Marketplace")).toBeNull();
+    expect(screen.queryByText("Campus")).toBeNull();
+  });
 });
 
 describe("Navbar service tab visibility", () => {

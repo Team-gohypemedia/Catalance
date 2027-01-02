@@ -273,8 +273,9 @@ test("pickRow: keyword and brief rules per service", () => {
   assert.equal(pick({ service: "website", text: "1 page site" }), "web_landing");
   // A "Premium" look is taste, not scope.
   assert.equal(pick({ service: "website", brief: { topics: { look: { q: "Which look?", a: "Premium" } } } }), "web_business");
-  assert.equal(pick({ service: "store", text: "around 200 products" }), "store_custom");
-  assert.equal(pick({ service: "store", brief: { topics: { product_count: { a: "More than 50" } } } }), "store_custom");
+  // round 8 (B3, senior's 2 Jan list 3.3): the product count never moves a store to the custom row.
+  assert.equal(pick({ service: "store", text: "around 200 products" }), "store_basic");
+  assert.equal(pick({ service: "store", brief: { topics: { product_count: { a: "More than 50" } } } }), "store_basic");
   assert.equal(pick({ service: "store", brief: { topics: { product_count: { a: "Up to 50" } } } }), "store_basic");
   assert.equal(pick({ service: "store", text: "WooCommerce shop" }), "store_basic");
   assert.equal(pick({ service: "app", brief: { topics: { platforms: { a: "Both" } } } }), "app_both");

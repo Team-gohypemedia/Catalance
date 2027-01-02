@@ -381,7 +381,9 @@ test("test chats: validated in the content; the AI helper never edits them; 12 s
   const taught = applyTeachOperations({ tests: checked.value.tests.slice(0, 1) }, { tests: [], faqs: [{ question: "Q?", answer: "A." }] });
   assert.equal(taught.content.tests.length, 1, "teach keeps the tests as they are");
 
-  const starters = starterTests();
+  // round 8 (lead): one per service, then the 7 launch tests (senior's 2 Jan list 3.10).
+  const starters = starterTests().filter((entry) => entry.id.startsWith("starter_"));
+  assert.equal(starterTests().length, starters.length + 7);
   assert.deepEqual(starters.map((entry) => entry.serviceId), [...DEFAULT_SERVICE_ORDER]);
   for (const entry of starters) {
     assert.equal(validateTests([entry]).errors.length, 0);
@@ -466,7 +468,8 @@ test("test chats admin API: list (starters when none), save into the draft, run 
     let res = await call("GET", "/tests");
     assert.equal(res.status, 200);
     assert.deepEqual(res.json.data.tests, []);
-    assert.equal(res.json.data.starters.length, 12);
+    assert.equal(res.json.data.starters.length, 12 + 7); // round 8 (lead): 12 per service + 7 launch tests
+    assert.equal(res.json.data.launch.length, 7);
     assert.deepEqual(res.json.data.services.map((s) => s.id), ["website_uiux", "seo", "branding"]);
     res = await call("PUT", "/tests", { tests: [A_TEST] });
     assert.equal(res.status, 200);

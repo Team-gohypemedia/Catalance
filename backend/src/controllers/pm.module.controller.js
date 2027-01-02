@@ -4338,7 +4338,7 @@ const linksChangedBy = (openLinks, after) =>
     .map((row) => {
       const part = asArray(after?.installments).find((entry) => Number(entry.sequence) === Number(row.installment)) || null;
       const base = part ? wholeRupees(part.amount) : null;
-      const newAmount = part ? { base, gst: gstFor(base), total: base + gstFor(base) } : null;
+      const newAmount = part ? { base, gst: gstFor(base, part.gstRate), total: base + gstFor(base, part.gstRate) } : null; // round 8 (B4)
       const changed =
         !part ||
         part.isPaid ||

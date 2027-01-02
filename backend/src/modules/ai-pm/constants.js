@@ -117,6 +117,9 @@ export const OUTBOX_KIND = Object.freeze({
   // Round 5 (P3): the offer of a new expert when the expert is silent (client card with buttons) and the
   // invite to the offered expert (expert-replacement.js). Fixed texts, WhatsApp only.
   EXPERT_OFFER: "EXPERT_OFFER",
+  // Round 8 (P1): the fixed warning to a person who tried to pay or talk outside Catalance (policy-breach.js),
+  // project chat only (the chat is shared, so the client and the expert both see it).
+  POLICY_WARNING: "POLICY_WARNING",
 });
 
 export const OUTBOX_STATUS = Object.freeze({
@@ -145,6 +148,7 @@ export const ESCALATION_TYPE = Object.freeze({
   OTHER: "OTHER",
   EXPERT_TAKEOVER: "EXPERT_TAKEOVER", // WS-C: expert silent 72 hours: the human PM takes over or replaces the expert
   PERSON_REQUEST: "PERSON_REQUEST", // round 5 (P2): the client or the expert asks for a person (person-request.js)
+  POLICY_BREACH: "POLICY_BREACH", // round 8 (P1): the client or the expert tries to pay or talk outside Catalance (policy-breach.js)
 });
 
 export const ESCALATION_STATUS = Object.freeze({ OPEN: "OPEN", APPROVED: "APPROVED", REJECTED: "REJECTED", RESOLVED: "RESOLVED" });

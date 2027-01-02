@@ -123,12 +123,31 @@ const cleanLine = (line) => {
 
 const EMOJI_MARK = "\u0001";
 
+// ---------------------------------------------------------------- round 8 (B1): one plus before GST
+// An open ended range ends in "+" ("₹60,000 to ₹1 lakh+"); with "+ 18% GST" after it, it read "₹1 lakh+ +
+// 18% GST" (senior's 2 Jan list 3.3). The shared fix for every such text (range line, price card, summary,
+// proposal card, the AI's words): the top reads "₹1 lakh or more + 18% GST" (Hinglish "ya zyada", Hindi
+// "या ज़्यादा"). createTexts (brain/messages.js) applies it in the chat's language; toClientText (the last
+// step before a message leaves) catches the rest.
+const OR_MORE = Object.freeze({ en: "or more", hinglish: "ya zyada", hi: "या ज़्यादा" });
+const DOUBLE_PLUS_RE = /(\d[\d,.]*(?:\s?(?:k|K|L|lakhs?|Lakhs?|lacs?|cr|crores?|लाख|करोड़))?)\+(\*{0,2}|_?)[ \t]*\+[ \t]*(?=\d+(?:\.\d+)?\s*%\s*GST)/g;
+const HINGLISH_HINT_RE = /\b(hai|hain|mein|aap|aapka|aapki|hota|hote|hoti|zyadatar|keemat|lagega|kitna)\b/i;
+
+/** "₹1 lakh+ + 18% GST" → "₹1 lakh or more + 18% GST" (lang: en, hinglish, hi; guessed from the text when not given). */
+export const singleGstPlus = (text, lang = null) => {
+  if (typeof text !== "string" || !text.includes("+")) return text;
+  return text.replace(DOUBLE_PLUS_RE, (match, amount, mark, offset, whole) => {
+    const language = lang && OR_MORE[lang] ? lang : DEVANAGARI_RE.test(whole) ? "hi" : HINGLISH_HINT_RE.test(whole) ? "hinglish" : "en";
+    return `${amount} ${OR_MORE[language]}${mark} + `;
+  });
+};
+
 /** One display text without dashes or emojis (see above). */
 export const toClientText = (text) => {
   if (typeof text !== "string" || !text) return text;
   if (/^(https?:\/\/|\/)\S*$/i.test(text.trim())) return text;
   const kept = [];
-  let out = text.replace(KEEP_RE, (match) => {
+  let out = singleGstPlus(text).replace(KEEP_RE, (match) => {
     kept.push(match);
     return SLOT(kept.length - 1);
   });

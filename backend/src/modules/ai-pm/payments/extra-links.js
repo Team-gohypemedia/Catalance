@@ -18,7 +18,7 @@
 //
 // Importing this file loads no env, DB or Razorpay client.
 
-import { gstFor, resolveProjectPaymentPlan } from "../../projects/project-payment-plan.js";
+import { gstFor, resolveProjectPaymentPlan, rowGstRate } from "../../projects/project-payment-plan.js"; // round 8 (B4): rowGstRate
 import { resolveFreelancerPayFromClientPrice } from "../../projects/project-pricing.js";
 import { EXTRA_LINK_BASE } from "../../projects/monthly-billing/billing-periods.js";
 import { INSTALLMENT_PAYMENT_ERROR, InstallmentPaymentError } from "../../../services/project-installment-payment.service.js";
@@ -44,9 +44,9 @@ export const EXTRA_PHASE_PREFIX = "extra:";
 export const isExtraPhase = (phase) => String(phase?.sopPhaseId || "").startsWith(EXTRA_PHASE_PREFIX);
 
 /** Base, 18% GST (same rounding as every payment) and total of an extra, in rupees. */
-export const extraAmounts = (base) => {
+export const extraAmounts = (base, rateOrProject = undefined) => {
   const amount = Math.max(0, Math.round(Number(base) || 0));
-  const gst = gstFor(amount);
+  const gst = gstFor(amount, rateOrProject); // round 8 (B4): a rate or a project (0 for an export project); left out = 18%
   return { base: amount, gst, total: amount + gst };
 };
 
@@ -86,7 +86,7 @@ export const recordProjectExtraPayment = async ({ prisma, linkRow, amountPaise =
   if (!prisma) throw new Error("recordProjectExtraPayment needs prisma");
   if (!isExtraLink(linkRow)) throw new InstallmentPaymentError(INSTALLMENT_PAYMENT_ERROR.NOT_FOUND, "This is not a link for extra work");
   if (notesOf(linkRow).extraRecordedAt) throw new InstallmentPaymentError(INSTALLMENT_PAYMENT_ERROR.ALREADY_RECORDED, "This extra work is already recorded");
-  const { base, gst, total } = extraAmounts(linkRow.baseAmount);
+  const { base, gst, total } = extraAmounts(linkRow.baseAmount, rowGstRate(linkRow)); // round 8 (B4): a link made without GST
   if (base <= 0 || Number(linkRow.gstAmount) !== gst || Number(linkRow.totalAmount) !== total) {
     throw new InstallmentPaymentError(INSTALLMENT_PAYMENT_ERROR.AMOUNT_MISMATCH, "The extra link's GST or total does not match its price");
   }

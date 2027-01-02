@@ -78,6 +78,10 @@ export const DEFAULT_BOT_SETTINGS = deepFreeze({
   services: { order: [...DEFAULT_SERVICE_ORDER], hidden: [] },
   experts: { maxShown: 3, showMatchScore: true }, // "top 3 experts after payment" (senior's doc, 28 Dec)
   teamPauseMinutes: 10,
+  // round 8 (B1), senior's 2 Jan list 2.2: a number whose user has a live project (or is the hired expert on
+  // one) never gets a sales reply about it: the message goes to that project's chat (toChat) and its manager
+  // is emailed (emailManager); the sender always gets Talk to a human (agent.js claimForLiveProject).
+  liveProject: { toChat: true, emailManager: true },
 });
 
 export const SETTING_SECTIONS = Object.freeze({
@@ -91,6 +95,7 @@ export const SETTING_SECTIONS = Object.freeze({
   services: "Services",
   experts: "Experts",
   teamPauseMinutes: "Pause after a team reply",
+  liveProject: "When a number with a live project writes", // round 8 (B1)
 });
 
 const LIMITS = Object.freeze({ numbers: 200, services: 100, buttonTitle: 20, modelId: 100, minAmount: 500, maxAmount: 100_000_000, pauseMax: 1440, minQuestions: 3, maxQuestions: 20 });
@@ -297,6 +302,12 @@ export const validateBotSettings = (input) => {
       else errors.push("Experts to show: a number from 1 to 10 (a WhatsApp list holds 10).");
     }
     bool("experts", "showMatchScore", source.experts.showMatchScore, "Show the match score");
+  }
+
+  // round 8 (B1): when a number with a live project writes
+  if (isObject(source.liveProject)) {
+    bool("liveProject", "toChat", source.liveProject.toChat, "Send the message to the project chat");
+    bool("liveProject", "emailManager", source.liveProject.emailManager, "Email the project manager");
   }
 
   if (source.teamPauseMinutes !== undefined) {

@@ -219,6 +219,12 @@ router.post("/team-experts", addTeamExpertAccount);
 router.get("/accounts/duplicates", listDuplicateAccounts);
 router.get("/accounts/merge-preview", previewAccountMerge);
 router.post("/accounts/merge", mergeUserAccounts);
+// round 8 (P2): bulk "Shift end date" on Admin → Projects, and a team member's login and alert email.
+import { bulkShiftProjectDates } from "../controllers/admin-projects.controller.js";
+import { getAdminUserEmails, updateAdminUserEmails } from "../controllers/admin-user-emails.controller.js";
+router.post("/projects/bulk-shift-dates", bulkShiftProjectDates);
+router.get("/users/:userId/emails", getAdminUserEmails);
+router.patch("/users/:userId/emails", updateAdminUserEmails);
 
 router.get("/projects", getProjects);
 router.get("/projects/:projectId", getProjectDetails);
@@ -335,6 +341,15 @@ router.post("/whatsapp/conversations/:phone/payments/:prepaymentId/void", voidWh
 // reply / settings, the Problems queue, the project timeline. Routes listed in admin-ops.routes.js.
 import { adminOpsRouter } from "./admin-ops.routes.js";
 router.use(adminOpsRouter);
+
+// round 8 (P3): email health (Admin → Emails → Sent and failed), expert profile reminders (Admin → Expert rules)
+// and the WhatsApp spend settings (Admin → WhatsApp Analytics). Routes listed in admin-health.routes.js.
+import { adminHealthRouter } from "./admin-health.routes.js";
+router.use(adminHealthRouter);
+
+// round 8 (W2): Admin → Blogs and SEO → Page titles (Save, History, Restore).
+import { adminPageSeoRouter } from "./page-seo.routes.js";
+router.use("/page-seo", adminPageSeoRouter);
 
 // Manual trigger for testing Profile Completion Reminders
 router.all("/trigger-profile-reminders", async (req, res) => {

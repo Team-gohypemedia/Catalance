@@ -28,6 +28,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import ExpertProfileReminderCard from "./admin-ops/ExpertProfileReminderCard"; // round 8 (P3)
 import { Switch } from "@/components/ui/switch";
 
 const API = "/admin/experts";
@@ -451,6 +452,7 @@ export default function AdminExpertRules() {
         <MatchingRulesCard />
         <WhyShownCard />
         <InternalTeamCard />
+        <ExpertProfileReminderCard />
       </div>
     </AdminLayout>
   );

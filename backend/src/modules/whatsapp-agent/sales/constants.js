@@ -187,7 +187,8 @@ export const DEFAULT_PRICE_ROWS = Object.freeze([
   { id: "web_redesign", service: "website", scenario: "Redesign of an existing site", low: 8000, high: 30000, unit: "one_time", time: "1 to 3 weeks" },
   { id: "web_premium", service: "website", scenario: "Premium or 3D website", low: 35000, high: 75000, unit: "one_time", time: "3 to 4 weeks" },
   { id: "web_portal", service: "website", scenario: "Portal or web app (logins, dashboard)", low: 60000, high: 100000, openEnded: true, unit: "one_time", time: "4 to 8 weeks" },
-  { id: "store_basic", service: "store", scenario: "Shopify or WooCommerce, up to 50 products", low: 15000, high: 40000, unit: "one_time", time: "2 to 3 weeks" },
+  // round 8 (B3): any number of products (3.3); a custom store is for custom features (pricing.js CUSTOM_STORE_RE).
+  { id: "store_basic", service: "store", scenario: "Shopify or WooCommerce online store", low: 15000, high: 40000, unit: "one_time", time: "2 to 3 weeks" },
   { id: "store_custom", service: "store", scenario: "Custom store or food ordering system", low: 40000, high: 100000, openEnded: true, unit: "one_time", time: "4 to 6 weeks" },
   { id: "app_one", service: "app", scenario: "One platform (Android or iPhone)", low: 50000, high: 100000, unit: "one_time", time: "4 to 8 weeks" },
   { id: "app_both", service: "app", scenario: "Android + iPhone", low: 100000, high: 150000, openEnded: true, unit: "one_time", time: "6 to 10 weeks" },
@@ -233,6 +234,8 @@ export const SETTING_KEYS = Object.freeze({
   ADD_ONS: "add_ons",
   INSPIRATION: "inspiration",
   FLOW: "flow",
+  // round 8 (B4): clients outside India (currencies at the admin's rates, GST on exports, international cards)
+  INTERNATIONAL: "international",
 });
 
 // ------------------------------------------------------------------ button ids (prefix "ws_", never "wa_")

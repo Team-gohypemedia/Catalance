@@ -7,6 +7,8 @@ import { getTakeover, handBack, listTakeovers, takeOver } from "../modules/whats
 import { listFunnelEvents } from "../modules/whatsapp-agent/funnel.js";
 import { buildFunnelReport, funnelRange } from "../modules/whatsapp-agent/funnel-report.js";
 import { archivedPhoneSet } from "../modules/whatsapp-agent/lead-admin.js";
+// round 8 (P3): spend = template sends only (by template and category, per day); replies in the 24 hour window are free
+import { buildWhatsappSpend, getWhatsappSpendSettingsStore, loadMetaTemplateCategories, spendView } from "../modules/admin-ops/whatsapp-spend/whatsapp-spend.js";
 
 // Last 10 digits: for "contains" searches on user numbers saved with or without 91.
 const last10Digits = (value) => String(value ?? "").replace(/\D/g, "").slice(-10);
@@ -255,13 +257,33 @@ export const getWhatsappAnalytics = async (req, res, next) => {
       orderBy: { createdAt: "desc" }
     });
 
-    const RATES_INR = {
-      otp: 0.15,
-      notification: 0.30,
-      marketing: 0.75,
-      text: 0.15,
-      default: 0.25
-    };
+    // round 8 (P3): what Meta charges for. Only template sends cost money (by template and category, at the
+    // admin's rates); Cata's replies inside the 24 hour window are free. See whatsapp-spend.js.
+    const [spendSettings, metaTemplates, earlierInbound] = await Promise.all([
+      getWhatsappSpendSettingsStore().current(),
+      loadMetaTemplateCategories(),
+      dateFilter?.gte
+        ? prisma.whatsAppMessage
+            .findMany({
+              where: { direction: "INBOUND", createdAt: { gte: new Date(dateFilter.gte.getTime() - 24 * 60 * 60 * 1000), lt: dateFilter.gte } },
+              select: { fromPhone: true, createdAt: true, direction: true }
+            })
+            .catch(() => [])
+        : Promise.resolve([])
+    ]);
+    const spend = buildWhatsappSpend({
+      messages: allMessages,
+      earlierInbound,
+      settings: spendSettings,
+      metaCategories: metaTemplates?.map || null,
+      otpTemplateName: env.WHATSAPP_OTP_TEMPLATE_NAME,
+      defaultNotificationTemplate: env.WHATSAPP_NOTIFICATION_TEMPLATE_NAME
+    });
+    const RATES_INR = { ...spend.rates, service: 0 };
+    // The page's four boxes keep their keys: otp = authentication templates, notification = utility templates,
+    // marketing = marketing templates, text = replies in the 24 hour window (free).
+    const legacyKeyOf = (entry) =>
+      !entry?.template ? "text" : entry.category === "authentication" ? "otp" : entry.category === "marketing" ? "marketing" : "notification";
     const USD_EXCHANGE_RATE = 83.5;
 
     const allUsers = await prisma.user.findMany({
@@ -292,10 +314,10 @@ export const getWhatsappAnalytics = async (req, res, next) => {
     let totalCostInr = 0;
 
     const categoryStats = {
-      otp: { count: 0, costInr: 0, rateInr: 0.15, label: "Authentication (OTP)" },
-      notification: { count: 0, costInr: 0, rateInr: 0.30, label: "Utility & System Alerts" },
-      marketing: { count: 0, costInr: 0, rateInr: 0.75, label: "Marketing & Reminders" },
-      text: { count: 0, costInr: 0, rateInr: 0.15, label: "Support & Direct Replies" },
+      otp: { count: 0, costInr: 0, rateInr: spend.rates.authentication, label: "Authentication templates (codes)" },
+      notification: { count: 0, costInr: 0, rateInr: spend.rates.utility, label: "Utility templates" },
+      marketing: { count: 0, costInr: 0, rateInr: spend.rates.marketing, label: "Marketing templates" },
+      text: { count: 0, costInr: 0, rateInr: 0, label: "Replies in the 24 hour window (free)" },
     };
 
     const dailyTrendsMap = new Map();
@@ -334,17 +356,9 @@ export const getWhatsappAnalytics = async (req, res, next) => {
         totalFailed++;
       }
 
-      const msgCategory = msg.messageType === "otp"
-        ? "otp"
-        : msg.messageType === "notification"
-          ? "notification"
-          : msg.messageType === "marketing"
-            ? "marketing"
-            : msg.body?.toLowerCase().includes("offer") || msg.body?.toLowerCase().includes("promo") || msg.body?.toLowerCase().includes("discount")
-              ? "marketing"
-              : "text";
-
-      const costForMsg = isOutbound ? (RATES_INR[msgCategory] || 0.25) : 0;
+      const spendEntry = isOutbound ? spend.perMessage.get(msg.id) : null;
+      const msgCategory = legacyKeyOf(spendEntry);
+      const costForMsg = spendEntry?.costInr || 0;
       if (isOutbound) {
         totalCostInr += costForMsg;
         if (categoryStats[msgCategory]) {
@@ -403,6 +417,9 @@ export const getWhatsappAnalytics = async (req, res, next) => {
         category: msgCategory,
         categoryLabel: categoryStats[msgCategory]?.label || "General",
         messageType: msg.messageType,
+        template: spendEntry?.template || null,
+        paidCategory: spendEntry?.template ? spendEntry.category : null,
+        free: spendEntry?.free || null,
         bodySnippet: msg.body || "No text payload",
         status: msg.status,
         costInr: Number(costForMsg.toFixed(2)),
@@ -519,6 +536,7 @@ export const getWhatsappAnalytics = async (req, res, next) => {
         categoryStats,
         dailyTrends,
         ratesInr: RATES_INR,
+        spend: spendView(spend, { metaTemplates }),
         logs: enrichedLogs
       }
     });

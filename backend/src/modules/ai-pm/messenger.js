@@ -42,6 +42,7 @@ import { isWorkingHours, nextOpening } from "./clock.js";
 import { checkOutgoing } from "./guard.js";
 import { buildText, clamp } from "../whatsapp-agent/whatsapp-payloads.js";
 import { ALERT_USER_SELECT, PM_SOURCE, alertContactsOf, alertTargets, maskEmail, maskPhone, resolvePmPerson } from "./contacts.js";
+import { withAlertEmail } from "../../lib/alert-email.js"; // round 8 (P2)
 
 // Shared contract (see the AI PM fix-plan brief): fixed-text kinds are admin texts, sent even in DRAFT
 // client mode; MONEY_OK_KINDS may contain payment words (checkOutgoing allowMoney).
@@ -60,8 +61,10 @@ export const FIXED_TEXT_KINDS = new Set([
   "MONEY_ANSWER", // round 5 (P5): the answer to a payment question, built by code from the payment plan
   "EXTRA_WORK", // round 5 (P5): the quote, link and notes of paid extra work (price table amounts)
   "EXPERT_OFFER", // round 5 (P3): the offer of a new expert (Rules switch, off by default) and the invite
+  "POLICY_WARNING", // round 8 (P1): the warning after an attempt to pay or talk outside Catalance (project chat only)
 ]);
-export const MONEY_OK_KINDS = new Set(["HOLDING", "PAYMENT_REQUEST", "PAYMENT_REMINDER", "HANDOVER", "PM_REPLY", "MONEY_ANSWER", "EXTRA_WORK"]);
+// round 8 (P1): POLICY_WARNING says "keep payments on Catalance" (payment words only; contact and payment details stay blocked).
+export const MONEY_OK_KINDS = new Set(["HOLDING", "PAYMENT_REQUEST", "PAYMENT_REMINDER", "HANDOVER", "PM_REPLY", "MONEY_ANSWER", "EXTRA_WORK", "POLICY_WARNING"]);
 
 /** Guard options for a message of this kind to this role. */
 export const guardOptionsFor = (kind, role) => (MONEY_OK_KINDS.has(String(kind || "")) ? { role, allowMoney: true } : { role });
@@ -509,7 +512,9 @@ export const createMessenger = ({
    * One channel (WhatsApp or email) of a PM alert: the person, else / also the team (contacts.js).
    * `skip`: target keys already reached on this channel (a retry). → [delivery]
    */
-  const sendPmChannel = async ({ channel, row, aiProject, project, person, source, contacts, skip = new Set() }) => {
+  const sendPmChannel = async ({ channel, row, aiProject, project, person: personIn, source, contacts, skip = new Set() }) => {
+    // round 8 (P2): the manager's alert email (Admin → Project managers) when set, else the login email.
+    const person = channel === CHANNEL.EMAIL && personIn ? await withAlertEmail(prisma, personIn) : personIn;
     const { primary, team, copyTeam } = alertTargets({ channel, person, source, contacts });
     const out = [];
     const sendTo = async (target, extra = {}) => {

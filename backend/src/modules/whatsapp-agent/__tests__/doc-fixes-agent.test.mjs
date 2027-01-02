@@ -186,7 +186,9 @@ test("A1: website for a bakery, 3 answers, the model's closing line is never sen
   const out = await say("In 1 month");
   const text = allText(out);
   assert.doesNotMatch(text, /Anything else|prepare your proposal/i, "round 4 (B1): no closing line, no second proposal step");
-  assert.match(text, /Home, Menu, Contact/);
+  // round 8 (B3, 3.5): the card's first line is the project's name; the pages are in "What's included".
+  assert.match(text, /\*Web Development for Sweet Crumbs\*/);
+  assert.match(text, /• Home\n• Menu\n• Contact/);
   assert.match(text, /Your price: \*₹[\d,]+\* \+ 18% GST/);
   assert.ok(out.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_accept:"))), "the Accept button");
   const s = await session();

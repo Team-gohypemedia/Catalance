@@ -25,6 +25,8 @@ import Loader2 from "lucide-react/dist/esm/icons/loader-2";
 import { toast } from "sonner";
 import { ExpertReviewPanel, ReasonDialog, StateBadge } from "./expert-review/ExpertReviewDialogs";
 import { ACCOUNT_STATE, KYC_STATE } from "./expert-review/review-states";
+import BulkApproveDialog from "./expert-review/BulkApproveDialog"; // round 8 (P2)
+import ListChecks from "lucide-react/dist/esm/icons/list-checks";
 
 // Round 4 (C1): expert approvals and KYC. Backend: backend/src/routes/admin-experts.routes.js
 //   GET  /admin/experts/approvals?tab=account|kyc|rejected|all   POST /admin/experts/:id/approve
@@ -59,6 +61,7 @@ const AdminApprovals = () => {
   const [reviewKey, setReviewKey] = useState(0);
   const [rejectTarget, setRejectTarget] = useState(null);
   const [kycRejectTarget, setKycRejectTarget] = useState(null);
+  const [bulkOpen, setBulkOpen] = useState(false); // round 8 (P2): bulk review
 
   const fetchRows = useCallback(async () => {
     setLoading(true);
@@ -217,17 +220,23 @@ const AdminApprovals = () => {
                   ))}
                 </TabsList>
               </Tabs>
-              <form
-                className="flex gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  setPage(1);
-                  setAppliedSearch(search.trim());
-                }}
-              >
-                <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name or email" className="w-64" />
-                <Button type="submit" variant="outline">Search</Button>
-              </form>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" className="gap-2" onClick={() => setBulkOpen(true)}>
+                  <ListChecks className="h-4 w-4" />
+                  Bulk review
+                </Button>
+                <form
+                  className="flex gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    setPage(1);
+                    setAppliedSearch(search.trim());
+                  }}
+                >
+                  <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name or email" className="w-64" />
+                  <Button type="submit" variant="outline">Search</Button>
+                </form>
+              </div>
             </div>
 
             <div className="rounded-md border bg-card">
@@ -347,6 +356,7 @@ const AdminApprovals = () => {
         </DialogContent>
       </Dialog>
 
+      <BulkApproveDialog open={bulkOpen} onOpenChange={setBulkOpen} onDone={() => void afterAction()} />
       <ReasonDialog
         open={Boolean(rejectTarget)}
         onOpenChange={(open) => !open && setRejectTarget(null)}

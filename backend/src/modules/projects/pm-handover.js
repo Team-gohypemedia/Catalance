@@ -32,6 +32,7 @@ import { capacityTake, describeLimit, getMaxActiveProjects, isCountAtCapacity } 
 import { sendProjectManagerAssignmentNotifications } from "../../services/project-payment-success.service.js";
 import { ESCALATION_STATUS, PROJECT_STATUS as AI_STATUS, RUN_KIND, TASK_STATUS } from "../ai-pm/constants.js";
 import { bodyToHtml, resolveProjectConversation, serializeChatMessage } from "../ai-pm/messenger.js";
+import { resolveAlertEmail } from "../../lib/alert-email.js"; // round 8 (P2)
 
 export const PM_ASSIGNED_AUDIT_ACTION = "PROJECT_PM_ASSIGNED";
 export const MANAGER_CHANGE_SOURCE = Object.freeze({
@@ -441,9 +442,11 @@ export const createPmHandover = (deps = {}) => {
     } catch (error) {
       logger.warn?.("[PM handover] in-app handover failed:", error?.message || error);
     }
-    if (text(toManager.email)) {
+    // round 8 (P2): the manager's alert email when an admin set one, else the login email (lib/alert-email.js).
+    const handoverTo = text(await resolveAlertEmail(db, toManager).catch(() => toManager.email)) || text(toManager.email);
+    if (handoverTo) {
       try {
-        const sent = await sendEmail({ to: toManager.email, subject: words.subject, title: words.subject, text: words.body, html: bodyToHtml(words.body), emailKey: "pm.project_assigned" }); // round 4 (E2)
+        const sent = await sendEmail({ to: handoverTo, subject: words.subject, title: words.subject, text: words.body, html: bodyToHtml(words.body), emailKey: "pm.project_assigned" }); // round 4 (E2)
         told = told || sent === true;
       } catch (error) {
         logger.warn?.("[PM handover] handover email failed:", error?.message || error);
@@ -487,6 +490,10 @@ export const createPmHandover = (deps = {}) => {
    *   checkLimits: also check the new PM's service eligibility and "Max active projects per manager"
    *               (pm-capacity.js) before changing anything; force: true (an admin) skips that check.
    *               Off by default, so the automatic paths behave as before.
+   *   notifyNewManager / notifyClientAndExpert (round 8, P2): false leaves out the new manager's handover
+   *               (in-app and email) / the client's and expert's "Your project manager has changed" notices.
+   *               Both on by default, so every caller keeps today's behaviour. The one-line note in the
+   *               project chat is always posted (it is the record of the change).
    * Returns { entry, notified: { newPm, client, expert }, takenOver, noticesDone }.
    */
   const applyManagerChange = async ({
@@ -502,6 +509,8 @@ export const createPmHandover = (deps = {}) => {
     waitForNotices = false,
     checkLimits = false,
     force = false,
+    notifyNewManager = true,
+    notifyClientAndExpert = true,
   } = {}) => {
     const now = new Date(nowFn());
     const project = await db.project.findUnique({ where: { id: String(projectId) }, select: PROJECT_SELECT });
@@ -555,22 +564,28 @@ export const createPmHandover = (deps = {}) => {
     if (!toManager) return { entry, notified: nobody, takenOver, noticesDone: Promise.resolve(nobody) };
 
     const posted = await postChatNotice(db, { project, expertId, toManager, now });
+    const tellNewManager = notifyNewManager !== false; // round 8 (P2)
+    const tellClientAndExpert = notifyClientAndExpert !== false; // round 8 (P2)
     const notices = (async () => {
-      const told = await sendProjectManagerAssignmentNotifications({
-        project: { id: project.id, title: project.title, ownerId: project.ownerId, owner: project.owner },
-        manager: toManager,
-        reason: "manager_change",
-        freelancerId: expertId,
-        notifyManager: false,
-        notifyUser,
-      }).catch((error) => {
-        logger.warn?.("[PM handover] client and expert notices failed:", error?.message || error);
-        return {};
-      });
-      const newPm = await sendHandover(db, { project, aiProject, toManager, actor, reason: reasonText, source, takenOver, expertId, now }).catch((error) => {
-        logger.warn?.("[PM handover] handover failed:", error?.message || error);
-        return false;
-      });
+      const told = tellClientAndExpert
+        ? await sendProjectManagerAssignmentNotifications({
+            project: { id: project.id, title: project.title, ownerId: project.ownerId, owner: project.owner },
+            manager: toManager,
+            reason: "manager_change",
+            freelancerId: expertId,
+            notifyManager: false,
+            notifyUser,
+          }).catch((error) => {
+            logger.warn?.("[PM handover] client and expert notices failed:", error?.message || error);
+            return {};
+          })
+        : {};
+      const newPm = tellNewManager
+        ? await sendHandover(db, { project, aiProject, toManager, actor, reason: reasonText, source, takenOver, expertId, now }).catch((error) => {
+            logger.warn?.("[PM handover] handover failed:", error?.message || error);
+            return false;
+          })
+        : false;
       return { newPm, client: Boolean(told?.client || posted), expert: Boolean(told?.expert || posted) };
     })();
 
@@ -580,7 +595,12 @@ export const createPmHandover = (deps = {}) => {
     }
     notices.catch((error) => logger.warn?.("[PM handover] notices failed:", error?.message || error));
     // Who is being told; the sending goes on in the background.
-    return { entry, notified: { newPm: true, client: Boolean(project.ownerId), expert: Boolean(expertId) }, takenOver, noticesDone: notices };
+    return {
+      entry,
+      notified: { newPm: tellNewManager, client: tellClientAndExpert && Boolean(project.ownerId), expert: tellClientAndExpert && Boolean(expertId) },
+      takenOver,
+      noticesDone: notices,
+    };
   };
 
   // ---------------------------------------------------------------- history

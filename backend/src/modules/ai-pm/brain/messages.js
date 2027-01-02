@@ -56,6 +56,8 @@ export const AI_PM_MESSAGE_GROUPS = Object.freeze([
   { id: "holding", title: "Replies while a person decides", description: "Sent to the client within minutes when a Catalance person must decide (money, something new, a question the AI cannot answer, a refund). The project manager also gets a decision. Sent even when client messages are drafts." },
   // round 5 (P2)
   { id: "person", title: "When someone asks for a person", description: "Sent within minutes when the client or the expert asks to talk to a person (\"call me\", \"manager se baat karni hai\"). The manager set for the project's service gets a decision with a WhatsApp alert (Rules, Who handles each event). Sent even when client messages are drafts." },
+  // round 8 (P1, senior's 4.3)
+  { id: "policy", title: "Pay or talk outside Catalance", description: "Sent in the project chat when the client or the expert asks to pay directly (UPI, bank, cash, a discount to skip Catalance) or to talk outside the chat (a phone number, WhatsApp, email). The manager also gets a Policy breach decision. The project chat is shared, so the client and the expert both see the warning. Sent even when client messages are drafts. Rules: Catch attempts to pay or talk outside Catalance." },
   { id: "changes", title: "Changes and rework", description: "Sent when the client asks for a change: the confirmation to the client and the change sent to the expert right away." },
   // WS-C
   { id: "delay", title: "Delays and decisions", description: "Fixed messages sent from a decision: when work is late, when a date moves, when the expert is silent, and reminders a project manager sends to the client." },
@@ -217,6 +219,9 @@ const CATALOG = [
   m("person.expert", "person", "line", "Expert asks for a person", "Sure. I've asked a Catalance project manager to get in touch with you shortly ({hours}).", { ...E, vars: ["hours"], hint: "{hours} reads like \"Mon to Sat, 9am to 9pm\" (the hours in Rules)." }),
   m("subject.person", "person", "subject", "Email subject of the reply", "{title}: a project manager will get in touch", { vars: ["title"] }),
 
+  // ------------------------------------------------------------ round 8 (P1): pay or talk outside Catalance (policy-breach.js)
+  m("policy.warn_expert", "policy", "text", "Expert: keep payments and talks on Catalance", "Hi {name}, a reminder of how Catalance works: every payment for {project} goes through Catalance, and all talks stay in this chat. Please do not ask the client to pay you directly or to contact you outside Catalance, and do not share phone numbers or other contact details. This keeps both of you protected. Our team has been told about this message.", { ...E, vars: ["name", "project"], allowMoney: true, hint: `Sent in the project chat when the expert asks for payment or contact outside Catalance. Polite and firm. Never put a phone number, an email or payment details in this text. ${PROJECT_HINT}` }),
+  m("policy.warn_client", "policy", "text", "Client: keep payments and talks on Catalance", "Hi {name}, for your safety please keep every payment and talk for {label} on Catalance. Pay only through the payment links Catalance sends you, and keep chatting here. Please do not share phone numbers or other contact details in this chat. This keeps your money and your work protected.", { ...C, vars: ["name", "label"], allowMoney: true, hint: `Sent in the project chat when the client asks to pay the expert directly or to talk outside Catalance. Never put a phone number, an email or payment details in this text. ${LABEL_HINT}` }),
   // ------------------------------------------------------------ WS-B1: changes and rework
   m("change.confirm", "changes", "text", "Client: change noted", "Noted. Your change was sent to the expert: \"{change}\". I'll share the new version with you when it is ready.", { ...C, vars: ["round", "max", "change"], hint: "{change} is the client's own words, shortened. {round} is the change number, {max} the change rounds included in each part (Rules). With Rules → \"Change rounds included in each part\" on \"No limit\", {round} and {max} are left out of the sent text (with the words around them in brackets)." }),
   m("change.rework_confirm", "changes", "text", "Client: rework noted", "Noted. The expert will rework this to match your feedback: \"{change}\". This is a fix, not a new change.", { ...C, vars: ["change"], hint: "Sent when the work did not match the brief or earlier feedback." }),
@@ -282,6 +287,8 @@ const CATALOG = [
   ...BILLING_MESSAGES,
   // ------------------------------------------------------------ round 5 (P5): payment answers, extra work
   ...MONEY_MESSAGES,
+  // ------------------------------------------------------------ round 8 (P1): a project billed without GST (export of services)
+  m("gst.none", "payments", "label", "Words for no GST (client outside India)", "No GST: export of services", { ...C, allowMoney: true, hint: "Used only on a project billed without GST (a client outside India; Admin, WhatsApp Sales Bot, International clients). In the payment texts, \"{amount} + {gst} GST = {total}\" then reads \"{total} (these words)\" and \"(GST included)\" reads \"(these words)\". Keep those words as they are in the payment texts so this works. Indian projects never use this text." }),
 ];
 
 const BY_KEY = new Map(CATALOG.map((entry) => [entry.key, entry]));
@@ -332,9 +339,46 @@ const PLACEHOLDER_RE = /\{([^{}\s]{1,40})\}/g;
 
 /** Fills {name} placeholders. Unknown ones stay as written (validation stops them being saved). */
 export const fillPlaceholders = (template, vars = {}) =>
-  String(template ?? "").replace(PLACEHOLDER_RE, (match, name) =>
+  String(noGstTemplate(template, vars) ?? "").replace(PLACEHOLDER_RE, (match, name) =>
     Object.prototype.hasOwnProperty.call(vars, name) && vars[name] !== undefined && vars[name] !== null ? String(vars[name]) : match
   );
+
+// ------------------------------------------------------------------ round 8 (P1): no GST (export of services)
+// A project for a client outside India can be billed without GST (round 8 (B4): Project.paymentPlan.gst =
+// { rate: 0, reason: "export" }, src/shared/lib/project-gst.js), so its amounts carry GST 0. The money texts say
+// "{amount} + {gst} GST = {total}"; with vars.noGst (the words of Messages, "gst.none") that part reads
+// "{total} ({noGst})" and "(GST included)" reads "({noGst})", in English, Hinglish and Hindi. Without vars.noGst
+// (every Indian project) nothing changes.
+export const NO_GST_KEY = "gst.none";
+const NO_GST_LOCAL = Object.freeze({ hinglish: "GST nahi: export of services", hi: "GST नहीं: सेवाओं का निर्यात" });
+const NO_GST_RULES = [
+  [/\{amount\}\s*\+\s*\{gst\}\s*GST\s*=\s*\{total\}/g, "{total} ({noGst})"],
+  [/\{amount\}\s*\+\s*\{gst\}\s*GST/g, "{amount} ({noGst})"],
+  [/\((?:GST included|GST ke saath|GST सहित)\)/g, "({noGst})"],
+];
+function noGstTemplate(template, vars) {
+  if (typeof vars?.noGst !== "string" || !vars.noGst.trim()) return template;
+  return NO_GST_RULES.reduce((text, [rule, replacement]) => text.replace(rule, replacement), String(template ?? ""));
+}
+
+/** The words for "no GST" in this language: the team's wording in Messages, else the built-in one. */
+export const noGstWords = ({ language = "en", overrides = null, t = null } = {}) => {
+  const local = NO_GST_LOCAL[language];
+  if (language !== "en" && local && !hasOverride(overrides, NO_GST_KEY)) return local;
+  return typeof t === "function" ? t(NO_GST_KEY) : createAiPmTexts(overrides || {})(NO_GST_KEY);
+};
+
+/**
+ * Extra vars for a money text: { noGst: words } when these amounts carry no GST (base > 0, GST 0: a project
+ * billed without GST), else {} (the text stays exactly as today). `words`: a string or () => string.
+ */
+export const noGstVars = (amounts, words) => {
+  const base = Number(amounts?.base ?? amounts?.amount);
+  const gst = Number(amounts?.gst ?? amounts?.gstAmount);
+  if (!(base > 0) || gst !== 0) return {};
+  const value = typeof words === "function" ? words() : words;
+  return typeof value === "string" && value.trim() ? { noGst: value } : {};
+};
 
 const ownMap = (overrides) => (overrides && typeof overrides === "object" && !Array.isArray(overrides) ? overrides : {});
 

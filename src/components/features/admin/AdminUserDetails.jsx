@@ -28,6 +28,7 @@ import Check from "lucide-react/dist/esm/icons/check";
 import X from "lucide-react/dist/esm/icons/x";
 import AlertTriangle from "lucide-react/dist/esm/icons/alert-triangle";
 import ListChecks from "lucide-react/dist/esm/icons/list-checks";
+import AdminManagerEmailsDialog from "./AdminManagerEmailsDialog"; // round 8 (P2)
 
 const isPlainObject = (value) => value && typeof value === "object" && !Array.isArray(value);
 const isPrimitiveValue = (value) =>
@@ -839,6 +840,7 @@ const AdminUserDetails = () => {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const [emailsOpen, setEmailsOpen] = useState(false); // round 8 (P2): login and alert email of a team member
 
   useEffect(() => {
     if (userId) {
@@ -914,6 +916,10 @@ const AdminUserDetails = () => {
   const availability = isPlainObject(profileDetails.availability) ? profileDetails.availability : {};
   const reliability = isPlainObject(profileDetails.reliability) ? profileDetails.reliability : {};
   const isFreelancer = data.user.role === "FREELANCER";
+  // round 8 (P2): admins, project managers and sub-admins get "Login and alert email".
+  const isTeamAccount = [data.user.role, ...(Array.isArray(data.user.roles) ? data.user.roles : [])]
+    .map((role) => String(role || "").toUpperCase())
+    .some((role) => ["ADMIN", "PROJECT_MANAGER", "SUBADMIN"].includes(role));
   const headline =
     data.user.professionalTitle ||
     bioData?.headline ||
@@ -1028,8 +1034,16 @@ const AdminUserDetails = () => {
                 </div>
               </div>
             </div>
+            {isTeamAccount ? (
+              <Button variant="outline" size="sm" className="gap-2" onClick={() => setEmailsOpen(true)}>
+                <Mail className="h-4 w-4" /> Login and alert email
+              </Button>
+            ) : null}
           </div>
         </div>
+        {isTeamAccount ? (
+          <AdminManagerEmailsDialog open={emailsOpen} onOpenChange={setEmailsOpen} userId={userId} userName={data.user.fullName} onSaved={() => fetchUserDetails()} />
+        ) : null}
 
         {/* Quick Stats Section */}
         {Object.keys(stats).length > 0 && (

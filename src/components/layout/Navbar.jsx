@@ -27,7 +27,10 @@ import WorkspaceProfileDropdown from "@/components/layout/WorkspaceProfileDropdo
 import WorkspaceMobileSidebar from "@/components/layout/WorkspaceMobileSidebar";
 import { useAuth } from "@/shared/context/AuthContext";
 import { useDashboardSwitcher } from "@/shared/hooks/use-dashboard-switcher";
-import { campusNavItem } from "@/shared/lib/campus";
+import { CAMPUS_BRIDGE_PATH, campusNavItem } from "@/shared/lib/campus";
+// round 8 (W1): the Marketplace and Campus links follow their switches in Admin → Website content.
+import { useSiteInfo } from "@/shared/hooks/use-site-info";
+import { filterSiteNavItems } from "@/shared/lib/site-info";
 import {
   resolveUserDisplayName,
   resolveUserSecondaryLabel,
@@ -199,13 +202,14 @@ const Navbar = () => {
     () => isFreelancerSidePath(location.pathname),
     [location.pathname],
   );
+  const { info: siteInfo } = useSiteInfo(); // round 8 (W1)
   const navItems = useMemo(
-    () => buildNavItems({ isFreelancer: isFreelancerUser, hideServiceTab }),
-    [hideServiceTab, isFreelancerUser],
+    () => filterSiteNavItems(buildNavItems({ isFreelancer: isFreelancerUser, hideServiceTab }), siteInfo, { campusPath: CAMPUS_BRIDGE_PATH }),
+    [hideServiceTab, isFreelancerUser, siteInfo],
   );
   const mobileMarketingNavItems = useMemo(
-    () => buildMobileMarketingNavItems({ isFreelancer: isFreelancerUser, hideServiceTab }),
-    [hideServiceTab, isFreelancerUser],
+    () => filterSiteNavItems(buildMobileMarketingNavItems({ isFreelancer: isFreelancerUser, hideServiceTab }), siteInfo, { campusPath: CAMPUS_BRIDGE_PATH }),
+    [hideServiceTab, isFreelancerUser, siteInfo],
   );
   const activeDashboard = currentDashboard === "freelancer" ? "freelancer" : "client";
   const displayName = getDisplayName(user);

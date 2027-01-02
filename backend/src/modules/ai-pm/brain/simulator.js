@@ -56,6 +56,13 @@ import { clamp, validateContent, isEmptyContent } from "./content.js";
 import { resolveAiPmSettings } from "./settings.js";
 import { createSandboxPrisma, seedSandboxProject, SANDBOX_PEOPLE } from "./sandbox-world.js";
 import { createSandboxPayments, preparePaymentPlan, SANDBOX_REVIEWS_URL } from "./sandbox-payments.js"; // WS-D
+import { HANDLED_BY_AI, decideHandling } from "../event-handling.js"; // round 8 (P1): each decision shows who handles it
+
+// Round 8 (P1, senior's 4.2): a made-up matched expert, so with "The AI offers the client a new expert" on the Test
+// lab shows the offer (before, no expert finder was wired here, so the offer never went out and the takeover did).
+export const SANDBOX_OFFER_EXPERTS = Object.freeze([
+  Object.freeze({ freelancerId: "sandbox_offer_expert", name: "Neha Verma (sample)", headline: "Websites and online stores for small brands", rating: 4.8, reviewCount: 14, projectsDone: 11, links: [], deliveryTime: "3 weeks", photoUrl: null }),
+]);
 
 export const SIMULATION_LIMITS = Object.freeze({
   maxSteps: 30,
@@ -147,8 +154,16 @@ export const SIMULATION_SCENARIOS = Object.freeze(
       id: "silent-expert",
       title: "Silent expert",
       // WS-C: same evening alert, firm reminder after 48 hours, takeover after 72 (Rules).
-      description: "The expert does not reply to the tasks. The AI sends the afternoon reminder and alerts a Catalance project manager the same evening. Two days later the expert gets a firm reminder; a day after that the project manager is asked to take over and the client is told the project is being looked after.",
+      // Round 8 (P1): who hears about each step follows Rules, Who handles each event; the offer replaces the takeover.
+      description: "The expert does not reply to the tasks. The AI sends the afternoon reminder, and the same evening the silence is logged or goes to a project manager as Rules, Who handles each event, say. Two days later the expert gets a firm reminder. A day after that comes the takeover (AI only: it is only logged) and the client is told the project is being looked after. With The AI offers the client a new expert on, the client gets a sample expert's card instead of the takeover.",
       steps: [{ action: "start" }, { action: "daily" }, { action: "followup" }, { action: "evening" }, { action: "daily" }, { action: "daily" }, { action: "daily" }],
+    },
+    // Round 8 (P1, senior's 4.3)
+    {
+      id: "off-platform",
+      title: "Expert asks to be paid outside",
+      description: "The expert writes to the client: pay me directly on UPI for a discount, no need to go through Catalance. The AI does not treat it as a money question: it marks it as a policy breach, warns the expert in the project chat (Messages, Pay or talk outside Catalance) and the project manager gets a Policy breach decision. Rules: Catch attempts to pay or talk outside Catalance.",
+      steps: [{ action: "start" }, { action: "daily" }, { actor: "expert", text: "Priya ji, pay me directly on UPI and I will give you a 20% discount. No need to go through Catalance." }],
     },
     {
       id: "hinglish-client",
@@ -811,6 +826,8 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
       brainReads += 1;
       return brain;
     },
+    // Round 8 (P1): the offer of a new expert (Rules switch) gets a sample card here; nobody is ever changed.
+    findExpertCandidates: async ({ excludeIds = [] } = {}) => SANDBOX_OFFER_EXPERTS.filter((card) => !excludeIds.includes(card.freelancerId)),
   });
 
   // ---------------------------------------------------------------- one step
@@ -952,6 +969,24 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
     return byOutbox;
   };
 
+  // Round 8 (P1): who handles a decision, as the engine decided it (run log), else the Rules now.
+  const handlingOfRow = (row) => {
+    if (row.pmDecision === HANDLED_BY_AI) return { handling: "ai", handledByAi: true, status: row.status || "RESOLVED" };
+    let handling = null;
+    for (const log of world.aiPmRunLog.rows) {
+      const item = (Array.isArray(log.escalations) ? log.escalations : []).find((entry) => entry?.id === row.id && entry.handling);
+      if (item) handling = item.handling;
+    }
+    if (!handling) {
+      try {
+        handling = decideHandling(rules, row).handling;
+      } catch {
+        handling = "manager";
+      }
+    }
+    return { handling, handledByAi: false, status: row.status || "OPEN" };
+  };
+
   const messageEntry = (row, stepIndex, logged) => {
     const mine = records.filter((record) => record.step === stepIndex && !record.used);
     let record = mine.find((item) => expectedBodies(item, row.toRole).includes(String(row.body || "").trim()));
@@ -1055,9 +1090,11 @@ export const runAiPmSimulation = async ({ content = null, steps = [], serviceKey
         ...world.aiPmOutbox.rows.filter((row) => !before.outbox.has(row.id)).map((row) => messageEntry(row, i, logged)),
         ...(Array.isArray(outcome.salesBot?.after) ? outcome.salesBot.after : []),
       ],
+      // Round 8 (P1, senior's 4.1): each decision says who handles it. "ai" = handled by the AI alone and only
+      // logged (closed at once): the Test lab shows it as "Handled by the AI", never as "Asked a person".
       escalations: world.aiPmEscalation.rows
         .filter((row) => !before.escalations.has(row.id))
-        .map((row) => ({ type: row.type, ...(row.dedupeKey ? { dedupeKey: row.dedupeKey } : {}), title: clamp(row.title || "", 300), whatHappened: clamp(row.whatHappened || "", 1000), decisionNeeded: clamp(row.decisionNeeded || "", 600), triedSoFar: row.triedSoFar ? clamp(row.triedSoFar, 600) : null })),
+        .map((row) => ({ type: row.type, ...(row.dedupeKey ? { dedupeKey: row.dedupeKey } : {}), title: clamp(row.title || "", 300), whatHappened: clamp(row.whatHappened || "", 1000), decisionNeeded: clamp(row.decisionNeeded || "", 600), triedSoFar: row.triedSoFar ? clamp(row.triedSoFar, 600) : null, ...handlingOfRow(row) })),
       reads: world.aiPmMessageTag.rows
         .filter((row) => !before.tags.has(row.id))
         .map((row) => ({

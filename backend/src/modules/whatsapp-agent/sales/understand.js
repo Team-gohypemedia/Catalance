@@ -331,6 +331,10 @@ const findServices = (text) => {
   return keys;
 };
 
+// round 8 (B2): every service a message asks for, in the order written (sales keys, e.g. ["website", "social", "logo"]),
+// for the WhatsApp bot's "several services in one message" (quote.js servicesAskedFor).
+export const requestedServiceKeys = (text) => findServices(text);
+
 /** True when the message adds a service to what was asked before ("also need a website", "and a logo too"). */
 export const addsService = (text) => ADD_ON_RE.test(String(text ?? ""));
 

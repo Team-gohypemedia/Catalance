@@ -46,7 +46,7 @@ import { resolveProjectConversation, serializeChatMessage, whatsappNumber } from
 import { parseDueDate } from "./plan-builder.js";
 import { createAiPmTexts, fillPlaceholders, hasOverride } from "./brain/messages.js";
 import { resolveAiPmSettings } from "./brain/settings.js";
-import { EVENT, HANDLING, PERSON_REQUEST_TYPE, decideHandling, handledByAiData, handlingFor, isHandledByAi } from "./event-handling.js"; // round 5 (P2; P3: isHandledByAi)
+import { EVENT, HANDLING, PERSON_REQUEST_TYPE, POLICY_BREACH_TYPE, decideHandling, handledByAiData, handlingFor } from "./event-handling.js"; // round 5 (P2); round 8 (P1): POLICY_BREACH_TYPE
 
 const { OPEN, APPROVED, REJECTED, RESOLVED } = ESCALATION_STATUS;
 const ACTIVE_PHASES = [PHASE_STATUS.IN_PROGRESS, PHASE_STATUS.AWAITING_APPROVAL];
@@ -121,6 +121,7 @@ export const ACTIONS_BY_TYPE = Object.freeze({
   ALERT_FAILED: ["close"],
   PHASE_READY: ["confirm", "close"],
   [PERSON_REQUEST_TYPE]: ["take_over", "reply_client", "reply_expert", "close"], // round 5 (P2): someone asks for a person
+  [POLICY_BREACH_TYPE]: ["reply_expert", "reply_client", "replace_expert", "take_over", "close"], // round 8 (P1): pay or talk outside Catalance
 });
 
 /** The fixed text "Remind the client" sends, per kind of decision. */
@@ -516,7 +517,7 @@ export const createDecisions = (deps) => {
     const silence = expertSilence({ settings: ctx.settings, now: ctx.now, rules: ctx.rules });
     if (!silence) return;
     const projectTitle = ctx.project.title;
-    const offer = expertReplacement ? await expertReplacement.step(ctx, silence) : { clientSaidYes: false, status: null };
+    const offer = expertReplacement ? await expertReplacement.step(ctx, silence) : { clientSaidYes: false, status: null, holdsTakeover: false };
 
     if (silence.alert && !silence.takeover) {
       const spec = freelancerSilentEscalation({ projectTitle, silence, reminded: Boolean(ctx.settings.lastDailyTasks?.remindedAt) });
@@ -530,16 +531,23 @@ export const createDecisions = (deps) => {
     }
     if (silence.firm) await sendFirmReminder(ctx, silence);
     if (silence.takeover) {
-      const spec = expertTakeoverEscalation({ projectTitle, silence });
-      // round 5 (P3, lead decision): "AI only" on a silent expert is right only while the AI replaces the expert
-      // because the client said yes. Otherwise (offer switched off, not answered, declined, no expert free) a
-      // person must know: "AI and tell the manager" (the row stays open with one in-app notice, no WhatsApp or
-      // email). A row closed earlier as "AI only" for this silence gets an open companion row.
-      if (handlingFor(ctx.rules, EVENT.EXPERT_SILENT) === HANDLING.AI && !offer.clientSaidYes) {
-        spec.handling = HANDLING.AI_TELL;
-        const earlier = typeof prisma.aiPmEscalation?.findFirst === "function" ? await prisma.aiPmEscalation.findFirst({ where: { aiProjectId: ctx.aiProject.id, dedupeKey: spec.dedupeKey } }) : null;
-        if (earlier && isHandledByAi(earlier)) spec.dedupeKey = `${spec.dedupeKey}:tell`;
+      // round 8 (P1, senior's 4.2): with "The AI offers the client a new expert" on, the offer replaces the
+      // takeover. While the offer is not due yet, is with the client, or the client said yes (the change is under
+      // way or done), no takeover is raised and the client gets no second note. The takeover follows only when
+      // the offer ended without a yes (Keep waiting, Talk to a person, no answer in time, no matched expert free,
+      // or it could not be sent). See expert-replacement.js step().
+      if (offer.holdsTakeover) {
+        if (ctx.settings.takeoverHeldFor !== silence.sinceKey) {
+          ctx.settings.takeoverHeldFor = silence.sinceKey;
+          logChange(ctx, { entity: "project", id: ctx.aiProject.id, note: "the expert is silent past the takeover hours: no takeover while the client has the offer of a new expert (Rules: The AI offers the client a new expert)" });
+        }
+        return;
       }
+      const spec = expertTakeoverEscalation({ projectTitle, silence });
+      // round 8 (P1, user's decision on 4.1): Rules, Who handles each event, "Expert silent for days" is followed
+      // as set. "AI only" is handled by the AI and logged (the round 5 rule that made it "AI and tell the manager"
+      // until the client said yes to a new expert is gone). The one exception: the client was promised a person.
+      if (offer.promisedPerson) spec.promisedPerson = true;
       const row = await raiseEscalation(ctx, spec);
       if (!row) return;
       // Open alerts fold into the takeover only when the takeover goes to the manager, as before. A takeover

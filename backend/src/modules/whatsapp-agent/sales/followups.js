@@ -45,7 +45,8 @@ import { buildButtons, buildCtaUrl, buildText } from "../whatsapp-payloads.js";
 import { adminTemplate, salesLabel, salesText } from "./bot-texts.js";
 import { followUpKind, followUpTemplateKind } from "./wa-templates.js";
 import { DEFAULT_FOLLOWUP_SEQUENCE_HOURS, FOLLOWUP_STEPS } from "./settings.js";
-import { formatRupees } from "./pricing.js";
+import { formatPrice, formatRupees } from "./pricing.js";
+import { isProjectGstExempt } from "../../../../../src/shared/lib/project-gst.js"; // round 8 (lead)
 // round 5 (P3): AI PM Control → Rules → Starting a project → hours before the AI sends the requests itself.
 import { resolveAiPmSettings } from "../../ai-pm/brain/settings.js";
 
@@ -105,6 +106,79 @@ export const expertRoundHours = (cfg = {}) => {
     pm: inside(cfg.pmAfterHours, PM_ALERT_HOURS),
   };
 };
+// ------------------------------------------------------------------ round 8 (B3): the quote a follow-up is about
+// Senior's 2 Jan list 3.9: "When a lead has more than one quote, follow-ups should name the right one." Each
+// follow-up names the title and price of ONE quote (the lead's proposal: its project, its open link's price; or,
+// before the proposal, the Bot Control chat's price card), never a price of one with the title of another, and
+// the follow-ups stop once that quote is paid or cancelled.
+const upper = (value) => String(value ?? "").trim().toUpperCase();
+const positive = (value) => (Number(value) > 0 ? Math.round(Number(value)) : 0);
+const oneLine = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+const MONEY_IN_LINK = new Set(["PAID", "APPLIED", "REFUND_PENDING", "REFUNDED", "MISMATCH"]);
+const STARTED_PROJECT = new Set(["IN_PROGRESS", "COMPLETED"]);
+// After the payment the follow-ups are about the next step (choosing experts), not about paying the quote.
+const AFTER_PAYMENT_STAGES = new Set(["paid", "experts", "accepted"]);
+
+/**
+ * Whether a follow-up stops for its quote: a cancelled quote always; a paid one while the follow-up is still
+ * about paying it (up to the proposal). After the payment the next step's follow-ups go on, without the quote.
+ */
+export const stopsForQuote = (stage, state) => state === "cancelled" || (state === "paid" && !AFTER_PAYMENT_STAGES.has(String(stage || "")));
+
+/**
+ * "paid" | "cancelled" | "open" for the quote's project and its payment links (newest first). Paid: money came
+ * in on a link, or the project has started. Cancelled: the project is gone (null; undefined = not known), or
+ * its newest link was voided or cancelled by the team. Anything unknown is "open" (the follow-up goes).
+ */
+export const quoteStateOf = ({ project = undefined, links = [] } = {}) => {
+  const rows = Array.isArray(links) ? links.filter(Boolean) : [];
+  if (rows.some((row) => MONEY_IN_LINK.has(upper(row.status))) || positive(project?.spent) > 0 || STARTED_PROJECT.has(upper(project?.status))) return "paid";
+  if (project === null) return "cancelled";
+  const latest = rows[0];
+  if (latest && (upper(latest.status) === "VOID" || (upper(latest.status) === "CANCELLED" && latest.notes?.cancelledByAdmin))) return "cancelled";
+  return "open";
+};
+
+/**
+ * The quote a follow-up is about: { title, amount, unit, projectId } or null. With a proposal (lead.projectId):
+ * that project's title and price (its open link's price, else the lead's, else the chat's offer for the same
+ * project). Before a proposal, a Bot Control lead: the chat's price card (session draft.quote), only while the
+ * chat is still on the lead's service. session = { state, draft } of the WhatsApp chat (or null).
+ */
+export const quoteOfLead = ({ lead = null, project = null, link = null, session = null } = {}) => {
+  if (!lead) return null;
+  const state = session?.state && typeof session.state === "object" ? session.state : {};
+  const draft = session?.draft && typeof session.draft === "object" ? session.draft : {};
+  if (lead.projectId) {
+    const offer = state.offer && String(state.offer.projectId || "") === String(lead.projectId) ? state.offer : null;
+    const amount = positive(link?.clientPrice) || positive(lead.amount) || positive(offer?.plan?.amount);
+    const title = oneLine(project?.title) || (offer ? oneLine(draft.title) : "");
+    const unit = (offer?.plan?.unit || lead.options?.unit) === "month" ? "month" : "one_time";
+    return amount ? { title, amount, unit, projectId: String(lead.projectId), ...(isProjectGstExempt(project) ? { noGst: true } : {}) } : null; // round 8 (lead): noGst
+  }
+  if (!fromBotControl(lead)) return null;
+  const quote = draft.quote && typeof draft.quote === "object" ? draft.quote : null;
+  const amount = positive(quote?.amount);
+  if (!amount) return null;
+  // The chat moved on to another service than the one the lead follows: not this lead's quote.
+  const followed = oneLine(lead.brief?.serviceTitle);
+  if (followed && oneLine(draft.serviceName) && followed !== oneLine(draft.serviceName)) return null;
+  return { title: oneLine(quote.title || draft.title), amount, unit: quote.unit === "month" ? "month" : "one_time", projectId: null };
+};
+
+/**
+ * "Your quote: Website Development for Smile Studio Dental, ₹25,000 + GST." (Messages → sales.followup_quote);
+ * "" without a quote or without its title (a quote is named by its title, never guessed from the service).
+ */
+export const followUpQuoteLine = (t, language, quote) => {
+  const title = oneLine(quote?.title);
+  if (!title || !positive(quote?.amount)) return "";
+  const line = salesText(t, "sales.followup_quote", language, { title, price: formatPrice(quote.amount, quote.unit, language) });
+  // round 8 (lead): a project billed without GST (export of services, B4) never reads "+ GST".
+  const note = { hi: "GST नहीं: सेवाओं का निर्यात", hinglish: "GST nahi: export of services" }[language] || "no GST: export of services";
+  return quote.noGst ? line.replace(/\s*\+\s*(?:\d+\s*%\s*)?GST/i, ` (${note})`) : line;
+};
+
 const EN_LABELS = { continue: "Continue", talk: "Talk to a human" };
 // STOP (brief.optOut) and another business's auto-reply bot (brief.bot) never get follow-ups or reminders.
 const blocked = (lead) => Boolean(lead?.brief?.optOut || lead?.brief?.bot);
@@ -313,18 +387,56 @@ export const createSalesScheduler = ({
     Boolean(projectId) && (await prisma.proposal.count({ where: { projectId, status: { in: ["QUOTED", "ACCEPTED"] } } })) > 0;
 
   // ------------------------------------------------------------------ follow-ups
-  /** The chat's language: the one stored on the WhatsApp session (the chat's locked language), else the lead's. */
-  const chatLanguage = async (lead) => {
+  /** round 8 (B3): the lead's WhatsApp chat ({ state, draft }), or null. Never throws. */
+  const readSession = async (lead) => {
     try {
-      if (lead?.phone && typeof prisma?.whatsAppAgentSession?.findUnique === "function") {
-        const row = await prisma.whatsAppAgentSession.findUnique({ where: { phone: lead.phone }, select: { stateJson: true } });
-        const stored = row?.stateJson && typeof row.stateJson === "object" ? row.stateJson.lang : null;
-        if (CHAT_LANGS.has(stored)) return stored;
+      if (!lead?.phone || typeof prisma?.whatsAppAgentSession?.findUnique !== "function") return null;
+      const row = await prisma.whatsAppAgentSession.findUnique({ where: { phone: lead.phone }, select: { stateJson: true, draft: true } });
+      if (!row) return null;
+      return { state: row.stateJson && typeof row.stateJson === "object" ? row.stateJson : {}, draft: row.draft && typeof row.draft === "object" ? row.draft : null };
+    } catch {
+      return null;
+    }
+  };
+
+  /** The chat's language: the one stored on the WhatsApp session (the chat's locked language), else the lead's. */
+  const chatLanguage = async (lead, session = undefined) => {
+    const stored = (session === undefined ? await readSession(lead) : session)?.state?.lang;
+    if (CHAT_LANGS.has(stored)) return stored;
+    return CHAT_LANGS.has(lead?.language) ? lead.language : "en";
+  };
+
+  /**
+   * round 8 (B3, 3.9): what a follow-up is about: the chat, the lead's proposal (project) and its state ("paid",
+   * "cancelled" or "open"). Without a proposal the quote is the chat's price card and is always "open".
+   */
+  const quoteContext = async (lead) => {
+    const session = await readSession(lead);
+    if (!lead?.projectId) return { state: "open", session, project: undefined };
+    let project;
+    let links = [];
+    try {
+      if (typeof prisma?.project?.findUnique === "function") {
+        project = await prisma.project.findUnique({ where: { id: lead.projectId }, select: { id: true, title: true, status: true, spent: true, paymentPlan: true } }); // round 8 (lead): + paymentPlan (no GST for exports)
       }
     } catch {
-      // the lead's own language below
+      project = undefined; // not known: never a reason to stop
     }
-    return CHAT_LANGS.has(lead?.language) ? lead.language : "en";
+    try {
+      if (typeof prisma?.whatsAppPrepayment?.findMany === "function") {
+        links = await prisma.whatsAppPrepayment.findMany({ where: { projectId: lead.projectId }, orderBy: { createdAt: "desc" }, take: 20, select: { status: true, notes: true } });
+      }
+    } catch {
+      links = [];
+    }
+    return { state: quoteStateOf({ project, links }), session, project };
+  };
+
+  /** round 8 (B3): the quote was paid or cancelled: no follow-up about it (the pending one is already claimed); see stopsForQuote. */
+  const stopForQuote = async (lead, about, n) => {
+    if (!about || !stopsForQuote(lead.stage, about.state)) return false;
+    await leadStore.addEvent(lead.id, "followup_stopped", { n, stage: lead.stage, reason: `quote_${about.state}`, projectId: lead.projectId || null });
+    return true;
   };
 
   /**
@@ -337,7 +449,7 @@ export const createSalesScheduler = ({
       const row = await prisma.whatsAppPrepayment.findFirst({
         where: { projectId: lead.projectId, status: "CREATED" },
         orderBy: { createdAt: "desc" },
-        select: { id: true, status: true, shortUrl: true, totalAmount: true },
+        select: { id: true, status: true, shortUrl: true, totalAmount: true, clientPrice: true }, // round 8 (B3): + clientPrice (the quote's price)
       });
       if (!row?.shortUrl) return null;
       let status = row.status;
@@ -347,7 +459,7 @@ export const createSalesScheduler = ({
         status = checked?.status || checked?.prepayment?.status || status;
         url = checked?.prepayment?.shortUrl || url;
       }
-      return String(status || "").toUpperCase() === "CREATED" && url ? { url, totalAmount: Number(row.totalAmount) || 0 } : null;
+      return String(status || "").toUpperCase() === "CREATED" && url ? { url, totalAmount: Number(row.totalAmount) || 0, clientPrice: Number(row.clientPrice) || 0 } : null;
     } catch (error) {
       log.warn?.("[sales/followups] payment link check failed:", error?.message || error);
       return null;
@@ -355,12 +467,15 @@ export const createSalesScheduler = ({
   };
 
   /** Follow-up n (1, 2, 3) of a lead: its own text in the chat's language, the pay button at the payment link step. */
-  const sendSequenceFollowUp = async (lead, n) => {
-    const language = await chatLanguage(lead);
+  const sendSequenceFollowUp = async (lead, n, about = null) => {
+    const language = await chatLanguage(lead, about ? about.session : undefined);
     const t = await textsFor(language);
     const view = { ...lead, language };
-    const body = salesText(t, `sales.followup_${n}`, language, { service: await serviceOf(view) });
+    const service = await serviceOf(view);
     const link = await openPayLink(lead);
+    // round 8 (B3, 3.9): the quote this follow-up is about, by its title and price (the same quote as the pay button).
+    const quoteLine = about?.state === "open" ? followUpQuoteLine(t, language, quoteOfLead({ lead, project: about.project, link, session: about.session })) : "";
+    const body = [salesText(t, `sales.followup_${n}`, language, { service }), quoteLine].filter(Boolean).join("\n\n");
     const message = link
       ? buildCtaUrl({
           body,
@@ -392,8 +507,13 @@ export const createSalesScheduler = ({
       return false;
     }
     if (!(await claim({ id: lead.id, nextFollowUpAt: lead.nextFollowUpAt }, { nextFollowUpAt: null }))) return false; // another server has it
+    // round 8 (B3, 3.9): the same rule for a follow-up planned before the sequence: it names its quote, and stops when it was paid or cancelled.
+    const about = await quoteContext(lead);
+    if (await stopForQuote(lead, about, count + 1)) return false;
     const language = lead.language || "en";
-    const body = salesText(botT, count === 0 ? "sales.followup_1" : "sales.followup_2", language, { service: await serviceOf(lead) });
+    const service = await serviceOf(lead);
+    const quoteLine = about.state === "open" ? followUpQuoteLine(botT, language, quoteOfLead({ lead, project: about.project, session: about.session })) : "";
+    const body = [salesText(botT, count === 0 ? "sales.followup_1" : "sales.followup_2", language, { service }), quoteLine].filter(Boolean).join("\n\n");
     const result = await send(lead, [await continueMessage(lead, body)], {
       title: titleOf("followup", language),
       message: body,
@@ -443,7 +563,10 @@ export const createSalesScheduler = ({
       if (!(await claim({ id: lead.id, nextFollowUpAt: lead.nextFollowUpAt }, { nextFollowUpAt: null }))) continue; // another server has it
 
       const n = count + 1;
-      const { result, language, withPayLink } = await sendSequenceFollowUp(lead, n);
+      // round 8 (B3, 3.9): a quote that was paid or cancelled gets no more follow-ups (the claim cleared the next one).
+      const about = await quoteContext(lead);
+      if (await stopForQuote(lead, about, n)) continue;
+      const { result, language, withPayLink } = await sendSequenceFollowUp(lead, n, about);
       if (!result.sent) {
         await leadStore.addEvent(lead.id, "followup_failed", { n, stage: lead.stage, via: result.via || "none", rule: "sequence", ...(result.reason ? { reason: result.reason } : {}) });
         continue;

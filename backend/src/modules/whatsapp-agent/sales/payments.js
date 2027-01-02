@@ -19,7 +19,7 @@
 
 import crypto from "crypto";
 import razorpayUtils from "razorpay/dist/utils/razorpay-utils.js";
-import { getAcceptedProposal, normalizeProjectAmount, resolveProjectPaymentPlan } from "../../projects/project-payment-plan.js";
+import { getAcceptedProposal, normalizeProjectAmount, readProjectGstRate, resolveProjectPaymentPlan } from "../../projects/project-payment-plan.js";
 import {
   QUOTE_PRICING_PLAN_VERSION,
   resolveClientPriceForProposal,
@@ -122,7 +122,10 @@ export const resolveCallbackUrl = (source = process.env) => {
 export const computeFirstInstallment = ({ project = {}, clientPrice }) => {
   const price = normalizeProjectAmount(clientPrice);
   const simpleBase = Math.round(price * INSTALLMENTS[0]);
-  const simpleGst = Math.round(simpleBase * GST_RATE);
+  // round 8 (B4): the project's own GST decision (0 for an export project: a client outside India with
+  // the admin's "No GST for clients outside India" on when the proposal was made); else 18% as before.
+  const gstRate = project && typeof project === "object" ? readProjectGstRate(project) : GST_RATE;
+  const simpleGst = Math.round(simpleBase * gstRate);
   const simple = { base: simpleBase, gst: simpleGst, total: simpleBase + simpleGst, percentage: Math.round(INSTALLMENTS[0] * 100) };
 
   let plan = null;
@@ -146,6 +149,7 @@ export const computeFirstInstallment = ({ project = {}, clientPrice }) => {
         percentage: first.percentage,
         planVersion: pricingProject.paymentPlanVersion || "v1",
         clientPrice: preview.totalAmount,
+        gstRate: preview.gstRate, // round 8 (B4)
       };
     }
   } catch {
@@ -612,6 +616,7 @@ export const createPrepaymentService = ({
         base_amount: String(amounts.base),
         gst_amount: String(amounts.gst),
         total_amount: String(amounts.total),
+        ...(amounts.gst === 0 && amounts.base > 0 ? { gst_note: "no GST: export of services" } : {}), // round 8 (B4)
       },
       ...(callbackUrl ? { callback_url: callbackUrl, callback_method: "get" } : {}),
     };
@@ -647,6 +652,8 @@ export const createPrepaymentService = ({
             orderId: link.order_id || null,
             planVersion: check.plan?.planVersion || null,
             planMatchesSimple: check.matches,
+            // round 8 (B4): a link made without GST (export of services) says so; the receipt reads it too.
+            ...(amounts.gst === 0 && amounts.base > 0 ? { noGst: "export" } : {}),
           },
         },
       });

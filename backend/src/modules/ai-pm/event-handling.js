@@ -14,6 +14,13 @@
 // promises a call) is never left without one: "ai" then works like "ai_tell" for that row.
 // Applies to every project from deploy; decisions that are already open are never closed by this.
 //
+// Round 8 (P1, senior's 4.1, user's decision): "AI only" means the AI handles it and it is only logged
+// (the "Handled by the AI alone" row). The one exception that still reaches a person is the floor above:
+// the client was told a person will reply. No caller may lift "AI only" on its own any more (the round 5
+// rule that made the 72 hour takeover "AI and tell the manager" until the client said yes to a new expert
+// is gone; decisions.js). The Test lab shows these rows as "Handled by the AI", not "Asked a person".
+// A policy breach (policy-breach.js: pay or talk outside Catalance) always reaches the manager.
+//
 // API (stable, used by engine.js, ops-alerts.js, decisions.js and the P3 / P5 packages):
 //   HANDLING                         { AI: "ai", AI_TELL: "ai_tell", MANAGER: "manager" }
 //   EVENT_KEYS                       array of the event keys, with named entries too (EVENT_KEYS.REFUND)
@@ -49,6 +56,8 @@ export const INFO_NOTICE_TYPE = "ai_pm_info";
 export const PERSON_REQUEST_TYPE = "PERSON_REQUEST";
 /** Decision type of a dispute (not raised by the AI PM today; kept for when it is). */
 export const DISPUTE_TYPE = "DISPUTE";
+/** Round 8 (P1): decision type of an attempt to pay or talk outside Catalance (policy-breach.js). */
+export const POLICY_BREACH_TYPE = "POLICY_BREACH";
 
 const ALL = Object.freeze([HANDLING.AI, HANDLING.AI_TELL, HANDLING.MANAGER]);
 const TOLD = Object.freeze([HANDLING.AI_TELL, HANDLING.MANAGER]); // events a person must always see
@@ -58,12 +67,12 @@ const OPTION_LABELS = Object.freeze({ ai: "AI only", ai_tell: "AI and tell the m
 // `promisesPerson`: the client's fixed text promises a person (the floor makes "ai" work like "ai_tell").
 // prettier-ignore
 const EVENTS = Object.freeze([
-  { key: "expert_quiet", label: "Expert has not replied to the day's tasks", default: HANDLING.AI, help: "The same evening (Rules: Expert has not replied to the day's tasks by), and when an expert has written nothing for 2 days." },
+  { key: "expert_quiet", label: "Expert has not replied to the day's tasks", default: HANDLING.AI, help: "The same evening (Rules: Expert has not replied to the day's tasks by), and when an expert has written nothing for 2 days. AI only: the AI keeps chasing the expert and only logs it." },
   { key: "firm_reminder", label: "Firm reminder sent to a silent expert", default: HANDLING.AI, help: "The AI always sends the expert the firm reminder (Rules: Firm reminder to a silent expert after). This only chooses whether the manager hears about it." },
-  { key: "expert_silent", label: "Expert silent for days (takeover)", default: HANDLING.AI, help: "After the takeover hours (Sundays not counted). The AI keeps chasing the expert and tells the client the project is being looked after, without blaming anyone." },
-  { key: "client_files_late", label: "Client has not sent files or access", default: HANDLING.AI, help: "After the reminders (Rules: Files and access from the client). The AI keeps reminding the client and moves the expert's dates by the days lost." },
+  { key: "expert_silent", label: "Expert silent for days (takeover)", default: HANDLING.AI, help: "After the takeover hours (Sundays not counted). The AI keeps chasing the expert and tells the client the project is being looked after, without blaming anyone. AI only: it is only logged. With The AI offers the client a new expert on, the client gets that offer first and this follows only when the client does not switch." },
+  { key: "client_files_late", label: "Client has not sent files or access", default: HANDLING.AI, help: "After the reminders (Rules: Files and access from the client). The AI keeps reminding the client in the daily update and moves the expert's dates by the days lost. AI only: it is only logged." },
   { key: "client_silent", label: "Client has not replied about the work", default: HANDLING.AI, help: "Work or an approval waits for the client with no reply (Rules: Client has not looked at the work after), and a client who has written nothing for 7 days." },
-  { key: "work_slipping", label: "Work is running late", default: HANDLING.AI, help: "Tasks late by the working days in Rules (A task is late enough to report after). The AI keeps them first in the expert's morning list." },
+  { key: "work_slipping", label: "Work is running late", default: HANDLING.AI, help: "Tasks late by the working days in Rules (A task is late enough to report after). The AI keeps them first in the expert's morning list. AI only: it is only logged." },
   { key: "past_end_date", label: "Project is past its end date", default: HANDLING.AI, help: "Checked once a day while the AI still runs the project. The AI keeps sending the daily tasks and updates." },
   { key: "payment_overdue", label: "Payment not made after the reminders", default: HANDLING.AI, help: "After the daily payment reminders (Rules: Payment reminders before a person is told), and a next month that is not paid. The reminders themselves always go out." },
   { key: "no_expert", label: "No expert joined in time", default: HANDLING.AI_TELL, modes: TOLD, promisesPerson: true, help: "The client is told our team will call them today, so a person always sees this one." },
@@ -73,6 +82,8 @@ const EVENTS = Object.freeze([
   { key: "refund", label: "Client asks for a refund or to cancel", default: HANDLING.MANAGER, modes: TOLD, promisesPerson: true, help: "The AI never refunds or cancels: a person always decides." },
   { key: "dispute", label: "Dispute about the project", default: HANDLING.MANAGER, modes: TOLD, promisesPerson: true, help: "A person always handles a dispute. The AI does not raise disputes today; this row is ready for when it does." },
   { key: "asks_for_person", label: "Client or expert asks for a person", default: HANDLING.MANAGER, modes: TOLD, promisesPerson: true, help: "Goes to the manager set for the project's service (Admin, Project Managers, Per service), else the project's own manager, else the default project manager in Alert contacts, else an admin. The person gets a short fixed reply." },
+  // round 8 (P1, senior's 4.3): never "AI only": a person always sees an attempt to take payment or contact off Catalance.
+  { key: "policy_breach", label: "Someone tries to pay or talk outside Catalance", default: HANDLING.MANAGER, modes: TOLD, help: "The client or the expert asks to pay directly (UPI, bank, cash, a discount to skip Catalance) or to talk outside the chat (a phone number, WhatsApp, email). The AI warns that person in the project chat (Messages, Pay or talk outside Catalance) and a person always sees it. Rules: Catch attempts to pay or talk outside Catalance." },
   { key: "blocker", label: "Expert says the work is blocked", default: HANDLING.AI_TELL, help: "Something only Catalance can sort out (things the client must send are asked from the client by the AI first)." },
   { key: "unclear", label: "A message the AI is not sure about", default: HANDLING.AI_TELL, help: "A message it could not place, a question it could not answer, an approval it cannot match, a work link it could not open, or a question still unanswered after the working hours in Rules." },
   { key: "handling_error", label: "The AI hit an error on a message", default: HANDLING.AI_TELL, help: "The AI could not finish handling a message because of an error." },
@@ -150,6 +161,8 @@ export const eventKeyForType = (type, context = {}) => {
       return EVENT.DISPUTE;
     case PERSON_REQUEST_TYPE:
       return EVENT.ASKS_FOR_PERSON;
+    case POLICY_BREACH_TYPE: // round 8 (P1)
+      return EVENT.POLICY_BREACH;
     case ESCALATION_TYPE.UNCLEAR:
       return startsWith(key, "error:") ? EVENT.HANDLING_ERROR : EVENT.UNCLEAR;
     case ESCALATION_TYPE.OTHER:

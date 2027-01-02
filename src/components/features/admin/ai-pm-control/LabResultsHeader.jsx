@@ -1,4 +1,4 @@
-import { CircleCheck, FileText, GitCompareArrows, Hourglass, Info, PenLine, RefreshCw, ShieldX, Siren, Sparkles } from "lucide-react";
+import { Bot, CircleCheck, FileText, GitCompareArrows, Hourglass, Info, PenLine, RefreshCw, ShieldX, Siren, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/shared/lib/utils";
 import { humanize, runStats } from "./lab-utils";
@@ -133,6 +133,11 @@ export default function LabResultsHeader({ record, shown, comparing, marks, view
           {stats.escalations ? (
             <Stat icon={Siren} tone="bg-amber-500/15 text-amber-800 dark:text-amber-300">
               {stats.escalations} asked a person
+            </Stat>
+          ) : null}
+          {stats.handledByAi ? (
+            <Stat icon={Bot} tone="bg-muted text-muted-foreground">
+              {stats.handledByAi} handled by the AI
             </Stat>
           ) : null}
           {stats.drafts ? (

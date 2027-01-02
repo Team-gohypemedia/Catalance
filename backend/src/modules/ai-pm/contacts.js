@@ -9,6 +9,8 @@
 // else to the team emails. "Also send every alert to the team" copies the team every time. Phone
 // numbers are never stored in full in a log: deliveries keep a masked number (91******8703).
 
+import { alertEmailOf } from "../../lib/alert-email.js"; // round 8 (P2)
+
 export const PM_SOURCE = Object.freeze({
   PROJECT_MANAGER: "project_manager",
   AI_PM: "ai_pm",
@@ -209,7 +211,8 @@ export const resolvePmPerson = async ({ prisma, aiProject, rules = null }) => {
  */
 export const alertTargets = ({ channel, person, source, contacts }) => {
   const isWhatsapp = channel === "WHATSAPP";
-  const address = person ? (isWhatsapp ? phoneOf(person) : emailOf(person)) : "";
+  // round 8 (P2): email goes to the person's alert email when an admin set one (lib/alert-email.js), else the login email.
+  const address = person ? (isWhatsapp ? phoneOf(person) : alertEmailOf(person)) : "";
   const primary = address
     ? {
         key: `user:${person.id}`,

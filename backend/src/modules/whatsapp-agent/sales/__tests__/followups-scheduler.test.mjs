@@ -232,8 +232,10 @@ test("tick: a new stage keeps the lead's count (follow-up 2 at the payment step,
   assert.equal(event.data?.payLink ?? event.payload?.payLink, true);
 });
 
-test("tick: a paid (or gone) link → the follow-up has the continue buttons, not a pay button", async () => {
-  const w = makeWorld({ prepayments: [{ id: "pp_8", projectId: "proj_8", status: "PAID", shortUrl: "https://rzp.io/l/pp_8", totalAmount: 5428 }] });
+// round 8 (B3, senior's 2 Jan list 3.9): a PAID link now stops the follow-ups (round8-followups.test.mjs);
+// a gone (expired) link still gets the continue buttons.
+test("tick: a gone (expired) link → the follow-up has the continue buttons, not a pay button", async () => {
+  const w = makeWorld({ prepayments: [{ id: "pp_8", projectId: "proj_8", status: "EXPIRED", shortUrl: "https://rzp.io/l/pp_8", totalAmount: 5428 }] });
   await seed(w.store, { stage: "proposal", projectId: "proj_8", followUpStage: "sequence", followUpCount: 0, nextFollowUpAt: IST("2026-12-23T11:00:00") });
   assert.equal((await w.scheduler.tick()).followUps, 1);
   assert.notEqual(w.sent[0].messages[0].interactive?.type, "cta_url");

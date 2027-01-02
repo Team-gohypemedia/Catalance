@@ -387,9 +387,10 @@ const ClientProjectDetailSidebar = ({
           </span>
         </div>
         <div className="flex items-center justify-between border-t border-border/40 pt-2 text-xs text-muted-foreground">
-          <span>Applicable GST (18%)</span>
+          {/* round 8 (B4): a project billed without GST (client outside India) says so. */}
+          <span>{paymentPlan?.gstExempt ? "GST" : "Applicable GST (18%)"}</span>
           <span className="font-medium text-foreground">
-            + ₹{Math.round(totalBudget * 0.18).toLocaleString()}
+            {paymentPlan?.gstExempt ? "No GST: export of services" : `+ ₹${Math.round(totalBudget * 0.18).toLocaleString()}`}
           </span>
         </div>
       </CardContent>
@@ -400,7 +401,7 @@ const ClientProjectDetailSidebar = ({
         <CardTitle className={eyebrowClassName}>Payment Schedule</CardTitle>
         <CardDescription className={subheadingClassName}>
           {Array.isArray(paymentPlan?.installments) && paymentPlan.installments.length > 0
-            ? `Track your ${paymentPlan.installments.length} project installment${paymentPlan.installments.length === 1 ? "" : "s"} (Amount + 18% GST): ${describeInstallmentSchedule(paymentPlan.installments)}.`
+            ? `Track your ${paymentPlan.installments.length} project installment${paymentPlan.installments.length === 1 ? "" : "s"} (${paymentPlan?.gstExempt ? "no GST" : "Amount + 18% GST"}): ${describeInstallmentSchedule(paymentPlan.installments)}.` /* round 8 (B4) */
             : "Track your project installments (Amount + 18% GST)."}
         </CardDescription>
       </CardHeader>
@@ -455,7 +456,7 @@ const ClientProjectDetailSidebar = ({
                         ₹{totalAmt.toLocaleString()}
                       </p>
                       <p className="text-[10px] text-muted-foreground font-medium">
-                        Base: ₹{baseAmt.toLocaleString()} + 18% GST: ₹{gstAmt.toLocaleString()}
+                        {paymentPlan?.gstExempt ? `Base: ₹${baseAmt.toLocaleString()}, no GST` : `Base: ₹${baseAmt.toLocaleString()} + 18% GST: ₹${gstAmt.toLocaleString()}`}{/* round 8 (B4) */}
                       </p>
                     </div>
                   </div>
@@ -516,7 +517,7 @@ const ClientProjectDetailSidebar = ({
                   <span className="font-medium text-foreground">₹{dueBase.toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between text-muted-foreground">
-                  <span>GST (18%):</span>
+                  <span>{paymentPlan?.gstExempt ? "GST (export of services):" : "GST (18%):"}</span>{/* round 8 (B4) */}
                   <span className="font-medium text-foreground">₹{dueGst.toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between border-t border-border/60 pt-1.5 font-semibold text-foreground">

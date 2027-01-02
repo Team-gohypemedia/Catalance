@@ -16,7 +16,7 @@
 import { OUTBOX_KIND, SENDER_ROLE } from "./constants.js";
 import { isMoneyMessage, isRefundRequest } from "./chat-reader.js";
 import { splitMessageParts, wantsReply } from "./client-replies.js";
-import { fillPlaceholders, hasOverride } from "./brain/messages.js";
+import { fillPlaceholders, hasOverride, noGstVars, noGstWords } from "./brain/messages.js"; // round 8 (P1): noGst*
 import { MONEY_LOCAL_TEXTS } from "./brain/messages-money.js";
 import { serviceKindOf } from "./brain/messages-payments.js";
 import { formatRupees, installmentAmounts } from "./payments/payment-points.js";
@@ -202,11 +202,13 @@ export const createMoneyAnswers = (api) => {
   const buildLines = (ctx, facts, intents) => {
     const { plan, open, nextMonth } = facts;
     const wantsStatus = [MONEY_INTENT.STATUS, MONEY_INTENT.NEXT, MONEY_INTENT.LINK].some((intent) => intents.has(intent));
+    // round 8 (P1): a project billed without GST says "No GST: export of services" instead of "+ ₹0 GST"
+    const noGstFor = (amounts) => noGstVars(amounts, () => noGstWords({ language: languageFor(ctx, SENDER_ROLE.CLIENT), overrides: ctx.brain?.messages, t: ctx.t }));
     const lines = [];
     const used = [];
     if (wantsStatus) {
       if (plan) {
-        lines.push(textFor(ctx, "money.paid", { paid: formatRupees(plan.paidTotalWithGst), price: formatRupees(plan.totalAmountWithGst) }));
+        lines.push(textFor(ctx, "money.paid", { paid: formatRupees(plan.paidTotalWithGst), price: formatRupees(plan.totalAmountWithGst), ...noGstFor({ base: plan.totalAmount, gst: plan.gstTotalAmount }) }));
         used.push("paid");
         if (plan.isFullyPaid || plan.isSubadminBypassed) {
           lines.push(textFor(ctx, "money.all_paid"));
@@ -214,7 +216,7 @@ export const createMoneyAnswers = (api) => {
         } else if (plan.nextUnpaidInstallment) {
           const next = plan.nextUnpaidInstallment;
           const amounts = installmentAmounts(next);
-          const money = { amount: formatRupees(amounts.base), gst: formatRupees(amounts.gst), total: formatRupees(amounts.total) };
+          const money = { amount: formatRupees(amounts.base), gst: formatRupees(amounts.gst), total: formatRupees(amounts.total), ...noGstFor(amounts) };
           if (plan.nextDueInstallment && Number(plan.nextDueInstallment.sequence) === Number(next.sequence)) {
             lines.push(textFor(ctx, "money.next_due", { ...money, link: linkOf(open, next.sequence) || pageUrl() }));
             used.push(`next_due:${next.sequence}`);
@@ -233,6 +235,7 @@ export const createMoneyAnswers = (api) => {
             amount: formatRupees(amount),
             gst: formatRupees(gst),
             total: formatRupees(amount + gst),
+            ...noGstFor({ base: amount, gst }),
             link: linkOf(open, periodLinkInstallment(nextMonth.periodNumber)) || pageUrl(),
           })
         );

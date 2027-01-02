@@ -13,7 +13,7 @@
 //       Errors carry InstallmentPaymentError codes, so the link service treats a second payment for the
 //       same month exactly like a second payment for the same installment (the team is told).
 
-import { resolveProjectPaymentPlan } from "../project-payment-plan.js";
+import { readProjectGstRate, resolveProjectPaymentPlan, rowGstRate } from "../project-payment-plan.js"; // round 8 (B4): per-project GST
 import { resolveFreelancerPayFromClientPrice } from "../project-pricing.js";
 import { INSTALLMENT_PAYMENT_ERROR, InstallmentPaymentError } from "../../../services/project-installment-payment.service.js";
 import {
@@ -65,7 +65,7 @@ export const ensureFirstRenewal = async ({ prisma, projectId, startedAt = new Da
   if (existing.length) return { period: existing[0], created: false };
   const base = monthlyFeeOf(project);
   if (base <= 0) return { skipped: "no_price" };
-  return periods.ensure(periodDraft({ projectId: project.id, periodNumber: 2, startsOn: addDays(startedAt, PERIOD_DAYS), base }));
+  return periods.ensure(periodDraft({ projectId: project.id, periodNumber: 2, startsOn: addDays(startedAt, PERIOD_DAYS), base, gstRate: readProjectGstRate(project) }));
 };
 
 const defaultDeps = async (deps = {}) => {
@@ -103,7 +103,7 @@ export const recordProjectPeriodPayment = async ({
   if (period.status === PERIOD_STATUS.CANCELLED) {
     throw new InstallmentPaymentError(INSTALLMENT_PAYMENT_ERROR.NOT_DUE, "This month was cancelled (the project was stopped)");
   }
-  const { amount, gstAmount, totalAmount } = periodAmounts(period.amount);
+  const { amount, gstAmount, totalAmount } = periodAmounts(period.amount, rowGstRate(period)); // round 8 (B4)
   if (Number(period.gstAmount) !== gstAmount) {
     throw new InstallmentPaymentError(INSTALLMENT_PAYMENT_ERROR.AMOUNT_MISMATCH, "The month's GST does not match its fee");
   }
@@ -143,7 +143,7 @@ export const recordProjectPeriodPayment = async ({
   if (!stop || !stop.cancel) {
     const base = monthlyFeeOf(project) || amount;
     try {
-      next = (await periods.ensure(periodDraft({ projectId: project.id, periodNumber: Number(period.periodNumber) + 1, startsOn: addDays(monthStartOf(paid), PERIOD_DAYS), base }))).period;
+      next = (await periods.ensure(periodDraft({ projectId: project.id, periodNumber: Number(period.periodNumber) + 1, startsOn: addDays(monthStartOf(paid), PERIOD_DAYS), base, gstRate: readProjectGstRate(project) }))).period;
     } catch (error) {
       logger.warn?.("[billing] the next month was not made (the scheduler tries again):", error?.message || error);
     }

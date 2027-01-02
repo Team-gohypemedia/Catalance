@@ -18,11 +18,11 @@
 // Money never reaches the AI: amounts come from the month's row and go into fixed texts only.
 
 import { ESCALATION_TYPE, OUTBOX_KIND, PHASE_STATUS, PROJECT_STATUS, SENDER_ROLE, TASK_STATUS } from "../constants.js";
-import { fillPlaceholders, hasOverride } from "../brain/messages.js";
+import { fillPlaceholders, hasOverride, noGstVars, noGstWords } from "../brain/messages.js"; // round 8 (P1): noGst*
 import { BILLING_LOCAL_TEXTS } from "../brain/messages-billing.js";
 import { serviceKindOf } from "../brain/messages-payments.js";
 import { waitingOnForRole, withLeadRoles } from "../task-roles.js";
-import { resolveProjectPaymentPlan } from "../../projects/project-payment-plan.js";
+import { resolveProjectPaymentPlan, rowGstRate } from "../../projects/project-payment-plan.js"; // round 8 (B4): rowGstRate
 import {
   OPEN_PERIOD_STATUSES,
   PERIOD_DAYS,
@@ -128,7 +128,7 @@ export const createMonthlyBilling = (api) => {
   };
 
   const moneyVars = (ctx, period, url) => {
-    const { amount, gstAmount, totalAmount } = periodAmounts(period.amount);
+    const { amount, gstAmount, totalAmount } = periodAmounts(period.amount, rowGstRate(period)); // round 8 (B4)
     return {
       name: firstName(ctx.client),
       label: clientLabel(ctx),
@@ -138,6 +138,8 @@ export const createMonthlyBilling = (api) => {
       gst: formatRupees(gstAmount),
       total: formatRupees(totalAmount),
       link: url,
+      // round 8 (P1): a project billed without GST says "No GST: export of services" instead of "+ ₹0 GST"
+      ...noGstVars({ base: amount, gst: gstAmount }, () => noGstWords({ language: languageFor(ctx, SENDER_ROLE.CLIENT), overrides: ctx.brain?.messages, t: ctx.t })),
     };
   };
 
@@ -177,7 +179,7 @@ export const createMonthlyBilling = (api) => {
     if (![PERIOD_STATUS.UPCOMING, PERIOD_STATUS.DUE].includes(period.status)) return period;
     const base = monthlyFeeOf(project);
     if (base <= 0 || base === Number(period.amount)) return period;
-    const { amount, gstAmount } = periodAmounts(base);
+    const { amount, gstAmount } = periodAmounts(base, project); // round 8 (B4): the project's rate
     const updated = await store.update(period.id, { amount, gstAmount });
     return updated || { ...period, amount, gstAmount };
   };

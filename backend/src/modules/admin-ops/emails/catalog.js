@@ -89,6 +89,11 @@ export const EMAIL_CATALOG = Object.freeze([
   }),
   entry("expert.proposal_status", "Request accepted or declined by the client", "expert", "The client changed the status of the expert's proposal.", { source: "notification" }),
   entry("expert.sop_updated", "Project timeline updated (to the expert)", "expert", "The project manager changed the plan and deadlines.", { groupable: true, groupSubject: "{count} updates to the timeline of {project}" }),
+  // round 8 (P3): sent only when Admin → Expert rules → Profile reminders uses email (the default is WhatsApp)
+  entry("expert.profile_reminder", "Profile completion reminder", "expert", "Reminds an expert to finish their profile. On or off, the channel and how often: Admin → Expert rules → Profile reminders.", {
+    placeholders: ["percent", "missing", "link"],
+    required: ["link"],
+  }),
 
   // ---- chat
   entry("chat.new_message", "New chat message", "user", "Someone wrote in a project chat. Repeated messages are merged.", {
@@ -100,6 +105,13 @@ export const EMAIL_CATALOG = Object.freeze([
   // ---- project managers, meetings, AI
   entry("pm.project_assigned", "New project assigned (to the project manager)", "pm", "A project was given to a project manager, with the handover.", {}),
   entry("pm.morning_summary", "Project manager morning summary", "pm", "The 9 am list of stuck, late and waiting projects.", { placeholders: [] }),
+  // round 8 (B1): a client or expert with a live project wrote to the WhatsApp bot (Bot Control → Settings →
+  // "When a number with a live project writes").
+  entry("pm.whatsapp_message", "Client or expert wrote on WhatsApp (to the project manager)", "pm", "A client or expert with a live project wrote to the WhatsApp bot, or asked for a person. Repeated messages about the same project are merged.", {
+    placeholders: ["project", "from", "link"],
+    groupable: true,
+    groupSubject: "{count} WhatsApp messages about {project}",
+  }),
   entry("pm.meeting", "Meeting scheduled or changed (project manager)", "user", "A project manager booked or changed a meeting.", {}),
   entry("appointment.status", "Appointment confirmed, changed or cancelled", "user", "The status of a booked appointment changed.", {}),
   entry("ai_pm.message", "AI project manager message by email", "user", "A message of the AI project manager sent by email (never grouped).", {}),

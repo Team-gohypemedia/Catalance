@@ -54,6 +54,9 @@ import { useNotifications } from "@/shared/context/NotificationContext";
 import { useAuth } from "@/shared/context/AuthContext";
 import { useDashboardSwitcher } from "@/shared/hooks/use-dashboard-switcher";
 import { cn } from "@/shared/lib/utils";
+// round 8 (W1): the website links follow the page switches in Admin → Website content.
+import { useSiteInfo } from "@/shared/hooks/use-site-info";
+import { filterSiteNavItems } from "@/shared/lib/site-info";
 
 // The Catalance website, kept small so the PM menu below is the main one.
 const marketingNavItems = [
@@ -385,6 +388,13 @@ const WorkspaceDesktopNav = ({ activeKey }) => {
   );
 };
 
+// round 8 (W1): the website links without the pages that are switched off (the Marketplace for launch).
+const SiteLinkItems = ({ render }) => {
+  const { info } = useSiteInfo();
+  const items = useMemo(() => filterSiteNavItems(marketingNavItems, info), [info]);
+  return items.map(render);
+};
+
 // Small links to the public website, in the slim top row.
 const SiteLinks = () => (
   <nav aria-label="Catalance website" className="hidden items-center gap-1 xl:flex">
@@ -392,7 +402,7 @@ const SiteLinks = () => (
       <Globe className="size-3.5" aria-hidden="true" />
       Website:
     </span>
-    {marketingNavItems.map((item) => (
+    <SiteLinkItems render={(item) => (
       <Link
         key={item.key}
         to={item.to}
@@ -403,7 +413,7 @@ const SiteLinks = () => (
       >
         {item.label}
       </Link>
-    ))}
+    )} />
   </nav>
 );
 
@@ -424,14 +434,14 @@ const SiteMenu = () => (
       </button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="z-60 w-52 rounded-2xl border border-border bg-card p-1.5 shadow-md">
-      {marketingNavItems.map((item) => (
+      <SiteLinkItems render={(item) => (
         <DropdownMenuItem key={item.key} asChild>
           <Link to={item.to} className="flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-sm">
             <item.icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             {item.label}
           </Link>
         </DropdownMenuItem>
-      ))}
+      )} />
     </DropdownMenuContent>
   </DropdownMenu>
 );
@@ -569,9 +579,7 @@ const MobileHeader = ({ activeKey, profile, onLogout, unreadCount }) => {
                   ))}
                 </MobileSheetGroup>
                 <MobileSheetGroup title="Catalance website">
-                  {marketingNavItems.map((item) => (
-                    <MobileSheetLink key={item.key} item={item} active={false} small />
-                  ))}
+                  <SiteLinkItems render={(item) => <MobileSheetLink key={item.key} item={item} active={false} small />} />
                 </MobileSheetGroup>
                 <div className="mt-auto pt-2">
                   <MobileProfileCard profile={profile} onLogout={onLogout} />

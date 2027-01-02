@@ -114,21 +114,26 @@ test("1.2 the same question in other words is the same question; different ones 
   assert.equal(repeatedQuestion("Do you have a logo?", ["Which pages do you need?"]), "");
 });
 
-// ------------------------------------------------------------------ 1.7 one language per chat
-test("1.7 the chat keeps its first clear language; only a clear ask switches it", () => {
+// ------------------------------------------------------------------ 1.7 the chat's language
+// round 8 (B1): the 31 Dec "one language per chat" lock is replaced (senior's 2 Jan list 3.6): a whole
+// message clearly in another language switches the chat; short words never do; an ask still switches.
+test("1.7 (round 8) the chat follows a whole message in another language; short words and asks as before", () => {
   let state = { lang: "en" };
   const step = (text) => {
     const next = chatLanguage({ state, text });
-    state = { lang: next.lang, langLocked: next.locked };
+    state = { lang: next.lang, langLocked: next.locked, ...(next.asked ? { langAsked: true } : {}) };
     return next.lang;
   };
   assert.equal(step("ok"), "en", "nothing clear yet");
   assert.equal(state.langLocked, false);
   assert.equal(step("Mujhe apni bakery ke liye website banwani hai"), "hinglish");
   assert.equal(state.langLocked, true);
-  assert.equal(step("I need online orders and a menu page"), "hinglish", "an English reply does not flip a Hinglish chat");
+  assert.equal(step("ok"), "hinglish", "a short ok never switches");
+  assert.equal(step("50000"), "hinglish", "a number never switches");
+  assert.equal(step("I need online orders and a menu page"), "en", "a whole English message switches the chat");
+  assert.equal(step("Haan theek hai, kab tak ho jayega?"), "hinglish", "a whole Hinglish message switches it back");
   assert.equal(step("English please"), "en");
-  assert.equal(step("Haan theek hai, kab tak ho jayega?"), "en", "locked again");
+  assert.equal(step("Haan theek hai, kab tak ho jayega?"), "en", "an asked language holds");
   assert.equal(step("Hindi mein baat karo"), "hinglish", "a Roman-script ask → Hinglish");
   assert.equal(requestedLanguage("हिंदी में बात करें"), "hi");
   assert.equal(requestedLanguage("website hindi mein chahiye, english wali nahi"), null, "about the project, not the chat");

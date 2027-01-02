@@ -3,7 +3,8 @@
 //
 //   evaluateLabRun(result, { scenarioId, serviceKey, rules, handlingOf }) → [{ id, label, passed, detail }]
 //     handlingOf(escalation { type, dedupeKey, triedSoFar }) → "ai" | "ai_tell" | "manager" (Rules "Who handles each event";
-//     null or no function: the alert check is left out)
+//     null or no function: the alert check is left out). Round 8 (P1): an escalation that carries the handling
+//     the run recorded (escalation.handling, set by the simulator) uses that one; handlingOf is the fallback.
 //   soldTimelineFor(serviceKey) → { timeline, days }   the old fixed sold time, used only for a run that does not
 //     say what it was sold at (round 6: the simulator sells at the service's price row time and returns
 //     result.soldTime { text, days }, and plan_fits uses those days)
@@ -109,7 +110,9 @@ const planFits = (result, serviceKey) => {
 };
 
 /** No person is alerted about something Rules give to the AI alone. */
-const alertsFollowRules = (result, handlingOf) => {
+const alertsFollowRules = (result, handlingOfRules) => {
+  // round 8 (P1): the handling the engine recorded for the row wins over the Rules read now
+  const handlingOf = (escalation) => (typeof escalation?.handling === "string" && escalation.handling ? escalation.handling : handlingOfRules(escalation));
   const problems = [];
   const aiOnly = [];
   list(result?.steps).forEach((step, index) => {

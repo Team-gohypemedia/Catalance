@@ -5,8 +5,10 @@ import {
   GST_RATE,
   attachProjectPaymentPlan,
   gstFor,
+  readProjectGstSnapshot, // round 8 (B4)
   readProjectPlanSnapshot,
   resolveProjectPaymentPlan,
+  withGstSnapshot, // round 8 (B4)
 } from "../modules/projects/project-payment-plan.js";
 import { paymentPlanSnapshotFor } from "../modules/projects/service-plan-lookup.js";
 import { keepCommissionSnapshot, withCommissionSnapshot } from "../modules/projects/commission.js";
@@ -1856,7 +1858,9 @@ export const updateProject = asyncHandler(async (req, res) => {
         serviceSlug: hasOwnField(sanitizedUpdates, "serviceKey") ? sanitizedUpdates.serviceKey : existing.serviceKey,
         serviceName: hasOwnField(sanitizedUpdates, "serviceType") ? sanitizedUpdates.serviceType : existing.serviceType,
       });
-      if (nextSnapshot) sanitizedUpdates.paymentPlan = keepCommissionSnapshot(nextSnapshot, existing);
+      // round 8 (B4): the project's GST decision (no GST: export of services) stays with the new plan copy.
+      const keptGst = readProjectGstSnapshot(existing);
+      if (nextSnapshot) sanitizedUpdates.paymentPlan = withGstSnapshot(keepCommissionSnapshot(nextSnapshot, existing), keptGst?.rate === 0 ? { exempt: true, reason: keptGst.reason } : null);
     }
 
     console.log("DEBUG: Attempting to update project", id, "with sanitized data:", JSON.stringify(sanitizedUpdates));
@@ -2313,7 +2317,9 @@ const assertProjectOwnerCanPay = (project, userId) => {
 // "Initial 20% payment (₹11,800 incl. 18% GST) completed. "X" is now active.": the words follow
 // the installment that was paid, so a project on its service's plan (any split) reads right.
 const buildInstallmentPaidMessage = ({ installment, paymentPlan, totalWithGst, projectTitle, verb }) => {
-  const amountText = `₹${Number(totalWithGst || 0).toLocaleString()} incl. ${Math.round(GST_RATE * 100)}% GST`;
+  // round 8 (B4): a payment made without GST (export of services) says so.
+  const rate = Number.isFinite(Number(installment?.gstRate)) ? Number(installment.gstRate) : GST_RATE;
+  const amountText = rate === 0 ? `₹${Number(totalWithGst || 0).toLocaleString()}, no GST: export of services` : `₹${Number(totalWithGst || 0).toLocaleString()} incl. ${Math.round(rate * 100)}% GST`;
   const percentage = Number(installment?.percentage) || 0;
   const installments = Array.isArray(paymentPlan?.installments) ? paymentPlan.installments : [];
   const isFinal = installments.length > 1 && Number(installment?.sequence) === installments.length;
@@ -2376,8 +2382,9 @@ export const createUpfrontPaymentOrder = asyncHandler(async (req, res) => {
     resolveDueInstallmentForPayment(project);
 
   const baseAmount = installment.amount;
-  const gstRate = GST_RATE;
-  const gstAmount = gstFor(baseAmount);
+  // round 8 (B4): the installment carries the project's GST rate (0 for an export project: no GST for a client outside India).
+  const gstRate = Number.isFinite(Number(installment?.gstRate)) ? Number(installment.gstRate) : GST_RATE;
+  const gstAmount = gstFor(baseAmount, gstRate);
   const totalPayableAmount = baseAmount + gstAmount;
 
   const receipt = `payment_${installment.sequence}_${id.slice(-8)}_${Date.now()}`.slice(0, 40);
@@ -2393,7 +2400,7 @@ export const createUpfrontPaymentOrder = asyncHandler(async (req, res) => {
       paymentSequence: String(installment.sequence),
       baseAmount: String(baseAmount),
       gstAmount: String(gstAmount),
-      gstRate: String(GST_RATE),
+      gstRate: String(gstRate),
       totalPayableAmount: String(totalPayableAmount),
     },
   });
@@ -2482,14 +2489,15 @@ export const verifyUpfrontPayment = asyncHandler(async (req, res) => {
   }
 
   const baseAmount = installment.amount;
-  const gstRate = GST_RATE;
-  const gstAmount = gstFor(baseAmount);
+  // round 8 (B4): the installment carries the project's GST rate (0 for an export project: no GST for a client outside India).
+  const gstRate = Number.isFinite(Number(installment?.gstRate)) ? Number(installment.gstRate) : GST_RATE;
+  const gstAmount = gstFor(baseAmount, gstRate);
   const expectedTotalPaise = (baseAmount + gstAmount) * 100;
   const fallbackBasePaise = baseAmount * 100;
 
   const orderAmount = Number(orderDetails.amount || 0);
   if (orderAmount !== expectedTotalPaise && orderAmount !== fallbackBasePaise) {
-    throw new AppError(`Paid amount does not match the required installment + ${Math.round(GST_RATE * 100)}% GST`, 400);
+    throw new AppError(gstRate === 0 ? "Paid amount does not match the required installment" : `Paid amount does not match the required installment + ${Math.round(gstRate * 100)}% GST`, 400);
   }
 
   if (!["authorized", "captured"].includes(String(paymentDetails.status || ""))) {
@@ -2591,8 +2599,9 @@ export const payUpfront = asyncHandler(async (req, res) => {
   const { acceptedProposal, paymentPlan, installment } = resolveDueInstallmentForPayment(project);
 
   const baseAmount = installment.amount;
-  const gstRate = GST_RATE;
-  const gstAmount = gstFor(baseAmount);
+  // round 8 (B4): the installment carries the project's GST rate (0 for an export project: no GST for a client outside India).
+  const gstRate = Number.isFinite(Number(installment?.gstRate)) ? Number(installment.gstRate) : GST_RATE;
+  const gstAmount = gstFor(baseAmount, gstRate);
   const totalPayableAmount = baseAmount + gstAmount;
 
   const nextSpentAmount = Math.min(
@@ -2740,8 +2749,9 @@ export const recordProjectPaymentWithoutRazorpay = asyncHandler(async (req, res)
   }
 
   const baseAmount = installment.amount;
-  const gstRate = GST_RATE;
-  const gstAmount = gstFor(baseAmount);
+  // round 8 (B4): the installment carries the project's GST rate (0 for an export project: no GST for a client outside India).
+  const gstRate = Number.isFinite(Number(installment?.gstRate)) ? Number(installment.gstRate) : GST_RATE;
+  const gstAmount = gstFor(baseAmount, gstRate);
   const totalPayableAmount = baseAmount + gstAmount;
   const { nextSpentAmount, nextStatus } = resolveInstallmentPaymentUpdate({
     project,

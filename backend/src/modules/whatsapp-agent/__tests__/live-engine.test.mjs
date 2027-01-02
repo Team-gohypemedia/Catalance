@@ -369,7 +369,8 @@ test("live: without the sales flow there is no pay step: the proposal is saved (
   assert.match(created.markdown, /## Price\n\n### ₹36,000 \+ 18% GST/);
   assert.deepEqual(buttonIds(cardOf(card)), ["wa_site:project:proj_1", "wa_edit:proj_1", "wa_human"]);
   assert.equal(buttonsOf(cardOf(card))[0].title, "View proposal");
-  assert.match(bodyOf(cardOf(card)), /is ready and saved in your Catalance account\.\n\n\*Shopify or WooCommerce\*\nYour price: \*₹36,000\* \+ 18% GST/);
+  // round 8 (B3, 3.3): the built-in store row is "Shopify or WooCommerce online store" (no "up to 50 products").
+  assert.match(bodyOf(cardOf(card)), /is ready and saved in your Catalance account\.\n\n\*Shopify or WooCommerce online store\*\nYour price: \*₹36,000\* \+ 18% GST/);
   assert.ok(!card.some((entry) => buttonIds(entry).some((id) => id.startsWith("wa_find") || id.startsWith("wa_opt"))));
 });
 

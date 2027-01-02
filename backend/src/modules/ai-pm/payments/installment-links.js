@@ -11,7 +11,7 @@
 // createInstallmentLinkService (real wiring: ./real-service.js).
 
 import razorpayUtils from "razorpay/dist/utils/razorpay-utils.js";
-import { gstFor, resolveProjectPaymentPlan } from "../../projects/project-payment-plan.js";
+import { gstFor, readProjectGstRate, resolveProjectPaymentPlan, rowGstRate } from "../../projects/project-payment-plan.js"; // round 8 (B4): per-project GST
 import { INSTALLMENT_PAYMENT_ERROR } from "../../../services/project-installment-payment.service.js";
 import { INSTALLMENT_LINK_SOURCE, INSTALLMENT_REFERENCE_PREFIX, buildInstallmentReferenceId } from "./link-reference.js";
 // Round 4 (F): links for a month of a monthly service share this table (installment = 1000 + month).
@@ -86,7 +86,7 @@ export const planForProject = (project) => {
 
 export const amountsOf = (installment) => {
   const base = Math.round(Number(installment?.amount) || 0);
-  const gst = gstFor(base);
+  const gst = gstFor(base, installment?.gstRate); // round 8 (B4): the project's rate (0 for an export project)
   return { base, gst, total: base + gst };
 };
 
@@ -473,7 +473,7 @@ export const createInstallmentLinkService = ({
    */
   const ensurePeriodLink = async ({ projectId, period, customer = {}, createdById = null, projectTitle = null } = {}) => {
     if (!period?.id || String(period.projectId) !== String(projectId)) throw new PaymentLinkError(PAYMENT_LINK_ERROR.NOT_FOUND, "That month was not found.");
-    const amounts = periodAmounts(period.amount);
+    const amounts = periodAmounts(period.amount, rowGstRate(period)); // round 8 (B4): a month made without GST stays so
     const installment = periodLinkInstallment(period.periodNumber);
     const base = { amounts, url: projectPageUrl(projectId), link: null, reused: false };
     if (!isAvailable()) return { ...base, fallback: "no_table" };
@@ -576,8 +576,15 @@ export const createInstallmentLinkService = ({
    * older open link of the same extra is cancelled. → { url, link, reused, fallback?, amounts, installment }
    */
   const ensureExtraLink = async ({ projectId, number, label, baseAmount, customer = {}, createdById = null, projectTitle = null, quoteId = null } = {}) => {
-    const amounts = extraAmounts(baseAmount);
+    let amounts = extraAmounts(baseAmount);
     if (!projectId || amounts.base <= 0) throw new PaymentLinkError(PAYMENT_LINK_ERROR.NOT_DUE, "This extra work has no price.");
+    // round 8 (B4): extra work of a project billed without GST (export of services) has no GST either.
+    try {
+      const row = typeof prisma?.project?.findUnique === "function" ? await prisma.project.findUnique({ where: { id: String(projectId) }, select: { paymentPlan: true } }) : null;
+      if (row) amounts = extraAmounts(baseAmount, readProjectGstRate(row));
+    } catch {
+      // the usual 18%
+    }
     const installment = extraLinkInstallment(number);
     const extraNumber = extraNumberOfLink({ installment });
     const work = String(label || "extra work").replace(/\s+/g, " ").trim().slice(0, 150);

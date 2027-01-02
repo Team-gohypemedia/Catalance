@@ -6,6 +6,7 @@ import {
   Building2,
   CreditCard,
   ExternalLink,
+  Globe, // round 8 (B4)
   History as HistoryIcon,
   Link2,
   Loader2,
@@ -1051,6 +1052,45 @@ export default function AdminWhatsappSalesBot() {
     });
   };
 
+  // ---------------------------------------------------------------- round 8 (B4): international clients history (undo)
+  const [intlHistoryOpen, setIntlHistoryOpen] = useState(false);
+  const [intlVersions, setIntlVersions] = useState([]);
+  const [intlVersionsLoading, setIntlVersionsLoading] = useState(false);
+  const [intlVersionsError, setIntlVersionsError] = useState("");
+  const savedInternational = saved?.international;
+
+  const fetchIntlVersions = useCallback(async () => {
+    setIntlVersionsLoading(true);
+    setIntlVersionsError("");
+    try {
+      const json = await api(`${SALES_ADMIN_API}/settings/international/versions`);
+      setIntlVersions(Array.isArray(json?.data?.versions) ? json.data.versions : []);
+    } catch (error) {
+      console.error("Failed to load the international clients history:", error);
+      setIntlVersions([]);
+      setIntlVersionsError(error?.message || "Failed to load the history");
+    } finally {
+      setIntlVersionsLoading(false);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (intlHistoryOpen) void fetchIntlVersions();
+  }, [intlHistoryOpen, fetchIntlVersions, savedInternational]);
+
+  const askRestoreInternational = (version) => {
+    setConfirm({
+      title: "Restore these international client settings?",
+      description: `The currencies, countries and switches go back to the copy kept on ${formatDateTime(version.createdAt)}${version.note ? ` (${version.note})` : ""}. The settings as they are now are kept in the history first, so this can be undone. Unsaved changes in this card are lost.`,
+      actionLabel: "Restore",
+      onConfirm: async () => {
+        const json = await api(`${SALES_ADMIN_API}/settings/international/versions/${encodeURIComponent(version.id)}/restore`, { method: "POST", body: {} });
+        applySaved("international", json?.data?.value);
+        toast.success("International client settings restored");
+      },
+    });
+  };
+
   // ---------------------------------------------------------------- alert routes: a test alert
   const [testingAlert, setTestingAlert] = useState("");
 
@@ -1241,6 +1281,15 @@ export default function AdminWhatsappSalesBot() {
   const addOns = drafts?.add_ons || { offers: {} };
   const inspiration = drafts?.inspiration || {};
   const flow = drafts?.flow || {};
+  // round 8 (B4): international clients (server rules: backend/src/modules/whatsapp-agent/sales/international.js).
+  const international = drafts?.international || {};
+  const intlCurrencies = Array.isArray(international.currencies) ? international.currencies : [];
+  const intlCountries = Array.isArray(international.countries) ? international.countries : [];
+  const intlCodes = [...new Set(intlCurrencies.map((row) => String(row?.code || "").trim().toUpperCase()).filter((code) => /^[A-Z]{3}$/.test(code)))];
+  const setIntlCurrency = (index, patch) =>
+    updateDraft("international", { currencies: intlCurrencies.map((row, i) => (i === index ? { ...row, ...patch } : row)) });
+  const setIntlCountry = (index, patch) =>
+    updateDraft("international", { countries: intlCountries.map((row, i) => (i === index ? { ...row, ...patch } : row)) });
   const alertRoutes = fullAlertRoutes(talk.routes);
   const templatePicks = fullTemplatePicks(followups.templates);
   const followupSequence = sequenceOf(followups);
@@ -1965,6 +2014,244 @@ export default function AdminWhatsappSalesBot() {
                     />
                   </Field>
                 </div>
+              </SectionCard>
+
+              {/* ---------------------------------------------------- round 8 (B4): international clients */}
+              <SectionCard
+                title="International clients"
+                icon={Globe}
+                description="A client outside India sees prices in their own currency at the rate you set here, and still pays in rupees (INR) through Razorpay. Outside India means a WhatsApp number that does not start with +91, or a client who says their country or currency. Only new chats and new quotes use this. Old projects and payments never change."
+                {...sectionProps("international", "international clients")}
+              >
+                <div className="flex justify-end">
+                  <Button variant="outline" size="sm" onClick={() => setIntlHistoryOpen((open) => !open)}>
+                    <HistoryIcon className="mr-2 h-4 w-4" />
+                    {intlHistoryOpen ? "Hide history" : "History"}
+                  </Button>
+                </div>
+                {intlHistoryOpen ? (
+                  <div className="space-y-2 rounded-lg border p-3">
+                    <p className="text-xs text-muted-foreground">
+                      A copy is kept before every save, reset and restore (newest first). Restore puts one back.
+                    </p>
+                    {intlVersionsLoading ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /> : null}
+                    {intlVersionsError ? <p className="text-xs text-red-600">{intlVersionsError}</p> : null}
+                    {!intlVersionsLoading && !intlVersionsError && !intlVersions.length ? (
+                      <p className="text-xs text-muted-foreground">No saved copies yet.</p>
+                    ) : null}
+                    {intlVersions.map((version) => (
+                      <div key={version.id} className="flex items-center justify-between gap-2 text-sm">
+                        <span>
+                          {formatDateTime(version.createdAt)}
+                          {version.note ? <span className="text-muted-foreground"> · {version.note}</span> : null}
+                        </span>
+                        <Button variant="outline" size="sm" onClick={() => askRestoreInternational(version)} disabled={savingKey === "international"}>
+                          <RotateCcw className="mr-2 h-4 w-4" />
+                          Restore
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+
+                <div className="space-y-2">
+                  <Label>Currencies</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Rate: how many rupees 1 unit is worth, for example 1 AED = ₹22.70. Update it when the exchange rate moves. A currency
+                    with no rate is not shown, and the client sees rupees only. Local prices are rounded to the nearest step you pick. The client always pays the rupee amount.
+                  </p>
+                  <div className="rounded-xl border">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Code</TableHead>
+                          <TableHead>Symbol</TableHead>
+                          <TableHead>1 unit = ₹</TableHead>
+                          <TableHead>Round to</TableHead>
+                          <TableHead className="text-right">Remove</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {intlCurrencies.length ? (
+                          intlCurrencies.map((row, index) => (
+                            <TableRow key={`currency-${index}`}>
+                              <TableCell>
+                                <Input
+                                  aria-label="Currency code"
+                                  className="w-24"
+                                  maxLength={3}
+                                  placeholder="AED"
+                                  value={row?.code || ""}
+                                  onChange={(event) => setIntlCurrency(index, { code: event.target.value.toUpperCase() })}
+                                />
+                              </TableCell>
+                              <TableCell>
+                                <Input
+                                  aria-label="Currency symbol"
+                                  className="w-24"
+                                  maxLength={6}
+                                  placeholder="$"
+                                  value={row?.symbol || ""}
+                                  onChange={(event) => setIntlCurrency(index, { symbol: event.target.value })}
+                                />
+                              </TableCell>
+                              <TableCell>
+                                <Input
+                                  aria-label="Rupees for 1 unit"
+                                  className="w-32"
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  placeholder="Not set"
+                                  value={row?.rate ?? ""}
+                                  onChange={(event) => setIntlCurrency(index, { rate: event.target.value === "" ? null : event.target.value })}
+                                />
+                              </TableCell>
+                              <TableCell>
+                                <Select value={String(row?.roundTo ?? 1)} onValueChange={(value) => setIntlCurrency(index, { roundTo: Number(value) })}>
+                                  <SelectTrigger className="w-36" aria-label="Round to">{/* round 8 (browser): "Nearest 10" was cut off */}
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {[1, 5, 10, 50, 100].map((step) => (
+                                      <SelectItem key={step} value={String(step)}>
+                                        {step === 1 ? "Whole unit" : `Nearest ${step}`}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </TableCell>
+                              <TableCell className="text-right">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => updateDraft("international", { currencies: intlCurrencies.filter((_, i) => i !== index) })}
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                  <span className="sr-only">Remove currency</span>
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          ))
+                        ) : (
+                          <TableRow>
+                            <TableCell colSpan={5} className="text-sm text-muted-foreground">
+                              No currencies. Every client sees rupees only.
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={intlCurrencies.length >= 20}
+                    onClick={() => updateDraft("international", { currencies: [...intlCurrencies, { code: "", symbol: "", rate: null, roundTo: 1 }] })}
+                  >
+                    <Plus className="mr-2 h-4 w-4" />
+                    Add a currency
+                  </Button>
+                </div>
+
+                <div className="space-y-2">
+                  <Label>Countries</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Which currency a WhatsApp number shows, by its calling code (971 for the UAE). Place names are words that mean this
+                    country when the client writes them, like Dubai or UAE, one per line. A number from a country not listed here sees
+                    rupees only.
+                  </p>
+                  <div className="space-y-3">
+                    {intlCountries.map((row, index) => (
+                      <div key={`country-${index}`} className="grid gap-3 rounded-lg border p-3 md:grid-cols-[7rem_9rem_1fr_1fr_auto]">
+                        <Field label="Calling code" htmlFor={`intl-code-${index}`}>
+                          <Input
+                            id={`intl-code-${index}`}
+                            inputMode="numeric"
+                            maxLength={5}
+                            placeholder="971"
+                            value={row?.callingCode ?? ""}
+                            onChange={(event) => setIntlCountry(index, { callingCode: event.target.value.replace(/[^\d]/g, "") })}
+                          />
+                        </Field>
+                        <Field label="Currency" htmlFor={`intl-currency-${index}`}>
+                          <Select value={row?.currency || ""} onValueChange={(value) => setIntlCountry(index, { currency: value })}>
+                            <SelectTrigger id={`intl-currency-${index}`}>
+                              <SelectValue placeholder="Pick one" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {(row?.currency && !intlCodes.includes(row.currency) ? [row.currency, ...intlCodes] : intlCodes).map((code) => (
+                                <SelectItem key={code} value={code}>
+                                  {code}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </Field>
+                        <Field label="Country name" htmlFor={`intl-name-${index}`}>
+                          <Input
+                            id={`intl-name-${index}`}
+                            maxLength={60}
+                            value={row?.name || ""}
+                            onChange={(event) => setIntlCountry(index, { name: event.target.value })}
+                          />
+                        </Field>
+                        <Field label="Place names" htmlFor={`intl-words-${index}`}>
+                          <ListInput
+                            id={`intl-words-${index}`}
+                            rows={2}
+                            placeholder={"dubai\nuae"}
+                            value={row?.words}
+                            onChange={(words) => setIntlCountry(index, { words })}
+                          />
+                        </Field>
+                        <div className="flex items-end">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => updateDraft("international", { countries: intlCountries.filter((_, i) => i !== index) })}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                            <span className="sr-only">Remove country</span>
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                    {!intlCountries.length ? <p className="text-sm text-muted-foreground">No countries. Every client sees rupees only.</p> : null}
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={intlCountries.length >= 60}
+                    onClick={() =>
+                      updateDraft("international", { countries: [...intlCountries, { callingCode: "", currency: intlCodes[0] || "", name: "", words: [] }] })
+                    }
+                  >
+                    <Plus className="mr-2 h-4 w-4" />
+                    Add a country
+                  </Button>
+                </div>
+
+                <SwitchRow
+                  id="intl-no-gst"
+                  label="No GST for clients outside India (export of services, LUT in place)"
+                  hint="On: a new project for a client outside India is billed without GST, and the price, proposal, payment links and receipt say “No GST: export of services”. The choice is kept with the project, so later payments follow it. Off: every client pays 18% GST."
+                  checked={international.noGstExport}
+                  onCheckedChange={(checked) => updateDraft("international", { noGstExport: checked })}
+                />
+                {international.noGstExport ? (
+                  <WarningNote>
+                    Turn this on only after your accountant confirms the LUT (Letter of Undertaking) is filed for this year. Without it,
+                    GST is still due on these payments.
+                  </WarningNote>
+                ) : null}
+                <SwitchRow
+                  id="intl-cards"
+                  label="International cards are on in Razorpay"
+                  hint="This only changes what the bot says. On: the bot tells clients outside India they can pay by card. Off: it offers Talk to a human. Turn international payments on in the Razorpay dashboard first."
+                  checked={international.internationalCards}
+                  onCheckedChange={(checked) => updateDraft("international", { internationalCards: checked })}
+                />
               </SectionCard>
 
               {/* ---------------------------------------------------- add-ons */}

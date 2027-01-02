@@ -31,6 +31,7 @@ import { toast } from "sonner";
 import AdminProjectRemoveDialog from "./AdminProjectRemoveDialog";
 import AdminBulkManagerDialog from "./AdminBulkManagerDialog";
 import AdminNewProjectDialog from "./AdminNewProjectDialog";
+import AdminBulkShiftDatesDialog from "./AdminBulkShiftDatesDialog"; // round 8 (P2)
 import Plus from "lucide-react/dist/esm/icons/plus";
 import Trash2 from "lucide-react/dist/esm/icons/trash-2";
 import UserCog from "lucide-react/dist/esm/icons/user-cog";
@@ -66,6 +67,7 @@ const AdminProjects = () => {
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [removeOpen, setRemoveOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
+  const [shiftOpen, setShiftOpen] = useState(false); // round 8 (P2): bulk "Shift end date"
   const [newOpen, setNewOpen] = useState(false);
   const [restoringId, setRestoringId] = useState(null);
 
@@ -554,6 +556,10 @@ const AdminProjects = () => {
                   <UserCog className="h-3.5 w-3.5" />
                   Change project manager
                 </Button>
+                <Button size="sm" variant="outline" className="gap-2 text-xs" onClick={() => setShiftOpen(true)}>
+                  <Calendar className="h-3.5 w-3.5" />
+                  Shift end date
+                </Button>
                 <Button size="sm" variant="outline" className="gap-2 text-xs text-destructive hover:text-destructive" onClick={() => setRemoveOpen(true)}>
                   <Trash2 className="h-3.5 w-3.5" />
                   Delete or cancel
@@ -999,6 +1005,14 @@ const AdminProjects = () => {
       <AdminBulkManagerDialog
         open={managerOpen}
         onOpenChange={setManagerOpen}
+        projectIds={[...selectedIds]}
+        onDone={(data) => {
+          if (data?.changed?.length) fetchProjects(true);
+        }}
+      />
+      <AdminBulkShiftDatesDialog
+        open={shiftOpen}
+        onOpenChange={setShiftOpen}
         projectIds={[...selectedIds]}
         onDone={(data) => {
           if (data?.changed?.length) fetchProjects(true);

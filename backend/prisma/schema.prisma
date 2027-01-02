@@ -133,6 +133,8 @@ model User {
   // round 4 (D): a test account is left out of every number; deletedAt = deleted from admin (soft: suspended, details hidden)
   isTest               Boolean             @default(false)
   deletedAt            DateTime?
+  // round 8 (P2): a team member's alert email; when set, team and manager alert emails go here, not to the login email
+  alertEmail           String?
   phone                String? // Contact number
   avatar               String? // Profile image URL
   githubId             String?             @unique // GitHub user ID from OAuth
@@ -1904,4 +1906,33 @@ model ProjectPaymentVoid {
   @@index([projectId])
   @@index([undoneAt])
   @@map("project_payment_voids")
+}
+
+/// round 8 (P3): every email the server sends (Admin → Emails → Sent and failed). Codes, password links and
+/// login emails keep no body (payload null, sensitive true) and can't be sent again. Best effort: the sender
+/// works without this table.
+model EmailLog {
+  id         String    @id @default(cuid())
+  /// The recipients as one line ("a@x.com, b@y.com")
+  recipients String    @db.Text
+  subject    String    @default("")
+  /// The Admin → Emails key (catalog.js), when the email has one
+  emailKey   String?
+  /// sent | queued | retrying | failed
+  status     String    @default("sent")
+  attempts   Int       @default(0)
+  /// A short reason (the SMTP code and text), never a password or key
+  lastError  String?
+  /// smtp | resend
+  provider   String?
+  sensitive  Boolean   @default(false)
+  /// What is needed to send it again: { to, subject, html, text, replyTo? } (null for codes and links)
+  payload    Json?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  sentAt     DateTime?
+
+  @@index([status, createdAt])
+  @@index([createdAt])
+  @@map("email_logs")
 }

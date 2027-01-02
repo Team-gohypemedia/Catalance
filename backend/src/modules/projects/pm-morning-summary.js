@@ -13,7 +13,8 @@
 // Numbers and email addresses are never logged.
 
 import { atIst, istDateKey } from "../ai-pm/clock.js";
-import { emailOf, phoneOf } from "../ai-pm/contacts.js";
+import { phoneOf } from "../ai-pm/contacts.js";
+import { resolveAlertEmail } from "../../lib/alert-email.js"; // round 8 (P2)
 
 export const SUMMARY_TYPE = "pm_morning_summary";
 export const HOME_PATH = "project-manager";
@@ -178,7 +179,7 @@ export const createPmMorningSummary = ({ db, loadHealth, notifyInApp, sendEmail 
           data: { link: HOME_PATH, dateKey, counts: summary.counts, inAppOnly: true },
         });
         sentToday.set(user.id, dateKey);
-        const email = emailOf(user);
+        const email = await resolveAlertEmail(db, user); // round 8 (P2): the alert email when set, else the login email
         if (email && typeof sendEmail === "function") {
           await Promise.resolve(sendEmail({ to: email, subject: message.subject, title: message.title, html: message.html, text: message.body, emailKey: "pm.morning_summary" })).catch(() => false); // round 4 (E2)
         }

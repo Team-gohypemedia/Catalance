@@ -1,6 +1,6 @@
 // Round 5 (P3): the AI offers the client a new expert when the expert is silent (Rules switch, off by
-// default), and the lead decision: "AI only" on the takeover decision stays "AI only" only after the client
-// said yes; otherwise it is "AI and tell the manager" (open row, one in-app notice, no WhatsApp or email).
+// default). Round 8 (P1): the offer replaces the takeover (no takeover while the client has the offer or said
+// yes), and "AI only" on the takeover is handled and logged (the round 5 "AI and tell the manager" rule is gone).
 // In-memory fakes only (the Test lab's sandbox world): no database, no network, no AI.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -124,7 +124,7 @@ const runDay = async (w, day) => {
 };
 const tap = (w, userId, choice) => w.engine.handleExpertOfferReply({ userId, buttonId: `aipm_xo:${w.aiProjectId}:${choice}` });
 
-test("switch off (the default): no offer, and the takeover stays open for the manager with one in-app notice, no WhatsApp or email", async () => {
+test("switch off (the default): no offer, and the takeover under AI only is handled by the AI and logged, no notice, no WhatsApp or email", async () => {
   const { w, calls } = await replacementWorld();
   const alertsBefore = pmAlerts(w).length;
   for (const day of [WED, THU, FRI]) await runDay(w, day);
@@ -134,21 +134,20 @@ test("switch off (the default): no offer, and the takeover stays open for the ma
   assert.equal(offerOf(w), null);
   const [takeover] = w.escalations("EXPERT_TAKEOVER");
   assert.ok(takeover, "the takeover is recorded");
-  assert.equal(takeover.status, "OPEN", "AI only becomes AI and tell the manager: a person must know");
-  assert.notEqual(takeover.pmDecision, HANDLED_BY_AI);
-  const notices = infoNotices(w).filter(([, notice]) => notice?.data?.escalationId === takeover.id);
-  assert.equal(notices.length, 1, "one in-app notice for the takeover");
-  assert.equal(notices[0][0], w.people.pm.id);
+  // round 8 (P1, 4.1): AI only is followed: handled and logged, nothing waits in Problems
+  assert.equal(takeover.status, "RESOLVED", "AI only: handled by the AI");
+  assert.equal(takeover.pmDecision, HANDLED_BY_AI);
+  assert.equal(infoNotices(w).filter(([, notice]) => notice?.data?.escalationId === takeover.id).length, 0, "no in-app notice");
   assert.equal(pmAlerts(w).length, alertsBefore, "no WhatsApp or email to the manager");
   assert.ok(w.outbox({ kind: "DELAY_NOTICE", toRole: "CLIENT" }).length >= 1, "the client is told the project is looked after");
 
   // The next checks raise nothing new.
   await runDay(w, "2027-01-09");
   assert.equal(w.escalations("EXPERT_TAKEOVER").length, 1);
-  assert.equal(infoNotices(w).filter(([, notice]) => notice?.data?.escalationId === takeover.id).length, 1);
+  assert.equal(infoNotices(w).filter(([, notice]) => notice?.data?.escalationId === takeover.id).length, 0);
 });
 
-test("switch on: the client taps Switch, so the takeover stays AI only; the offered expert accepts and the expert is changed by the system", async () => {
+test("switch on: the client taps Switch, so no takeover while the offered expert is asked; the offered expert accepts and the expert is changed by the system", async () => {
   const { w, calls } = await replacementWorld({ settings: { aiOffersNewExpert: true, newExpertOfferHours: 24, newExpertAcceptHours: 72 } });
   await runDay(w, WED); // 24 working hours of silence: the offer
 
@@ -175,12 +174,9 @@ test("switch on: the client taps Switch, so the takeover stays AI only; the offe
 
   const alertsBefore = pmAlerts(w).length;
   await runDay(w, THU);
-  await runDay(w, FRI); // 72 working hours: the takeover
-  const [takeover] = w.escalations("EXPERT_TAKEOVER");
-  assert.ok(takeover, "the takeover is recorded");
-  assert.equal(takeover.status, "RESOLVED", "the client said yes: AI only stays AI only");
-  assert.equal(takeover.pmDecision, HANDLED_BY_AI);
-  assert.equal(infoNotices(w).filter(([, notice]) => notice?.data?.escalationId === takeover.id).length, 0, "no notice");
+  await runDay(w, FRI); // 72 working hours: the takeover would be due
+  // round 8 (P1, 4.2): the offer replaces the takeover while the client's yes is being acted on
+  assert.equal(w.escalations("EXPERT_TAKEOVER").length, 0, "no takeover while the offered expert is asked");
   assert.equal(pmAlerts(w).length, alertsBefore, "nothing reaches the manager");
 
   const accepted = await tap(w, "fl_meera", "accept");
@@ -198,7 +194,7 @@ test("switch on: the client taps Switch, so the takeover stays AI only; the offe
   assert.equal(calls.change.length, 1);
 });
 
-test("switch on: Keep waiting leaves the expert, and the takeover then tells the manager in the app", async () => {
+test("switch on: Keep waiting leaves the expert, and the takeover then follows the Rules (AI only: handled and logged)", async () => {
   const { w, calls } = await replacementWorld({ settings: { aiOffersNewExpert: true, newExpertOfferHours: 24 } });
   await runDay(w, WED);
   const waited = await tap(w, w.people.client.id, "wait");
@@ -209,13 +205,14 @@ test("switch on: Keep waiting leaves the expert, and the takeover then tells the
   await runDay(w, THU);
   await runDay(w, FRI);
   const [takeover] = w.escalations("EXPERT_TAKEOVER");
-  assert.equal(takeover.status, "OPEN");
-  assert.equal(infoNotices(w).filter(([, notice]) => notice?.data?.escalationId === takeover.id).length, 1);
+  assert.equal(takeover.status, "RESOLVED", "round 8 (P1): AI only is handled and logged");
+  assert.equal(takeover.pmDecision, HANDLED_BY_AI);
+  assert.equal(infoNotices(w).filter(([, notice]) => notice?.data?.escalationId === takeover.id).length, 0);
   assert.equal(pmAlerts(w).length, alertsBefore);
   assert.equal(calls.change.length, 0);
 });
 
-test("switch on: no matched expert free, so nothing is offered and the takeover tells the manager", async () => {
+test("switch on: no matched expert free, so nothing is offered and the takeover follows the Rules", async () => {
   const { w } = await replacementWorld({ settings: { aiOffersNewExpert: true, newExpertOfferHours: 24 }, candidates: [] });
   await runDay(w, WED);
   assert.equal(w.outbox({ kind: EXPERT_OFFER_KIND }).length, 0);
@@ -223,8 +220,9 @@ test("switch on: no matched expert free, so nothing is offered and the takeover 
   await runDay(w, THU);
   await runDay(w, FRI);
   const [takeover] = w.escalations("EXPERT_TAKEOVER");
-  assert.equal(takeover.status, "OPEN");
-  assert.notEqual(takeover.pmDecision, HANDLED_BY_AI);
+  assert.ok(takeover, "the takeover follows");
+  assert.equal(takeover.status, "RESOLVED", "round 8 (P1): AI only is handled and logged");
+  assert.equal(takeover.pmDecision, HANDLED_BY_AI);
 });
 
 test("switch on: the offered expert declines, so the client gets the next match (at most three in all)", async () => {

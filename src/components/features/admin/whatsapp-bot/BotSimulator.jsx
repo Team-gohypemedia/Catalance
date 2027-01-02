@@ -16,6 +16,9 @@ const PERSONAS = [
   { value: "new", label: "New number" },
   { value: "client", label: "Client" },
   { value: "expert", label: "Expert" },
+  // round 8 (B1): a client whose sample project is running, and an expert hired on one (preview.js).
+  { value: "client_live", label: "Paid client" },
+  { value: "expert_live", label: "Hired expert" },
 ];
 
 /** WhatsApp *bold* and _italic_. */

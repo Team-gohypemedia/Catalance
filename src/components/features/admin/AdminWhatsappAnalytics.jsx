@@ -30,6 +30,8 @@ import X from "lucide-react/dist/esm/icons/x";
 import Filter from "lucide-react/dist/esm/icons/filter";
 import { toast } from "sonner";
 import WhatsappFunnelReport from "./whatsapp-bot/WhatsappFunnelReport";
+// round 8 (P3): spend = template messages only (by template and category, per day); replies in the window are free
+import WhatsappSpendPanel from "./whatsapp-bot/WhatsappSpendPanel";
 
 // Same rule as toStoredPhone in backend/src/modules/whatsapp-agent/stored-phone.js (the format the
 // server groups numbers by): digits only, a leading 0 dropped, a bare 10-digit Indian mobile (starts
@@ -246,7 +248,7 @@ const AdminWhatsappAnalytics = () => {
                 <h1 className="text-3xl font-bold tracking-tight">WhatsApp Analytics & Spend</h1>
                 <Badge variant="secondary" className="px-2.5 py-1 text-xs font-semibold bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
                   <Sparkles className="mr-1 h-3.5 w-3.5 text-emerald-500 inline" />
-                  Meta API Rate Card Active
+                  {data?.spend?.label || "Estimate from template sends"}
                 </Badge>
               </div>
               <p className="mt-1 text-muted-foreground text-sm">
@@ -333,7 +335,7 @@ const AdminWhatsappAnalytics = () => {
                   {loading ? "--" : `₹${summary.totalCostInr}`}
                 </div>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Approx. ${summary.totalCostUsd} USD total
+                  Template messages only. Approx. ${summary.totalCostUsd} USD
                 </p>
               </CardContent>
             </Card>
@@ -563,7 +565,7 @@ const AdminWhatsappAnalytics = () => {
                               )}
                               {trend.textCount > 0 && (
                                 <p className="text-emerald-500 font-semibold flex items-center justify-between gap-3">
-                                  <span>🟩 Direct Support:</span> <span>{trend.textCount} msgs</span>
+                                  <span>🟩 Free replies:</span> <span>{trend.textCount} msgs</span>
                                 </p>
                               )}
                               {totalDayMsgs === 0 && <p className="text-muted-foreground">0 messages sent</p>}
@@ -605,7 +607,7 @@ const AdminWhatsappAnalytics = () => {
                                   <div
                                     style={{ height: `${textRatio * 100}%` }}
                                     className="w-full bg-emerald-500"
-                                    title={`Direct Support: ${trend.textCount}`}
+                                    title={`Free replies: ${trend.textCount}`}
                                   />
                                 )}
                               </div>
@@ -627,19 +629,19 @@ const AdminWhatsappAnalytics = () => {
                   <div className="flex flex-wrap items-center justify-center sm:justify-end gap-4 text-xs text-muted-foreground pt-1">
                     <span className="flex items-center gap-1.5 font-medium">
                       <span className="h-2.5 w-2.5 rounded-full bg-amber-500 inline-block" />
-                      Auth OTP (₹0.15)
+                      Authentication (₹{categoryStats.otp?.rateInr ?? 0})
                     </span>
                     <span className="flex items-center gap-1.5 font-medium">
                       <span className="h-2.5 w-2.5 rounded-full bg-blue-500 inline-block" />
-                      Utility Alerts (₹0.30)
+                      Utility (₹{categoryStats.notification?.rateInr ?? 0})
                     </span>
                     <span className="flex items-center gap-1.5 font-medium">
                       <span className="h-2.5 w-2.5 rounded-full bg-purple-500 inline-block" />
-                      Marketing & Reminders (₹0.75)
+                      Marketing (₹{categoryStats.marketing?.rateInr ?? 0})
                     </span>
                     <span className="flex items-center gap-1.5 font-medium">
                       <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 inline-block" />
-                      Support & Direct Replies (₹0.15)
+                      Replies in the 24 hour window (free)
                     </span>
                   </div>
                 </div>
@@ -647,6 +649,9 @@ const AdminWhatsappAnalytics = () => {
             </CardContent>
 
           </Card>
+
+          {/* round 8 (P3): spend by template and category, per day; rates and template categories (Save, History, Restore) */}
+          <WhatsappSpendPanel authFetch={authFetch} spend={data?.spend} timeframe={timeframe} loading={loading} onSaved={() => void fetchAnalytics(timeframe)} />
 
           {/* Meta Category Rate Card & Progress Breakdown Grid */}
           <Card className="border-border shadow-sm">
@@ -658,7 +663,7 @@ const AdminWhatsappAnalytics = () => {
                     Category Volume & Spend Breakdown
                   </CardTitle>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Meta WhatsApp conversation tiers and cost contribution per category.
+                    What each template category costs. Replies inside the 24 hour window are free.
                   </p>
                 </div>
                 <Button variant="outline" size="sm" onClick={exportToCSV} className="gap-1.5 text-xs">
@@ -757,7 +762,7 @@ const AdminWhatsappAnalytics = () => {
                       }}
                     />
                   </div>
-                  <p className="text-[11px] text-muted-foreground">Profile completion & re-engagement</p>
+                  <p className="text-[11px] text-muted-foreground">Templates Meta counts as Marketing (catalance_notification)</p>
                 </div>
 
                 {/* Support Replies */}
@@ -787,7 +792,7 @@ const AdminWhatsappAnalytics = () => {
                       }}
                     />
                   </div>
-                  <p className="text-[11px] text-muted-foreground">Admin direct chat replies</p>
+                  <p className="text-[11px] text-muted-foreground">Bot and team replies inside the window: free</p>
                 </div>
               </div>
             </CardContent>
@@ -826,8 +831,8 @@ const AdminWhatsappAnalytics = () => {
                     <SelectItem value="ALL">All Categories</SelectItem>
                     <SelectItem value="otp">Authentication (OTP)</SelectItem>
                     <SelectItem value="notification">Utility Alerts</SelectItem>
-                    <SelectItem value="marketing">Reminders</SelectItem>
-                    <SelectItem value="text">Direct Support</SelectItem>
+                    <SelectItem value="marketing">Marketing templates</SelectItem>
+                    <SelectItem value="text">Free replies</SelectItem>
                   </SelectContent>
                 </Select>
 

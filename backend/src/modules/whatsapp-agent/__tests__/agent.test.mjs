@@ -313,7 +313,8 @@ test("admin questionnaire: asked one by one with branching, review, change an an
 
   ({ out } = await say(CLIENT_PHONE, "6 weeks"));
   // Round 4 (B1): the short summary with the one price and [Accept ₹X] [Change answers] [Talk to a human].
-  assert.match(out[0].text, /Online payments, Order tracking/);
+  // round 8 (B3, 3.5): the card's first line is the project's name; the client's features are in "What's included".
+  assert.match(out[0].text, /• Online payments\n• Order tracking/);
   assert.match(out[0].text, /Your price: \*₹36,000\* \+ 18% GST/, "a store: the price table's price");
   assert.doesNotMatch(out[0].text, /What is your budget/, "the passed-over budget question is not listed");
   assert.doesNotMatch(out[0].text, /How many pages/, "the other branch is never asked");

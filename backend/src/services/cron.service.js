@@ -1,6 +1,6 @@
 import cron from 'node-cron';
 import { prisma } from '../lib/prisma.js';
-import { sendEmail } from '../lib/email-service.js';
+import { resumeLoggedEmails, sendEmail } from '../lib/email-service.js';
 import { reconcileFreelancerOpenToWorkStatuses } from '../lib/freelancer-open-to-work.js';
 import { generateAndPublishDailyQuestionSet } from "../modules/engagement/services/engagement.service.js";
 import { calculateFreelancerProfileCompletion } from "../utils/freelancer-profile-completion.js";
@@ -9,6 +9,10 @@ import { flushEmailGroups } from "../modules/admin-ops/emails/email-gate.js";
 import { isInternalProjectSafe } from "../modules/admin-ops/exclusions.js";
 import { buildBudgetReminderWords, buildFollowupWords, buildExpiryWords } from "../modules/admin-ops/emails/proposal-reminder-words.js";
 import { buildDisputeReminderEmails } from "../modules/admin-ops/emails/account-email-words.js"; // round 6 (R3)
+// round 8 (P3): expert profile reminders follow Admin → Expert rules → Profile reminders (on/off, every N days,
+// channel); the email health log is turned on at boot and waiting emails are sent again after a restart.
+import { getExpertReminderSettingsStore, runProfileReminders } from "../modules/admin-ops/expert-reminders/expert-reminders.js";
+import { enableEmailLog } from "../modules/admin-ops/emails/email-log.js";
 
 const CRON_DB_COOLDOWN_MS = 5 * 60 * 1000;
 let skipCronUntil = 0;
@@ -60,6 +64,14 @@ const handleCronError = (jobName, error) => {
 
 export const startCronJobs = () => {
     console.log('Starting cron jobs...');
+
+    // round 8 (P3): the email health log (Admin → Emails → Sent and failed). Emails that were waiting for a
+    // retry before the restart (younger than 24 hours) are put back in the queue; rows older than 90 days go.
+    const emailLog = enableEmailLog();
+    void resumeLoggedEmails({ store: emailLog });
+    cron.schedule('40 3 * * *', async () => {
+        await emailLog.prune().catch(() => 0);
+    }, { noOverlap: true, timezone: 'Asia/Kolkata' });
 
     void reconcileFreelancerOpenToWorkStatuses()
         .then((result) => {
@@ -571,91 +583,27 @@ export const startCronJobs = () => {
     }, { noOverlap: true });
 };
 
+// round 8 (P3): on/off, every N days and the channel come from Admin → Expert rules → Profile reminders
+// (defaults = before: on, every 2 days, WhatsApp). The work is runProfileReminders (expert-reminders.js).
 export const sendDailyFreelancerProfileReminders = async () => {
     try {
-        console.log('[Cron] 🚀 Starting alternate-day freelancer profile completion reminder check...');
-        // Real-time query of user, profile, skills, and marketplace details from DB
-        const freelancers = await prisma.user.findMany({
-            where: {
-                role: 'FREELANCER',
-                status: 'ACTIVE'
-            },
-            include: {
-                freelancerProfile: true,
-                freelancerSkills: true,
-                marketplace: true
-            }
-        });
-
-        // 48-hour window for alternate-day frequency (every 2 days)
-        const fortyEightHoursAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
-        let checked = 0;
-        let sent = 0;
-        let skipped = 0;
-
-        for (const freelancer of freelancers) {
-            checked++;
-            const phone = freelancer.phoneNumber || freelancer.phone;
-            if (!phone) {
-                skipped++;
-                continue;
-            }
-
-            // Calculate real-time completion percentage and missing items
-            const { percent, missingCriteria = [] } = calculateFreelancerProfileCompletion(freelancer);
-            const missingText = missingCriteria.length > 0 ? missingCriteria.slice(0, 3).join(", ") : "profile info";
-
-            // Target freelancers with incomplete profiles (< 90%)
-            if (percent < 90) {
-                // Check if reminder was sent within last 48 hours (alternate days)
-                const recentNotif = await prisma.notification.findFirst({
-                    where: {
-                        userId: freelancer.id,
-                        type: 'PROFILE_COMPLETION_REMINDER',
-                        createdAt: { gte: fortyEightHoursAgo }
-                    }
-                });
-
-                if (recentNotif) {
-                    skipped++;
-                    continue;
-                }
-
-                // Send WhatsApp Notification
-                const result = await sendFreelancerProfileReminderWhatsapp({
-                    to: phone,
-                    userName: freelancer.fullName || 'Freelancer',
-                    completionPercent: percent,
-                    missingItems: missingText,
-                    profileUrl: 'https://catalance.in/freelancer/profile'
-                });
-
-                // Persist notification in DB
-                await prisma.notification.create({
-                    data: {
-                        userId: freelancer.id,
-                        type: 'PROFILE_COMPLETION_REMINDER',
-                        title: `Complete Your Profile (${percent}% Done)`,
-                        message: `Your profile is ${percent}% complete. Complete your profile information to start receiving client project requests on Catalance. Tap below to update your profile details: https://catalance.in/freelancer/profile`,
-                        data: {
-                            completionPercent: percent,
-                            profileUrl: 'https://catalance.in/freelancer/profile'
-                        },
-                        read: false
-                    }
-                });
-
-                if (result?.delivered) {
-                    sent++;
-                    console.log(`[Cron] 📲 Profile completion reminder sent to ${freelancer.fullName} (${percent}% complete - Alternate Days)`);
-                }
-            } else {
-                skipped++;
-            }
+        const settings = await getExpertReminderSettingsStore().current();
+        if (!settings.enabled) {
+            console.log('[Cron] Profile completion reminders are switched off in Admin → Expert rules.');
+        } else {
+            console.log(`[Cron] 🚀 Starting profile completion reminder check (every ${settings.everyDays} days, ${settings.channel})...`);
         }
-
-        console.log(`[Cron] ✅ Alternate-day profile completion reminder check complete. Checked: ${checked}, Sent: ${sent}, Skipped: ${skipped}`);
-        return { checked, sent, skipped };
+        const result = await runProfileReminders({
+            prisma,
+            settings,
+            sendWhatsapp: sendFreelancerProfileReminderWhatsapp,
+            sendEmail,
+            calculate: calculateFreelancerProfileCompletion,
+        });
+        if (settings.enabled) {
+            console.log(`[Cron] ✅ Profile completion reminder check complete. Checked: ${result.checked}, Sent: ${result.sent}, Skipped: ${result.skipped}`);
+        }
+        return result;
     } catch (error) {
         handleCronError('freelancer profile reminder cron', error);
         throw error;

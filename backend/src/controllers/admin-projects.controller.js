@@ -15,13 +15,26 @@ const deps = {
     return createPaymentVoids({ prisma });
   },
   getPrisma: async () => (await import("../lib/prisma.js")).prisma,
-  getHandover: async ({ notify }) => {
+  // round 8 (P2): who is told is chosen per change (applyManagerChange notifyNewManager / notifyClientAndExpert);
+  // the one-line change notice always lands in the project chat.
+  getHandover: async () => {
     const handover = await import("../modules/projects/pm-handover.js");
-    if (notify) return { service: handover.getPmHandover(), source: handover.MANAGER_CHANGE_SOURCE.ADMIN };
-    // Notify off: no in-app, email or WhatsApp notices (the one-line change notice still lands in the project chat).
-    const quiet = handover.createPmHandover({ notifyUser: async () => null, sendEmail: async () => false, emitChat: async () => null });
-    return { service: quiet, source: handover.MANAGER_CHANGE_SOURCE.ADMIN };
+    return { service: handover.getPmHandover(), source: handover.MANAGER_CHANGE_SOURCE.ADMIN };
   },
+  getDateShift: async () => {
+    const [{ prisma }, { createProjectDateShift }] = await Promise.all([import("../lib/prisma.js"), import("../modules/projects/project-date-shift.js")]);
+    return createProjectDateShift({ prisma });
+  },
+};
+
+/**
+ * round 8 (P2): the two switches of the bulk change. `notify` alone keeps its old meaning (true: everyone is
+ * told, false: nobody); notifyManager / notifyClientAndExpert, when sent, decide each side.
+ */
+export const resolveBulkManagerNotices = (body = {}) => {
+  const legacy = body.notify !== false;
+  const pick = (value) => (typeof value === "boolean" ? value : legacy);
+  return { notifyManager: pick(body.notifyManager), notifyClientAndExpert: pick(body.notifyClientAndExpert) };
 };
 
 /** For tests: swap the services. */
@@ -77,7 +90,10 @@ export const createAdminProject = asyncHandler(async (req, res) => {
 
 const MAX_BULK = 200;
 
-/** POST /api/admin/projects/bulk-manager { projectIds, pmId, reason, notify = true, force = false } */
+/**
+ * POST /api/admin/projects/bulk-manager { projectIds, pmId, reason, notify = true, force = false,
+ *   notifyManager?, notifyClientAndExpert? } (round 8, P2: the two switches; see resolveBulkManagerNotices)
+ */
 export const bulkChangeProjectManager = asyncHandler(async (req, res) => {
   const body = req.body || {};
   const actorId = actorIdOf(req);
@@ -90,7 +106,7 @@ export const bulkChangeProjectManager = asyncHandler(async (req, res) => {
   const reason = String(body.reason || "").replace(/\s+/g, " ").trim();
   if (reason.length < 3 || reason.length > 300) throw new AppError("Write a reason of 3 to 300 characters.", 400);
   const force = body.force === true;
-  const notify = body.notify !== false;
+  const { notifyManager, notifyClientAndExpert } = resolveBulkManagerNotices(body); // round 8 (P2)
 
   const prisma = await deps.getPrisma();
   const target = await prisma.user.findUnique({ where: { id: pmId }, select: { id: true, fullName: true, role: true, status: true } });
@@ -99,7 +115,7 @@ export const bulkChangeProjectManager = asyncHandler(async (req, res) => {
 
   const projects = await prisma.project.findMany({ where: { id: { in: ids } }, select: { id: true, title: true, managerId: true, deletedAt: true } });
   const byId = new Map((projects || []).map((project) => [String(project.id), project]));
-  const { service, source } = await deps.getHandover({ notify });
+  const { service, source } = await deps.getHandover({ notifyManager, notifyClientAndExpert });
   const changed = [];
   const skipped = [];
   const failed = [];
@@ -130,6 +146,8 @@ export const bulkChangeProjectManager = asyncHandler(async (req, res) => {
         takeOver: false,
         checkLimits: true,
         force,
+        notifyNewManager: notifyManager, // round 8 (P2)
+        notifyClientAndExpert,
       });
       changed.push({ id, title: project.title });
     } catch (error) {
@@ -144,7 +162,45 @@ export const bulkChangeProjectManager = asyncHandler(async (req, res) => {
       }
     }
   }
-  res.json({ data: { manager: { id: target.id, fullName: target.fullName }, changed, skipped, failed, notified: notify } });
+  res.json({
+    data: {
+      manager: { id: target.id, fullName: target.fullName },
+      changed,
+      skipped,
+      failed,
+      notified: notifyManager || notifyClientAndExpert,
+      notifiedManager: notifyManager, // round 8 (P2)
+      notifiedClientAndExpert: notifyClientAndExpert,
+    },
+  });
+});
+
+// ---------------------------------------------------------------- round 8 (P2): bulk "Shift end date"
+
+/**
+ * POST /api/admin/projects/bulk-shift-dates { projectIds, mode: "days" | "date", days?, endDate?, reason }
+ * Moves each project's end date and its open plan dates by the same days (modules/projects/project-date-shift.js).
+ * Done or approved tasks and everything money-related stay as they are. → { changed, skipped, failed }
+ */
+export const bulkShiftProjectDates = asyncHandler(async (req, res) => {
+  const actorId = actorIdOf(req);
+  if (!actorId) throw new AppError("Authentication required", 401);
+  const body = req.body || {};
+  const service = await deps.getDateShift();
+  try {
+    const result = await service.shiftMany({
+      projectIds: Array.isArray(body.projectIds) ? body.projectIds : [],
+      mode: body.mode,
+      days: body.days,
+      endDate: body.endDate,
+      reason: body.reason,
+      actorId,
+    });
+    res.json({ data: result });
+  } catch (error) {
+    if (Number(error?.statusCode) === 400) throw new AppError(error.message, 400);
+    throw error;
+  }
 });
 
 // ---------------------------------------------------------------- voided (test) payments

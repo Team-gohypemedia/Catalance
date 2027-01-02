@@ -1,6 +1,6 @@
-import { ArrowRight, Ban, Brain, CircleCheck, CirclePlus, Hand, Link2, ListTodo, Repeat, Siren } from "lucide-react";
+import { ArrowRight, Ban, Bot, Brain, CircleCheck, CirclePlus, Hand, Link2, ListTodo, Repeat, Siren } from "lucide-react";
 import { cn } from "@/shared/lib/utils";
-import { CLIENT_NAME, ESCALATION_LABELS, EXPERT_NAME, STEP_KINDS, readTypeOf, useLab } from "./lab-utils";
+import { CLIENT_NAME, ESCALATION_LABELS, EXPERT_NAME, STEP_KINDS, handledByAi, readTypeOf, useLab } from "./lab-utils";
 
 // The parts of one step in the Test lab timeline: what triggered it, how the AI read each chat
 // message, who it asked for help, and what it changed in the plan.
@@ -100,6 +100,21 @@ export function ReadsList({ reads }) {
 
 export function EscalationCard({ escalation }) {
   const typeLabel = ESCALATION_LABELS[String(escalation.type || "").toUpperCase()] || "";
+  // round 8 (P1): under "AI only" the AI handled it alone and only logged it; no person was asked
+  if (handledByAi(escalation)) {
+    return (
+      <article className="rounded-xl border border-border bg-muted/40 p-3.5">
+        <header className="flex flex-wrap items-center gap-2">
+          <span className="flex size-7 items-center justify-center rounded-full bg-muted text-muted-foreground" aria-hidden="true">
+            <Bot className="size-3.5" />
+          </span>
+          <p className="min-w-0 flex-1 text-sm font-medium text-foreground/80">Handled by the AI (logged): {escalation.title || typeLabel || "a decision"}</p>
+          {typeLabel ? <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{typeLabel}</span> : null}
+        </header>
+        {escalation.whatHappened ? <p className="mt-2 whitespace-pre-wrap pl-9 text-sm text-muted-foreground">{escalation.whatHappened}</p> : null}
+      </article>
+    );
+  }
   return (
     <article className="rounded-xl border border-amber-500/30 bg-amber-500/7 p-3.5 shadow-sm dark:bg-amber-500/10">
       <header className="flex flex-wrap items-center gap-2">

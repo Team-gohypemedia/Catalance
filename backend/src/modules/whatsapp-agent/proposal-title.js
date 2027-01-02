@@ -8,6 +8,8 @@
 //     → "Social Media Marketing"                     (neither)
 //     Never the client's first message, never budget or money words.
 //   businessTypeOf({ businessText, business, texts }) → "Gym", "Real estate" (the client's own word), or null
+//   cleanBusinessName("Smile Studio Dental, it is a clinic in Pune") → "Smile Studio Dental" (round 8, B3: a name
+//                                                       answer with more words in it; null when no name is left)
 //   withTitle(markdown, title)                        → the proposal with that title as its "# " heading and
 //                                                       in a "Project Name:" / "Project Title:" line
 //
@@ -55,6 +57,26 @@ export const businessTypeOf = ({ businessText = null, business = null, texts = [
   return def && def.key !== "other" ? def.title.split(" / ")[0] : null;
 };
 
+// round 8 (B3, senior's 2 Jan list 3.5): the business name answer may carry more words ("Smile Studio Dental,
+// it is a clinic", "My clinic is called Smile Studio Dental", "Name: Brew Point"). The title keeps only the name.
+const NAME_LEAD_RE =
+  /^(?:(?:hi|hello|namaste)[\s,!]+|(?:the\s+)?(?:business|brand|company|shop|store|clinic|salon|restaurant|cafe|firm)?\s*name\s*(?:is|:|-)\s*|(?:it'?s|it is|its|this is|we are|we're|i am|i'm|mine is)\s+(?:called\s+|named\s+)?|(?:my|our)\s+(?:[\p{L}-]+\s+){0,2}(?:is\s+)?(?:called|named)\s+|(?:my|our)\s+(?:business|brand|company|shop|store|clinic|salon|restaurant|cafe|startup|firm|boutique|studio)\s+(?:is\s+)?|(?:called|named)\s+)/iu;
+// Not a name: no name yet, a business type ("a clinic"), money words.
+const NOT_NAME_RE =
+  /^(?:a|an)\s|^(?:no|none|nothing|na|n\/a|not (?:yet|decided|sure)|abhi nahi|koi nahi|pata nahi|skip|same|-+)$|\b(?:not decided|no name|don'?t have|dont have|budget|price|rupees?|lakh|thousand)\b|₹/i;
+// A sentence break: ". " after a word that is not an abbreviation ("Dr. Batra", "Pvt. Ltd."), "!" or "?".
+const NAME_BREAK_RE = /(?<![\d]|\b(?:dr|mr|mrs|ms|st|pvt|ltd|co|inc|no))[.!?]+(?:\s+|$)|\s[-–—]\s|[,;(|\n]/i;
+
+/** The business name alone, from a name answer that may say more; null when no name is left. */
+export const cleanBusinessName = (value) => {
+  let text = oneLine(String(value ?? "").split(/\r?\n/)[0]);
+  text = text.split(NAME_BREAK_RE)[0].trim();
+  for (let i = 0; i < 2; i += 1) text = text.replace(NAME_LEAD_RE, "").trim();
+  text = text.replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").replace(/[.,;:!?]+$/, "").trim();
+  if (text.length < 2 || text.split(" ").length > 6 || NOT_NAME_RE.test(text)) return null;
+  return clamp(text, 60);
+};
+
 const filled = (t, key, vars) => {
   if (typeof t !== "function") return "";
   try {
@@ -68,7 +90,7 @@ const filled = (t, key, vars) => {
 /** The title: the business name, else the business type and the service, else the service. */
 export const proposalTitle = ({ businessName = null, businessType = null, service = null, t = null } = {}) => {
   const work = oneLine(service).replace(/\s*\([^()]*\)\s*$/, "") || "Project";
-  const name = oneLine(businessName);
+  const name = cleanBusinessName(businessName) || ""; // round 8 (B3): the name alone, never the rest of the answer
   if (name) return clamp(filled(t, "labels.project_title", { service: work, business: name }) || `${work} for ${name}`, MAX_TITLE);
   const type = cleanType(businessType);
   if (type) return clamp(filled(t, "labels.project_title_type", { service: work, business: type }) || `${type}: ${work}`, MAX_TITLE);

@@ -11,6 +11,7 @@
 // exactly as it did before training existed.
 
 import { clamp, emptyContent, validateContent, validateTests } from "./content.js";
+import { datesAfterSave } from "./message-dates.js"; // round 8 (B3)
 
 const MISSING_TABLE_CODES = new Set(["P2021", "P2022"]);
 
@@ -49,6 +50,15 @@ const sameInstant = (a, b) => {
 export const createBrainStore = ({ prisma, now = () => Date.now(), cacheMs = 30000, logger = console } = {}) => {
   let cache = null; // { at, value }
   let warned = false;
+
+  // round 8 (B3, 3.7): when each text last changed, kept in the content (content.messageDates): the texts that
+  // changed since `previous` (the draft, else the live version) get the save time.
+  const withDates = (value, previous) => {
+    const rest = { ...value };
+    delete rest.messageDates; // what the editor sent only counts through datesAfterSave
+    const messageDates = datesAfterSave({ previous: previous || null, next: value, now: now() });
+    return Object.keys(messageDates).length ? { ...rest, messageDates } : rest;
+  };
 
   const table = () => {
     if (!prisma?.whatsAppBotBrain) throw unavailableError();
@@ -119,9 +129,10 @@ export const createBrainStore = ({ prisma, now = () => Date.now(), cacheMs = 300
       if (existing && expectedUpdatedAt && !sameInstant(existing.updatedAt, expectedUpdatedAt)) {
         throw httpError(409, "Someone else saved the draft after you opened it. Reload to see their changes.", { code: "DRAFT_CONFLICT" });
       }
+      const value = withDates(checked.value, existing ? existing.content : await liveContent()); // round 8 (B3)
       const row = existing
-        ? await table().update({ where: { id: existing.id }, data: { content: checked.value, createdById: userId } })
-        : await table().create({ data: { status: "draft", content: checked.value, createdById: userId } });
+        ? await table().update({ where: { id: existing.id }, data: { content: value, createdById: userId } })
+        : await table().create({ data: { status: "draft", content: value, createdById: userId } });
       return toVersion(row);
     });
 
@@ -136,6 +147,8 @@ export const createBrainStore = ({ prisma, now = () => Date.now(), cacheMs = 300
       }
       const checked = validateContent(await withTests(source, source === content ? draft : null));
       if (!checked.ok) throw httpError(400, "Please fix the training before publishing.", { errors: checked.errors });
+      // round 8 (B3): a saved draft keeps the dates it got when saved; content sent now is dated against the draft, else the live version.
+      const published = source === content ? withDates(checked.value, draft ? draft.content : await liveContent()) : checked.value;
 
       // The new version goes in first (its unique number stops two publishes racing), then the old
       // live one is archived: at every moment the bot can read a published version.
@@ -147,7 +160,7 @@ export const createBrainStore = ({ prisma, now = () => Date.now(), cacheMs = 300
             data: {
               version: (last?.version || 0) + 1,
               status: "published",
-              content: checked.value,
+              content: published,
               note: clamp(String(note || "").trim(), 200) || null,
               createdById: userId,
               publishedAt: new Date(now()),

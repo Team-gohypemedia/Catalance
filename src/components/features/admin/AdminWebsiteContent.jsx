@@ -3,6 +3,8 @@
 // max questions before the proposal and reply length). Save keeps a copy of the old value in History;
 // Restore puts one back. API: GET/PUT /admin/site-content, POST /admin/site-content/restore
 // (backend/src/routes/site-content.routes.js). The homepage reads GET /site-content.
+// Round 8 (W1): tabs for the contact and business details, the legal pages and the page switches
+// (Marketplace, Campus), each with its own Save, History and Restore (./website-content/).
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -40,6 +42,11 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+// round 8 (W1): contact and business details, legal pages and page switches, each with Save, History, Restore.
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import BusinessDetailsCard from "./website-content/BusinessDetailsCard";
+import LegalPagesEditor from "./website-content/LegalPagesEditor";
+import SiteSwitchesCard from "./website-content/SiteSwitchesCard";
 
 const API = "/admin/site-content";
 const NO_RATING = "none";
@@ -212,7 +219,7 @@ const AdminWebsiteContent = () => {
               Website content
             </h1>
             <p className="mt-2 max-w-3xl text-muted-foreground">
-              The homepage hero, the projects-delivered badge, client testimonials and how Cata (the website chat) talks. Every save keeps a copy in History.
+              The homepage hero, the projects-delivered badge, client testimonials, how Cata (the website chat) talks, the contact and business details, the legal pages and which pages are public. Every save keeps a copy in History.
             </p>
           </div>
           {state ? (
@@ -222,6 +229,15 @@ const AdminWebsiteContent = () => {
           ) : null}
         </div>
 
+        <Tabs defaultValue="homepage" className="gap-6">{/* round 8 (W1) */}
+          <TabsList className="h-auto w-full justify-start gap-1 overflow-x-auto rounded-2xl p-1 lg:w-fit" aria-label="Website content sections">
+            <TabsTrigger value="homepage" className="flex-none rounded-xl px-3 py-2">Homepage and chat</TabsTrigger>
+            <TabsTrigger value="contact" className="flex-none rounded-xl px-3 py-2">Contact and business</TabsTrigger>
+            <TabsTrigger value="legal" className="flex-none rounded-xl px-3 py-2">Legal pages</TabsTrigger>
+            <TabsTrigger value="pages" className="flex-none rounded-xl px-3 py-2">Pages on or off</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="homepage" className="flex flex-col gap-6">
         {loading && !draft ? (
           <div className="flex justify-center py-16">
             <Loader2 className="size-7 animate-spin text-primary" />
@@ -562,6 +578,18 @@ const AdminWebsiteContent = () => {
             </Card>
           </>
         )}
+          </TabsContent>
+
+          <TabsContent value="contact">
+            <BusinessDetailsCard />
+          </TabsContent>
+          <TabsContent value="legal">
+            <LegalPagesEditor />
+          </TabsContent>
+          <TabsContent value="pages">
+            <SiteSwitchesCard />
+          </TabsContent>
+        </Tabs>
       </div>
 
       <AlertDialog open={Boolean(confirm)} onOpenChange={(open) => (!open && !saving ? setConfirm(null) : null)}>

@@ -14,6 +14,15 @@ import { Badge } from "@/components/ui/badge";
 
 const tempId = () => `test_new_${Math.random().toString(36).slice(2, 10)}`;
 const blankTest = (serviceId = "") => ({ id: tempId(), name: "", serviceId, persona: "client", steps: [{ type: "text", text: "" }], reply: "", businessName: "" });
+// round 8 (lead): the extra checks a launch test can have (brain/test-chats.js EXPECT_CHECKS).
+const EXPECT_LABELS = Object.freeze({
+  price_kept: "the same price card with Accept comes back",
+  smaller_or_human: "a discount ask gets a smaller start or Talk to a human",
+  budget_split: "one service never takes the whole budget",
+  within_budget: "the price respects the budget",
+  abroad_answer: "a client abroad gets an answer about currency or cards",
+});
+
 const comparable = (tests) => JSON.stringify(tests.map(({ id, ...rest }) => ({ id: String(id).startsWith("test_new_") ? "" : id, ...rest })));
 
 function TestEditor({ test, services, onChange, onRemove, maxSteps }) {
@@ -41,10 +50,25 @@ function TestEditor({ test, services, onChange, onRemove, maxSteps }) {
         <select value={test.persona} onChange={(event) => onChange({ persona: event.target.value })} className="h-9 rounded-md border bg-background px-2 text-sm" aria-label="Who is chatting">
           <option value="client">Signed-up client</option>
           <option value="new">New number</option>
+          {/* round 8 (B1): a number with a live project (checked for: goes to the project, no price, Talk to a human) */}
+          <option value="client_live">Client with a running project</option>
+          <option value="expert_live">Expert hired on a project</option>
         </select>
         <Input value={test.businessName || ""} onChange={(event) => onChange({ businessName: event.target.value })} placeholder="Business name (asked)" maxLength={80} />
         <Input value={test.reply || ""} onChange={(event) => onChange({ reply: event.target.value })} placeholder="Answer to other questions" maxLength={300} />
       </div>
+      {/* round 8 (lead): typed once the price card shows, instead of tapping Accept (senior's launch tests) */}
+      <Input
+        value={test.afterPrice || ""}
+        onChange={(event) => onChange({ afterPrice: event.target.value })}
+        placeholder="After the price, client says (optional)" // round 8 (browser): the long hint was cut off
+        title="What the client says after the price, for example: Can you do it for 10000?"
+        maxLength={300}
+        aria-label="What the client says after the price"
+      />
+      {Array.isArray(test.expect) && test.expect.length ? (
+        <p className="text-xs text-muted-foreground">Extra checks: {test.expect.map((id) => EXPECT_LABELS[id] || id).join("; ")}.</p>
+      ) : null}
       <div className="grid gap-2 sm:grid-cols-2">
         <Input
           value={test.budget ?? ""}
@@ -184,7 +208,7 @@ export default function TestChatsPanel({ api, content, source }) {
       const data = await api("/tests");
       const saved = Array.isArray(data?.tests) ? data.tests : [];
       const list = saved.length ? saved : data?.starters || [];
-      setInfo({ checks: data?.checks || [], services: data?.services || [], limits: data?.limits || { tests: 50, steps: 12 }, source: data?.source || "none", available: data?.available !== false, message: data?.message || "" });
+      setInfo({ checks: data?.checks || [], services: data?.services || [], limits: data?.limits || { tests: 50, steps: 12 }, source: data?.source || "none", available: data?.available !== false, message: data?.message || "", launch: Array.isArray(data?.launch) ? data.launch : [] }); // round 8 (lead): launch
       setTests(list);
       setStarter(!saved.length);
       setBaseline(saved.length ? comparable(saved) : "");
@@ -204,6 +228,9 @@ export default function TestChatsPanel({ api, content, source }) {
 
   const update = (id, patch) => setTests((list) => list.map((test) => (test.id === id ? { ...test, ...patch } : test)));
   const remove = (id) => setTests((list) => list.filter((test) => test.id !== id));
+  // round 8 (lead): the senior's launch tests that this list does not have yet (by id).
+  const missingLaunch = useMemo(() => (info.launch || []).filter((entry) => !tests.some((test) => test.id === entry.id)), [info.launch, tests]);
+  const addLaunch = () => setTests((list) => [...list, ...missingLaunch].slice(0, info.limits?.tests || 50));
   const add = () => {
     const test = blankTest(info.services[0]?.id || "");
     setTests((list) => [...list, test]);
@@ -292,7 +319,7 @@ export default function TestChatsPanel({ api, content, source }) {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
-          {starter ? "Starter tests, one per service (not saved yet). " : `${tests.length} saved test${tests.length === 1 ? "" : "s"}${info.source === "live" ? " (live version)" : ""}. `}
+          {starter ? "Starter tests: one per service, then the launch tests (not saved yet). " : `${tests.length} saved test${tests.length === 1 ? "" : "s"}${info.source === "live" ? " (live version)" : ""}. `}
           Runs on {source === "live" ? "the live version" : "your edits"}.
           {summary.length ? ` ${passedCount} of ${summary.length} passed.` : ""}
         </p>
@@ -370,6 +397,12 @@ export default function TestChatsPanel({ api, content, source }) {
           <Plus className="mr-1.5 h-3.5 w-3.5" />
           Add a test
         </Button>
+        {missingLaunch.length ? (
+          <Button variant="ghost" size="sm" onClick={addLaunch} disabled={tests.length + missingLaunch.length > (info.limits?.tests || 50)}>
+            <Plus className="mr-1.5 h-3.5 w-3.5" />
+            Add the launch tests ({missingLaunch.length})
+          </Button>
+        ) : null}
         <Button size="sm" variant={dirty ? "default" : "outline"} onClick={save} disabled={saving || !info.available || (!dirty && !starter)}>
           {saving ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Save className="mr-1.5 h-3.5 w-3.5" />}
           {starter && !dirty ? "Save these tests" : "Save tests"}

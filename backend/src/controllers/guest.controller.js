@@ -42,6 +42,29 @@ import {
     reachedQuestionLimit,
     replyWordLimit,
 } from "../utils/website-chat-style.js";
+// round 8 (W3): the website chat follows the WhatsApp rule: one price, Accept, then the proposal.
+import {
+    PRICE_FIRST_STATE_KEY,
+    WEBSITE_QUOTE_STATE_KEY,
+    acceptQuote as acceptWebsiteQuote,
+    buildPriceCard,
+    classifyPriceReply,
+    clientLanguageOf,
+    isPriceFirstSession,
+    platformQuestionCard,
+    priceHighReply,
+    priceWords,
+    proposalPriceLock,
+    websiteQuoteFor,
+    websiteQuoteOf,
+    withoutPriceWords,
+} from "../utils/website-chat-price.js";
+import { platformFromText } from "../modules/whatsapp-agent/app-platform.js";
+import { DEFAULT_PRICE_TABLE } from "../modules/whatsapp-agent/pricing-answers.js";
+import { refundAnswerText } from "../modules/whatsapp-agent/sales/options-api.js";
+import { loadLinkedPriceTable } from "../modules/whatsapp-agent/price-links.js";
+import { createTexts } from "../modules/whatsapp-agent/brain/messages.js";
+import { getLiveBrain } from "../modules/whatsapp-agent/brain/store.js";
 
 // Appended to the system message of every AI call that writes client-facing text.
 const CLIENT_WRITER_SYSTEM_RULES = [
@@ -7377,6 +7400,16 @@ const generateProposalResponseForSession = async ({
         }
     }
 
+    // round 8 (W3): a price-first chat's proposal carries the price the client accepted on the card
+    // (the budget answer, the Budget field and a rule for the writer). Never another price.
+    const acceptedPriceLock = proposalPriceLock(websiteQuoteOf(session?.answers) || websiteQuoteOf(freshSession?.answers));
+    if (acceptedPriceLock) {
+        const budgetQuestionForLock = (questions || []).find((question) => isBudgetQuestion(question));
+        if (budgetQuestionForLock?.slug) {
+            proposalAnswersBySlug[budgetQuestionForLock.slug] = acceptedPriceLock.answerText;
+        }
+    }
+
     const proposalAnswersPayload = buildPersistedAnswersPayload(proposalAnswersBySlug, questions, {
         runtimeOptionsByQuestionSlug,
         existingPayload: session.answers || {}
@@ -7432,13 +7465,16 @@ const generateProposalResponseForSession = async ({
         ? extractParsedBudgetFromAnswerText(String(proposalAnswersPayload.bySlug?.[budgetQuestionForProposal.slug] || ""))
         : null;
     const proposalBudgetInr = proposalBudget ? convertParsedBudgetToCurrency(proposalBudget, "INR") : null;
-    const lowBudgetProposalRule = isLowClientBudget({ amountInr: proposalBudgetInr, service })
+    const lowBudgetProposalRule = !acceptedPriceLock && isLowClientBudget({ amountInr: proposalBudgetInr, service })
         ? buildLowBudgetProposalRule(proposalBudgetInr)
         : "";
     if (lowBudgetProposalRule) {
         proposalContext.budgetFit = lowBudgetProposalRule;
     }
-    const proposalServiceInstructions = [buildServiceAiInstructions(service), lowBudgetProposalRule]
+    if (acceptedPriceLock) {
+        proposalContext.budget = acceptedPriceLock.budgetText; // round 8 (W3): the Budget field is the card's price
+    }
+    const proposalServiceInstructions = [buildServiceAiInstructions(service), lowBudgetProposalRule, acceptedPriceLock?.instruction || ""]
         .filter(Boolean)
         .join("\n\n");
 
@@ -7530,6 +7566,238 @@ const generateProposalResponseForSession = async ({
     }
 
     return responseContent;
+};
+
+// ---------------------------------------------------------------- round 8 (W3): one price, Accept, then the proposal
+// New one-service website chats (uiState.priceFirst, set at /guest/start by the new GuestAIDemo) show the
+// WhatsApp bot's price card where the proposal used to come, and write the proposal only after Accept, with
+// that price (generateProposalResponseForSession reads the accepted card). Older chats keep their flow, and
+// a service the price table has no row for gets its proposal as before.
+
+/** The Sales Bot price table, linked to Admin → Services (the WhatsApp bot's own); the default table when unreadable. */
+const loadWebsitePriceTable = async () => {
+    try {
+        const table = await loadLinkedPriceTable();
+        return table && (Array.isArray(table) || Array.isArray(table.rows)) ? table : DEFAULT_PRICE_TABLE;
+    } catch {
+        return DEFAULT_PRICE_TABLE;
+    }
+};
+
+/** Bot Control Messages (the team's edits first) in the client's language. */
+const loadWebsiteTexts = async (lang = "en") => {
+    const live = await getLiveBrain();
+    return createTexts(live?.messages && typeof live.messages === "object" ? live.messages : {}, lang);
+};
+
+const ACCEPT_MESSAGE_REGEX = /^\s*accept\s*(?:₹|rs\.?|inr)?\s*[\d,]+/i;
+
+/** What the client wrote and answered in this service's chat: their words only (the AI's never pick a price). */
+const clientTextsForQuote = ({ messages = [], answers = {}, extraText = "" } = {}) => {
+    const scoped = getServiceScopedMessages(Array.isArray(messages) ? messages : [], getActiveServiceStartedAt(answers));
+    const userTexts = scoped
+        .filter((message) => message?.role === "user")
+        .map((message) => parseAttachmentTokensFromMessage(String(message?.content || "")).plainText);
+    const answerTexts = Object.values(answers?.bySlug || {}).flatMap((value) => (Array.isArray(value) ? value : [value]));
+    return [...userTexts, ...answerTexts, extraText]
+        .map((text) => (typeof text === "string" || typeof text === "number" ? String(text).trim() : ""))
+        .filter((text) => text && !ACCEPT_MESSAGE_REGEX.test(text));
+};
+
+/** The client's budget in ₹ from the budget question, or null ("₹1L+", "not sure" and no answer set no limit). */
+const clientBudgetForQuote = ({ questions = [], answers = {} } = {}) => {
+    const budgetQuestion = (questions || []).find((question) => isBudgetQuestion(question));
+    const raw = budgetQuestion?.slug ? answers?.bySlug?.[budgetQuestion.slug] : null;
+    const text = Array.isArray(raw) ? raw.join(", ") : String(raw ?? "").trim();
+    if (!text || matchClientBudgetChip(text)?.isOpenEnded) return null;
+    const parsed = extractParsedBudgetFromAnswerText(text);
+    const inr = parsed ? convertParsedBudgetToCurrency(parsed, "INR") : null;
+    return Number(inr) > 0 ? Math.round(Number(inr)) : null;
+};
+
+const loadWebsitePriceContext = async ({ session = null, answers = {}, extraText = "" } = {}) => {
+    const texts = clientTextsForQuote({ messages: session?.messages, answers, extraText });
+    const lang = clientLanguageOf(texts);
+    const [table, t] = await Promise.all([loadWebsitePriceTable(), loadWebsiteTexts(lang)]);
+    return { texts, lang, table, t };
+};
+
+/**
+ * Where the proposal would be written: the price card instead, for a price-first chat without an accepted
+ * price. → { content, answers } (answers with the card saved in uiState) or null (write the proposal).
+ */
+const prepareWebsitePriceCard = async ({ session = null, service = {}, questions = [], answers = {}, extraText = "", budget = undefined } = {}) => {
+    if (!isPriceFirstSession(answers) && !isPriceFirstSession(session?.answers)) return null;
+    const saved = websiteQuoteOf(answers) || websiteQuoteOf(session?.answers);
+    if (saved?.status === "accepted" && budget === undefined) return null; // a new budget after the proposal prices it again
+    try {
+        const { texts, lang, table, t } = await loadWebsitePriceContext({ session, answers, extraText });
+        const result = websiteQuoteFor({
+            table,
+            serviceSlug: service.slug,
+            serviceName: service.name,
+            texts,
+            budget: budget === undefined ? clientBudgetForQuote({ questions, answers }) : budget,
+            platform: saved?.platform || null,
+            lang,
+        });
+        if (!result) return null;
+        if (result.askPlatform) {
+            return {
+                content: platformQuestionCard(t),
+                answers: mergeAnswersUiState(answers, { [WEBSITE_QUOTE_STATE_KEY]: { status: "platform", lang } }),
+            };
+        }
+        const quote = { ...result.quote, lang, shownAt: new Date().toISOString() };
+        return {
+            content: buildPriceCard({ quote, t, lang }),
+            answers: mergeAnswersUiState(answers, { [WEBSITE_QUOTE_STATE_KEY]: quote }),
+            quote,
+        };
+    } catch (error) {
+        console.warn("[Website price] Card not built, the proposal is written as before:", error?.message || error);
+        return null;
+    }
+};
+
+/** A short answer to a question asked at the price card. Never a price: any sentence naming an amount is dropped. */
+const answerAtPriceCard = async ({ service = {}, quote = {}, lang = "en", question = "", timingTracker = null } = {}) => {
+    const language = lang === "hi" ? "Hindi (Devanagari)" : lang === "hinglish" ? "Hinglish (Hindi in English letters)" : "English";
+    const prompt = [
+        `You are Cata, the Catalance website assistant. The client is looking at their price card for ${service?.name || "their project"}.`,
+        `The card: ${quote.scenario || service?.name || "the work"}; included: ${(quote.includes || []).join(", ") || "as on the card"}; usual time: ${quote.time || "as on the card"}.`,
+        `The client wrote: "${String(question || "").slice(0, 500)}"`,
+        `Reply in ${language}, in at most 2 short sentences, and answer only what they asked.`,
+        "Never write a price, an amount, rupees, a discount or an offer, and never promise one. When the answer needs a person, say our team can help.",
+        "Plain words, no lists, no emojis, no dashes. Return only the reply text.",
+    ].join("\n");
+    try {
+        const response = await runTrackedAiCall({
+            timingTracker,
+            key: "price_card_answer_ai",
+            label: "Answer at the price card",
+            detail: "Answering a question asked at the website price card.",
+            messages: [{ role: "user", content: prompt }],
+            conversationHistory: [{ role: "system", content: `You write short plain-text chat replies.\n${CLIENT_WRITER_SYSTEM_RULES}` }],
+            selectedServiceName: "system_question_writer",
+        });
+        return response?.success ? withoutPriceWords(response.message) : "";
+    } catch (error) {
+        console.warn("[Website price] Answer not written:", error?.message || error);
+        return "";
+    }
+};
+
+const websitePriceResponse = async ({ sessionId, content, service, questions, answers }) => {
+    await prisma.aiGuestMessage.create({ data: { sessionId, role: "assistant", content } });
+    const sessionReload = await prisma.aiGuestSession.findUnique({
+        where: { id: sessionId },
+        include: { messages: { orderBy: { createdAt: "asc" } } },
+    });
+    return {
+        success: true,
+        message: content,
+        inputConfig: { type: "text", options: [] },
+        history: (sessionReload?.messages || []).map((message) => ({ role: message.role, content: message.content })),
+        serviceMeta: { serviceId: service.slug, serviceName: service.name },
+        sharedAnswers: buildSharedSessionAnswers({ questions, sessionAnswers: sessionReload?.answers || answers }),
+    };
+};
+
+/**
+ * A message in a price-first chat at its price card ("shown"), at "Android, iPhone or both?" ("platform"),
+ * or after its proposal ("accepted": only a discount ask or a new budget come back here). Accept writes
+ * the proposal with the card's price; a question, a person or a discount ask keeps the card and its Accept.
+ * → the JSON body, or null (the usual flow handles the message).
+ */
+const handleWebsitePriceReply = async ({ sessionId, session, service, questions, runtimeOptionsByQuestionSlug = {}, messageText = "", persistedUserMessageContent = "", timingTracker = null }) => {
+    const answers = session.answers || {};
+    const quote = websiteQuoteOf(answers);
+    if (!quote || !["platform", "shown", "accepted"].includes(quote.status)) return null;
+    const text = String(messageText || "").trim();
+    const afterProposal = quote.status === "accepted";
+    if (afterProposal && !hasGeneratedProposal(answers)) return null;
+    const lang = quote.lang || clientLanguageOf([text]);
+    const t = await loadWebsiteTexts(lang);
+    const save = async (nextAnswers) => {
+        await prisma.aiGuestSession.update({ where: { id: sessionId }, data: { answers: nextAnswers, currentStep: questions.length } });
+        return nextAnswers;
+    };
+    const saveUserMessage = () => prisma.aiGuestMessage.create({ data: { sessionId, role: "user", content: persistedUserMessageContent || text } });
+    const respond = (content, nextAnswers) => websitePriceResponse({ sessionId, content, service, questions, answers: nextAnswers });
+
+    if (quote.status === "platform") {
+        const platform = platformFromText(text);
+        let card = null;
+        if (platform) {
+            const withPlatform = mergeAnswersUiState(answers, { [WEBSITE_QUOTE_STATE_KEY]: { ...quote, platform } });
+            card = await prepareWebsitePriceCard({ session, service, questions, answers: withPlatform, extraText: text });
+            if (!card) return null; // no price after all: the usual flow writes the proposal
+        }
+        await saveUserMessage();
+        if (!card) return respond(platformQuestionCard(t), answers);
+        return respond(card.content, await save(card.answers));
+    }
+
+    if (!(Number(quote.amount) > 0)) return null;
+    const reply = classifyPriceReply(text, { quote, humanLabel: t("other.btn_talk_team") });
+    if (afterProposal && !["price_high", "budget"].includes(reply.kind)) return null; // after the proposal: only a discount ask or a new budget
+    await saveUserMessage();
+
+    if (reply.kind === "accept") {
+        const accepted = { ...acceptWebsiteQuote(quote, { picked: reply.picked }), lang };
+        const acceptedAnswers = await save(mergeAnswersUiState(answers, { [WEBSITE_QUOTE_STATE_KEY]: accepted }));
+        try {
+            const proposal = await generateProposalResponseForSession({
+                sessionId,
+                session: { ...session, answers: acceptedAnswers },
+                service,
+                questions,
+                runtimeOptionsByQuestionSlug,
+                persistedAnswers: buildPersistedAnswersPayload(getAnswersBySlug(acceptedAnswers, questions), questions, {
+                    runtimeOptionsByQuestionSlug,
+                    existingPayload: acceptedAnswers,
+                }),
+                userMessageForReasoning: "",
+                userMessageText: "",
+                timingTracker,
+            });
+            return respond(proposal, acceptedAnswers);
+        } catch (error) {
+            console.error("[Website price] Proposal not written after Accept:", error?.message || error);
+            const shownAgain = await save(mergeAnswersUiState(acceptedAnswers, { [WEBSITE_QUOTE_STATE_KEY]: { ...quote, lang } }));
+            return respond(buildPriceCard({ quote, t, lang, body: t("quote.web_retry"), note: false }), shownAgain);
+        }
+    }
+
+    if (reply.kind === "budget") {
+        // The same helper prices the work for the budget they stated (Basic, a smaller row, or the lowest price).
+        const card = await prepareWebsitePriceCard({ session, service, questions, answers, extraText: text, budget: reply.budget });
+        if (card) return respond(card.content, await save(card.answers));
+        return respond(buildPriceCard({ quote, t, lang }), answers);
+    }
+
+    if (reply.kind === "refund") {
+        return respond(buildPriceCard({ quote, t, lang, body: refundAnswerText(lang, env.FRONTEND_URL || undefined), note: true }), answers);
+    }
+
+    if (reply.kind === "price_high") {
+        const table = await loadWebsitePriceTable();
+        const high = priceHighReply({ quote: { ...quote, status: "shown" }, table, t, lang });
+        return respond(high.content, await save(mergeAnswersUiState(answers, { [WEBSITE_QUOTE_STATE_KEY]: { ...high.quote, lang } })));
+    }
+
+    if (reply.kind === "stale") {
+        return respond(buildPriceCard({ quote, t, lang, intro: t("quote.stale") }), answers);
+    }
+
+    const gst = Math.round((Number(quote.gstRate) > 0 ? Number(quote.gstRate) : 0.18) * 100);
+    const still = t("quote.web_still", { price: priceWords(quote.amount, quote.unit, t), gst });
+    if (reply.kind === "human") {
+        return respond(buildPriceCard({ quote, t, lang, body: t("quote.web_human"), note: false }), answers);
+    }
+    const answer = await answerAtPriceCard({ service, quote, lang, question: text, timingTracker });
+    return respond(buildPriceCard({ quote, t, lang, body: [answer, still].filter(Boolean).join("\n\n"), note: false }), answers);
 };
 
 const PROPOSAL_REQUEST_REGEX =
@@ -7855,6 +8123,8 @@ export const startGuestSession = asyncHandler(async (req, res) => {
     const clientVisitorId = visitorId ? String(visitorId).trim() : null;
     // round 4 (E1): the website brief follows as the first message (GuestAIDemo sends briefPending).
     const briefPending = req.body?.briefPending === true;
+    // round 8 (W3): the new website chat (one service) shows one price with Accept before the proposal.
+    const priceFirst = req.body?.priceFirst === true;
     await refreshChatStyle();
 
     if (!serviceId) {
@@ -7905,6 +8175,7 @@ export const startGuestSession = asyncHandler(async (req, res) => {
                         requirementFirst: service.requirementFirstApplied === true,
                         briefStart: briefPending,
                     }),
+                    ...(priceFirst ? { [PRICE_FIRST_STATE_KEY]: true } : {}),
                 }
             },
             timingTracker: requestTimingTracker,
@@ -8084,6 +8355,29 @@ export const guestChat = asyncHandler(async (req, res) => {
     const currentStep = session.currentStep;
     const currentQuestion = questions[currentStep];
     const sessionRuntimeOptionsByQuestionSlug = getRuntimeOptionsByQuestionSlug(session.answers || {});
+
+    // round 8 (W3): a price-first chat at its price card: Accept writes the proposal with that price; a
+    // question, a person or a discount ask keeps the card and its Accept (the WhatsApp rule).
+    if (
+        isPriceFirstSession(session.answers)
+        && websiteQuoteOf(session.answers)
+        && uploadedAttachments.length === 0
+        && trimmedMessageText
+    ) {
+        const priceReply = await handleWebsitePriceReply({
+            sessionId,
+            session,
+            service,
+            questions: service.questions,
+            runtimeOptionsByQuestionSlug: sessionRuntimeOptionsByQuestionSlug,
+            messageText: trimmedMessageText,
+            persistedUserMessageContent,
+            timingTracker: requestTimingTracker,
+        });
+        if (priceReply) {
+            return res.json(priceReply);
+        }
+    }
 
     // --- TRUST QUESTION ("why should I trust you?") ---
     if (
@@ -9372,6 +9666,7 @@ export const guestChat = asyncHandler(async (req, res) => {
                 ];
 
                 let conversationalResponse = "";
+                let conversationalPriceCardContent = ""; // round 8 (W3): the price card is sent as built
                 let conversationalInputConfig = conversationalNextStep < questions.length
                     ? buildQuestionInputConfig(
                         questions[conversationalNextStep],
@@ -9384,25 +9679,43 @@ export const guestChat = asyncHandler(async (req, res) => {
                     && (coverageSummary.enoughForExplicitRequest || coverageSummary.enoughForProposal)
                 ) {
                     try {
-                        conversationalResponse = await generateProposalResponseForSession({
-                            sessionId,
-                            session: {
-                                ...session,
-                                answers: conversationalPersistedAnswers,
-                            },
+                        // round 8 (W3): a price-first chat gets the price card first (the proposal after Accept).
+                        const conversationalPriceCard = await prepareWebsitePriceCard({
+                            session,
                             service,
                             questions,
-                            runtimeOptionsByQuestionSlug: conversationalRuntimeOptionsByQuestionSlug,
-                            persistedAnswers: conversationalPersistedAnswers,
-                            userMessageForReasoning,
-                            userMessageText,
-                            timingTracker: requestTimingTracker,
+                            answers: conversationalPersistedAnswers,
+                            extraText: userMessageText,
                         });
-                        conversationalInputConfig = { type: "text", options: [] };
-                        await prisma.aiGuestSession.update({
-                            where: { id: sessionId },
-                            data: { currentStep: questions.length },
-                        });
+                        if (conversationalPriceCard) {
+                            conversationalPriceCardContent = conversationalPriceCard.content;
+                            conversationalResponse = conversationalPriceCard.content;
+                            conversationalInputConfig = { type: "text", options: [] };
+                            await prisma.aiGuestSession.update({
+                                where: { id: sessionId },
+                                data: { answers: conversationalPriceCard.answers, currentStep: questions.length },
+                            });
+                        } else {
+                            conversationalResponse = await generateProposalResponseForSession({
+                                sessionId,
+                                session: {
+                                    ...session,
+                                    answers: conversationalPersistedAnswers,
+                                },
+                                service,
+                                questions,
+                                runtimeOptionsByQuestionSlug: conversationalRuntimeOptionsByQuestionSlug,
+                                persistedAnswers: conversationalPersistedAnswers,
+                                userMessageForReasoning,
+                                userMessageText,
+                                timingTracker: requestTimingTracker,
+                            });
+                            conversationalInputConfig = { type: "text", options: [] };
+                            await prisma.aiGuestSession.update({
+                                where: { id: sessionId },
+                                data: { currentStep: questions.length },
+                            });
+                        }
                     } catch (error) {
                         console.error("[Conversational Proposal] Generation failed:", error?.message || error);
                         conversationalResponse = "I have the main context now, but I could not generate the proposal right this moment. Share one more detail or try again.";
@@ -9424,7 +9737,7 @@ export const guestChat = asyncHandler(async (req, res) => {
                     });
                 }
 
-                conversationalResponse = stripAdminDirectiveLines(
+                conversationalResponse = conversationalPriceCardContent || stripAdminDirectiveLines(
                     stripQuestionStepLabels(
                         rewriteSinceLeadInSentences(
                             stripNameNotedRecap(
@@ -9797,6 +10110,7 @@ export const guestChat = asyncHandler(async (req, res) => {
 
     // 4. Determine Next Assistant Response
     let responseContent = "";
+    let websitePriceCardShown = false; // round 8 (W3)
     let nextInputConfig = { type: "text", options: [] };
     const explicitProposalRequest = isProposalRequestMessage(userMessageText);
     const coverageSummary = buildDiscoveryCoverageSummary({
@@ -9826,25 +10140,37 @@ export const guestChat = asyncHandler(async (req, res) => {
         )
     ) {
         try {
-            responseContent = await generateProposalResponseForSession({
-                sessionId,
-                session: {
-                    ...session,
-                    answers: persistedAnswers,
-                },
-                service,
-                questions,
-                runtimeOptionsByQuestionSlug: nextRuntimeOptionsByQuestionSlug,
-                persistedAnswers,
-                userMessageForReasoning,
-                userMessageText,
-                timingTracker: requestTimingTracker,
-            });
-            nextInputConfig = { type: "text", options: [] };
-            await prisma.aiGuestSession.update({
-                where: { id: sessionId },
-                data: { currentStep: questions.length },
-            });
+            // round 8 (W3): a price-first chat gets the price card first (the proposal after Accept).
+            const earlyPriceCard = await prepareWebsitePriceCard({ session, service, questions, answers: persistedAnswers, extraText: userMessageText });
+            if (earlyPriceCard) {
+                responseContent = earlyPriceCard.content;
+                websitePriceCardShown = true;
+                nextInputConfig = { type: "text", options: [] };
+                await prisma.aiGuestSession.update({
+                    where: { id: sessionId },
+                    data: { answers: earlyPriceCard.answers, currentStep: questions.length },
+                });
+            } else {
+                responseContent = await generateProposalResponseForSession({
+                    sessionId,
+                    session: {
+                        ...session,
+                        answers: persistedAnswers,
+                    },
+                    service,
+                    questions,
+                    runtimeOptionsByQuestionSlug: nextRuntimeOptionsByQuestionSlug,
+                    persistedAnswers,
+                    userMessageForReasoning,
+                    userMessageText,
+                    timingTracker: requestTimingTracker,
+                });
+                nextInputConfig = { type: "text", options: [] };
+                await prisma.aiGuestSession.update({
+                    where: { id: sessionId },
+                    data: { currentStep: questions.length },
+                });
+            }
         } catch (error) {
             console.error("[Early Proposal] Generation failed:", error?.message || error);
             responseContent = "I have enough context for the proposal, but I could not generate it right now. Please try again in a moment.";
@@ -9892,17 +10218,29 @@ export const guestChat = asyncHandler(async (req, res) => {
     } else {
         // CASE B: All questions answered -> Generate Proposal
         try {
-            responseContent = await generateProposalResponseForSession({
-                sessionId,
-                session,
-                service,
-                questions,
-                runtimeOptionsByQuestionSlug: nextRuntimeOptionsByQuestionSlug,
-                persistedAnswers,
-                userMessageForReasoning,
-                userMessageText,
-                timingTracker: requestTimingTracker,
-            });
+            // round 8 (W3): a price-first chat gets the price card first (the proposal after Accept).
+            const finalPriceCard = await prepareWebsitePriceCard({ session, service, questions, answers: persistedAnswers, extraText: userMessageText });
+            if (finalPriceCard) {
+                responseContent = finalPriceCard.content;
+                websitePriceCardShown = true;
+                nextInputConfig = { type: "text", options: [] };
+                await prisma.aiGuestSession.update({
+                    where: { id: sessionId },
+                    data: { answers: finalPriceCard.answers, currentStep: questions.length },
+                });
+            } else {
+                responseContent = await generateProposalResponseForSession({
+                    sessionId,
+                    session,
+                    service,
+                    questions,
+                    runtimeOptionsByQuestionSlug: nextRuntimeOptionsByQuestionSlug,
+                    persistedAnswers,
+                    userMessageForReasoning,
+                    userMessageText,
+                    timingTracker: requestTimingTracker,
+                });
+            }
         } catch (error) {
             console.error("[Proposal] Generation failed:", error?.message || error);
             responseContent = "I have saved your requirements, but I cannot generate the proposal right now. Please sign up and connect with an expert.";
@@ -9910,14 +10248,17 @@ export const guestChat = asyncHandler(async (req, res) => {
         // No input config for final step (or maybe CTA in future)
     }
 
-    if (budgetMinimumGuardMessage) {
-        responseContent = buildFriendlyMessage(responseContent, budgetMinimumGuardMessage);
-    }
+    // round 8 (W3): the price card is sent as built (its last lines are its buttons).
+    if (!websitePriceCardShown) {
+        if (budgetMinimumGuardMessage) {
+            responseContent = buildFriendlyMessage(responseContent, budgetMinimumGuardMessage);
+        }
 
-    responseContent = stripNameNotedRecap(responseContent);
-    responseContent = rewriteSinceLeadInSentences(responseContent);
-    responseContent = stripQuestionStepLabels(responseContent);
-    responseContent = stripAdminDirectiveLines(responseContent);
+        responseContent = stripNameNotedRecap(responseContent);
+        responseContent = rewriteSinceLeadInSentences(responseContent);
+        responseContent = stripQuestionStepLabels(responseContent);
+        responseContent = stripAdminDirectiveLines(responseContent);
+    }
 
     // 5. Save Assistant Message
     console.log(`[Assistant]: ${responseContent}`);
@@ -10241,6 +10582,8 @@ Do not use markdown formatting, code fences, or bold text.`;
 });
 
 export const __testables = {
+    clientTextsForQuote, // round 8 (W3)
+    clientBudgetForQuote, // round 8 (W3)
     prepareClientFacingQuestions,
     prepareRequirementFirstQuestions,
     buildQuestionReplyLengthPolicy,

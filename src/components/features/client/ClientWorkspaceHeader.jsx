@@ -21,7 +21,10 @@ import logo from "@/assets/logos/logo.svg";
 import { useNotifications } from "@/shared/context/NotificationContext";
 import { useAuth } from "@/shared/context/AuthContext";
 import { cn } from "@/shared/lib/utils";
-import { campusNavItem } from "@/shared/lib/campus";
+import { CAMPUS_BRIDGE_PATH, campusNavItem } from "@/shared/lib/campus";
+// round 8 (W1): the Marketplace and Campus links follow their switches in Admin → Website content.
+import { useSiteInfo } from "@/shared/hooks/use-site-info";
+import { filterSiteNavItems } from "@/shared/lib/site-info";
 
 const marketingNavItems = [
   { label: "Home", key: "home", to: "/" },
@@ -404,6 +407,11 @@ const ClientWorkspaceHeader = ({
   className,
 }) => {
   const { logout } = useAuth();
+  const { info: siteInfo } = useSiteInfo(); // round 8 (W1)
+  const visibleMarketingNavItems = React.useMemo(
+    () => filterSiteNavItems(marketingNavItems, siteInfo, { campusPath: CAMPUS_BRIDGE_PATH }),
+    [siteInfo],
+  );
 
   React.useEffect(() => {
     document.documentElement.classList.add("workspace-zoom");
@@ -462,7 +470,7 @@ const ClientWorkspaceHeader = ({
         profileTo={_profileTo}
         activeMarketingKey={activeMarketingKey}
         activeWorkspaceKey={activeWorkspaceKey}
-        marketingNavItems={marketingNavItems}
+        marketingNavItems={visibleMarketingNavItems}
         workspaceNavItems={workspaceNavItems}
         onSiteNav={onSiteNav}
         onWorkspaceNav={onWorkspaceNav}
@@ -511,7 +519,7 @@ const ClientWorkspaceHeader = ({
             </Link>
 
             <HeaderNav
-              items={marketingNavItems}
+              items={visibleMarketingNavItems}
               activeKey={activeMarketingKey}
               onSelect={onSiteNav}
             />

@@ -79,7 +79,7 @@ import {
 import { isApprovalText, isMoneyMessage, isRefundRequest, looksLikeRequest } from "./chat-reader.js";
 import { createExpertFlow } from "./expert-flow.js"; // WS-E: kickoff at payment, the expert joins or changes
 import { createExpertReplacement } from "./expert-replacement.js"; // round 5 (P3): the offer of a new expert
-import { isWaitingForExpert } from "./expert-handoff.js";
+import { clientLabelKey, isWaitingForExpert } from "./expert-handoff.js"; // round 8 (P1): clientLabelKey for the policy warning
 import { createDecisions } from "./decisions.js"; // WS-C
 import { createClientInputs, saysSent } from "./client-inputs.js"; // WS-B2 (round 5 P1: saysSent)
 import { applyProgressToPlan, progressFromProject } from "./plan-builder.js";
@@ -96,6 +96,7 @@ import { hasChangeLimit, maxForTexts } from "./change-limit.js"; // round 4: 0 =
 // Round 5 (P2): Rules → Who handles each event (the gate of every decision) and requests for a person.
 import { HANDLING, createEventGate, decideHandling, handledByAiData } from "./event-handling.js";
 import { createPersonRequests } from "./person-request.js";
+import { createPolicyBreaches } from "./policy-breach.js"; // round 8 (P1, senior's 4.3): pay or talk outside Catalance
 // Round 5 (P5): payment questions answered from the plan, and paid extra work from the price table.
 import { ANSWERABLE_INTENTS, MONEY_INTENT, asksForNewWork, createMoneyAnswers, moneyPartsOf } from "./money-answers.js";
 import { createExtras } from "./extras.js";
@@ -780,6 +781,16 @@ export const createAiPmEngine = (deps = {}) => {
     languageFor: (...args) => languageFor(...args),
     logger,
     ...(typeof deps.findMappedManager === "function" ? { findMapped: deps.findMappedManager } : {}),
+  });
+  // Round 8 (P1, senior's 4.3): attempts to take payment or contact off Catalance (Rules policyBreachCheck, on by default).
+  const policyBreaches = createPolicyBreaches({
+    prisma,
+    raiseEscalation: (...args) => raiseEscalation(...args),
+    sendMessage: (...args) => sendMessage(...args),
+    logChange,
+    languageFor: (...args) => languageFor(...args),
+    labelFor: (ctx) => ctx.t(clientLabelKey(ctx.project)),
+    logger,
   });
 
   // Round 5 (P1): Rules "Client approves": "per_phase" (default, running projects too) = one approval for a
@@ -1533,6 +1544,8 @@ export const createAiPmEngine = (deps = {}) => {
       isOutsideScope: raw?.isOutsideScope === true ? true : raw?.isOutsideScope === null && type === TAG_TYPE.CHANGE_REQUEST ? null : false,
       // WS-B1 contract for WS-B2: the expert waits on the client (chat-reader waitingOnClientOf).
       ...(raw?.waitingOnClient === true ? { waitingOnClient: true, waitingFor: raw.waitingFor ? safeQuote(raw.waitingFor, 80) : null } : {}),
+      // Round 8 (P1): the reader's AI read it as an attempt to pay or talk outside Catalance (the backup of policy-breach.js).
+      ...(raw?.policyBreach && typeof raw.policyBreach === "object" ? { policyBreach: { how: "reader", confidence: Number(raw.policyBreach.confidence) || null } } : {}),
     };
   };
 
@@ -1654,9 +1667,20 @@ export const createAiPmEngine = (deps = {}) => {
     if (role !== SENDER_ROLE.CLIENT && role !== SENDER_ROLE.FREELANCER) return; // Catalance staff: record only
     const receivedInputs = role === SENDER_ROLE.CLIENT ? (await clientInputs.onClientMessage(ctx, message)) || [] : []; // WS-B2: files the client sent
 
+    // Round 8 (P1, senior's 4.3): "pay me directly on UPI", "no need to go through Catalance", "my number is": a
+    // policy breach, before the request for a person and the money path (policy-breach.js). The writer is warned
+    // in the project chat and the manager gets a decision. Nothing else of the message is acted on, except an
+    // expert's status reply or a client's approval in the same message.
+    const breach = policyBreaches.detect(ctx, message, tag);
+    if (breach) {
+      const handled = await policyBreaches.handle(ctx, message, breach);
+      const keepsWork = (role === SENDER_ROLE.FREELANCER && tag.type === TAG_TYPE.STATUS_REPLY) || (role === SENDER_ROLE.CLIENT && tag.type === TAG_TYPE.APPROVAL);
+      if (!keepsWork) return handled?.row || null;
+    }
+
     // Round 5 (P2): "talk to a person", "call me", "manager se baat": a fixed reply and a decision for the
     // manager of the project's service (person-request.js). A message that is only the request stops here.
-    const person = await personRequests.handle(ctx, message, tag);
+    const person = breach ? null : await personRequests.handle(ctx, message, tag);
     if (person?.stop) return person.row || null;
 
     // Round 5 (P5): the client's YES to a price for extra work, or the smaller / bigger version of it (extras.js).
@@ -1670,7 +1694,7 @@ export const createAiPmEngine = (deps = {}) => {
     // Round 5 (P5): a payment question the reader took for a plain question (Hindi script, "kisht") is money too, so
     // the payment plan answers it; so is a price question for new work ("how much extra to add a logo?") when Rules
     // "The AI prices extra work" is on, also when the reader was not sure it is new work.
-    if (tag.type === TAG_TYPE.MONEY || readsAsMoney(ctx, message, tag)) return handleMoney(ctx, message);
+    if (!breach && (tag.type === TAG_TYPE.MONEY || readsAsMoney(ctx, message, tag))) return handleMoney(ctx, message);
 
     // The client said they sent what was asked (the expert is told, the client is thanked). The reader often
     // calls "I have sent everything" an approval: it approves nothing, unless it names work that is ready.
@@ -3242,7 +3266,7 @@ export const createAiPmEngine = (deps = {}) => {
     sendPaymentLink: (ctx, options) => paymentPoints.sendLinkNow(ctx, options), // WS-D: "Remind the client" on a payment decision
     isExpertTask: forExpert, // Round 3: the silent expert counts only the expert's own tasks
     eventGate, // Round 5 (P2): Rules → Who handles each event (firm reminder note, quiet decisions)
-    expertReplacement, // round 5 (P3): the offer of a new expert; "AI only" on the takeover needs the client's yes
+    expertReplacement, // round 5 (P3): the offer of a new expert; round 8 (P1): it replaces the takeover while it is open
   });
 
   return {

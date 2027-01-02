@@ -13,9 +13,23 @@
 // gets up to 3 "aipm_pick:<aiProjectId>" buttons and the text waits (30 min) for their pick.
 //
 // claimInbound never throws: on any error it returns { claimed: false } so the agent carries on as today.
+//
+// round 8 (B1), senior's 2 Jan list 2.2: createLiveProjectDesk is for a number whose user owns a LIVE project
+// or is the hired expert on one (paid or in progress; never a DRAFT / OPEN proposal nobody paid for; an AI PM
+// project counts while the AI PM is active, paused or taken over). The agent (agent.js claimForLiveProject)
+// checks it before any sales reply:
+//   find({ userId })                        → [entry] newest first (role CLIENT | FREELANCER, manager, AI PM state)
+//   post({ project, userId, senderName, text }) → { chatMessageId, conversationId }: "[via WhatsApp] ..." in
+//                                              the project chat, like claimInbound
+//   alertManager({ project, fromName, text, kind, inChat }) → { ok, to }: an email to the project's manager
+//     (Project.managerId, else the AI PM's person, else an admin: contacts.js resolvePmPerson), Admin → Emails
+//     key "pm.whatsapp_message" (repeats about the same project are merged by the email gate).
+// It never throws: find returns [] and the others { ok: false } on any error.
 
 import { OUTBOX_KIND, OUTBOX_STATUS, PROJECT_STATUS, CHANNEL } from "./constants.js";
-import { resolveProjectConversation, serializeChatMessage } from "./messenger.js";
+import { bodyToHtml, projectPagePath, resolveProjectConversation, serializeChatMessage } from "./messenger.js";
+import { emailOf, maskEmail, resolvePmPerson } from "./contacts.js"; // round 8 (B1)
+import { resolveAlertEmail } from "../../lib/alert-email.js"; // round 8 (P2): team alert emails
 import { detectLanguage } from "./composer.js";
 import { clamp, LIMITS } from "../whatsapp-agent/whatsapp-payloads.js";
 
@@ -305,4 +319,169 @@ export const createWhatsappBridge = ({ prisma, now = () => new Date(), logger = 
   };
 
   return { claimInbound, __pending: pending };
+};
+
+// ------------------------------------------------------------------ round 8 (B1): a number with a live project
+
+/** Project statuses that are live on their own (project-health.js RUNNING_PROJECT_STATUSES). */
+export const LIVE_PROJECT_STATUSES = Object.freeze(["IN_PROGRESS", "AWAITING_PAYMENT"]);
+// Read, then checked with isLiveProject: PAUSED / OPEN / DRAFT count only with money in or an AI PM.
+const MAYBE_LIVE_STATUSES = ["IN_PROGRESS", "AWAITING_PAYMENT", "PAUSED", "OPEN", "DRAFT"];
+const AI_PM_LIVE = new Set([PROJECT_STATUS.ACTIVE, PROJECT_STATUS.PAUSED]);
+export const LIVE_EMAIL_KEY = "pm.whatsapp_message";
+const LIVE_PROJECT_SELECT = { id: true, title: true, status: true, spent: true, ownerId: true, managerId: true, deletedAt: true, updatedAt: true };
+const LIVE_READ_LIMIT = 20;
+
+/**
+ * True for a real running project: in progress or waiting for the next part's payment, any project with
+ * money in (a paused or open one too), or one the AI PM runs (ACTIVE or PAUSED, also taken over). Never a
+ * deleted, completed or unpaid DRAFT / OPEN project.
+ */
+export const isLiveProject = (project, { aiPm = null } = {}) => {
+  if (!project || project.deletedAt) return false;
+  const status = String(project.status || "").toUpperCase();
+  if (status === "COMPLETED") return false;
+  if (aiPm && AI_PM_LIVE.has(String(aiPm.status || "").toUpperCase())) return true;
+  if (LIVE_PROJECT_STATUSES.includes(status)) return true;
+  return Number(project.spent) > 0;
+};
+
+export const createLiveProjectDesk = ({ prisma, now = () => new Date(), logger = console, emitChat = null, sendEmail = null, frontendUrl = "" } = {}) => {
+  const site = clean(frontendUrl).replace(/\/+$/, "");
+
+  /** The live projects of this user, as the client (owner) or the hired expert, newest first. */
+  const find = async ({ userId } = {}) => {
+    try {
+      const id = clean(userId);
+      if (!id) return [];
+      const [owned, hired, aiRows] = await Promise.all([
+        prisma.project.findMany({ where: { ownerId: id, status: { in: MAYBE_LIVE_STATUSES }, deletedAt: null }, select: LIVE_PROJECT_SELECT, orderBy: { updatedAt: "desc" }, take: LIVE_READ_LIMIT }),
+        prisma.proposal?.findMany
+          ? prisma.proposal.findMany({ where: { freelancerId: id, status: "ACCEPTED" }, select: { projectId: true }, orderBy: { updatedAt: "desc" }, take: LIVE_READ_LIMIT })
+          : [],
+        prisma.aiPmProject?.findMany
+          ? prisma.aiPmProject.findMany({ where: { status: { in: [...AI_PM_LIVE] }, OR: [{ clientId: id }, { freelancerId: id }] } })
+          : [],
+      ]);
+      const byId = new Map((owned || []).map((row) => [row.id, row]));
+      const otherIds = [...new Set([...(hired || []).map((row) => row.projectId), ...(aiRows || []).map((row) => row.projectId)])].filter((pid) => pid && !byId.has(pid));
+      if (otherIds.length) {
+        const rows = await prisma.project.findMany({ where: { id: { in: otherIds }, deletedAt: null }, select: LIVE_PROJECT_SELECT });
+        for (const row of rows || []) byId.set(row.id, row);
+      }
+      const aiByProject = new Map((aiRows || []).map((row) => [row.projectId, row]));
+      const hiredIds = new Set((hired || []).map((row) => row.projectId));
+      const live = [...byId.values()].filter((project) => {
+        const aiPm = aiByProject.get(project.id) || null;
+        if (!isLiveProject(project, { aiPm })) return false;
+        // A project the user neither owns nor was hired on (an old AI PM row) is not theirs.
+        return project.ownerId === id || hiredIds.has(project.id) || aiPm?.freelancerId === id;
+      });
+      if (!live.length) return [];
+      // The hired expert of the client's projects (for the project chat's key).
+      const ownedLive = live.filter((project) => project.ownerId === id && !aiByProject.get(project.id)?.freelancerId).map((project) => project.id);
+      const experts = new Map();
+      if (ownedLive.length && prisma.proposal?.findMany) {
+        const rows = await prisma.proposal.findMany({ where: { projectId: { in: ownedLive }, status: "ACCEPTED" }, select: { projectId: true, freelancerId: true }, orderBy: { updatedAt: "desc" } });
+        for (const row of rows || []) if (!experts.has(row.projectId)) experts.set(row.projectId, row.freelancerId);
+      }
+      return live
+        .sort((a, b) => timeOf(b.updatedAt) - timeOf(a.updatedAt))
+        .map((project) => {
+          const aiPm = aiByProject.get(project.id) || null;
+          const role = project.ownerId === id ? "CLIENT" : "FREELANCER";
+          return {
+            projectId: project.id,
+            title: clean(project.title) || "your project",
+            status: project.status || null,
+            role,
+            ownerId: project.ownerId || null,
+            freelancerId: aiPm?.freelancerId || experts.get(project.id) || (role === "FREELANCER" ? id : null),
+            managerId: project.managerId || null,
+            aiProjectId: aiPm?.id || null,
+            aiStatus: aiPm?.status || null,
+            aiActive: Boolean(aiPm && aiPm.status === PROJECT_STATUS.ACTIVE && !aiPm.takeoverById),
+            takenOver: Boolean(aiPm?.takeoverById),
+          };
+        });
+    } catch (error) {
+      logger.warn?.("[WhatsApp] Live projects not read; the bot carries on as usual:", error?.message || error);
+      return [];
+    }
+  };
+
+  /** Saves the text in the project chat as "[via WhatsApp] ..." from the client or the expert. */
+  const post = async ({ project, userId, senderName = "", text = "" } = {}) => {
+    const content = clean(text);
+    if (!project?.projectId || !clean(userId) || !content) return null;
+    try {
+      const user = (await prisma.user.findUnique({ where: { id: clean(userId) }, select: USER_SELECT }).catch(() => null)) || { id: clean(userId) };
+      const aiProject = { id: project.aiProjectId || null, projectId: project.projectId, clientId: project.ownerId, freelancerId: project.freelancerId };
+      const conversation = await resolveProjectConversation({ prisma, aiProject, project: { id: project.projectId, ownerId: project.ownerId, title: project.title }, createdById: user.id });
+      if (!conversation) return null;
+      const message = await prisma.chatMessage.create({
+        data: {
+          conversationId: conversation.id,
+          senderId: user.id,
+          senderName: clean(user.fullName) || clean(senderName) || null,
+          senderRole: project.role === "FREELANCER" ? "FREELANCER" : "CLIENT",
+          role: "user",
+          content: `${VIA_WHATSAPP_PREFIX}${content}`,
+        },
+      });
+      await prisma.chatConversation.update({ where: { id: conversation.id }, data: { updatedAt: now() } }).catch(() => null);
+      if (emitChat) {
+        await Promise.resolve(emitChat(conversation.id, serializeChatMessage(message))).catch((error) =>
+          logger.warn?.("[WhatsApp] Live project chat broadcast failed:", error?.message || error)
+        );
+      }
+      return { chatMessageId: message.id, conversationId: conversation.id };
+    } catch (error) {
+      logger.warn?.("[WhatsApp] Message not saved in the project chat:", error?.message || error);
+      return null;
+    }
+  };
+
+  /** The email to the project's manager: "<name> wrote on WhatsApp about <project>" (or asked for a person). */
+  const alertManager = async ({ project, fromName = "", text = "", kind = "message", inChat = false } = {}) => {
+    if (!project?.projectId) return { ok: false, reason: "no_project" };
+    if (typeof sendEmail !== "function") return { ok: false, reason: "not_configured" };
+    try {
+      const aiRow = project.aiProjectId && prisma.aiPmProject?.findUnique ? await prisma.aiPmProject.findUnique({ where: { id: project.aiProjectId } }).catch(() => null) : null;
+      const { user: manager } = await resolvePmPerson({ prisma, aiProject: { projectId: project.projectId, humanPmId: aiRow?.humanPmId || null, settings: aiRow?.settings || {} } });
+      const to = (await resolveAlertEmail(prisma, manager)) || emailOf(manager); // round 8 (P2): the manager's alert email when set
+      if (!to) return { ok: false, reason: "no_email" };
+      const who = project.role === "FREELANCER" ? "the expert" : "the client";
+      const from = clean(fromName) || (project.role === "FREELANCER" ? "The expert" : "The client");
+      const title = clean(project.title) || "the project";
+      const link = site ? `${site}/${projectPagePath("PM", project.projectId)}` : "";
+      const subject = kind === "human" ? `${from} asked for a person about ${title}` : `${from} wrote on WhatsApp about ${title}`;
+      const body = [
+        `Hi ${clean(manager?.fullName).split(/\s+/)[0] || "there"},`,
+        "",
+        kind === "human"
+          ? `${from} (${who}) asked on WhatsApp to talk to a person about ${title}. Please reply to them soon.`
+          : `${from} (${who}) wrote on WhatsApp about ${title}:`,
+        ...(kind === "human" || !clean(text) ? [] : ["", `"${clamp(clean(text), 1500)}"`]),
+        ...(kind === "human" ? [] : ["", inChat ? "The message is in the project chat. Please reply there." : "Please reply to them in the project chat."]),
+        ...(link ? ["", `Open the project: ${link}`] : []),
+      ].join("\n");
+      const sent = await sendEmail({
+        to,
+        subject,
+        title: subject,
+        text: body,
+        html: bodyToHtml(body),
+        emailKey: LIVE_EMAIL_KEY,
+        emailVars: { name: clean(manager?.fullName).split(/\s+/)[0] || "there", project: title, from, link },
+        groupScope: project.projectId,
+      });
+      return { ok: sent !== false, to: maskEmail(to) };
+    } catch (error) {
+      logger.warn?.("[WhatsApp] The project manager was not emailed:", error?.message || error);
+      return { ok: false, reason: error?.message || String(error) };
+    }
+  };
+
+  return { find, post, alertManager };
 };

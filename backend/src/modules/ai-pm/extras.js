@@ -23,7 +23,7 @@
 // Amounts only ever come from the price row: the AI never writes or changes one.
 
 import { ESCALATION_TYPE, OUTBOX_KIND, PHASE_STATUS, SENDER_ROLE, TASK_STATUS, WAITING_ON } from "./constants.js";
-import { fillPlaceholders, hasOverride } from "./brain/messages.js";
+import { fillPlaceholders, hasOverride, noGstVars, noGstWords } from "./brain/messages.js"; // round 8 (P1): noGst*
 import { MONEY_LOCAL_TEXTS } from "./brain/messages-money.js";
 import { safeQuote, shortDate } from "./escalations.js";
 import { HOLD } from "./client-replies.js";
@@ -275,7 +275,7 @@ export const createExtras = (api) => {
     [...state.quotes].reverse().find((quote) => quote.status === QUOTE_STATUS.QUOTED && isOpen(ctx, quote)) || null;
 
   const vars = (ctx, quote) => {
-    const amounts = extraAmounts(quote.base);
+    const amounts = extraAmounts(quote.base, ctx.project || undefined); // round 8 (B4): no GST on an export project
     return {
       name: firstName(ctx.client),
       work: quote.work,
@@ -284,6 +284,8 @@ export const createExtras = (api) => {
       total: formatRupees(amounts.total),
       time: quote.time || "",
       days: String(quote.days || ""),
+      // round 8 (P1): a project billed without GST says "No GST: export of services" instead of "+ ₹0 GST"
+      ...noGstVars(amounts, () => noGstWords({ language: languageFor(ctx, SENDER_ROLE.CLIENT), overrides: ctx.brain?.messages, t: ctx.t })),
     };
   };
 
@@ -456,7 +458,7 @@ export const createExtras = (api) => {
       handling: HANDLING.MANAGER, // the AI cannot act on it: a manager joins
       dedupeKey: `extra:link:${quote.id}`,
       title: `Client said yes to extra work on ${ctx.project.title}, but no payment link was made`,
-      whatHappened: `The client said yes to "${quote.work}" (${formatRupees(extraAmounts(quote.base).total)} with GST, from the price table), but the payment link could not be made: ${quote.failure || "the payment links are not available"}.`,
+      whatHappened: `The client said yes to "${quote.work}" (${formatRupees(extraAmounts(quote.base, ctx.project || undefined).total)} with GST, from the price table), but the payment link could not be made: ${quote.failure || "the payment links are not available"}.`,
       triedSoFar: held && !held.skipped ? "Sent the client a short holding reply (a person will reply)." : "Nothing was added to the project.",
       decisionNeeded: "Please take the payment for this extra work yourself, then add its tasks on the project page.",
       sourceMessageId: message.id,

@@ -6,6 +6,9 @@
 
 export const GST_RATE_PERCENT = 18;
 export const GST_SUFFIX = `+ ${GST_RATE_PERCENT}% GST`;
+// round 8 (B4): a client outside India with "No GST for clients outside India" on (export of services).
+export const NO_GST_SUFFIX = "(no GST: export of services)";
+const NO_GST_TEXT_REGEX = /\b(?:no|without|zero)\s+gst\b|export of services/i;
 
 // Section / field titles that are internal-only and never shown to clients.
 const HIDDEN_CLIENT_SECTION_REGEX =
@@ -154,7 +157,7 @@ const PRICE_PART_SEPARATOR = /(\s*[;|•\n]\s*|,\s+(?=[A-Za-z])|\s+\+\s+(?=[A-Za
 
 const hasPriceAmount = (text) => hasMoneyAmount(text) || /^\d[\d,]*(?:\.\d+)?$/.test(String(text ?? "").trim());
 
-const formatPricePart = (part, adSpend, noteAdSpend = true) => {
+const formatPricePart = (part, adSpend, noteAdSpend = true, noGst = false) => {
   const text = String(part ?? "").trim();
   if (!text) return part;
   if (/\bgst\b/i.test(text)) return text;
@@ -162,7 +165,7 @@ const formatPricePart = (part, adSpend, noteAdSpend = true) => {
   const isAdSpend = isAdSpendText(text) || (adSpend && hasAmount && !AD_SPEND_FEE_REGEX.test(text));
   if (isAdSpend) return noteAdSpend ? `${text} ${AD_SPEND_NOTE}` : text;
   if (!hasAmount) return text;
-  return `${text} ${GST_SUFFIX}`;
+  return `${text} ${noGst ? NO_GST_SUFFIX : GST_SUFFIX}`; // round 8 (B4): noGst
 };
 
 /** An "Ad budget" / "Meta ad spend" title (not "Budget & ad spend", which also holds our fee). */
@@ -177,31 +180,38 @@ export const isAdSpendSectionTitle = (title = "") => {
  * Appends "+ 18% GST" to a client-facing price. Leaves text without an amount
  * (or that already mentions GST) unchanged. Ad spend gets AD_SPEND_NOTE instead (round 4);
  * `{ adSpend: true }` treats the whole text as ad spend (an "Ad budget" section).
+ * round 8 (B4): `{ noGst: true }` (a client outside India, export of services) says "(no GST: export of
+ * services)" instead of "+ 18% GST".
  */
-export const formatClientPriceWithGst = (value = "", { adSpend = false } = {}) => {
+export const formatClientPriceWithGst = (value = "", { adSpend = false, noGst = false } = {}) => {
   const text = String(value ?? "").trim();
   if (!text) return "";
-  if (/\b(?:no|without|zero)\s+gst\b/i.test(text)) return text;
-  if (adSpend || !AD_SPEND_REGEX.test(text)) return formatPricePart(text, adSpend);
+  if (NO_GST_TEXT_REGEX.test(text)) return text;
+  if (adSpend || !AD_SPEND_REGEX.test(text)) return formatPricePart(text, adSpend, true, noGst);
   const pieces = text.split(PRICE_PART_SEPARATOR);
-  if (pieces.length === 1) return formatPricePart(text, false);
+  if (pieces.length === 1) return formatPricePart(text, false, true, noGst);
   // One note per line: on the ad-spend parts with an amount, else on the first ad-spend part.
   const parts = pieces.filter((_, index) => index % 2 === 0);
   const adParts = parts.filter((piece) => isAdSpendText(piece) && !/\bgst\b/i.test(piece));
   const noted = new Set(adParts.some(hasPriceAmount) ? adParts.filter(hasPriceAmount) : adParts.slice(0, 1));
   return pieces
-    .map((piece, index) => (index % 2 === 1 ? piece : formatPricePart(piece, false, noted.has(piece))))
+    .map((piece, index) => (index % 2 === 1 ? piece : formatPricePart(piece, false, noted.has(piece), noGst)))
     .join("");
 };
 
 /**
  * Converts a parsed proposal ({ fields, sections }) into the client-facing view:
  * hides tech sections, de-jargons text and adds GST to the budget.
+ * round 8 (B4): `{ noGst: true }` (or a price section that says "No GST: export of services", as the
+ * WhatsApp bot writes it for a client outside India) shows no GST on the prices.
  */
-export const buildClientProposalView = (parsed = {}) => {
+export const buildClientProposalView = (parsed = {}, { noGst = false } = {}) => {
   const fields = { ...(parsed?.fields || {}) };
+  const sectionSaysNoGst = (section) =>
+    [...(Array.isArray(section?.lines) ? section.lines : []), ...(Array.isArray(section?.list) ? section.list : [])].some((line) => NO_GST_TEXT_REGEX.test(String(line ?? "")));
+  const allNoGst = noGst || (Array.isArray(parsed?.sections) ? parsed.sections : []).some((section) => /\b(?:budget|price|pricing|cost|investment|fee)\b/i.test(String(section?.title || "")) && sectionSaysNoGst(section));
   if (fields.budget) {
-    fields.budget = formatClientPriceWithGst(fields.budget);
+    fields.budget = formatClientPriceWithGst(fields.budget, { noGst: allNoGst });
   }
 
   const sections = (Array.isArray(parsed?.sections) ? parsed.sections : [])
@@ -209,7 +219,7 @@ export const buildClientProposalView = (parsed = {}) => {
     .map((section) => {
       const isPriceSection = /\b(?:budget|price|pricing|cost|investment|fee)\b/i.test(String(section?.title || ""));
       // An "Ad budget" / "Ad spend" section is all the client's own ad money: no GST on any line.
-      const priceOptions = { adSpend: isAdSpendSectionTitle(section?.title) };
+      const priceOptions = { adSpend: isAdSpendSectionTitle(section?.title), noGst: allNoGst }; // round 8 (B4): noGst
       const lines = (Array.isArray(section?.lines) ? section.lines : [])
         .filter((line) => !isPurelyTechnicalItem(line))
         .map((line) => toClientFriendlyProposalText(line))

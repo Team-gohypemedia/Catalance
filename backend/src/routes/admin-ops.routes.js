@@ -73,6 +73,9 @@ const SAMPLE_VARS = Object.freeze({
   minutes: 60,
   role: "client",
   time: "1 Jan 2027, 11:00 am IST",
+  // round 8 (P3): the expert profile reminder placeholders
+  percent: 60,
+  missing: "work samples, skills",
 });
 
 export const createAdminOpsRouter = () => {

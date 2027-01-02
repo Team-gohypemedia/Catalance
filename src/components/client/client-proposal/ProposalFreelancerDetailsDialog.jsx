@@ -27,8 +27,10 @@ import {
   generateFreelancerGradient,
 } from "./proposal-utils.js";
 import { useAuth } from "@/shared/context/AuthContext";
+import { planGstRate } from "@/shared/lib/proposal-plan-schedule"; // round 8 (B4): a project billed without GST
 
 const FreelancerDetailCard = memo(({
+  noGst = false, // round 8 (B4)
   invitee,
   unsendingProposalId,
   onUnsend,
@@ -167,7 +169,7 @@ const FreelancerDetailCard = memo(({
           {canHire && quotePrice > 0 ? (
             <div className="shrink-0 text-right">
               <p className="text-sm font-semibold text-foreground">{formatINR(quotePrice)}</p>
-              <p className="text-[10px] text-muted-foreground">+ 18% GST</p>
+              <p className="text-[10px] text-muted-foreground">{noGst ? "No GST" : "+ 18% GST"}</p>{/* round 8 (B4) */}
             </div>
           ) : null}
         </div>
@@ -230,6 +232,8 @@ const ProposalFreelancerDetailsDialog = ({
 }) => {
   const recipients = getProposalFreelancerRecipients(proposal);
   const quoteCount = recipients.filter(canHireProposalInvitee).length;
+  // round 8 (B4): a project for a client outside India billed without GST (export of services).
+  const noGst = planGstRate(proposal?.project || proposal || null) === 0;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -243,7 +247,7 @@ const ProposalFreelancerDetailsDialog = ({
             </DialogTitle>
             <DialogDescription className="text-sm leading-6 text-muted-foreground dark:text-[#94a3b8]">
               {quoteCount > 0
-                ? `${quoteCount} ${quoteCount === 1 ? "expert has" : "experts have"} sent a quote for ${resolveProposalTitle(proposal) || "this project"}. Prices include the full project, plus 18% GST.`
+                ? `${quoteCount} ${quoteCount === 1 ? "expert has" : "experts have"} sent a quote for ${resolveProposalTitle(proposal) || "this project"}. Prices include the full project, ${noGst ? "with no GST (export of services)" : "plus 18% GST"}.`
                 : recipients.length > 1
                 ? `${recipients.length} freelancers have received this proposal for ${resolveProposalTitle(proposal) || "this project"}.`
                 : `Review who received this proposal for ${resolveProposalTitle(proposal) || "this project"}.`}
@@ -256,6 +260,7 @@ const ProposalFreelancerDetailsDialog = ({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {recipients.map((invitee) => (
                 <FreelancerDetailCard
+                  noGst={noGst}
                   key={invitee?.proposalId || invitee?.id || Math.random()}
                   invitee={invitee}
                   unsendingProposalId={unsendingProposalId}

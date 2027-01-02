@@ -8,6 +8,16 @@
 import { proposalPagePath } from "./constants.js";
 import { salesText } from "./bot-texts.js";
 import { planText } from "./options-api.js";
+// round 8 (B4): a payment made without GST (a client outside India, export of services) says so.
+import { isProjectGstExempt } from "../../projects/project-payment-plan.js";
+import { createTexts } from "../brain/messages.js";
+import { stripGstWords } from "./international.js";
+
+/** True when this payment was made without GST: the project's decision, the link's note, or GST 0 on a real fee. */
+export const receiptHasNoGst = ({ prepayment = null, project = null } = {}) =>
+  isProjectGstExempt(project) ||
+  Boolean(prepayment?.notes && typeof prepayment.notes === "object" && prepayment.notes.noGst) ||
+  (Number(prepayment?.baseAmount) > 0 && prepayment?.gstAmount !== null && prepayment?.gstAmount !== undefined && Number(prepayment.gstAmount) === 0);
 
 const escapeHtml = (value) =>
   String(value ?? "")
@@ -27,21 +37,35 @@ const formatIstDate = (date) => {
   }
 };
 
-const pick = (botT, language, { serviceKey = null, project = null, plan = null } = {}) => {
+const pick = (botT, language, { serviceKey = null, project = null, plan = null, noGst = false } = {}) => {
   const say = (key, vars = {}) => salesText(botT, `sales.${key}`, language, vars);
+  // round 8 (B4): the Bot Control text of an "intl.*" key (the admin's, else the built-in one in this language).
+  const intl = (key, vars = {}) => {
+    try {
+      const text = typeof botT === "function" ? String(botT(key, vars) ?? "").trim() : "";
+      if (text && text !== key) return text;
+    } catch {
+      // the built-in text below
+    }
+    return createTexts({}, language)(key, vars);
+  };
+  const plainPlan = () => {
+    const line = planText({ t: botT, language, serviceKey, project, plan });
+    return noGst ? stripGstWords(line).text : line;
+  };
   return {
     subject: ({ total, title }) => say("receipt_subject", { total, title }),
     title: say("receipt_title"),
     hello: ({ name }) => say("receipt_hello", { name }),
     intro: ({ total, title }) => say("receipt_intro", { total, title }),
     amountPaid: say("receipt_amount_paid"),
-    breakup: ({ base, gst, pct }) => say("receipt_breakup", { base, gst, pct: String(pct) }),
+    breakup: ({ base, gst, pct }) => (noGst ? intl("intl.receipt_no_gst", { base, pct: String(pct) }) : say("receipt_breakup", { base, gst, pct: String(pct) })),
     projectPrice: say("receipt_project_price"),
-    priceValue: ({ price }) => `${price} + GST`,
+    priceValue: ({ price }) => (noGst ? price : `${price} + GST`),
     paymentId: say("receipt_payment_id"),
     date: say("receipt_date"),
     nextTitle: say("receipt_next_title"),
-    next: [say("receipt_next_1"), say("receipt_next_2"), planText({ t: botT, language, serviceKey, project, plan })],
+    next: [say("receipt_next_1"), say("receipt_next_2"), plainPlan()],
     invoice: say("receipt_keep"),
     view: say("receipt_view"),
     adSpend: say("ad_spend"),
@@ -62,7 +86,7 @@ const pick = (botT, language, { serviceKey = null, project = null, plan = null }
  */
 export const buildReceiptEmail = ({ prepayment, project = null, company = {}, language = "en", frontendUrl = "", name = "", now = Date.now, t: botT = null, adSpendNote = false, plan = null, serviceKey = null } = {}) => {
   const lang = language === "hi" || language === "hinglish" ? language : "en";
-  const t = pick(botT, lang, { serviceKey, project, plan });
+  const t = pick(botT, lang, { serviceKey, project, plan, noGst: receiptHasNoGst({ prepayment, project }) }); // round 8 (B4)
   const title = String(project?.title || "your project").trim().slice(0, 140) || "your project";
   const total = formatInr(prepayment?.totalAmount);
   const base = formatInr(prepayment?.baseAmount);

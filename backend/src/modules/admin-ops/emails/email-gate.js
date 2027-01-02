@@ -86,6 +86,7 @@ export const createEmailGate = ({ getSettings, send, now = () => Date.now(), log
     delete rest.emailKey;
     delete rest.emailVars;
     delete rest.groupScope;
+    if (payload.emailKey) rest.logKey = payload.emailKey; // round 8 (P3): the email health log keeps the key
     try {
       return Boolean(await send(strip(rest)));
     } catch (error) {

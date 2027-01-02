@@ -320,3 +320,10 @@ export const reviewExpertKyc = async (db, userId, { actorId = null, action, note
   const updated = await loadExpert(db, user.id);
   return { row: presentApprovalRow(updated, await profileRulesSetting.get(db)) };
 };
+
+// round 8 (P2): the same "Account pending" list and row data for the bulk review (modules/experts/bulk-approval.js).
+export const APPROVAL_ROW_SELECT = ROW_SELECT;
+export const approvalListWhere = (tab = "account", extra = null) => ({
+  AND: [EXPERT_ROLE_WHERE, { role: { not: "ADMIN" } }, { deletedAt: null }, tabWhere(APPROVAL_TABS.includes(tab) ? tab : "account"), ...(extra ? [extra] : [])],
+});
+export const approvalSearchWhere = (search) => searchWhere(search);

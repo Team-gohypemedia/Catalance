@@ -3,7 +3,9 @@
 // the timeline, and the budget only when the client named one. Never a copy of their first message,
 // never "Other details", never a name (a WhatsApp profile name is not a client name).
 //
-//   shortSummaryLines({ state, service, row, language, t?, onlyRowTime? }) → ["*Website*: online orders, menu", "Price: …", …]
+//   shortSummaryLines({ state, service, row, language, t?, onlyRowTime?, title? }) → ["*Website*: online orders, menu", "Price: …", …]
+//     round 8 (B3, 3.5): with `title` (the price card) the first line is the project's clean name
+//     ("*Website Development for Smile Studio Dental*", Messages → summary.title), never the raw answers.
 //   summaryFeatures(state)                                    → ["Online orders", "8 posts", "3D Walkthrough", …]
 //   localTimeline("2 to 3 weeks", "hinglish")                 → "2 se 3 hafte" ("Starts in 3 days" → "3 din mein shuru")
 //   splitItems("Meta (Facebook, Instagram), 8 posts")         → ["Meta (Facebook, Instagram)", "8 posts"] (round 6)
@@ -19,6 +21,7 @@ import { createTexts } from "./brain/messages.js";
 import { GST_RATE } from "./sales/constants.js";
 import { formatRange, formatRupees } from "./sales/pricing.js";
 import { BUSINESS_NAME_HINT_RE, isAdSpendQuestion, isPersonNameQuestion, isTimelineQuestion } from "./question-flow.js";
+import { cleanFeatureText, tidyFeatures } from "./included-items.js"; // round 8 (B3)
 
 export const MAX_SUMMARY_LINES = 4;
 const MAX_FEATURES = 20;
@@ -43,6 +46,8 @@ const COUNT_QUESTION_RE = /\bhow many\b|\bhow much (?:content|work)\b|\bnumber o
 const COUNT_SLUG_RE = /(?:^|_)(?:count|number|qty|quantity|per_month|posts|pages|products|videos|reels|designs|articles)(?:_|$)/i;
 const LANGUAGE_QUESTION_RE = /\blanguages?\b|\bbhasha\b|भाषा/i;
 const BARE_COUNT_RE = /^\d+(?:\s*(?:to|se|-|–)\s*\d+)?\+?$/i;
+// round 8 (B3): "Less than 20", "More than 50", "20 se kam" get the question's noun too ("Less than 20 products").
+const RANGE_COUNT_RE = /^(?:less than|fewer than|under|below|up ?to|upto|more than|over|above|at least|around|about)\s+\d+\+?$|^\d+\s*se\s+(?:kam|zyada|jyada|adhik)$/i;
 const COUNT_NOUN_RE = /\b(?:how many|number of|kit(?:ne|ni))\s+([a-z][a-z-]{2,20})\b/i;
 // Counts the client wrote in their own message ("8 posts a month", "5 pages", "20 products").
 const COUNT_PHRASE_RE = /(?<![\p{L}\p{N}])(\d{1,4})\s*(posts?|reels?|stories|pages?|products?|videos?|designs?|articles?|blogs?|screens?|keywords?|banners?|languages?)(?![\p{L}\p{N}])/giu;
@@ -93,7 +98,7 @@ export const splitItems = (value, { words = true } = {}) => {
 /** "8" to "How many posts do you need?" → "8 posts"; any other answer stays as the client gave it. */
 const withCountNoun = (answer, questionText) => {
   const value = oneLine(answer);
-  if (!BARE_COUNT_RE.test(value)) return value;
+  if (!BARE_COUNT_RE.test(value) && !RANGE_COUNT_RE.test(value)) return value;
   const noun = String(questionText || "").match(COUNT_NOUN_RE)?.[1];
   return noun ? `${value} ${noun.toLowerCase()}` : value;
 };
@@ -116,13 +121,16 @@ export const summaryFeatures = (state) => {
   const draft = draftOf(state);
   const out = [];
   const seen = new Set();
-  const add = (raw) => {
+  const addOne = (raw) => {
     const text = stripListMarker(raw).replace(/[.;:]+$/, ""); // round 6 (R5): never "D Walkthrough"
     const key = text.toLowerCase();
     if (!text || text.length < 2 || text.length > 80 || EMPTY_PART_RE.test(key) || seen.has(key)) return;
     seen.add(key);
     out.push(text);
   };
+  // round 8 (B3, 3.4): a raw answer ("it is a clinic. I want online appointment booking") gives only the
+  // features in it ("Online appointment booking"); a plain item stays as the client gave it.
+  const add = (raw) => cleanFeatureText(stripListMarker(raw)).forEach(addOne);
   for (const feature of Array.isArray(draft.features) ? draft.features : []) add(feature);
   for (const [slug, entry] of Object.entries(draft.flow?.answers || {})) {
     if (!entry || entry.a === null || entry.a === undefined || entry.budgetSkip || entry.hidden || NOT_FEATURE_IDS.has(slug)) continue;
@@ -147,7 +155,8 @@ export const summaryFeatures = (state) => {
       add(phrase);
     }
   }
-  return out.slice(0, MAX_FEATURES);
+  // round 8 (B3, 3.4): said once, never contradicting itself ("20 to 50 products" next to "200 products").
+  return tidyFeatures(out).slice(0, MAX_FEATURES);
 };
 
 // "2 to 3 weeks" → "2 se 3 hafte" / "2 से 3 हफ्ते"; the bot's own timeline words in the chat's language.
@@ -235,15 +244,21 @@ const serviceNameOf = (service, draft) =>
  * "Price: ₹10,000 to ₹25,000 + 18% GST", "Timeline: 3 to 4 weeks", "Your budget: ₹20,000" (only an
  * amount the client named). A line with nothing to say is left out; no line is ever "To be discussed".
  */
-export const shortSummaryLines = ({ state = null, service = null, row = null, language = "en", t = null, gstRate = null, onlyRowTime = false } = {}) => {
+export const shortSummaryLines = ({ state = null, service = null, row = null, language = "en", t = null, gstRate = null, onlyRowTime = false, title = null } = {}) => {
   const draft = draftOf(state);
   const lang = langOf(language);
   const text = typeof t === "function" ? t : createTexts({}, lang);
   const lines = [];
 
   const name = serviceNameOf(service, draft) || text("labels.your_project");
-  const features = clampLine(summaryFeatures(draft).join(", "), FEATURES_CHARS);
-  lines.push(features ? text("summary.service", { service: name, features }) : text("summary.service_only", { service: name }));
+  const cleanTitle = oneLine(title);
+  if (cleanTitle) {
+    // round 8 (B3, 3.5): the price card's first line is the project's name; the features are in "What's included".
+    lines.push(text("summary.title", { title: cleanTitle }));
+  } else {
+    const features = clampLine(summaryFeatures(draft).join(", "), FEATURES_CHARS);
+    lines.push(features ? text("summary.service", { service: name, features }) : text("summary.service_only", { service: name }));
+  }
 
   const range = rangeOf(row);
   if (range) lines.push(text("summary.price", { range: formatRange(range, lang), gst: gstOf(row, gstRate) }));

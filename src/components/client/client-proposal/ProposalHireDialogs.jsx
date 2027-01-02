@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { formatINR } from "@/shared/lib/currency";
 import { resolveKickoffAmount } from "@/shared/lib/project-pricing";
-import { isMonthlyPlan, resolvePlanSchedule } from "@/shared/lib/proposal-plan-schedule";
+import { isMonthlyPlan, planGstRate, resolvePlanSchedule } from "@/shared/lib/proposal-plan-schedule"; // round 8 (B4): planGstRate
 import { resolveProposalTitle } from "./proposal-utils.js";
 
 export const PAYMENT_GUARANTEE_COPY =
@@ -33,18 +33,19 @@ const resolveClientPrice = (proposal = {}) => {
   return 0;
 };
 
-const AmountRow = ({ label, amount, emphasize = false }) => (
+// round 8 (B4): noGst = a project billed without GST (a client outside India, export of services).
+const AmountRow = ({ label, amount, emphasize = false, noGst = false }) => (
   <div className="flex items-center justify-between gap-3 text-sm">
     <span className="text-muted-foreground">{label}</span>
     <span className={emphasize ? "font-semibold text-foreground" : "font-medium text-foreground"}>
-      {amount > 0 ? `${formatINR(amount)} + 18% GST` : "To be confirmed"}
+      {amount > 0 ? (noGst ? `${formatINR(amount)}, no GST` : `${formatINR(amount)} + 18% GST`) : "To be confirmed"}
     </span>
   </div>
 );
 
 // round 4 (B2, doc 2.3): each part of the project's payment plan (its own copy of the service plan, or the
 // older 20/40/40 plan for a project without one) with its amount and GST, before the client pays.
-const PlanSchedule = ({ schedule, monthly = false }) => {
+const PlanSchedule = ({ schedule, monthly = false, noGst = false }) => {
   if (!schedule.length) return null;
   return (
     <div className="space-y-1.5 border-t border-border/70 pt-2.5">
@@ -55,16 +56,17 @@ const PlanSchedule = ({ schedule, monthly = false }) => {
             {part.percentage}%{part.label ? ` ${part.label}` : ""}
           </span>
           <span className="shrink-0 text-right text-foreground">
-            {formatINR(part.base)} + {formatINR(part.gst)} GST
-            <span className="block text-muted-foreground">= {formatINR(part.total)}</span>
+            {noGst ? formatINR(part.base) : <>{formatINR(part.base)} + {formatINR(part.gst)} GST</>}
+            {noGst ? null : <span className="block text-muted-foreground">= {formatINR(part.total)}</span>}
           </span>
         </div>
       ))}
       {monthly ? (
         <p className="text-xs leading-5 text-muted-foreground">
-          Each next month is billed in full (+ 18% GST) before it starts.
+          {noGst ? "Each next month is billed in full before it starts." : "Each next month is billed in full (+ 18% GST) before it starts."}
         </p>
       ) : null}
+      {noGst ? <p className="text-xs leading-5 text-muted-foreground">No GST: export of services.</p> : null}
     </div>
   );
 };
@@ -75,6 +77,7 @@ const planFor = (clientPrice, source) => {
     schedule,
     monthly: isMonthlyPlan(source),
     firstPayment: schedule[0]?.base || resolveKickoffAmount(clientPrice, source),
+    noGst: planGstRate(source) === 0, // round 8 (B4)
   };
 };
 
@@ -102,9 +105,9 @@ export const HireQuoteDialog = memo(function HireQuoteDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="space-y-2 rounded-[16px] border border-border/70 bg-muted/30 p-3.5">
-          <AmountRow label="Project price" amount={clientPrice} emphasize />
-          <AmountRow label="First payment" amount={plan.firstPayment} />
-          <PlanSchedule schedule={plan.schedule} monthly={plan.monthly} />
+          <AmountRow label="Project price" amount={clientPrice} emphasize noGst={plan.noGst} />
+          <AmountRow label="First payment" amount={plan.firstPayment} noGst={plan.noGst} />
+          <PlanSchedule schedule={plan.schedule} monthly={plan.monthly} noGst={plan.noGst} />
         </div>
         <AlertDialogFooter className="gap-2 sm:gap-0 mt-2">
           <AlertDialogCancel className={cancelClassName} disabled={isHiring}>
@@ -150,9 +153,9 @@ export const PayAndStartDialog = memo(function PayAndStartDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="space-y-2 rounded-[16px] border border-border/70 bg-muted/30 p-3.5">
-          <AmountRow label="Project price" amount={clientPrice} />
-          <AmountRow label="Pay now" amount={kickoffAmount} emphasize />
-          <PlanSchedule schedule={plan.schedule} monthly={plan.monthly} />
+          <AmountRow label="Project price" amount={clientPrice} noGst={plan.noGst} />
+          <AmountRow label="Pay now" amount={kickoffAmount} emphasize noGst={plan.noGst} />
+          <PlanSchedule schedule={plan.schedule} monthly={plan.monthly} noGst={plan.noGst} />
         </div>
         <div className="flex items-start gap-2 text-xs leading-5 text-muted-foreground">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />

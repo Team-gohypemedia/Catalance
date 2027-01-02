@@ -1,50 +1,19 @@
 import { useEffect } from "react";
+import { useLocation } from "react-router-dom";
+import { matchSeoPage, seoForPage } from "@/shared/lib/page-seo";
+import { claimHead, usePageSeoOverrides } from "@/shared/lib/page-seo-store";
+import { setCanonical, setMeta, setTitleAndDescription } from "./head-tags";
 
-const ensureMetaTag = (selector, attributes) => {
-  let tag = document.head.querySelector(selector);
-  if (!tag) {
-    tag = document.createElement("meta");
-    document.head.appendChild(tag);
-  }
-
-  Object.entries(attributes).forEach(([key, value]) => {
-    if (value === undefined || value === null || value === "") {
-      return;
-    }
-    tag.setAttribute(key, value);
-  });
-
-  return tag;
-};
-
-const ensureLinkTag = (selector, attributes) => {
-  let tag = document.head.querySelector(selector);
-  if (!tag) {
-    tag = document.createElement("link");
-    document.head.appendChild(tag);
-  }
-
-  Object.entries(attributes).forEach(([key, value]) => {
-    if (value === undefined || value === null || value === "") {
-      return;
-    }
-    tag.setAttribute(key, value);
-  });
-
-  return tag;
-};
-
-const ensureScriptTag = (selector, content) => {
-  let tag = document.head.querySelector(selector);
-  if (!tag) {
-    tag = document.createElement("script");
-    tag.type = "application/ld+json";
-    tag.setAttribute("data-seo-ld", "blog");
-    document.head.appendChild(tag);
-  }
-  tag.textContent = content;
-  return tag;
-};
+// round 8 (W2): on a page listed in page-seo.js the title and description come from there (or from
+// Admin → Blogs and SEO → Page titles). A blog post or a service keeps its own: pass seoName to fill
+// the admin's title template. RouteSeo resets these tags on the next route, so they are not restored here.
+const EXTRA_TAGS = [
+  'meta[property="og:type"]',
+  'meta[name="keywords"]',
+  'meta[property="og:image"]',
+  'meta[name="twitter:image"]',
+  'script[data-seo-ld="blog"]'
+];
 
 const resolveAbsoluteUrl = (value = "") => {
   const raw = String(value || "").trim();
@@ -59,6 +28,7 @@ const resolveAbsoluteUrl = (value = "") => {
 const SeoMeta = ({
   title,
   description,
+  seoName,
   keywords = [],
   canonicalUrl,
   image,
@@ -66,138 +36,58 @@ const SeoMeta = ({
   jsonLd = null,
   noIndex = false
 }) => {
+  const { pathname } = useLocation();
+  const overrides = usePageSeoOverrides();
+
   useEffect(() => {
     if (typeof document === "undefined") return undefined;
 
-    const previousTitle = document.title;
-    const trackedSelectors = [
-      'meta[name="description"]',
-      'meta[property="og:description"]',
-      'meta[name="twitter:description"]',
-      'meta[property="og:title"]',
-      'meta[name="twitter:title"]',
-      'meta[property="og:type"]',
-      'meta[name="twitter:card"]',
-      'meta[name="keywords"]',
-      'meta[property="og:image"]',
-      'meta[name="twitter:image"]',
-      'meta[name="robots"]',
-      'link[rel="canonical"]',
-      'script[data-seo-ld="blog"]'
-    ];
+    const previous = EXTRA_TAGS.map((selector) => ({
+      selector,
+      node: document.head.querySelector(selector)?.cloneNode(true) || null
+    }));
 
-    const previousValues = trackedSelectors.map((selector) => {
-      const node = document.head.querySelector(selector);
-      return {
-        selector,
-        exists: Boolean(node),
-        attributes: node
-          ? Array.from(node.attributes).reduce((acc, attribute) => {
-              acc[attribute.name] = attribute.value;
-              return acc;
-            }, {})
-          : {},
-        textContent: node?.textContent || ""
-      };
-    });
-
-    if (title) {
-      document.title = title;
+    const page = matchSeoPage(pathname);
+    let release = null;
+    let head = { title, description };
+    if (page?.page.ownTitle) {
+      const own = seoForPage(page.page, overrides, seoName);
+      head = { title: seoName ? own.title : title || own.title, description: description || own.description };
+      release = claimHead(pathname);
+    } else if (page) {
+      head = seoForPage(page.page, overrides, page.params.name);
     }
 
-    if (description) {
-      ensureMetaTag('meta[name="description"]', {
-        name: "description",
-        content: description
-      });
-      ensureMetaTag('meta[property="og:description"]', {
-        property: "og:description",
-        content: description
-      });
-      ensureMetaTag('meta[name="twitter:description"]', {
-        name: "twitter:description",
-        content: description
-      });
-    }
-
-    if (title) {
-      ensureMetaTag('meta[property="og:title"]', {
-        property: "og:title",
-        content: title
-      });
-      ensureMetaTag('meta[name="twitter:title"]', {
-        name: "twitter:title",
-        content: title
-      });
-    }
-
-    ensureMetaTag('meta[property="og:type"]', {
-      property: "og:type",
-      content: type
-    });
-
-    ensureMetaTag('meta[name="twitter:card"]', {
-      name: "twitter:card",
-      content: image ? "summary_large_image" : "summary"
-    });
-
-    if (keywords.length) {
-      ensureMetaTag('meta[name="keywords"]', {
-        name: "keywords",
-        content: keywords.join(", ")
-      });
-    }
-
+    setTitleAndDescription(head.title, head.description);
+    setMeta("og:type", type, "property");
+    setMeta("twitter:card", image ? "summary_large_image" : "summary");
+    if (keywords.length) setMeta("keywords", keywords.join(", "));
     if (image) {
-      const absoluteImage = resolveAbsoluteUrl(image);
-      ensureMetaTag('meta[property="og:image"]', {
-        property: "og:image",
-        content: absoluteImage
-      });
-      ensureMetaTag('meta[name="twitter:image"]', {
-        name: "twitter:image",
-        content: absoluteImage
-      });
+      setMeta("og:image", resolveAbsoluteUrl(image), "property");
+      setMeta("twitter:image", resolveAbsoluteUrl(image));
     }
-
-    if (canonicalUrl) {
-      ensureLinkTag('link[rel="canonical"]', {
-        rel: "canonical",
-        href: resolveAbsoluteUrl(canonicalUrl)
-      });
-    }
-
+    if (canonicalUrl) setCanonical(resolveAbsoluteUrl(canonicalUrl));
     if (jsonLd) {
-      ensureScriptTag('script[data-seo-ld="blog"]', JSON.stringify(jsonLd));
+      let script = document.head.querySelector('script[data-seo-ld="blog"]');
+      if (!script) {
+        script = document.createElement("script");
+        script.type = "application/ld+json";
+        script.setAttribute("data-seo-ld", "blog");
+        document.head.appendChild(script);
+      }
+      script.textContent = JSON.stringify(jsonLd);
     }
-
-    ensureMetaTag('meta[name="robots"]', {
-      name: "robots",
-      content: noIndex ? "noindex, nofollow" : "index, follow"
-    });
+    setMeta("robots", noIndex || page?.page.noIndex ? "noindex, nofollow" : "index, follow");
 
     return () => {
-      document.title = previousTitle;
-
-      previousValues.forEach(({ selector, exists, attributes, textContent }) => {
-        const node = document.head.querySelector(selector);
-        if (!exists) {
-          node?.remove();
-          return;
-        }
-        if (!node) return;
-        Array.from(node.attributes).forEach((attribute) => {
-          node.removeAttribute(attribute.name);
-        });
-        Object.entries(attributes).forEach(([key, value]) => {
-          node.setAttribute(key, value);
-        });
-        if ("textContent" in node) {
-          node.textContent = textContent;
-        }
+      release?.();
+      previous.forEach(({ selector, node }) => {
+        const current = document.head.querySelector(selector);
+        if (!node) current?.remove();
+        else current?.replaceWith(node);
       });
     };
-  }, [canonicalUrl, description, image, jsonLd, keywords, noIndex, title, type]);
+  }, [canonicalUrl, description, image, jsonLd, keywords, noIndex, overrides, pathname, seoName, title, type]);
 
   return null;
 };

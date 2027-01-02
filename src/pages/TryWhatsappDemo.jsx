@@ -217,7 +217,6 @@ function TryWhatsappDemo() {
   }, [messages, sessionId]);
 
   useEffect(() => {
-    document.title = "Try the Catalance AI hiring assistant";
     fetchTryDemoTenant()
       .then((data) => setTenant(data?.tenant || null))
       .catch(() => setTenant(null));

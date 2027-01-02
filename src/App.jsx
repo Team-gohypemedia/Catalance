@@ -8,6 +8,7 @@ import AdminRoute from "@/components/features/auth/AdminRoute";
 import ProtectedRoute from "@/components/features/auth/ProtectedRoute";
 import PublicRoute from "@/components/features/auth/PublicRoute";
 import CataButton from "@/components/common/CataButton";
+import RouteSeo from "@/components/common/RouteSeo"; // round 8 (W2)
 import FreelancerOnboardingPage from "@/pages/freelancer/FreelancerOnboarding.jsx";
 import {
   ACCOUNT_ONBOARDING_PATH,
@@ -260,6 +261,9 @@ const FeesPricing = lazy(() => import("@/components/pages/FeesPricing"));
 const Security = lazy(() => import("@/components/pages/Security"));
 import Loader from "@/components/common/Loader";
 import { CAMPUS_BRIDGE_PATH } from "@/shared/lib/campus";
+// round 8 (W1): Marketplace and Campus open only while their switch (Admin → Website content) is on.
+import SiteSwitchGate from "@/components/common/SiteSwitchGate";
+import { CAMPUS_OFF_REDIRECT, MARKETPLACE_OFF_REDIRECT } from "@/shared/lib/site-info";
 
 const GuestAIDemo = lazy(() => import("@/components/pages/GuestAIDemo"));
 const CampusBridge = lazy(() => import("@/components/pages/CampusBridge"));
@@ -349,6 +353,8 @@ const App = () => {
 
   return (
     <main>
+      {/* round 8 (W2): title and description for every route */}
+      <RouteSeo />
       <Suspense fallback={<RouteFallback />}>
           <DashboardRouteTransitionLoader />
           <Routes>
@@ -364,22 +370,27 @@ const App = () => {
             <Route
               path="/marketplace/:categorySlug?"
               element={
-                <LayoutWithNavbar>
-                  <Marketplace />
-                </LayoutWithNavbar>
+                <SiteSwitchGate name="marketplacePublic" redirectTo={MARKETPLACE_OFF_REDIRECT}>{/* round 8 (W1) */}
+                  <LayoutWithNavbar>
+                    <Marketplace />
+                  </LayoutWithNavbar>
+                </SiteSwitchGate>
               }
             />
             <Route path="/opportunity" element={<OpportunityRoute />} />
             <Route
               path="/marketplace/service/:id"
               element={
-                <LayoutWithNavbar>
-                  <ServiceDetails />
-                </LayoutWithNavbar>
+                <SiteSwitchGate name="marketplacePublic" redirectTo={MARKETPLACE_OFF_REDIRECT}>{/* round 8 (W1) */}
+                  <LayoutWithNavbar>
+                    <ServiceDetails />
+                  </LayoutWithNavbar>
+                </SiteSwitchGate>
               }
             />
             <Route path="/get-started" element={<NoIndexRoute><GetStarted /></NoIndexRoute>} />
-            <Route path={CAMPUS_BRIDGE_PATH} element={<NoIndexRoute><CampusBridge /></NoIndexRoute>} />
+            {/* round 8 (W1): Campus switch */}
+            <Route path={CAMPUS_BRIDGE_PATH} element={<SiteSwitchGate name="campusPublic" redirectTo={CAMPUS_OFF_REDIRECT}><NoIndexRoute><CampusBridge /></NoIndexRoute></SiteSwitchGate>} />
             <Route path="/signup" element={<NoIndexRoute><PublicRoute><LegacyLoginRedirect /></PublicRoute></NoIndexRoute>} />
             <Route path="/signin/phone" element={<NoIndexRoute><PublicRoute><PhoneAuthPage /></PublicRoute></NoIndexRoute>} />
             <Route path="/wa/continue" element={<NoIndexRoute><WhatsappContinue /></NoIndexRoute>} />

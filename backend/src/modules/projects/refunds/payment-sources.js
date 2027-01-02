@@ -304,7 +304,7 @@ const recordedInstallmentAmounts = async ({ prisma, project, logger }) => {
     const out = new Map();
     for (const installment of plan?.installments || []) {
       const base = Math.round(Number(installment?.amount) || 0);
-      if (base > 0) out.set(Number(installment.sequence), { base, totalPaise: rupeesToPaise(base + gstFor(base)) });
+      if (base > 0) out.set(Number(installment.sequence), { base, totalPaise: rupeesToPaise(base + gstFor(base, installment.gstRate)) }); // round 8 (B4)
     }
     return out;
   } catch (error) {

@@ -34,6 +34,10 @@
 //   GET  /templates also returns kinds: [{ kind, label, values: [{ param, gets, example }] }] (what goes into
 //        {{1}}, {{2}}, {{3}} for each follow-up and "expert accepted", shown before a template is picked).
 //   GET  /leads hides archived chats (../lead-admin.js); ?archived=1 lists only them.
+//
+// Round 8 (B4): International clients (currencies and rates, country codes, no GST on exports, international cards).
+//   GET  /settings/international/versions             → { data: { versions } }   (a copy before each save / reset / restore)
+//   POST /settings/international/versions/:id/restore → { data: { key, value, restoredFrom } }
 
 import express, { Router } from "express";
 import { SETTING_KEYS } from "./constants.js";
@@ -155,6 +159,8 @@ const TEMPLATES_UNAVAILABLE = "Meta didn't send the template list. Try Refresh i
 const FOLLOWUPS_SCOPE = "followups";
 // round 4 (C2): refunds and expert rounds history scope (senior's doc 3.1).
 const REFUNDS_SCOPE = "refunds";
+// round 8 (B4): International clients history scope.
+const INTERNATIONAL_SCOPE = "international";
 const defaultGetBotTexts = async () => {
   const { createLiveBotReaders } = await import("./bot-texts.js");
   return createLiveBotReaders().getBotTexts("en");
@@ -221,6 +227,15 @@ export const createSalesAdminRouter = ({
     try {
       const current = await getSettings().get(SETTING_KEYS.REFUNDS);
       await versions.save({ scope: REFUNDS_SCOPE, value: current, note, userId });
+    } catch {
+      // the change still goes through
+    }
+  };
+  // round 8 (B4): the same undo for International clients.
+  const keepInternationalCopy = async (note, userId) => {
+    try {
+      const current = await getSettings().get(SETTING_KEYS.INTERNATIONAL);
+      await versions.save({ scope: INTERNATIONAL_SCOPE, value: current, note, userId });
     } catch {
       // the change still goes through
     }
@@ -306,6 +321,12 @@ export const createSalesAdminRouter = ({
           if (!check.ok) return sendError(res, 400, "Validation failed", check.errors || []);
           await keepRefundsCopy("Before a change", userIdOf(req));
         }
+        if (key === SETTING_KEYS.INTERNATIONAL) {
+          // round 8 (B4): keep the settings as they are now, only for a change that will be saved.
+          const check = validateSetting(key, value);
+          if (!check.ok) return sendError(res, 400, "Validation failed", check.errors || []);
+          await keepInternationalCopy("Before a change", userIdOf(req));
+        }
         const saved = await getSettings().set(key, value, { userId: userIdOf(req) });
         const data = { key, value: saved };
         if (key === SETTING_KEYS.PRICE_TABLE) {
@@ -330,6 +351,7 @@ export const createSalesAdminRouter = ({
       if (key === SETTING_KEYS.PRICE_TABLE) await keepPriceCopy("Before reset to defaults", userIdOf(req));
       if (key === SETTING_KEYS.FOLLOWUPS) await keepFollowupsCopy("Before reset to defaults", userIdOf(req));
       if (key === SETTING_KEYS.REFUNDS) await keepRefundsCopy("Before reset to defaults", userIdOf(req)); // round 4 (C2)
+      if (key === SETTING_KEYS.INTERNATIONAL) await keepInternationalCopy("Before reset to defaults", userIdOf(req)); // round 8 (B4)
       const value = await getSettings().reset(key);
       const data = { key, value };
       if (key === SETTING_KEYS.PRICE_TABLE) {
@@ -440,6 +462,40 @@ export const createSalesAdminRouter = ({
       await keepRefundsCopy("Before restore", userIdOf(req));
       const saved = await getSettings().set(SETTING_KEYS.REFUNDS, version.value, { userId: userIdOf(req) });
       return res.json({ data: { key: SETTING_KEYS.REFUNDS, value: saved, restoredFrom: version.id } });
+    }),
+  );
+
+  // ---------------------------------------------------------------- round 8 (B4): International clients history (undo)
+  router.get(
+    "/settings/international/versions",
+    asyncRoute(async (req, res) => {
+      const requested = Number.parseInt(String(req.query.limit || ""), 10);
+      try {
+        const rows = await versions.list(INTERNATIONAL_SCOPE, { limit: Number.isFinite(requested) && requested > 0 ? requested : 20 });
+        const list = (Array.isArray(rows) ? rows : []).map(({ id, note, createdById, createdAt }) => ({ id, note: note || null, createdById: createdById || null, createdAt }));
+        return res.json({ data: { versions: list } });
+      } catch (error) {
+        return sendError(res, 503, error?.message || "The International clients history is not available.");
+      }
+    }),
+  );
+
+  router.post(
+    "/settings/international/versions/:id/restore",
+    asyncRoute(async (req, res) => {
+      const id = String(req.params.id || "").trim();
+      let version = null;
+      try {
+        version = id ? await versions.get(id) : null;
+      } catch (error) {
+        return sendError(res, 503, error?.message || "The International clients history is not available.");
+      }
+      if (!version || version.scope !== INTERNATIONAL_SCOPE) return sendError(res, 404, "That saved copy of the International clients settings was not found.");
+      const check = validateSetting(SETTING_KEYS.INTERNATIONAL, version.value);
+      if (!check.ok) return sendError(res, 400, "That saved copy can't be used any more", check.errors || []);
+      await keepInternationalCopy("Before restore", userIdOf(req));
+      const saved = await getSettings().set(SETTING_KEYS.INTERNATIONAL, version.value, { userId: userIdOf(req) });
+      return res.json({ data: { key: SETTING_KEYS.INTERNATIONAL, value: saved, restoredFrom: version.id } });
     }),
   );
 

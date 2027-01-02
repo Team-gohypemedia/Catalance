@@ -247,11 +247,10 @@ test("open decisions stay open when an event is switched to AI only (the takeove
   }
   const [takeover] = w.escalations("EXPERT_TAKEOVER");
   assert.ok(takeover, "the takeover is recorded");
-  // Round 5 (P3, lead decision): with the offer of a new expert off, nothing replaces the expert, so "AI only"
-  // on the takeover becomes "AI and tell the manager": the row stays open with one in-app notice (no WhatsApp).
-  assert.notEqual(takeover.pmDecision, HANDLED_BY_AI);
-  assert.equal(takeover.status, "OPEN");
-  assert.ok(infoNotices(w).length >= 1, "the manager gets an in-app notice");
+  // Round 8 (P1, senior's fix list 4.1): "AI only" on the takeover is followed: the AI handles it and it is
+  // only logged (the round 5 rule that opened it for the manager in the app is gone).
+  assert.equal(takeover.pmDecision, HANDLED_BY_AI);
+  assert.equal(takeover.status, "RESOLVED");
   // "New rules now, keep open ones": the older open alert is not folded into a takeover the AI handles.
   const oldNow = w.escalations().find((row) => row.id === old.id);
   assert.equal(oldNow.status, "OPEN", "the decision opened under the old rules stays open");

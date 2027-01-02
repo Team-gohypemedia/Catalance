@@ -155,7 +155,7 @@ export const recordProjectInstallmentPayment = async ({
   }
 
   const baseAmount = installment.amount;
-  const gstAmount = gstFor(baseAmount);
+  const gstAmount = gstFor(baseAmount, installment?.gstRate); // round 8 (B4): the project's rate (0 for an export project)
   const totalAmount = baseAmount + gstAmount;
 
   if (amountPaise !== null && amountPaise !== undefined && toPaise(amountPaise) !== totalAmount * 100) {

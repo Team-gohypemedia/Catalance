@@ -7,11 +7,19 @@ import {
 } from "./project-pricing.js";
 import { describePaymentPlan, validatePaymentPlan } from "./service-payment-plan.js";
 import { readProjectCommissionPercent } from "./commission.js";
+// round 8 (B4): a project made for a client outside India with "No GST for clients outside India" on
+// carries gst: { rate: 0 } on its plan copy (src/shared/lib/project-gst.js); every other project is 18%.
+import { gstAmountFor, readProjectGstRate, readProjectGstSnapshot } from "../../../../src/shared/lib/project-gst.js";
+
+export { isProjectGstExempt, readProjectGstRate, readProjectGstSnapshot, withGstSnapshot, rowGstRate } from "../../../../src/shared/lib/project-gst.js";
 
 export const GST_RATE = 0.18;
 
-/** GST on a base amount, rounded the way every payment step rounds it. */
-export const gstFor = (baseAmount) => Math.round((Number(baseAmount) || 0) * GST_RATE);
+/**
+ * GST on a base amount, rounded the way every payment step rounds it. round 8 (B4): the optional second
+ * argument is a rate (an installment's gstRate) or a project (its own rate); left out = 18%, as before.
+ */
+export const gstFor = (baseAmount, rateOrProject = undefined) => gstAmountFor(baseAmount, rateOrProject);
 
 const INSTALLMENT_DEFINITIONS_V1 = Object.freeze([
   {
@@ -179,7 +187,8 @@ export const readProjectPlanSnapshot = (project = {}) => {
   const raw = candidates.find((candidate) => Array.isArray(candidate?.parts));
   if (!raw) return null;
   const { value } = validatePaymentPlan(raw);
-  return value ? { ...value, ...(raw.serviceSlug ? { serviceSlug: raw.serviceSlug } : {}) } : null;
+  // round 8 (B4): the export decision (gst) rides along, like the service slug.
+  return value ? { ...value, ...(raw.serviceSlug ? { serviceSlug: raw.serviceSlug } : {}), ...(raw.gst && typeof raw.gst === "object" ? { gst: raw.gst } : {}) } : null;
 };
 
 /** What a project made before plans were copied is billed (INSTALLMENT_DEFINITIONS_V1), in plan words. */
@@ -338,23 +347,27 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
   const totalAmount = resolveProjectAmount(project, acceptedProposal);
   const phaseSummary = getProjectPhaseCompletionSummary(project);
   const servicePlan = readProjectPlanSnapshot(project);
+  // round 8 (B4): 0 for an export project (no GST for a client outside India), else 18% as before.
+  const gstRate = readProjectGstRate(project);
+  const gstExempt = gstRate === 0;
   const planFields = {
     planSource: servicePlan ? "service" : String(project?.paymentPlanVersion || "v1"),
     servicePlan,
     planSummary: servicePlan ? describePaymentPlan(servicePlan) : null,
+    ...(gstExempt ? { gstExempt: true, gstReason: readProjectGstSnapshot(project)?.reason || "export" } : {}),
   };
 
   if (isSubadminBypassed) {
     return {
       totalAmount,
       baseTotalAmount: totalAmount,
-      gstRate: GST_RATE,
-      gstTotalAmount: Math.round(totalAmount * GST_RATE),
-      totalAmountWithGst: totalAmount + Math.round(totalAmount * GST_RATE),
+      gstRate,
+      gstTotalAmount: Math.round(totalAmount * gstRate),
+      totalAmountWithGst: totalAmount + Math.round(totalAmount * gstRate),
       paidAmount: totalAmount,
       paidBaseAmount: totalAmount,
-      paidGstAmount: Math.round(totalAmount * GST_RATE),
-      paidTotalWithGst: totalAmount + Math.round(totalAmount * GST_RATE),
+      paidGstAmount: Math.round(totalAmount * gstRate),
+      paidTotalWithGst: totalAmount + Math.round(totalAmount * gstRate),
       remainingAmount: 0,
       remainingBaseAmount: 0,
       remainingGstAmount: 0,
@@ -400,7 +413,7 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
 
   const installments = INSTALLMENT_DEFINITIONS.map((definition, index) => {
     const amount = installmentAmounts[index] || 0;
-    const gstAmount = Math.round(amount * GST_RATE);
+    const gstAmount = Math.round(amount * gstRate);
     const totalWithGst = amount + gstAmount;
     cumulativeAmount += amount;
 
@@ -417,13 +430,13 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
       ...definition,
       amount,
       baseAmount: amount,
-      gstRate: GST_RATE,
+      gstRate,
       gstAmount,
       totalWithGst,
       totalPayable: totalWithGst,
       cumulativeAmount,
       cumulativeBaseAmount: cumulativeAmount,
-      cumulativeTotalWithGst: cumulativeAmount + Math.round(cumulativeAmount * GST_RATE),
+      cumulativeTotalWithGst: cumulativeAmount + Math.round(cumulativeAmount * gstRate),
       remainingAfterPayment: Math.max(0, totalAmount - cumulativeAmount),
       phaseGateReached,
       status,
@@ -436,17 +449,17 @@ export const resolveProjectPaymentPlan = (project, options = {}) => {
   const nextUnpaidInstallment =
     installments.find((installment) => !installment.isPaid) || null;
 
-  const gstTotalAmount = Math.round(totalAmount * GST_RATE);
+  const gstTotalAmount = Math.round(totalAmount * gstRate);
   const totalAmountWithGst = totalAmount + gstTotalAmount;
-  const paidGstAmount = Math.round(paidAmount * GST_RATE);
+  const paidGstAmount = Math.round(paidAmount * gstRate);
   const paidTotalWithGst = paidAmount + paidGstAmount;
-  const remainingGstAmount = Math.round(remainingAmount * GST_RATE);
+  const remainingGstAmount = Math.round(remainingAmount * gstRate);
   const remainingTotalWithGst = remainingAmount + remainingGstAmount;
 
   return {
     totalAmount,
     baseTotalAmount: totalAmount,
-    gstRate: GST_RATE,
+    gstRate,
     gstTotalAmount,
     totalAmountWithGst,
     paidAmount,

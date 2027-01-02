@@ -604,3 +604,61 @@ test("shared change, automatic with no free PM: only recorded", async () => {
   assert.equal(notes.length, 0);
   assert.equal(audits(db).length, 1);
 });
+
+// ------------------------------------------------------------------ round 8 (P2): who is told, and the alert email
+
+test("shared change (round 8): client and expert off → only the new manager is told; the chat note stays", async () => {
+  const { db, service, notes, emails } = setup();
+  projectRow(db).managerId = "pmB";
+  const result = await service.applyManagerChange({
+    projectId: "p1",
+    fromManagerId: "pmA",
+    toManagerId: "pmB",
+    actorId: "admin1",
+    reason: "Bulk move",
+    source: MANAGER_CHANGE_SOURCE.ADMIN,
+    waitForNotices: true,
+    notifyClientAndExpert: false,
+  });
+  assert.equal(notes.filter((note) => note.userId === "client1" || note.userId === "exp1").length, 0, "no notice to the client or the expert");
+  assert.ok(notes.some((note) => note.userId === "pmB"), "the new manager gets the in-app handover");
+  assert.equal(emails.length, 1, "the handover email still goes out");
+  assert.equal(result.notified.newPm, true);
+  assert.equal(db.tables.chatMessage.length, 1, "the one-line note in the project chat is the record of the change");
+});
+
+test("shared change (round 8): new manager off and client and expert off → nobody is messaged", async () => {
+  const { db, service, notes, emails } = setup();
+  projectRow(db).managerId = "pmB";
+  const result = await service.applyManagerChange({
+    projectId: "p1",
+    fromManagerId: "pmA",
+    toManagerId: "pmB",
+    actorId: "admin1",
+    reason: "Bulk move",
+    waitForNotices: true,
+    notifyNewManager: false,
+    notifyClientAndExpert: false,
+  });
+  assert.equal(notes.length, 0);
+  assert.equal(emails.length, 0);
+  assert.equal(result.notified.newPm, false);
+  assert.equal(aiRow(db).humanPmId, "pmB", "the change itself is made");
+});
+
+test("shared change (round 8): background notices report who is being told", async () => {
+  const { db, service } = setup();
+  projectRow(db).managerId = "pmB";
+  const result = await service.applyManagerChange({ projectId: "p1", fromManagerId: "pmA", toManagerId: "pmB", actorId: "admin1", reason: "Bulk move", notifyClientAndExpert: false });
+  assert.deepEqual(result.notified, { newPm: true, client: false, expert: false });
+  await result.noticesDone;
+});
+
+test("handover (round 8): the email goes to the manager's alert email when an admin set one", async () => {
+  const data = seed();
+  data.user = data.user.map((row) => (row.id === "pmB" ? { ...row, alertEmail: "Alerts.PmB@example.test" } : row));
+  const { db, service, emails } = setup({ data });
+  projectRow(db).managerId = "pmB";
+  await service.applyManagerChange({ projectId: "p1", fromManagerId: "pmA", toManagerId: "pmB", actorId: "admin1", reason: "Cover", waitForNotices: true });
+  assert.equal(emails[0].to, "alerts.pmb@example.test");
+});

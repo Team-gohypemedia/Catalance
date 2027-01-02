@@ -7,15 +7,65 @@
 //   GET  /            → { data: { value, defaults, limits, isDefault, updatedAt, deliveredCount, history } }
 //   PUT  /            { value, note? } → same shape            (400 { message, errors } on bad input)
 //   POST /restore     { versionId }    → same shape
+//
+// round 8 (W1): contact and business details, page switches and the five legal pages
+// (modules/site-content/site-info.js + site-setting-store.js), each with Save, History and Restore.
+// Public (same router, cached 60 s, public fields only):
+//   GET  /site-info         → { data: { businessName, gstin, address, email, whatsappNumber, callNumber, hours,
+//                                        marketplacePublic, campusPublic } }
+//   GET  /legal/:slug       → { data: { slug, title, lastUpdated, sections: [{ heading, body }],
+//                                        business: { businessName, gstin, address, email } } }   (404 for other slugs)
+// Admin (same admin router):
+//   GET  /settings/:name            → { data: { name, value, defaults, limits, isDefault, updatedAt, history } }
+//   PUT  /settings/:name            { value, note? } → same shape       (400 { message, errors } on bad input)
+//   POST /settings/:name/restore    { versionId }    → same shape
+//   name = business | switches | legal-terms | legal-privacy | legal-refund | legal-fees | legal-security
 
 import { Router } from "express";
 import { SiteContentError, getSiteContentStore, toPublicSiteContent } from "../modules/site-content/site-content.js";
 import { countDeliveredProjects } from "../modules/site-content/delivered-count.js";
+// round 8 (W1)
+import { isLegalPageSlug, toPublicLegalPage, toPublicSiteInfo } from "../modules/site-content/site-info.js";
+import {
+  SITE_SETTING_LIMITS,
+  SiteSettingError,
+  getSiteSettingStore,
+  isSiteSettingName,
+  legalSettingName,
+} from "../modules/site-content/site-setting-store.js";
 
 const PUBLIC_MAX_AGE_SECONDS = 60;
 
-export const createPublicSiteContentRouter = ({ getStore = getSiteContentStore, countDelivered = countDeliveredProjects } = {}) => {
+export const createPublicSiteContentRouter = ({
+  getStore = getSiteContentStore,
+  countDelivered = countDeliveredProjects,
+  getSettingStore = getSiteSettingStore, // round 8 (W1)
+} = {}) => {
   const router = Router();
+
+  // round 8 (W1): contact details, page switches and legal pages. read() never throws; null = the defaults.
+  const readSetting = async (name) => {
+    try {
+      return await getSettingStore(name).read();
+    } catch {
+      return null;
+    }
+  };
+
+  router.get("/site-info", async (_req, res) => {
+    const [business, switches] = await Promise.all([readSetting("business"), readSetting("switches")]);
+    res.set("Cache-Control", `public, max-age=${PUBLIC_MAX_AGE_SECONDS}`);
+    res.json({ data: toPublicSiteInfo(business, switches) });
+  });
+
+  router.get("/legal/:slug", async (req, res) => {
+    const slug = String(req.params.slug || "").trim().toLowerCase();
+    if (!isLegalPageSlug(slug)) return res.status(404).json({ message: "That page does not exist." });
+    const [page, business] = await Promise.all([readSetting(legalSettingName(slug)), readSetting("business")]);
+    res.set("Cache-Control", `public, max-age=${PUBLIC_MAX_AGE_SECONDS}`);
+    return res.json({ data: toPublicLegalPage(slug, page, business) });
+  });
+
   router.get("/", async (_req, res) => {
     let value = null;
     try {
@@ -37,7 +87,11 @@ export const createPublicSiteContentRouter = ({ getStore = getSiteContentStore, 
   return router;
 };
 
-export const createAdminSiteContentRouter = ({ getStore = getSiteContentStore, countDelivered = countDeliveredProjects } = {}) => {
+export const createAdminSiteContentRouter = ({
+  getStore = getSiteContentStore,
+  countDelivered = countDeliveredProjects,
+  getSettingStore = getSiteSettingStore, // round 8 (W1)
+} = {}) => {
   const router = Router();
   const userIdOf = (req) => req.user?.sub || req.user?.id || null;
 
@@ -57,7 +111,7 @@ export const createAdminSiteContentRouter = ({ getStore = getSiteContentStore, c
     try {
       await work(req, res);
     } catch (error) {
-      if (error instanceof SiteContentError) {
+      if (error instanceof SiteContentError || error instanceof SiteSettingError) {
         return res.status(error.statusCode || 400).json({ message: error.message, errors: error.errors || [] });
       }
       console.error("[admin-site-content]", error?.message || error);
@@ -82,6 +136,45 @@ export const createAdminSiteContentRouter = ({ getStore = getSiteContentStore, c
       const store = getStore();
       await store.restore(req.body?.versionId, { userId: userIdOf(req) });
       await respond(res, store);
+    }),
+  );
+
+  // round 8 (W1): contact and business details, page switches, legal pages.
+  const settingStoreOf = (req) => {
+    const name = String(req.params.name || "");
+    if (!isSiteSettingName(name)) throw new SiteSettingError("That website setting does not exist.", 404);
+    return { name, store: getSettingStore(name) };
+  };
+
+  const respondSetting = async (res, name, store) => {
+    const [state, history] = await Promise.all([store.get(), store.history({ limit: 20 }).catch(() => [])]);
+    res.set("Cache-Control", "no-store");
+    res.json({ data: { name, ...state, limits: SITE_SETTING_LIMITS, history } });
+  };
+
+  router.get(
+    "/settings/:name",
+    handle(async (req, res) => {
+      const { name, store } = settingStoreOf(req);
+      await respondSetting(res, name, store);
+    }),
+  );
+
+  router.put(
+    "/settings/:name",
+    handle(async (req, res) => {
+      const { name, store } = settingStoreOf(req);
+      await store.set(req.body?.value, { userId: userIdOf(req), note: req.body?.note });
+      await respondSetting(res, name, store);
+    }),
+  );
+
+  router.post(
+    "/settings/:name/restore",
+    handle(async (req, res) => {
+      const { name, store } = settingStoreOf(req);
+      await store.restore(req.body?.versionId, { userId: userIdOf(req) });
+      await respondSetting(res, name, store);
     }),
   );
 

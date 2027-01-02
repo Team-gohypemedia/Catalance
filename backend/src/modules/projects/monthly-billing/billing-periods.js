@@ -74,16 +74,16 @@ export const readProjectBilling = (project) => {
 export const isMonthlyBillingProject = (project) => Boolean(readProjectBilling(project));
 
 /** Base, GST (18%, same rounding as every payment) and total of a monthly fee, in rupees. */
-export const periodAmounts = (base) => {
+export const periodAmounts = (base, rateOrProject = undefined) => {
   const amount = Math.max(0, Math.round(Number(base) || 0));
-  const gstAmount = gstFor(amount);
+  const gstAmount = gstFor(amount, rateOrProject); // round 8 (B4): a rate or a project (0 for an export project); left out = 18%
   return { amount, gstAmount, totalAmount: amount + gstAmount };
 };
 
 /** The row to create for month `periodNumber` starting `startsOn` (30 days long). */
-export const periodDraft = ({ projectId, periodNumber, startsOn, base }) => {
+export const periodDraft = ({ projectId, periodNumber, startsOn, base, gstRate = undefined }) => {
   const start = toDate(startsOn);
-  const { amount, gstAmount } = periodAmounts(base);
+  const { amount, gstAmount } = periodAmounts(base, gstRate); // round 8 (B4): the project's rate
   return {
     projectId: String(projectId),
     periodNumber: Math.trunc(Number(periodNumber)),

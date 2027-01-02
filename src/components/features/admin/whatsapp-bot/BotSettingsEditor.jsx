@@ -279,7 +279,7 @@ export default function BotSettingsEditor({ settings, defaults, services = [], s
           <SettingRow
             id="show-price-range"
             title="Show the price range in the first reply"
-            description='Once the service is known, the first reply starts with its price range and usual time from Sales Bot → Price table ("Price first" text in Messages). Off: the range comes later.'
+            description='Once the service is known, the first reply starts with its price range and usual time from Sales Bot → Price table ("Price first" text in Messages). Only for a new lead asking about a service, and only once: never for a complaint, an expert or a client with a live project. Off: the range comes later.'
             checked={settings.questions.showPriceRange !== false}
             onChange={(showPriceRange) => set("questions", { showPriceRange })}
           />
@@ -419,6 +419,33 @@ export default function BotSettingsEditor({ settings, defaults, services = [], s
               })}
             </ul>
           )}
+        </CardContent>
+      </Card>
+
+      {/* ------------------------------------------------ round 8 (B1): a number with a live project */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg">When a number with a live project writes</CardTitle>
+          <CardDescription>
+            A client with a paid or running project, or the expert hired on one, never gets a sales reply or a price. They get a short reply with Talk to a human and
+            Open project. If they ask for a new service, the bot asks: About my project or New project.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="divide-y">
+          <SettingRow
+            id="live-to-chat"
+            title="Send the message to the project chat"
+            description='The message is saved in the project chat as "[via WhatsApp] ...", so the team and the AI PM can read it there.'
+            checked={(settings.liveProject || defaults.liveProject || {}).toChat !== false}
+            onChange={(toChat) => setValue("liveProject", { ...(settings.liveProject || defaults.liveProject || {}), toChat })}
+          />
+          <SettingRow
+            id="live-email-manager"
+            title="Email the project manager"
+            description="The project's manager gets an email with the message and a link to the project. Repeats are merged as set in Admin → Emails."
+            checked={(settings.liveProject || defaults.liveProject || {}).emailManager !== false}
+            onChange={(emailManager) => setValue("liveProject", { ...(settings.liveProject || defaults.liveProject || {}), emailManager })}
+          />
         </CardContent>
       </Card>
 

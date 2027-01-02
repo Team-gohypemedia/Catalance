@@ -42,6 +42,7 @@ import { toast } from "sonner";
 
 import AdminLayout from "./AdminLayout";
 import { AdminTopBar } from "./AdminTopBar";
+import AdminPageSeo from "./AdminPageSeo"; // round 8 (W2)
 import BlogMarkdown from "@/components/blog/BlogMarkdown";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -146,7 +147,7 @@ const parseAuthResponse = async (response, fallbackMessage) => {
 
 const AdminBlogs = () => {
   const { user, authFetch } = useAuth();
-  const [activeTab, setActiveTab] = useState("blogs"); // "blogs" | "seo-team"
+  const [activeTab, setActiveTab] = useState("blogs"); // "blogs" | "seo-team" | "page-titles"
   const [blogs, setBlogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -623,6 +624,16 @@ const AdminBlogs = () => {
                 <Newspaper className="h-3.5 w-3.5" />
                 All Articles ({blogs.length})
               </Button>
+              {/* round 8 (W2): browser title and description of every public page */}
+              <Button
+                variant={activeTab === "page-titles" ? "default" : "outline"}
+                size="sm"
+                className="rounded-full text-xs font-semibold gap-1.5"
+                onClick={() => setActiveTab("page-titles")}
+              >
+                <Globe className="h-3.5 w-3.5" />
+                Page titles
+              </Button>
               {isSuperAdmin && (
                 <Button
                   variant={activeTab === "seo-team" ? "default" : "outline"}
@@ -861,6 +872,8 @@ const AdminBlogs = () => {
               )}
             </div>
           )}
+
+          {activeTab === "page-titles" && <AdminPageSeo />}
 
           {/* TAB 2: SEO TEAM LOGINS & PASSWORDS */}
           {activeTab === "seo-team" && (

@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState } from "react";
+import { Fragment, useRef, useEffect, useState } from "react"; // round 8 (browser): Fragment
 import { useGSAP } from "@gsap/react";
 import gsap from "gsap";
 import ArrowUpRight from "lucide-react/dist/esm/icons/arrow-up-right";
@@ -7,6 +7,9 @@ import SeoMeta from "@/components/common/SeoMeta";
 import { SEO_DATA } from "@/shared/lib/seo-config";
 import { submitContactInquiry } from "@/shared/lib/api-client";
 import { indiaPaths } from "./india_svg_paths";
+// round 8 (W1): contact details from Admin → Website content → Contact and business.
+import { useSiteInfo } from "@/shared/hooks/use-site-info";
+import { formatPhoneDisplay, mailtoHref, telHref, whatsappHref } from "@/shared/lib/site-info";
 
 const cities = [
   // Tier 1 Cities
@@ -54,6 +57,7 @@ const Contact = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedFilter, setSelectedFilter] = useState("all");
   const [hoveredCity, setHoveredCity] = useState(null);
+  const { info: siteInfo } = useSiteInfo(); // round 8 (W1)
 
   // Detect actual theme
   useEffect(() => {
@@ -241,7 +245,7 @@ const Contact = () => {
               <div className="mt-8 sm:mt-0 sm:absolute sm:bottom-6 sm:right-12 flex gap-3 justify-end">
                 {[
                   {
-                    href: "https://wa.me/917056063693",
+                    href: whatsappHref(siteInfo.whatsappNumber), // round 8 (W1)
                     label: "WhatsApp",
                     icon: (props) => (
                       <svg viewBox="0 0 24 24" {...props}>
@@ -297,11 +301,12 @@ const Contact = () => {
         {/* 2. Contact Grid (5 horizontal cards) */}
         <div className="w-full grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 md:gap-4">
           {[
-            { title: "Address", value: "New Delhi, India", link: null },
-            { title: "You Can Email Here", value: "support@catalance.in", link: "mailto:support@catalance.in" },
-            { title: "Call us on", value: "+91 7056063693", link: "tel:+917056063693" },
-            { title: "WhatsApp Us", value: "+91 7056063693", link: "https://wa.me/917056063693" },
-            { title: "Working Hours", value: "10:00 am - 6:00 pm", link: null },
+            // round 8 (W1): from Admin → Website content (business name and full address, email, call, WhatsApp, hours)
+            { title: "Address", value: `${siteInfo.businessName}, ${siteInfo.address}`, link: null, wrap: true },
+            { title: "You Can Email Here", value: siteInfo.email, link: mailtoHref(siteInfo.email) },
+            { title: "Call us on", value: formatPhoneDisplay(siteInfo.callNumber), link: telHref(siteInfo.callNumber) },
+            { title: "WhatsApp Us", value: formatPhoneDisplay(siteInfo.whatsappNumber), link: whatsappHref(siteInfo.whatsappNumber) },
+            { title: "Working Hours", value: siteInfo.hours, link: null, wrap: true },
           ].map((item, idx) => {
             const CardElement = item.link ? "a" : "div";
             const extraProps = item.link
@@ -321,8 +326,8 @@ const Contact = () => {
               >
                 <div className="flex flex-col gap-1 overflow-hidden pr-8 sm:pr-2 text-left">
                   <span className={`text-[9px] sm:text-[11px] md:text-xs uppercase tracking-wider font-semibold ${mutedText}`}>{item.title}</span>
-                  <span className={`text-[11px] sm:text-sm md:text-base font-bold truncate transition-colors ${item.link ? `${textColor} group-hover:opacity-70` : ""}`}>
-                    {item.value}
+                  <span className={`text-[11px] sm:text-sm md:text-base font-bold whitespace-normal [overflow-wrap:anywhere] transition-colors ${item.link ? `${textColor} group-hover:opacity-70` : ""}`}>{/* round 8 (browser): every value wraps, nothing is cut off (the email breaks before "@") */}
+                    {String(item.value).split(/(?=@)/).map((part, i) => <Fragment key={i}>{i ? <wbr /> : null}{part}</Fragment>)}
                   </span>
                 </div>
                 <div className={`absolute top-3 right-3 sm:relative sm:top-auto sm:right-auto w-6 h-6 sm:w-8 sm:h-8 shrink-0 rounded-full flex items-center justify-center bg-neutral-900 text-white dark:bg-white dark:text-black transition-transform group-hover:scale-110`}>
@@ -406,7 +411,7 @@ const Contact = () => {
                 </div>
                 
                 <p className={`text-sm md:text-base leading-relaxed ${mutedText}`}>
-                    Catalance spans a distributed network across all major Tier 1 hubs and fast-growing Tier 2 cities in India. Our support is available round-the-clock, bringing localized project coordination and elite talent to your operations.
+                    Catalance spans a distributed network across all major Tier 1 hubs and fast-growing Tier 2 cities in India. Our team is available {siteInfo.hours}, bringing project coordination and expert talent to your work.{/* round 8 (W1): was "round-the-clock" */}
                 </p>
 
                 {/* Quick Stats Grid */}
@@ -416,8 +421,9 @@ const Contact = () => {
                         <div className={`text-xs ${mutedText} mt-1`}>National Coverage</div>
                     </div>
                     <div className={`p-4 rounded-xl border ${borderColor} ${cardBg}`}>
-                        <div className={`text-xl md:text-2xl font-extrabold ${textColor}`}>24/7</div>
-                        <div className={`text-xs ${mutedText} mt-1`}>Client Support</div>
+                        {/* round 8 (W1): the real support hours instead of "24/7" */}
+                        <div className={`text-sm md:text-base font-extrabold ${textColor}`}>{siteInfo.hours}</div>
+                        <div className={`text-xs ${mutedText} mt-1`}>Support hours</div>
                     </div>
                 </div>
 

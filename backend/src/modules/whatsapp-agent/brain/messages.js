@@ -17,6 +17,7 @@
 // gets English where a Hinglish text exists.
 
 import { TRANSLATIONS } from "./messages-i18n.js";
+import { singleGstPlus } from "../plain-words.js"; // round 8 (B1)
 import { SALES_MESSAGE_GROUPS, SALES_MESSAGES, SALES_TRANSLATIONS } from "../sales/sales-messages.js";
 
 /** WhatsApp's own limits per kind of text (characters). Bodies leave room for what the bot adds. */
@@ -61,12 +62,16 @@ export const MESSAGE_GROUPS = Object.freeze([
   { id: "quote", title: "Price and Accept", description: "The one price after the questions (from Admin → Sales Bot → Prices and the client's budget), the Accept button, the reply when the client says the price is high, and the payment message after Accept. The order of these steps is in the Sales flow tab." },
   { id: "proposal", title: "Proposal options", description: "The two priced options on the proposal card (prices and what's included come from Admin → Sales Bot → Prices), the payment plan, change rounds and the 48-hour refund." },
   { id: "pay", title: "Payment step", description: "After the client picks an option: the 20% advance and its payment link (sent by the Sales Bot), or the website when WhatsApp cannot take the payment." },
+  // round 8 (B4)
+  { id: "international", title: "Clients outside India", description: "For a client outside India: prices in their currency (the rates are in Admin → WhatsApp Sales Bot → International clients), the no GST note, and the answers about paying from abroad. They always pay in Indian rupees." },
   ...SALES_MESSAGE_GROUPS,
   { id: "experts", title: "Finding experts", description: "Expert matches, expert cards and sending the proposal." },
   { id: "projects", title: "My projects", description: "The client's project list and project card." },
   { id: "expert_side", title: "Expert side", description: "What experts (freelancers) see: job offers, accept and decline." },
   { id: "updates", title: "Updates to clients", description: "Sent to the client when an expert answers." },
   { id: "team", title: "Talk to a human", description: "When someone asks for a person." },
+  // round 8 (B1)
+  { id: "live", title: "Clients with a live project", description: "When a client (or the hired expert) of a running project writes: the message goes to the project chat and the project manager is told (Settings → When a number with a live project writes). Never a price." },
   { id: "links", title: "Website links", description: "The sign-in link to the website." },
   { id: "other", title: "Other messages", description: "Common buttons, voice notes, errors." },
   { id: "labels", title: "Words in summaries", description: "Short words used in project, proposal and job-offer summaries." },
@@ -193,6 +198,8 @@ const CATALOG = [
   m("review.budget_note", "review", "line", "Under a recommended budget", "That's the budget we recommend for this work. Have a different budget in mind? Just type it (for example \"budget 15000\")."),
   m("summary.service", "review", "line", "Summary: the service and the features named", "*{service}*: {features}", { vars: ["service", "features"], hint: "The first line of the short summary (at most 4 lines). {features} is every feature the client named, comma separated." }),
   m("summary.service_only", "review", "line", "Summary: the service (no features named)", "*{service}*", { vars: ["service"] }),
+  // round 8 (B3, 3.5): the price card's first line is the project's clean name, never the raw answers.
+  m("summary.title", "review", "line", "Price card: the project's name (first line)", "*{title}*", { vars: ["title"], hint: "The first line of the price card. {title} is the project's name, the same as on the proposal: the business name, else the business type, with the service (for example Website Development for Smile Studio Dental). What the client asked for is listed under What's included." }),
   m("summary.price", "review", "line", "Summary: the price range", "Price: {range} + {gst}% GST", { vars: ["range", "gst"], hint: "{range} comes from the price table row of this work." }),
   m("summary.timeline", "review", "line", "Summary: the timeline", "Timeline: {timeline}", { vars: ["timeline"], hint: "The client's timeline, else the price table's usual time. Never \"To be discussed\"." }),
   m("summary.budget", "review", "line", "Summary: the budget the client named", "Your budget: {budget}", { vars: ["budget"], hint: "Only when the client named an amount themselves." }),
@@ -215,6 +222,25 @@ const CATALOG = [
   m("quote.btn_android", "quote", "button", "Button: Android", "Android"),
   m("quote.btn_iphone", "quote", "button", "Button: iPhone", "iPhone"),
   m("quote.btn_both", "quote", "button", "Button: both phones", "Both"),
+  // round 8 (W3): the website chat (Cata on the site) shows the same price card, then the proposal after Accept.
+  m("quote.web_accept_note", "quote", "line", "Website chat: asks to accept the price", "Tap Accept to get your proposal with this price.", { vars: ["price"], hint: "The last line of the price card in the website chat (Cata). The proposal is written after Accept, with this price." }),
+  m("quote.web_still", "quote", "line", "Website chat: the price after an answer", "Your price is still {price} + {gst}% GST. Tap Accept when you're ready, or talk to a human.", { vars: ["price", "gst"], hint: "In the website chat, after Cata answers a question at the price card. The Accept button follows." }),
+  m("quote.web_human", "quote", "body", "Website chat: the client asks for a person", "Sure. Tap Help at the top to chat with our team on WhatsApp. Or tap Accept to get your proposal now.", { hint: "In the website chat, when the client types that they want a person at the price card." }),
+  m("quote.web_retry", "quote", "line", "Website chat: the proposal could not be written", "I could not write your proposal just now. Please tap Accept again in a moment.", { hint: "In the website chat, when writing the proposal fails after Accept. The price card's buttons follow." }),
+  // round 8 (B2): several services in one message, a question or a discount ask at the price, Premium.
+  m("quote.multi_intro", "quote", "body", "Several services asked for at once", "You asked for {count} services: {services}. We'll price them one by one, each with its own price and Accept. First: *{first}*.", { vars: ["count", "services", "first"], hint: "Sent when one message asks for several services (\"Website, Instagram and a logo\"). The first service's questions follow; the others are offered after its Accept." }),
+  m("quote.multi_budget", "quote", "line", "A total budget for several services", "Your total budget of {total} is shared between them by their usual prices.", { vars: ["total"], hint: "Under the message above when the client gave one total budget. Each service gets a share, never the whole total." }),
+  m("quote.budget_share", "quote", "line", "On the price: this service's share of the budget", "Your total budget of {total} is for all {count} services. About {share} of it is for this one.", { vars: ["total", "count", "share"], hint: "On the price card of one of several services asked for together, when the client gave one total budget." }),
+  m("quote.multi_next", "quote", "line", "On the price: the services that come next", "After this: {services}, each with its own price.", { vars: ["services"], hint: "On the price card of one of several services asked for together." }),
+  m("quote.multi_offer", "quote", "body", "After Accept: the next service", "Next: *{service}*. Shall I work out its price now?", { vars: ["service"], hint: "Sent after the Accept of one of several services asked for together (after the payment link)." }),
+  m("quote.btn_next", "quote", "button", "Button: price the next service", "Yes, next one"),
+  m("quote.btn_later", "quote", "button", "Button: the next service later", "Not now"),
+  m("quote.multi_later", "quote", "line", "The next service later", "Sure. Type *next* any time and I'll price *{service}*.", { vars: ["service"] }),
+  m("quote.counter_no", "quote", "line", "The client asks for a lower figure than we can do", "We can't do this work for {budget}.", { vars: ["budget"], hint: "On top of the smaller start (or \"this is already the smallest version\") when the client asks for a price lower than even the smaller start." }),
+  m("quote.premium", "quote", "body", "The client wants a bigger version (Premium)", "Want the bigger version? *Premium*: {premium_price} + {gst}% GST, with {premium_includes}.\n\nOr keep your current price of {price}.", { vars: ["price", "premium_price", "premium_includes", "gst"], hint: "Sent at the price when the client asks for more, bigger or the best version. {premium_price} and {premium_includes} come from the row's Premium in Admin → Sales Bot → Prices. Its own Accept button follows." }),
+  m("quote.no_premium", "quote", "body", "A bigger version, and the row has no Premium", "A bigger version of this work is planned by our manager. Tap *Talk to a human* and they'll prepare it for you. Or keep your current price of {price}.", { vars: ["price"], hint: "When the client asks for more and the price row has no Premium price." }),
+  m("quote.ask_team", "quote", "line", "A question at the price the bot can't answer", "Our team can answer that. Tap *Talk to a human*, or see your price below.", { hint: "On top of the price card again when a question at the price has no answer in the team's knowledge (or the AI is off)." }),
+  m("quote.budget_noted", "quote", "line", "The AI noted a budget (instead of agreeing to it)", "Noted. I'll check it against our prices and show you the price that fits.", { hint: "Replaces an AI sentence like \"we can work with that\": only the price shows whether a budget fits." }),
   m("proposal.ready_line", "quote", "line", "The proposal is ready", "Your proposal *{project}* is ready and saved in your Catalance account.", { vars: ["project"], hint: "Sent after Accept, with the payment message. The Sales flow tab can replace it." }),
   m("proposal.btn_view", "quote", "button", "Button: view the proposal", "View proposal"),
   m("proposal.md_price_heading", "quote", "label", "Website proposal: price heading", "Price", { hint: "The heading of the price on the proposal page on the website (English)." }),
@@ -241,6 +267,20 @@ const CATALOG = [
   // ------------------------------------------------------------ payment step
   m("pay.intro", "pay", "body", "With the 20% payment link", "You chose *{option}*: {price} + {gst}% GST.\nTo start, pay the 20% advance: *{advance}* (with GST).\n\nOnce you pay the 20% advance, we'll show you the top experts for your budget and requirement. If we can't assign an expert within 48 hours, you get a full refund.", { vars: ["option", "price", "gst", "advance"], hint: "Sent above the payment link. {advance} is 20% of the price plus GST on it, the amount the link charges. Keep the 48-hour sentence: it is the written refund promise." }),
   m("pay.preview", "pay", "line", "Preview only: where the link goes", "(Preview) The 20% payment link is sent here.", { hint: "Shown only in the admin preview, which never sends a real payment link." }),
+  // ------------------------------------------------------------ round 8 (B4): clients outside India
+  m("intl.amount", "international", "line", "A price in the client's currency", "{local} ({inr})", { vars: ["local", "inr"], hint: "Every rupee price a client outside India sees (the price, the advance, a range): {local} is the amount in their currency at your rate, {inr} the rupee amount they pay. Only when their currency has a rate." }),
+  m("intl.rate_note", "international", "line", "First price in their currency: the rate note", "Prices in {currency} use our rate. You pay in Indian rupees (₹).", { vars: ["currency"], hint: "Added once per chat, under the first message that shows their currency." }),
+  m("intl.pay_note_card", "international", "line", "Under the payment link: international cards on", "You pay in Indian rupees (₹). International cards work, and your bank converts the amount.", { hint: "When \"International cards are on in Razorpay\" is on." }),
+  m("intl.pay_note_help", "international", "line", "Under the payment link: international cards off", "You pay in Indian rupees (₹). If your card does not work, reply *human* and our team will help you pay.", { hint: "When \"International cards are on in Razorpay\" is off." }),
+  m("intl.no_gst", "international", "line", "No GST note", "No GST: export of services.", { hint: "Replaces the GST words for a client outside India while \"No GST for clients outside India\" is on." }),
+  m("intl.answer_currency", "international", "body", "Answer: can I pay in my currency? (rate set)", "Yes. I show your price in {currency} at our rate: 1 {currency} = {rate}. The payment itself is in Indian rupees (₹), and your bank converts it.", { vars: ["currency", "rate"], hint: "{currency} is the currency they asked about, {rate} your rate for it (e.g. ₹22.7)." }),
+  m("intl.answer_currency_inr", "international", "body", "Answer: can I pay in my currency? (no rate)", "Our prices and payments are in Indian rupees (₹). When you pay, your bank converts the amount to {currency}.", { vars: ["currency"], hint: "When their currency has no rate." }),
+  m("intl.answer_card_on", "international", "body", "Answer: can I pay by international card? (on)", "Yes, you can pay by international card. The amount is charged in Indian rupees (₹), and your bank converts it."),
+  m("intl.answer_card_off", "international", "body", "Answer: can I pay by international card? (off)", "International cards are not switched on for online payment yet. Tap the button below to talk to our team, and they will help you pay.", { hint: "Sent with a Talk to a human button." }),
+  m("intl.answer_gst", "international", "body", "Answer: is there GST? (client outside India, no GST)", "No GST is added for clients outside India. It is an export of services."),
+  m("intl.your_currency", "international", "label", "Words for an unknown currency", "your currency"),
+  m("intl.receipt_no_gst", "international", "line", "Receipt email: the amount without GST", "{base} ({pct}% of the price). No GST: export of services.", { vars: ["base", "pct"], hint: "The receipt line of a payment made without GST." }),
+
   m("pay.website", "pay", "body", "Payment on the website instead", "Your proposal *{project}* is saved. To pay the 20% advance and continue, open it on the website, or talk to our team.", { vars: ["project"], hint: "When WhatsApp cannot take the payment (the Sales Bot is off, or this number already has a paid project in progress)." }),
 
   // ------------------------------------------------------------ finding experts
@@ -338,6 +378,21 @@ const CATALOG = [
   m("other.no_ai", "other", "body", "A question the bot cannot answer (AI off)", "I can't look that up right now, but our team can answer it. Tap *Talk to a human*, or start a project:"),
   m("other.error", "other", "line", "Something went wrong", "Something went wrong on our side. Please try again in a moment."),
   m("other.which_project", "other", "body", "Which project an update is for", "Which project is this update for?", { hint: "When a client with more than one project sends an update for the project manager: the projects follow as buttons." }),
+  // ------------------------------------------------------------ round 8 (B1): a number with a live project
+  m("live.noted", "live", "body", "Message added to the project chat", "Thanks, I've added your message to the chat of *{project}*. Your project manager will reply to you soon.", { vars: ["project"], hint: "Sent when a client or expert of a running project writes (Settings → Send the message to the project chat is on). Buttons: Talk to a human and Open project." }),
+  m("live.told", "live", "body", "Project manager told (chat off)", "Thanks, I've told your project manager about your message on *{project}*. They will reply to you soon.", { vars: ["project"], hint: "Used when Send the message to the project chat is off and Email the project manager is on." }),
+  m("live.off", "live", "body", "Both switches off", "Thanks. For *{project}*, please write in the project chat on Catalance, or tap Talk to a human.", { vars: ["project"], hint: "Used when both switches in Settings → When a number with a live project writes are off." }),
+  m("live.pick", "live", "body", "Which project the message is about", "Which project is this about?", { hint: "A client with more than one running project: the projects follow as buttons." }),
+  m("live.ask_new", "live", "body", "About the project or a new one (one project)", "Is this about your project *{project}*, or is it a new project?", { vars: ["project"], hint: "A client with a running project asks for a service: they choose before anything else is sent." }),
+  m("live.ask_new_many", "live", "body", "About a project or a new one (several)", "Is this about one of your projects, or is it a new project?"),
+  m("live.btn_about", "live", "button", "Button: about my project", "About my project"),
+  m("live.btn_new", "live", "button", "Button: new project", "New project"),
+  m("live.btn_open", "live", "button", "Button: open the project", "Open project"),
+  m("live.open_body", "live", "body", "Above the project link", "Open *{project}* on Catalance:", { vars: ["project"] }),
+  m("live.gone", "live", "body", "The project is no longer running", "That project is not open here any more. Please write in the project chat on Catalance, or tap Talk to a human."),
+  m("live.type_again", "live", "line", "The message to send was lost", "Please type your message again."),
+  // round 8 (B1), senior's 2 Jan list 2.6: a new request while a price waits starts a new quote; the old one stays.
+  m("newquote.saved", "quote", "line", "A new request while a price waits", "Your price for *{service}* ({price}) is saved. You can still tap Accept on it above.", { vars: ["service", "price"], hint: "Sent when a client asks for a different service while a price with Accept is waiting. The new quote starts right after; the old Accept button still works." }),
   m("other.retry", "other", "body", "Error message (with a Retry button)", "Something went wrong. Tap Retry and I'll try again.", { hint: "Retry handles their last message again, once, within 15 minutes." }),
   m("other.btn_retry", "other", "button", "Button: retry", "Retry"),
   m("other.retry_failed", "other", "body", "Error message after Retry failed too", "Sorry, that didn't work again. Tap *Talk to a human* and our team will help, or type *menu* to start again."),
@@ -437,7 +492,8 @@ export const createTexts = (overrides = {}, lang = "en") => {
     if (vars && Object.prototype.hasOwnProperty.call(vars, "rounds") && !(Number(vars.rounds) > 0)) {
       return fillPlaceholders(template, { ...vars, rounds: lang === "hi" ? "असीमित" : "unlimited" });
     }
-    return fillPlaceholders(template, vars);
+    // round 8 (B1): "₹1 lakh+ + 18% GST" never goes out (plain-words.js singleGstPlus).
+    return singleGstPlus(fillPlaceholders(template, vars), lang);
   };
 };
 

@@ -7,13 +7,21 @@
 //
 //   arm(ctx)                     every timing check: remembers when the switch was turned on (or clears it)
 //   settle(ctx)                  no silence any more (the expert wrote): an open offer is closed (STALE)
-//   step(ctx, silence) → { clientSaidYes, status }
+//   step(ctx, silence) → { clientSaidYes, status, holdsTakeover }
 //       decisions.js expertSilenceLadder. After the hours: the client gets ONE matched expert's card on WhatsApp
 //       with [Switch] [Keep waiting] [Talk to a person]. An offer nobody answered within newExpertAcceptHours
-//       closes (EXPIRED). Lead decision: the takeover decision (event expert_silent) stays "AI only" only while
-//       the client said yes (Switch tapped: invite out, change under way or done); otherwise "AI only" becomes
-//       "AI and tell the manager" (the row stays open with one in-app notice), so a silent expert always
-//       reaches a person when the switch is off, the client has not said yes, or no expert is free.
+//       closes (EXPIRED).
+//       Round 8 (P1, senior's 4.2: "at 72 hours the AI still asks a person to take over instead of offering"):
+//       the offer REPLACES the takeover. holdsTakeover is true while the offer counts for this silence and has
+//       not ended without a yes: not due yet, with the client (OFFERED), or the client said yes (INVITED,
+//       SWITCHING, DONE). decisions.js then raises no takeover and sends the client no second note. The takeover
+//       follows (Rules, Who handles each event, "Expert silent for days") only after Keep waiting, Talk to a
+//       person, no answer in time, no matched expert free, or an offer that could not be sent. The round 5 lead
+//       rule ("AI only" on the takeover became "AI and tell the manager" until the client said yes) is gone:
+//       AI only is handled and logged (user's decision, 4.1).
+//       Root cause before round 8: the offer and the takeover were due at the same hour (72 by default) and
+//       ran in the same check, so the takeover (forced to "AI and tell the manager" because the client had not
+//       tapped yet) went out next to the offer; in the Test lab no expert finder was wired, so no offer at all.
 //   handleReply({ phone, userId, buttonId, text }) → { claimed, reply }
 //       the buttons (aipm_xo:<aiProjectId>:<choice>) or the typed words SWITCH / WAIT / PERSON (client) and
 //       ACCEPT / DECLINE (the offered expert). whatsapp-agent/index.js calls it before the AI PM bridge.
@@ -216,25 +224,35 @@ export const createExpertReplacement = (deps = {}) => {
       ok
         ? { id: offerId, sinceKey, status: OFFER_STATUS.OFFERED, candidateId: String(candidate.freelancerId), candidateName: clip(candidate.name, 80), triedIds, offeredAt: nowOf(ctx).toISOString(), saidYesAt: null, invitedAt: null, decidedAt: null, how: null }
         : { id: offerId, sinceKey, status: OFFER_STATUS.FAILED, candidateId: String(candidate.freelancerId), triedIds, saidYesAt: null, decidedAt: nowOf(ctx).toISOString(), how: result?.skipped || result?.status || "not_sent" },
-      ok ? `the expert is silent: the client was offered ${clip(candidate.name, 80)} (Rules: the AI offers a new expert)` : "the offer of a new expert could not be sent; the project manager is told (takeover decision)"
+      ok ? `the expert is silent: the client was offered ${clip(candidate.name, 80)} (Rules: the AI offers a new expert)` : "the offer of a new expert could not be sent; the takeover follows (Rules, Who handles each event)"
     );
     return ok;
   };
 
-  // The client said yes (tapped Switch) and the change is under way or done: only then may "AI only" on the
-  // takeover decision stay "AI only" (lead decision, round 5). Otherwise decisions.js makes it "ai_tell".
+  // The client said yes (tapped Switch) and the change is under way or done.
   const SAID_YES = new Set([OFFER_STATUS.INVITED, OFFER_STATUS.SWITCHING, OFFER_STATUS.DONE]);
-  const stateOf = (offer, silence) => ({
-    clientSaidYes: Boolean(offer?.saidYesAt) && offer.sinceKey === silence?.sinceKey && SAID_YES.has(offer.status),
-    status: offer && offer.sinceKey === silence?.sinceKey ? offer.status : null,
-  });
+  // round 8 (P1): the offer is with the client, or the client said yes: the takeover waits (decisions.js).
+  const HOLDS_TAKEOVER = new Set([OFFER_STATUS.OFFERED, ...SAID_YES]);
+  const stateOf = (offer, silence) => {
+    const mine = Boolean(offer) && offer.sinceKey === silence?.sinceKey;
+    return {
+      clientSaidYes: mine && Boolean(offer.saidYesAt) && SAID_YES.has(offer.status),
+      status: mine ? offer.status : null,
+      holdsTakeover: mine && HOLDS_TAKEOVER.has(offer.status),
+      // round 8 (P1): the client tapped Switch but the invite could not be sent, and was told "A Catalance project
+      // manager will look into it today" (expert.offer_failed_client): a promised person, so the takeover reaches one.
+      promisedPerson: mine && offer.status === OFFER_STATUS.FAILED && offer.how === "invite_not_sent",
+    };
+  };
 
   /**
-   * decisions.js expertSilenceLadder, after the silence is known → { clientSaidYes, status }. Sends the offer
-   * once the hours are reached and closes an offer nobody answered in time. Never throws for the offer.
+   * decisions.js expertSilenceLadder, after the silence is known → { clientSaidYes, status, holdsTakeover }.
+   * Sends the offer once the hours are reached and closes an offer nobody answered in time. Never throws for
+   * the offer. Round 8 (P1): holdsTakeover also while the offer counts for this silence but is not due yet, so
+   * the takeover never goes out before the client had the offer.
    */
   const step = async (ctx, silence) => {
-    const none = { clientSaidYes: false, status: null };
+    const none = { clientSaidYes: false, status: null, holdsTakeover: false };
     if (ctx.rules?.aiOffersNewExpert !== true || !silence?.since || !ctx.settings.expertOfferArmedAt) return none;
     // Only a silence that started after the switch was turned on.
     if (timeOf(silence.since) < timeOf(ctx.settings.expertOfferArmedAt)) return none;
@@ -244,17 +262,17 @@ export const createExpertReplacement = (deps = {}) => {
       if (isOpen(offer) && offer.status !== OFFER_STATUS.SWITCHING) {
         const from = timeOf(offer.status === OFFER_STATUS.INVITED ? offer.invitedAt : offer.offeredAt);
         if (from && nowOf(ctx).getTime() - from >= acceptMs) {
-          setOffer(ctx, { status: OFFER_STATUS.EXPIRED, decidedAt: nowOf(ctx).toISOString() }, `no answer within ${Math.round(acceptMs / HOUR_MS)} hours: the project manager is told (takeover decision)`);
+          setOffer(ctx, { status: OFFER_STATUS.EXPIRED, decidedAt: nowOf(ctx).toISOString() }, `no answer within ${Math.round(acceptMs / HOUR_MS)} hours: the takeover follows (Rules, Who handles each event)`);
         }
       }
       return stateOf(offerOf(ctx), silence);
     }
-    if (silence.hours < (Number(ctx.rules.newExpertOfferHours) || 72)) return none;
+    if (silence.hours < (Number(ctx.rules.newExpertOfferHours) || 72)) return { ...none, holdsTakeover: true }; // round 8 (P1): not due yet
     try {
       const [candidate] = await candidatesFor(ctx, []);
       const offerId = `${ctx.aiProject.id}-${silence.sinceKey}`;
       if (!candidate) {
-        setOffer(ctx, { id: offerId, sinceKey: silence.sinceKey, status: OFFER_STATUS.NO_CANDIDATE, decidedAt: nowOf(ctx).toISOString() }, "the expert is silent but no matched expert is free: the project manager is told (takeover decision)");
+        setOffer(ctx, { id: offerId, sinceKey: silence.sinceKey, status: OFFER_STATUS.NO_CANDIDATE, decidedAt: nowOf(ctx).toISOString() }, "the expert is silent but no matched expert is free: the takeover follows (Rules, Who handles each event)");
       } else {
         await offerTo(ctx, { candidate, offerId, sinceKey: silence.sinceKey, since: silence.since, triedIds: [String(candidate.freelancerId)] });
       }
@@ -350,7 +368,7 @@ export const createExpertReplacement = (deps = {}) => {
       if (choice === "switch") {
         const ok = await inviteCandidate(ctx, offer);
         if (!ok) {
-          setOffer(ctx, { status: OFFER_STATUS.FAILED, decidedAt: now, how: "invite_not_sent" }, "the invite to the offered expert could not be sent; the takeover decision follows as before");
+          setOffer(ctx, { status: OFFER_STATUS.FAILED, decidedAt: now, how: "invite_not_sent" }, "the invite to the offered expert could not be sent; the takeover follows (Rules, Who handles each event)");
           return { claimed: true, reply: ctx.t("expert.offer_failed_client", vars) };
         }
         setOffer(ctx, { status: OFFER_STATUS.INVITED, invitedAt: now, saidYesAt: now, how: "client_tap" }, `the client tapped Switch: ${offer.candidateName || "the offered expert"} was asked to join`);
@@ -359,7 +377,7 @@ export const createExpertReplacement = (deps = {}) => {
       if (choice === "decline") {
         setOffer(ctx, { status: OFFER_STATUS.FAILED, decidedAt: now, how: "declined" }, `${offer.candidateName || "the offered expert"} declined`);
         const next = await offerNext(ctx, { ...offer, status: OFFER_STATUS.FAILED });
-        if (!next) setOffer(ctx, { status: OFFER_STATUS.NO_CANDIDATE, decidedAt: now, how: "declined" }, "no other matched expert to offer: the takeover decision as before");
+        if (!next) setOffer(ctx, { status: OFFER_STATUS.NO_CANDIDATE, decidedAt: now, how: "declined" }, "no other matched expert to offer: the takeover follows (Rules, Who handles each event)");
         return { claimed: true, reply: ctx.t("expert.invite_declined_reply", { name: firstNameOf(user) }) };
       }
       // accept: the change itself runs after the lock (attachExpert takes the project's lock).
@@ -384,7 +402,7 @@ export const createExpertReplacement = (deps = {}) => {
       if (attachExpert) await attachExpert(projectId, freelancerId, { mode: "change", reason: "AI PM on the client's request", trigger: "ai_pm_expert_offer" });
     } catch (error) {
       status = OFFER_STATUS.FAILED;
-      why = `the expert could not be changed (${clip(error?.message || error, 200)}); the takeover decision follows as before`;
+      why = `the expert could not be changed (${clip(error?.message || error, 200)}); the takeover follows (Rules, Who handles each event)`;
       logger.error?.(`[AI PM] the expert change on the client's request failed on ${aiProjectId}:`, error?.message || error);
     }
     try {

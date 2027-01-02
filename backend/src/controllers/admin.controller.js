@@ -637,6 +637,22 @@ export const updateProjectManager = asyncHandler(async (req, res) => {
     },
   });
 
+  // round 8 (P2): a login email changed here gets the same audit note and notices (old and new address) as
+  // Admin → "Login and alert email" (modules/users/staff-emails.js). Best effort, in the background.
+  if (updateData.email && updateData.email !== existingManager.email) {
+    import("../modules/users/staff-emails.js")
+      .then(({ createStaffEmails }) =>
+        createStaffEmails({ prisma }).recordLoginEmailChange({
+          userId,
+          actorId: req.user?.sub || req.user?.id || null,
+          fullName: updatedManager.fullName,
+          oldEmail: existingManager.email,
+          newEmail: updatedManager.email,
+        })
+      )
+      .catch((error) => console.warn("[admin] login email change notice failed:", error?.message || error));
+  }
+
   let reassignmentSummary = null;
   if (status === "SUSPENDED") {
     reassignmentSummary = await reassignProjectsFromProjectManager({ managerId: userId });

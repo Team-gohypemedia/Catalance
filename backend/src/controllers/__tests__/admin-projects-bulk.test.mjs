@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { __setAdminProjectsDepsForTests, bulkChangeProjectManager } from "../admin-projects.controller.js";
+import { __setAdminProjectsDepsForTests, bulkChangeProjectManager, resolveBulkManagerNotices } from "../admin-projects.controller.js";
 
 const invoke = (handler, req) =>
   new Promise((resolve, reject) => {
@@ -86,4 +86,38 @@ test("bulk change PM: a reason and an active project manager are required", asyn
   await assert.rejects(invoke(bulkChangeProjectManager, req({ projectIds: ["p1"], pmId: "pm2", reason: "" })), /reason/);
   await assert.rejects(invoke(bulkChangeProjectManager, req({ projectIds: ["p1"], pmId: "someone", reason: "Rebalance" })), /active project manager/);
   await assert.rejects(invoke(bulkChangeProjectManager, req({ projectIds: [], pmId: "pm2", reason: "Rebalance" })), /at least one/);
+});
+
+// ------------------------------------------------------------------ round 8 (P2): the two switches
+
+test("bulk change PM (round 8): notify alone keeps its old meaning", () => {
+  assert.deepEqual(resolveBulkManagerNotices({}), { notifyManager: true, notifyClientAndExpert: true });
+  assert.deepEqual(resolveBulkManagerNotices({ notify: true }), { notifyManager: true, notifyClientAndExpert: true });
+  assert.deepEqual(resolveBulkManagerNotices({ notify: false }), { notifyManager: false, notifyClientAndExpert: false });
+});
+
+test("bulk change PM (round 8): each switch decides its side", () => {
+  assert.deepEqual(resolveBulkManagerNotices({ notifyManager: true, notifyClientAndExpert: false }), { notifyManager: true, notifyClientAndExpert: false });
+  assert.deepEqual(resolveBulkManagerNotices({ notify: false, notifyClientAndExpert: true }), { notifyManager: false, notifyClientAndExpert: true });
+  assert.deepEqual(resolveBulkManagerNotices({ notifyManager: "yes" }), { notifyManager: true, notifyClientAndExpert: true }, "only true / false count");
+});
+
+test("bulk change PM (round 8): the switches reach every handover and the answer says who was told", async () => {
+  const calls = world();
+  const { body } = await invoke(bulkChangeProjectManager, req({ projectIds: ["p1", "p2"], pmId: "pm2", reason: "PM on leave", notifyManager: true, notifyClientAndExpert: false }));
+  assert.equal(calls.length, 2);
+  for (const args of calls) {
+    assert.equal(args.notifyNewManager, true);
+    assert.equal(args.notifyClientAndExpert, false);
+  }
+  assert.equal(body.data.notifiedManager, true);
+  assert.equal(body.data.notifiedClientAndExpert, false);
+  assert.equal(body.data.notified, true);
+});
+
+test("bulk change PM (round 8): an old caller with notify false tells nobody", async () => {
+  const calls = world();
+  await invoke(bulkChangeProjectManager, req({ projectIds: ["p1"], pmId: "pm2", reason: "PM on leave", notify: false }));
+  assert.equal(calls[0].notifyNewManager, false);
+  assert.equal(calls[0].notifyClientAndExpert, false);
 });

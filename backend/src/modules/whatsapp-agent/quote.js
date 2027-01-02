@@ -10,13 +10,31 @@
 //   smallerOffer({ table, quote }) → { row, rowId, amount, scope: "basic", rowChanged } | null   ("price is high")
 //   isPriceHighText(text)          → true for "too expensive", "price is high", "mehenga hai", "thoda kam karo"...
 //   budgetFromText(text)           → a budget the client wrote ("budget 5000", "₹15k", "2 lakh"), or null
+//                                      (round 8: also "for 30000", "30000 rupees", "under 30k")
+// round 8 (B2):
+//   withoutBudgetAgree(text)        → the text without a sentence that says a budget works ("we can work with that")
+//   discountAsk(text, amount)       → { amount } when the client asks for a lower price ("can you do it for 10000?"), else null
+//   isRefundQuestion(text)          → true for "do I get my money back?", "refund milega?"
+//   wantsBigger(text) / wantsSmaller(text) → the client asks for a bigger (Premium) or a smaller (Basic) version
+//   premiumOf(row) / biggerOffer({ quote }) → the row's Premium price (Admin → Sales Bot → Prices), or null
+//   servicesAskedFor(text, services) → [{ service, seed }] every service one message asks for, in its order
+//   splitBudget(total, weights)     → a total budget shared by the services' usual prices
+//   serviceBudgets(entries, weights) → each service's own budget, or its share of the total
+//   isNextServiceText(text)         → "next", "agla", "continue": price the next service asked for
 //   smallWordsOf(row)              → the row's "small scope" words (admin), else the built-in ones for its group
 //   singleIncludes({ base, features, max }) → one "what's included" list: every feature the client named
 //                                      first (round 6: never dropped, only exact repeats), then the plan's
 //                                      items that share no key word with a kept item, at most `max` (8) unless
-//                                      the client named more
+//                                      the client named more. Round 8 (B3, 3.4): no near-duplicates ("Contact /
+//                                      Lead Forms" and "enquiry form" are said once) and no contradictions (one
+//                                      count of a thing; the client's number replaces a range).
 
 import { rowPrices, substitutesFor } from "./sales/pricing.js";
+import { asciiDigits } from "./sales/validate.js"; // round 8 (B2)
+import { extractFields, requestedServiceKeys } from "./sales/understand.js"; // round 8 (B2)
+import { ALL_SERVICES } from "./sales/constants.js"; // round 8 (B2)
+import { sameService } from "../../lib/service-aliases.js"; // round 8 (B2)
+import { cleanFeatureText, countOf, sameCountNoun, sameMeaning } from "./included-items.js"; // round 8 (B3)
 
 const toAmount = (value) => {
   const n = typeof value === "number" ? value : Number(String(value ?? "").replace(/[,₹\s]/g, ""));
@@ -170,7 +188,8 @@ const AMOUNT_RE = /(₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|thousand|hazaar|
 /** "bakery website, budget 5000" → 5000; "₹15k", "2 lakh", "budget 1.5L" → amounts; "5 pages" → null. */
 export const budgetFromText = (text) => {
   const value = String(text ?? "").toLowerCase();
-  if (!value || !BUDGET_CUE_RE.test(value)) return null;
+  if (!value) return null;
+  if (!BUDGET_CUE_RE.test(value)) return budgetInAnyWords(value); // round 8 (B2)
   for (const match of value.matchAll(AMOUNT_RE)) {
     const [, currency, digits, unit = ""] = match;
     const number = Number(String(digits).replace(/,/g, ""));
@@ -182,7 +201,222 @@ export const budgetFromText = (text) => {
     if (!currency && !unit && !/budget|bajat|rs|inr|rupe|rupa|बजट|रुपये/.test(near)) continue;
     if (amount >= 500 && amount <= 100_000_000) return amount;
   }
+  return budgetInAnyWords(value);
+};
+
+// round 8 (B2): a budget in any wording ("3D website for 30000", "30000 rupees", "website 30000 mein"): a
+// bare number counts right after a limit word (for, under, within, upto, only, budget) or right before a
+// money word (rupees, /-, tak, mein). Never a count ("1000 business cards", "50 products"), a year ("for
+// 2027") or a phone number. "20000 to 30000" → the higher figure.
+const LIMIT_BEFORE_RE = /(?:^|[^\p{L}])(?:for|under|within|upto|up to|around|about|approx|approximately|max|maximum|only|just|sirf|bas|between|budget(?: is| of| hai| ka| ki)?|price|cost|pay|spend|afford|in)\s*(?:of\s+)?(?:₹|rs\.?|inr)?\s*$/u;
+const MONEY_AFTER_RE = /^\s*(?:\/-|rs\b|inr\b|rupe\w*|rupa\w*|tak\b|mein\b|me\b|main\b|ka budget|ki budget|budget\b|रुपये|रुपए|तक|में)/i;
+const COUNT_AFTER_RE =
+  /^\s*(?:\+\s*)?(?:[a-z-]+\s+)?(?:pages?|products?|items?|days?|din|weeks?|hafte|months?|mahine|years?|saal|posts?|reels?|videos?|photos?|people|log|staff|employees|hours?|ghante|minutes?|km|%|percent|followers|visitors|customers|orders|users|members|students|words|cards|copies|pieces|pcs|units|screens|languages|logos|designs|keywords|branches|outlets|locations|sq|ft)\b/i;
+const YEAR_RE = /^(19[89]\d|20\d\d)$/;
+const budgetInAnyWords = (value) => {
+  const source = asciiDigits(String(value ?? "")).toLowerCase().replace(/(\d),(?=\d)/g, "$1");
+  // round 8 (lead): "for 30000." at the end of a sentence counts (only a decimal point stops it).
+  for (const match of source.matchAll(/(?<![\d.])(\d+)(?!\d|\.\d)/g)) {
+    const digits = match[1];
+    if (digits.length >= 9 || YEAR_RE.test(digits)) continue;
+    const after = source.slice(match.index + digits.length);
+    if (COUNT_AFTER_RE.test(after)) continue;
+    const before = source.slice(Math.max(0, match.index - 24), match.index);
+    if (!LIMIT_BEFORE_RE.test(before) && !MONEY_AFTER_RE.test(after)) continue;
+    const high = after.match(/^\s*(?:-|–|to|se|and)\s*(\d+)(?!\d|\.\d)/);
+    const amount = Math.max(Number(digits), high ? Number(high[1]) : 0);
+    if (amount >= 500 && amount <= 100_000_000) return amount;
+  }
   return null;
+};
+
+// ------------------------------------------------------------------ round 8 (B2): what the AI may say about a budget
+// The AI never agrees to a budget ("we can work with that"): only the price shows whether it fits.
+const BUDGET_AGREE_RE = new RegExp(
+  [
+    "\\b(?:we|i)\\s+(?:can|could|will)\\s+(?:definitely\\s+|surely\\s+|easily\\s+|totally\\s+)?(?:work|manage|do it|do that|do this|make it work|fit it|deliver)\\s+(?:with(?:in)?|in|for|on)\\s+(?:that|this|your|the|a|₹|rs|\\d)",
+    "\\b(?:we|i)\\s+can\\s+work\\s+with\\s+(?:that|this|it)\\b",
+    "\\b(?:that|this|your|the)\\s+budget\\s+(?:works|will work|should work|would work|is fine|is good|is great|is enough|is perfect|is okay|is ok|fits|is doable|sounds good|sounds great|is reasonable)\\b",
+    "\\b(?:that|this|it)\\s+(?:works|fits|is doable)\\s+(?:for|with(?:in)?)\\s+(?:us|your budget|the budget)\\b",
+    "\\b(?:fits|within|fit in|fit into|in)\\s+(?:your|the|that|this)\\s+budget\\b",
+    "\\bno\\s+problem\\s+(?:with|about|for)\\s+(?:the|your|that|this)\\s+budget\\b",
+    "\\bbudget\\s+(?:mein|me|main)\\s+(?:ho jayega|ho jaega|ho jaayega|ban jayega|kar denge|kar sakte)\\b",
+    "\\b(?:is|itne|itna|iss|us)\\s+budget\\s+(?:mein|me|main)\\s+(?:ho|ban|kar)\\b",
+  ].join("|"),
+  "i"
+);
+const BUDGET_AGREE_HI_RE = /बजट में (?:हो जाएगा|बन जाएगा|कर देंगे|कर सकते)/;
+
+/** True when a sentence says the client's budget works (the AI may not say it: the price does). */
+export const budgetAgreeIn = (text) => BUDGET_AGREE_RE.test(String(text ?? "")) || BUDGET_AGREE_HI_RE.test(String(text ?? ""));
+
+/** The text without the sentences that agree to a budget ("Great, we can work with that!"). "" when nothing else is left. */
+export const withoutBudgetAgree = (text) => {
+  const source = String(text ?? "").trim();
+  if (!source || !budgetAgreeIn(source)) return source;
+  const sentences = source.match(/[^.!?।\n]+[.!?।]*[\s\n]*/g) || [source];
+  return sentences
+    .filter((sentence) => !budgetAgreeIn(sentence))
+    .join("")
+    .replace(/^[\s,;:!.-]+/, "")
+    .trim();
+};
+
+/** The locked rule for the AI's prompts (English: the prompts are English). */
+export const BUDGET_TALK_RULE =
+  "Budget words (locked): never say that a budget works, fits or is enough (never \"we can work with that\"), and never agree to a price or a smaller scope for a price. Record the budget the client named and carry on: the app checks it against the price table and shows the price that fits, or says honestly that nothing fits and offers the closest option or a person.";
+
+// ------------------------------------------------------------------ round 8 (B2): after the price
+const ASK_RE = /\?|\b(?:can|could|will|would)\s+(?:you|u|we)\b|\b(?:possible|ho jayega|ho jaega|ho sakta|kar doge|karoge|kar sakte|chalega|milega|denge)\b|होगा|हो जाएगा|चलेगा/i;
+
+/**
+ * A discount ask at the price: "the price is high" in any words, or an amount below the price asked for as
+ * a question ("can you do it for 10000?", "10k mein ho jayega?"). → { amount } (their figure, or null) | null.
+ * A budget said as a fact ("my budget is 15000") is not one: the price is worked out again for it (round 4).
+ */
+export const discountAsk = (text, price = 0) => {
+  const value = String(text ?? "").trim();
+  if (!value || value.length > 300) return null;
+  const amount = budgetFromText(value);
+  const below = amount && toAmount(price) > 0 && amount < toAmount(price);
+  if (below && ASK_RE.test(value)) return { amount };
+  if (isPriceHighText(value.replace(/[,?]\s*(?:and|aur|also)\b.*$/i, "")) || isPriceHighText(value)) return { amount: below ? amount : null };
+  return null;
+};
+
+const REFUND_RE = /\brefund\w*|\bmoney back\b|\b(?:get|give|send)\s+(?:it|my money|the money|my payment|the payment|my advance|the advance)\s+back\b|\b(?:paisa|paise|paisay|payment|advance)\s+(?:wapas|vapas|wapis|vapis|return)\b|\b(?:wapas|vapas)\s+(?:milega|milenge|mil jayega|karoge|kar doge|hoga)\b|रिफ़ंड|रिफंड|पैसे वापस|पैसा वापस/iu;
+
+/** True for a refund question ("do I get my money back?", "refund milega?", "पैसे वापस मिलेंगे?"). */
+export const isRefundQuestion = (text) => REFUND_RE.test(String(text ?? ""));
+
+const BIGGER_RE =
+  /\b(?:premium|bigger|biggest|larger|advanced|upgrade|upgraded|high[- ]end|top[- ](?:version|plan|package|option)|best (?:version|one|option|plan|package|quality)|full (?:version|package|option)|more features|extra features|all (?:the )?features|everything included|more work|more pages|more posts|more reels|bada version|badi website|bada plan|zyada features|jyada features|aur features|sabse (?:best|acha|accha|achha|badhiya|bada)|best wala|premium wala)\b|प्रीमियम|बड़ा वर्ज़न|ज़्यादा फीचर|सबसे अच्छा/i;
+const SMALLER_RE =
+  /\b(?:basic(?: version| plan| one| option| wala)?|smaller|smallest|simpler|lite|cheaper (?:one|option|version|plan)|less features|fewer features|simple version|chhota version|chhoti website|kam features|sasta|sasti|saste wala)\b|छोटा वर्ज़न|बेसिक|सस्ता/i;
+
+/** The client asks for a bigger or the best version at the price ("premium please", "more features"). */
+export const wantsBigger = (text) => {
+  const value = String(text ?? "").trim();
+  return Boolean(value) && value.length <= 300 && BIGGER_RE.test(value);
+};
+
+/** The client asks for a smaller or the basic version at the price ("basic one", "chhota version"). */
+export const wantsSmaller = (text) => {
+  const value = String(text ?? "").trim();
+  return Boolean(value) && value.length <= 300 && SMALLER_RE.test(value) && !BIGGER_RE.test(value);
+};
+
+/** The row's Premium price (Admin → Sales Bot → Prices → Premium), inside the row and above its Basic; else null. */
+export const premiumOf = (row) => {
+  const premium = toAmount(row?.premium);
+  if (!(premium > 0)) return null;
+  const low = toAmount(row?.low);
+  const high = Math.max(low, toAmount(row?.high));
+  if (premium < low || (premium > high && !row?.openEnded)) return null;
+  return premium > rowPrices(row).basic ? premium : null;
+};
+
+/** The admin's "What Premium includes" for the row ([] when unset). */
+export const premiumIncludesOf = (row) => (Array.isArray(row?.includes?.premium) ? row.includes.premium.map((item) => String(item ?? "").trim()).filter(Boolean) : []);
+
+/** "I want more" at the price: the quote row's Premium when it costs more than the quote; else null (a person plans it). */
+export const biggerOffer = ({ quote = null } = {}) => {
+  const row = quote?.row;
+  const amount = premiumOf(row);
+  if (!row || !amount || amount <= toAmount(quote?.amount)) return null;
+  return { row, rowId: row.id ?? null, amount, scope: "premium", includes: premiumIncludesOf(row) };
+};
+
+const NEXT_RE = /^(?:(?:ok(?:ay)?|yes|haan|han|ji|sure)[\s,]+)?(?:next|next one|next service|continue|go on|aage|aage badho|agla|agla wala|agli service|price (?:it|the next one)|yes,? next one)[\s!.]*$/i;
+
+/** "next", "continue", "agla": price the next service the client asked for. */
+export const isNextServiceText = (text) => NEXT_RE.test(String(text ?? "").trim());
+
+// ------------------------------------------------------------------ round 8 (B2): several services in one message
+// "Website, Instagram and a logo, total budget 20k": each part of the list ("Website", "Instagram", "a
+// logo") names its own service (the Sales Bot's rules, sales/understand.js: "SEO for my website" is SEO;
+// "a website with an Instagram feed" is one website). Only what the whole message asks for counts.
+const LIST_SPLIT_RE = /\s*(?:,|;|\n|&|\+|\band also\b|\bas well as\b|\balong with\b|\band\b|\baur\b|\bplus\b|\balso\b|और)\s*/i;
+
+const catalogServiceFor = (key, services = []) => {
+  const sales = ALL_SERVICES.find((entry) => entry.key === key);
+  if (!sales?.platformKey) return null;
+  return (
+    services.find((service) => sameService(service.id, sales.platformKey)) ||
+    services.find((service) => sameService(service.name, sales.platformName) || sameService(service.name, sales.title)) ||
+    null
+  );
+};
+
+/**
+ * Every service of the catalog (`services`: [{ id, name }]) the message asks for, in its order:
+ * [{ service, seed }] (seed: the client's words for that service, with what the message says about
+ * their business, without the budget). [] when it asks for fewer than two.
+ */
+export const servicesAskedFor = (text, services = []) => {
+  const raw = String(text ?? "").trim();
+  if (!raw || !Array.isArray(services) || !services.length) return [];
+  const whole = new Set(requestedServiceKeys(raw));
+  if (whole.size < 2) return [];
+  const parts = raw.split(LIST_SPLIT_RE).map((part) => part.trim()).filter(Boolean);
+  const found = [];
+  const context = [];
+  let total = null;
+  for (const part of parts) {
+    const key = requestedServiceKeys(part)[0];
+    const service = key && whole.has(key) ? catalogServiceFor(key, services) : null;
+    if (!service) {
+      const money = key ? null : budgetFromText(part);
+      if (money) total = total || money;
+      else if (!key) context.push(part);
+      continue;
+    }
+    const known = found.find((entry) => entry.service.id === service.id);
+    if (known) known.parts.push(part);
+    else found.push({ service, parts: [part] });
+  }
+  if (found.length < 2) return [];
+  const business = extractFields(raw).businessText || "";
+  return found.map(({ service, parts: own }) => {
+    let seed = [...own, ...context].join(", ");
+    if (business && !seed.toLowerCase().includes(business.toLowerCase())) seed = `${seed} for my ${business}`;
+    return { service, seed: seed.charAt(0).toUpperCase() + seed.slice(1), budget: budgetFromText(own.join(", ")), total };
+  });
+};
+
+/**
+ * The budget of each service asked for at once (servicesAskedFor entries; weights: their usual prices):
+ * an amount written for that service is its own; a total ("total budget 20k", or one amount at the end of
+ * the list) is shared by the weights, never given whole to one service. → [{ budget, shared } | null]
+ */
+export const serviceBudgets = (entries = [], weights = []) => {
+  const list = Array.isArray(entries) ? entries : [];
+  const own = list.map((entry) => toAmount(entry?.budget));
+  let total = toAmount(list[0]?.total);
+  let mine = own;
+  // One amount, written with the last service only ("a website and a logo in 20k"): the total of the list.
+  if (!total && own.filter(Boolean).length === 1 && own[own.length - 1] > 0) {
+    total = own[own.length - 1];
+    mine = own.map(() => 0);
+  }
+  const open = mine.map((amount) => !(amount > 0));
+  const left = Math.max(0, total - mine.reduce((sum, amount) => sum + amount, 0));
+  const openWeights = list.map((_, index) => (open[index] ? toAmount(weights[index]) : 0));
+  const equal = openWeights.every((weight) => !weight);
+  const shares = left > 0 ? splitBudget(left, equal ? open.map((isOpen) => (isOpen ? 1 : 0)) : openWeights) : list.map(() => null);
+  return list.map((_, index) => (mine[index] > 0 ? { budget: mine[index], shared: false } : shares[index] > 0 ? { budget: shares[index], shared: true, total } : null));
+};
+
+/** A total budget shared by weights (the services' usual prices): clean figures, never more than the total in all. */
+export const splitBudget = (total, weights = []) => {
+  const sum = toAmount(total);
+  const list = (Array.isArray(weights) ? weights : []).map(toAmount);
+  if (!(sum > 0) || !list.length) return list.map(() => null);
+  const all = list.reduce((acc, weight) => acc + weight, 0);
+  return list.map((weight) => {
+    const raw = all > 0 ? (sum * weight) / all : sum / list.length;
+    return raw > 0 ? cleanAtMost(raw) || Math.floor(raw) : null;
+  });
 };
 
 // ------------------------------------------------------------------ one "what's included" list
@@ -228,9 +462,21 @@ const sameCount = (a, b) => {
 export const singleIncludes = ({ base = [], features = [], max = 8 } = {}) => {
   const out = [];
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
-  for (const raw of Array.isArray(features) ? features : []) {
+  // round 8 (B3): a raw answer gives only the features in it ("it is a clinic. I want online booking" → "Online booking").
+  const named = (Array.isArray(features) ? features : []).flatMap((raw) => cleanFeatureText(cleanItem(raw)));
+  for (const raw of named) {
     const item = cleanItem(raw);
     if (!item || item.length > 80 || out.some((kept) => same(kept, item))) continue;
+    // round 8 (B3, 3.4): one count of a thing; the client's own number replaces a range ("200 products", never
+    // next to "20 to 50 products"); else the first one they gave stays.
+    const count = countOf(item);
+    const clash = count ? out.findIndex((kept) => countOf(kept)?.noun === count.noun) : -1;
+    if (clash >= 0) {
+      if (count.exact && !countOf(out[clash]).exact) out[clash] = item;
+      continue;
+    }
+    // round 8 (B3, 3.4): the same feature in other words is said once ("Contact / Lead Forms", "enquiry form").
+    if (out.some((kept) => sameMeaning(kept, item))) continue;
     out.push(item);
     if (out.length >= MAX_NAMED) break;
   }
@@ -239,7 +485,7 @@ export const singleIncludes = ({ base = [], features = [], max = 8 } = {}) => {
     if (out.length >= limit) break;
     const item = cleanItem(raw);
     if (!item || item.length > 60) continue;
-    if (out.some((kept) => same(kept, item) || sameKeyWord(kept, item) || sameCount(kept, item))) continue;
+    if (out.some((kept) => same(kept, item) || sameKeyWord(kept, item) || sameCount(kept, item) || sameCountNoun(kept, item) || sameMeaning(kept, item))) continue; // round 8 (B3): + same count noun, same meaning
     out.push(item);
   }
   return out;

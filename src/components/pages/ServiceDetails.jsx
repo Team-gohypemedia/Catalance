@@ -40,6 +40,7 @@ import MediaGallery from "./marketplace-details/MediaGallery";
 import StickySidebar from "./marketplace-details/StickySidebarLive";
 import { readMarketplaceChatRequests } from "@/shared/lib/marketplace-chat-requests";
 import cataLogo from "@/assets/logos/logo.svg";
+import SeoMeta from "@/components/common/SeoMeta"; // round 8 (W2)
 
 const asObject = (value) =>
   value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -539,35 +540,6 @@ const ServiceDetails = () => {
     }
   }, [isAuthenticated, location.pathname, location.search, service]);
 
-  useEffect(() => {
-    if (!service) return undefined;
-
-    const title = firstTextValue(service.service, "Service");
-    document.title = `${title} | Catalance Marketplace`;
-
-    const serviceDetails = asObject(service.serviceDetails);
-    const description = firstTextValue(
-      serviceDetails.description,
-      serviceDetails.serviceDescription,
-      serviceDetails.bio
-    );
-    const metaText =
-      normalizeText(description).slice(0, 155) ||
-      `Hire a verified freelancer for ${title} on Catalance Marketplace.`;
-
-    let metaTag = document.querySelector('meta[name="description"]');
-    if (!metaTag) {
-      metaTag = document.createElement("meta");
-      metaTag.name = "description";
-      document.head.appendChild(metaTag);
-    }
-    metaTag.content = metaText;
-
-    return () => {
-      document.title = "Catalance";
-    };
-  }, [service]);
-
   const handleLoginRequired = () => {
     const returnPath = `${location.pathname}${location.search}`;
     const separator = returnPath.includes("?") ? "&" : "?";
@@ -725,6 +697,15 @@ const ServiceDetails = () => {
 
   return (
     <div className="min-h-screen bg-background">
+      {/* round 8 (W2): the service's own title and description */}
+      <SeoMeta
+        seoName={firstTextValue(service.service, "Service")}
+        description={firstTextValue(
+          asObject(service.serviceDetails).description,
+          asObject(service.serviceDetails).serviceDescription,
+          asObject(service.serviceDetails).bio
+        ).slice(0, 155)}
+      />
       <div className="container relative mx-auto min-h-screen max-w-[1200px] px-4 py-8 pt-24 sm:px-6 lg:px-8">
         {shareToast ? (
           <div className="fixed bottom-6 left-1/2 z-[100] -translate-x-1/2 rounded-full bg-foreground px-5 py-2.5 text-sm font-medium text-background shadow-lg">

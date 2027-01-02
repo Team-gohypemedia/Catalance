@@ -4,6 +4,7 @@ import { sendEmail } from "./email-service.js";
 import { sendWhatsappNotification } from "./whatsapp.js";
 import { resolveNotificationEmailKey } from "../modules/admin-ops/emails/catalog.js";
 import { quotedName } from "../modules/admin-ops/emails/email-text.js";
+import { readAlertEmail } from "./alert-email.js"; // round 8 (P2)
 
 let sendPushNotificationImpl = null;
 
@@ -196,8 +197,10 @@ export const sendNotificationToUser = async (userId, notification, shouldEmail =
     try {
       // Round 4 (E2): the email copy goes through Admin → Emails (on/off, words, repeats merged).
       const emailText = notificationPayload.message || notificationPayload.body || "You have a new notification.";
+      // round 8 (P2): a team member's alert email, when an admin set one, gets the copy instead of the login email.
+      const emailTo = (await readAlertEmail(prisma, userId)) || user.email;
       const emailSent = await sendEmail({
-        to: user.email,
+        to: emailTo,
         subject: notificationPayload.title || "New Notification - Catalance",
         title: notificationPayload.title,
         text: emailText,

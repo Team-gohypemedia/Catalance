@@ -3,6 +3,8 @@
 // Codes, password links and receipts are never merged and cannot be switched off.
 // API: GET/PUT /admin/emails, POST /admin/emails/restore, POST /admin/emails/:key/test
 // (backend/src/routes/admin-ops.routes.js).
+// round 8 (P3): a second tab "Sent and failed" (email health: sent, failed, waiting, Retry, Send test email;
+// admin-ops/EmailHealthPanel.jsx). Open it directly with /admin/emails?tab=health.
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -20,9 +22,11 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { SettingHistory } from "./admin-ops/admin-ops-shared";
 import { formatDateTime, requestJson } from "./admin-ops/admin-ops-api";
+import EmailHealthPanel from "./admin-ops/EmailHealthPanel";
 
 const AUDIENCE_LABELS = { client: "Clients", expert: "Experts", user: "Everyone", pm: "Project managers", team: "Catalance team" };
 const AUDIENCE_ORDER = ["client", "expert", "user", "pm", "team"];
@@ -119,6 +123,8 @@ const AdminEmails = () => {
   const [testingKey, setTestingKey] = useState(null);
   const [note, setNote] = useState("");
   const [search, setSearch] = useState("");
+  // round 8 (P3): "settings" (every automatic email) or "health" (sent and failed)
+  const [tab, setTab] = useState(() => (new URLSearchParams(window.location.search).get("tab") === "health" ? "health" : "settings"));
 
   const apply = useCallback((next) => {
     setData(next);
@@ -198,6 +204,15 @@ const AdminEmails = () => {
           <p className="mt-2 text-muted-foreground">Every automatic email: switch it on or off, change its words, and merge repeats into one email. No email carries emojis.</p>
         </div>
 
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList className="w-fit">
+            <TabsTrigger value="settings">Emails and words</TabsTrigger>
+            <TabsTrigger value="health">Sent and failed</TabsTrigger>
+          </TabsList>
+          <TabsContent value="health" className="mt-6">
+            {tab === "health" ? <EmailHealthPanel authFetch={authFetch} /> : null}
+          </TabsContent>
+          <TabsContent value="settings" className="mt-6 flex flex-col gap-6">
         {loading && !data ? (
           <div className="flex items-center gap-2 text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" /> Loading emails...
@@ -259,6 +274,8 @@ const AdminEmails = () => {
             <p className="text-sm text-muted-foreground">Changes apply after &quot;Save all&quot;.</p>
           </>
         )}
+          </TabsContent>
+        </Tabs>
       </div>
     </AdminLayout>
   );

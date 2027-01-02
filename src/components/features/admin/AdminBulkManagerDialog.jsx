@@ -1,7 +1,9 @@
 // Round 4 (D): change the project manager of many projects at once (Admin → Projects, bulk bar).
-// POST /api/admin/projects/bulk-manager { projectIds, pmId, reason, notify, force }
+// POST /api/admin/projects/bulk-manager { projectIds, pmId, reason, notifyManager, notifyClientAndExpert, force }
 // Each project goes through the normal handover (history, AI project manager, chat notice). The manager's
 // "Max active projects" limit is checked unless "Go past the limit" is ticked.
+// round 8 (P2): two switches. "Tell the new manager" is on by default; "Tell the client and expert" is OFF by
+// default here, so a bulk change does not send every client and expert a "your project manager has changed" message.
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
@@ -20,7 +22,8 @@ const AdminBulkManagerDialog = ({ open, onOpenChange, projectIds = [], onDone })
   const [loading, setLoading] = useState(false);
   const [pmId, setPmId] = useState("");
   const [reason, setReason] = useState("");
-  const [notify, setNotify] = useState(true);
+  const [notifyManager, setNotifyManager] = useState(true);
+  const [notifyClientAndExpert, setNotifyClientAndExpert] = useState(false); // round 8 (P2): off by default in bulk
   const [force, setForce] = useState(false);
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState(null);
@@ -55,6 +58,8 @@ const AdminBulkManagerDialog = ({ open, onOpenChange, projectIds = [], onDone })
     setReason("");
     setPmId("");
     setForce(false);
+    setNotifyManager(true);
+    setNotifyClientAndExpert(false);
     onOpenChange?.(false);
   };
 
@@ -65,7 +70,7 @@ const AdminBulkManagerDialog = ({ open, onOpenChange, projectIds = [], onDone })
       const res = await authFetch("/admin/projects/bulk-manager", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectIds, pmId, reason: reasonText, notify, force }),
+        body: JSON.stringify({ projectIds, pmId, reason: reasonText, notifyManager, notifyClientAndExpert, force }),
       });
       const payload = await res.json().catch(() => null);
       if (!res.ok) throw new Error(payload?.message || "The project manager could not be changed.");
@@ -128,8 +133,22 @@ const AdminBulkManagerDialog = ({ open, onOpenChange, projectIds = [], onDone })
               <Textarea id="bulk-pm-reason" rows={2} maxLength={300} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="For example: the manager is on leave" />
             </div>
             <label className="flex items-start gap-2 text-sm">
-              <Checkbox checked={notify} onCheckedChange={(value) => setNotify(value === true)} className="mt-0.5" />
-              <span>Tell the new manager (in-app, email and WhatsApp)</span>
+              <Checkbox checked={notifyManager} onCheckedChange={(value) => setNotifyManager(value === true)} className="mt-0.5" />
+              <span>
+                Tell the new manager
+                <span className="block text-xs text-muted-foreground">One handover message per project, as usual.</span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-sm">
+              <Checkbox checked={notifyClientAndExpert} onCheckedChange={(value) => setNotifyClientAndExpert(value === true)} className="mt-0.5" />
+              <span>
+                Tell the client and expert
+                <span className="block text-xs text-muted-foreground">
+                  {notifyClientAndExpert
+                    ? `Each client and expert gets a "Your project manager has changed" message.`
+                    : "Off: clients and experts get no message. The project chat still shows a one-line note with the new manager."}
+                </span>
+              </span>
             </label>
             <label className="flex items-start gap-2 text-sm">
               <Checkbox checked={force} onCheckedChange={(value) => setForce(value === true)} className="mt-0.5" />

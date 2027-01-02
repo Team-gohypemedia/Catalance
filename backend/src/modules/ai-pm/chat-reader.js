@@ -8,6 +8,7 @@ import { maskContactDetails } from "../../lib/contact-mask.js";
 
 import { AI_PM_SENDER_NAME, CHANNEL, SENDER_ROLE, STATUS_REPLY, TAG_TYPE } from "./constants.js";
 import { checkOutgoing } from "./guard.js";
+import { detectPolicyBreach, looksOffPlatform } from "./policy-breach.js"; // round 8 (P1): the AI as the backup check
 
 const WHATSAPP_PREFIX = "[via WhatsApp] ";
 const MESSAGE_LIMIT = 200;
@@ -444,7 +445,10 @@ const LlmTagSchema = z.object({
   confidence: z.coerce.number().min(0).max(1).optional(),
   needsAnswer: z.boolean().optional(),
   isOutsideScope: z.boolean().nullable().optional(),
+  offPlatform: z.boolean().optional(), // round 8 (P1): an attempt to take payment or contact off Catalance
 });
+// Round 8 (P1): the reader's AI marks an attempt to pay or talk outside Catalance only when this sure.
+export const OFF_PLATFORM_MIN_CONFIDENCE = 0.7;
 const LlmTagResponseSchema = z.object({ results: z.array(z.unknown()) });
 
 const MAX_SCOPE_ITEMS = 30;
@@ -524,15 +528,19 @@ const buildTagPrompt = ({ items, openTasks, phases, deliverables }) => {
     "confidence is 0..1; use below 0.5 when you are not sure what the person wants.",
     'Reply with JSON only: {"results":[{"i":number,"type":string,"linkedTaskId":string|null,"summary":string,"confidence":number,"needsAnswer":boolean,"isOutsideScope":boolean|null}]}',
     "summary: one short plain sentence. Never include money amounts.",
+    // Round 8 (P1): the backup of the fixed rules in policy-breach.js.
+    "offPlatform: true only when the person tries to take payment or contact away from Catalance: asks to be paid directly, by UPI, bank transfer or cash, offers a discount to skip Catalance, or shares or asks for a phone number, WhatsApp, email or another way to talk outside this chat. Otherwise false. Payments through Catalance links and talk about the website's own contact page are not offPlatform. A client giving their own UPI or bank details for a refund, or asking whether a payment went through, is not offPlatform.",
+    "Items with offPlatformOnly true are already classified: for them only offPlatform and confidence matter.",
   ].join("\n");
   const data = {
     openTasks: (openTasks || []).map((t) => ({ id: t.id, title: shorten(t.title, 120) })),
     phases: (phases || []).map((p) => ({ id: p.id, name: shorten(p.name, 80) })),
     deliverables: deliverables.map((d) => shorten(d, 160)),
-    messages: items.map(({ i, message, scopeCandidate }) => ({
+    messages: items.map(({ i, message, scopeCandidate, decided }) => ({
       i,
       role: message.senderRole,
       scopeCandidate: Boolean(scopeCandidate),
+      ...(decided ? { offPlatformOnly: true } : {}), // round 8 (P1)
       text: shorten(message.content, MAX_TEXT_FOR_LLM),
     })),
   };
@@ -756,8 +764,16 @@ export const createChatReader = ({ prisma, llm = null, logger = console } = {}) 
         else if (row.senderId && freelancerId && row.senderId === freelancerId) senderRole = SENDER_ROLE.FREELANCER;
         // WS-F3: the AI reads the client's and the expert's words with contact details hidden, so it
         // can never pass a phone number, email or outside payment link on to the other side.
-        if (senderRole !== SENDER_ROLE.CATALANCE) content = maskContactDetails(content).text;
+        // Round 8 (P1): what was hidden (phone, email, upi, payment_link, bank, contact_link, handle) is kept
+        // as contactKinds, so policy-breach.js knows a number or a UPI id was shared without ever seeing it.
+        let contactKinds = null;
+        if (senderRole !== SENDER_ROLE.CATALANCE) {
+          const masked = maskContactDetails(content);
+          content = masked.text;
+          if (masked.masked && Array.isArray(masked.kinds) && masked.kinds.length) contactKinds = [...masked.kinds];
+        }
         return {
+          ...(contactKinds ? { contactKinds } : {}),
           id: row.id,
           conversationId: row.conversationId,
           senderId: row.senderId || null,
@@ -776,9 +792,15 @@ export const createChatReader = ({ prisma, llm = null, logger = console } = {}) 
     const ruled = list.map((message) => ruleTag(message, openTasks));
     const tags = ruled.map((r) => r.tag);
 
+    // Round 8 (P1): a client's or expert's message with a weaker sign of an outside payment or contact that the
+    // fixed rules did not already catch goes to the AI too (only for offPlatform when its type is decided).
+    const offPlatformSuspect = (message) =>
+      (message.senderRole === SENDER_ROLE.CLIENT || message.senderRole === SENDER_ROLE.FREELANCER) &&
+      looksOffPlatform(message.content) &&
+      !detectPolicyBreach(message.content, { contactKinds: message.contactKinds, role: message.senderRole }).breach;
     const pending = ruled
       .map((r, i) => ({ i, message: list[i], scopeCandidate: r.scopeCandidate, decided: r.decided }))
-      .filter((x) => !x.decided && String(x.message.content || "").trim())
+      .filter((x) => (!x.decided || offPlatformSuspect(x.message)) && String(x.message.content || "").trim())
       .slice(0, MAX_LLM_MESSAGES);
 
     if (llm?.complete && pending.length) {
@@ -799,6 +821,13 @@ export const createChatReader = ({ prisma, llm = null, logger = console } = {}) 
             const message = list[s.i];
             const ruleResult = ruled[s.i];
             const base = tags[s.i];
+            // Round 8 (P1): the backup check of an attempt to pay or talk outside Catalance.
+            const sure = typeof s.confidence === "number" ? s.confidence : 0;
+            const offPlatform = s.offPlatform === true && sure >= OFF_PLATFORM_MIN_CONFIDENCE && offPlatformSuspect(message);
+            if (ruleResult.decided) {
+              if (offPlatform) tags[s.i] = { ...base, policyBreach: { how: "reader", confidence: sure } };
+              continue; // the fixed rules decided the type
+            }
             let type = Object.values(TAG_TYPE).includes(s.type) ? s.type : null;
             if (!type) continue;
             // Scope candidates: the LLM only judges inside/outside scope.
@@ -826,6 +855,7 @@ export const createChatReader = ({ prisma, llm = null, logger = console } = {}) 
               confidence: typeof s.confidence === "number" ? s.confidence : base.confidence,
               needsAnswer: type === TAG_TYPE.QUESTION ? s.needsAnswer !== false : type === TAG_TYPE.MONEY ? false : Boolean(s.needsAnswer),
               isOutsideScope,
+              ...(offPlatform ? { policyBreach: { how: "reader", confidence: sure } } : {}), // round 8 (P1)
             };
           }
         } else {

@@ -169,7 +169,7 @@ const BlogPost = () => {
   return (
     <main className="min-h-screen bg-background text-foreground pt-28 sm:pt-32 pb-24">
       <SeoMeta
-        title={`${post.seoTitle || post.title} | Catalance`}
+        seoName={post.seoTitle || post.title} /* round 8 (W2): the admin's title template */
         description={post.seoDescription || post.excerpt}
         keywords={post.seoKeywords || []}
         canonicalUrl={canonicalUrl}

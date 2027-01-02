@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { REGEXP_ONLY_DIGITS } from "input-otp";
@@ -139,13 +139,6 @@ function EmailAuth() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isResending, setIsResending] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
-
-  useEffect(() => {
-    document.title = "Sign in | Catalance";
-    return () => {
-      document.title = "Catalance";
-    };
-  }, []);
 
   const redirectParam = searchParams.get("redirect");
   const openMessageParam = searchParams.get("openMessage");

@@ -20,7 +20,7 @@
 import { ESCALATION_TYPE, OUTBOX_KIND, OUTBOX_STATUS, PAYMENT_STEP, PHASE_STATUS, PROJECT_STATUS, RUN_KIND, SENDER_ROLE, TASK_STATUS } from "../constants.js";
 import { istDateKey, isWorkingDay, isWorkingHours } from "../clock.js";
 import { shortDate } from "../escalations.js";
-import { fillPlaceholders, hasOverride } from "../brain/messages.js";
+import { fillPlaceholders, hasOverride, noGstVars, noGstWords } from "../brain/messages.js"; // round 8 (P1): noGst*
 import { PAYMENT_LOCAL_TEXTS, serviceKindOf } from "../brain/messages-payments.js";
 import { gstFor, resolveProjectPaymentPlan } from "../../projects/project-payment-plan.js";
 import { buildPhaseOrderMap, getPhaseOrder } from "../../../../../src/shared/lib/project-verification-gates.js";
@@ -35,7 +35,7 @@ export const formatRupees = (value) => `₹${Math.round(Number(value) || 0).toLo
 /** Amounts of one installment: base (plan), GST 18% (same rounding as the website), total. */
 export const installmentAmounts = (installment) => {
   const base = Math.round(Number(installment?.amount ?? installment?.baseAmount) || 0);
-  const gst = gstFor(base);
+  const gst = gstFor(base, installment?.gstRate); // round 8 (B4): the project's rate (0 for an export project)
   return { base, gst, total: base + gst };
 };
 
@@ -249,6 +249,8 @@ export const createPaymentPoints = (api) => {
       gst: formatRupees(amounts.gst),
       total: formatRupees(amounts.total),
       link: url,
+      // round 8 (P1): a project billed without GST says "No GST: export of services" instead of "+ ₹0 GST"
+      ...noGstVars(amounts, () => noGstWords({ language: languageFor(ctx, SENDER_ROLE.CLIENT), overrides: ctx.brain?.messages, t: ctx.t })),
     };
   };
 

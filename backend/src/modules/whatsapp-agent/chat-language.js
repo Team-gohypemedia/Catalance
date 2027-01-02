@@ -1,11 +1,22 @@
-// One language per chat (senior's 31 Dec list, 1.7). The chat takes the first language the client
-// clearly writes in (English, Hinglish or Hindi) and keeps it: a short reply with one English word, a
-// tap or "ok" never flips it. It changes only when the client asks ("English please", "Hindi mein
-// baat karo", "हिंदी में"). Pure helpers, no I/O.
+// The chat's language (round 8 (B1), senior's 2 Jan list 3.6; replaces the 31 Dec "one language per chat"
+// lock). The chat follows the client's language:
+//   - the first clear message sets it (English, Hinglish or Hindi; English until then);
+//   - after that a WHOLE message clearly in another language switches it (4+ words in Roman letters, 3+ in
+//     Devanagari, and the same answer whatever the chat was in before);
+//   - a short "ok", a number, a name, a tap or a voice note never switches it;
+//   - an explicit request ("English please", "Hindi mein baat karo", "हिंदी में") switches it and holds
+//     until another request or a restart (a client who asked for Hindi may still type in English);
+//   - "restart" / "start over" / "new project" (and a New project tap, see resetChatLanguage) start fresh:
+//     the next clear message sets the language again, whatever its length.
+// Pure helpers, no I/O.
 //
 //   requestedLanguage("English please") → "en"     requestedLanguage("hindi mein baat karo") → "hinglish"
 //   confidentLanguage("kitna lagega") → "hinglish" confidentLanguage("ok") → null
-//   chatLanguage({ state, text }) → { lang, locked, changed }   (state: session.state, updated by the caller)
+//   chatLanguage({ state, text }) → { lang, locked, asked, changed, reset }
+//   applyChatLanguage(state, result)   writes lang / langLocked / langAsked on session.state
+//
+// session.state: lang (the chat's language), langLocked (a language was set from the client's words;
+// the Sales Bot follows the chat's language while it is set), langAsked (set by an explicit request).
 
 import { detectLanguage, normalizeLanguage } from "./sales/language.js";
 
@@ -17,6 +28,10 @@ const ASK_HINDI_RE = /\b(in hindi|hindi (please|plz|pls|only|mein|me|main)|(spea
 const CHAT_WORDS_RE = /\b(reply|talk|speak|chat|write|message|messages|baat|bolo|boliye|likho|likhiye|samjhao|samjhaiye|please|plz|pls|only|can you|could you|karo|kariye|kijiye)\b|बात|बोलो|बोलिए|लिखो|लिखिए|कीजिए|करो/i;
 const PROJECT_WORDS_RE = /\b(website|site|app|content|page|pages|post|posts|logo|video|videos|blog|blogs|ads?|copy|brochure|menu)\b|वेबसाइट|ऐप/i;
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
+// round 8 (B1): a restart or a new project (the same words as agent.js RESTART_RE, plus "start a project").
+export const LANGUAGE_RESET_RE = /^(start over|start again|restart|reset|new project|create new project|start a new project|start a project|start project)[\s!.]*$/i;
+// round 8 (B1): a whole message switches a chat already in a language only with this many words.
+export const SWITCH_MIN_WORDS = Object.freeze({ roman: 4, devanagari: 3 });
 
 /** The language the client asks the chat to switch to, or null. */
 export const requestedLanguage = (text) => {
@@ -41,21 +56,64 @@ export const confidentLanguage = (text) => {
   return fromEnglish === detectLanguage(value, "hinglish") && fromEnglish === detectLanguage(value, "hi") ? fromEnglish : null;
 };
 
+/** Words in a message (Roman or Devanagari; numbers and emojis do not count). */
+export const wordCount = (text) => (String(text ?? "").match(/[\p{L}\p{M}]+/gu) || []).length;
+
 /**
- * The chat's language for this message. state: session.state ({ lang, langLocked }); text: what the
- * client typed ("" for a tap). Before the first clear message the chat stays in its language (English
- * by default) without locking; the first clear message locks it; after that only a request changes it.
- * → { lang, locked, changed }. The caller stores lang / langLocked on the session.
+ * round 8 (B1): the language of a whole message that is clearly in one language and long enough to
+ * switch a chat that already has one ("I need online orders and a menu page" → "en"); null otherwise
+ * ("ok", "haan ji", "50000", "Sweet Crumbs").
+ */
+export const wholeMessageLanguage = (text) => {
+  const clear = confidentLanguage(text);
+  if (!clear) return null;
+  return wordCount(text) >= (clear === "hi" ? SWITCH_MIN_WORDS.devanagari : SWITCH_MIN_WORDS.roman) ? clear : null;
+};
+
+/**
+ * The chat's language for this message. state: session.state ({ lang, langLocked, langAsked }); text:
+ * what the client typed ("" for a tap). → { lang, locked, asked, changed, reset }; the caller stores it
+ * with applyChatLanguage.
  */
 export const chatLanguage = ({ state = {}, text = "" } = {}) => {
   const previous = normalizeLanguage(state?.lang);
   const locked = Boolean(state?.langLocked);
+  const asked = Boolean(state?.langAsked);
   const typed = String(text ?? "").trim();
-  if (!typed) return { lang: previous, locked, changed: false };
-  const asked = requestedLanguage(typed);
-  if (asked) return { lang: asked, locked: true, changed: asked !== previous };
-  if (locked) return { lang: previous, locked: true, changed: false };
-  const clear = confidentLanguage(typed);
-  if (clear) return { lang: clear, locked: true, changed: clear !== previous };
-  return { lang: previous, locked: false, changed: false };
+  const same = { lang: previous, locked, asked, changed: false, reset: false };
+  if (!typed) return same;
+  const request = requestedLanguage(typed);
+  if (request) return { lang: request, locked: true, asked: true, changed: request !== previous, reset: false };
+  if (LANGUAGE_RESET_RE.test(typed)) {
+    // A fresh start: the restart words are English; the next clear message sets the language again.
+    const lang = confidentLanguage(typed) || "en";
+    return { lang, locked: false, asked: false, changed: lang !== previous, reset: true };
+  }
+  if (!locked) {
+    // Nothing set yet: the first clear message sets it, whatever its length.
+    const clear = confidentLanguage(typed);
+    return clear ? { lang: clear, locked: true, asked: false, changed: clear !== previous, reset: false } : same;
+  }
+  if (asked) return same; // the client asked for this language: it holds until another request or a restart
+  const whole = wholeMessageLanguage(typed);
+  return whole && whole !== previous ? { lang: whole, locked: true, asked: false, changed: true, reset: false } : same;
+};
+
+/**
+ * round 8 (B1): a New project tap (or any fresh start without words): the language is kept for the
+ * reply, and the next clear message sets it again.
+ */
+export const resetChatLanguage = (state = {}) => {
+  const lang = normalizeLanguage(state?.lang);
+  return { lang, locked: false, asked: false, changed: false, reset: true };
+};
+
+/** Writes a chatLanguage / resetChatLanguage result on session.state. */
+export const applyChatLanguage = (state, result) => {
+  if (!state || !result) return state;
+  state.lang = normalizeLanguage(result.lang);
+  state.langLocked = Boolean(result.locked);
+  if (result.asked) state.langAsked = true;
+  else delete state.langAsked;
+  return state;
 };

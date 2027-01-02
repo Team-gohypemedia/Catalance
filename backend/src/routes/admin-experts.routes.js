@@ -180,6 +180,24 @@ export const createAdminExpertsRouter = ({
     res.json({ data: await internalPayload(db) });
   }));
 
+  // ---------------------------------------------------------------- round 8 (P2): bulk review
+  //   GET  /approvals/bulk?service&minScore&kyc&onlyComplete&search → { data: { rows, total, pendingTotal, services, filters } }
+  //   POST /approvals/bulk-approve { userIds: [...] (at most 200) }  → { data: { approved, alreadyApproved, notComplete, skipped, failed, counts } }
+  router.get("/approvals/bulk", run(async (req, res) => {
+    const db = await getPrisma();
+    const { listBulkCandidates } = await import("../modules/experts/bulk-approval.js");
+    const q = req.query || {};
+    res.json({ data: await listBulkCandidates(db, { service: q.service, minScore: q.minScore, kyc: q.kyc, onlyComplete: q.onlyComplete, search: q.search }) });
+  }));
+
+  router.post("/approvals/bulk-approve", run(async (req, res) => {
+    const db = await getPrisma();
+    const { bulkApproveExperts } = await import("../modules/experts/bulk-approval.js");
+    const { noticesDone, ...result } = await bulkApproveExperts(db, { userIds: req.body?.userIds, actorId: userIdOf(req), notify });
+    noticesDone?.catch?.(() => null);
+    res.json({ data: result });
+  }));
+
   // ---------------------------------------------------------------- approvals and KYC
   router.get("/approvals", run(async (req, res) => {
     const db = await getPrisma();

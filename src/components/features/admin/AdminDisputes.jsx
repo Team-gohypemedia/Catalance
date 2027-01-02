@@ -25,6 +25,7 @@ import User from "lucide-react/dist/esm/icons/user";
 import ContactsHiddenNote from "@/components/common/ContactsHiddenNote";
 import DisputeDetailsDialog from "./DisputeDetailsDialog";
 import AdminPmServiceSettingsCard from "./AdminPmServiceSettingsCard";
+import AdminManagerEmailsDialog from "./AdminManagerEmailsDialog"; // round 8 (P2)
 import { serviceAllowed } from "@/shared/lib/service-aliases";
 
 const initialPmFormState = {
@@ -356,6 +357,7 @@ const AdminDisputes = () => {
   const [editPmOpen, setEditPmOpen] = useState(false);
   const [editingPm, setEditingPm] = useState(false);
   const [editPmForm, setEditPmForm] = useState(initialEditPmFormState);
+  const [emailsOpen, setEmailsOpen] = useState(false); // round 8 (P2): login and alert email
   const [profileOpen, setProfileOpen] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileForm, setProfileForm] = useState(initialProfileFormState);
@@ -1289,6 +1291,13 @@ const AdminDisputes = () => {
                           >
                             Edit PM
                           </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setEmailsOpen(true)}
+                          >
+                            Login and alert email
+                          </Button>
                           {String(selectedManager.status || "").toUpperCase() === "ACTIVE" ? (
                             <Button
                               type="button"
@@ -2086,6 +2095,15 @@ const AdminDisputes = () => {
           dispute={selectedDispute}
           open={detailsOpen}
           onOpenChange={setDetailsOpen}
+        />
+
+        {/* round 8 (P2) */}
+        <AdminManagerEmailsDialog
+          open={emailsOpen}
+          onOpenChange={setEmailsOpen}
+          userId={selectedManagerId}
+          userName={selectedManager?.fullName || ""}
+          onSaved={() => refreshPageData()}
         />
 
         <Dialog

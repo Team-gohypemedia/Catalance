@@ -11,6 +11,8 @@
  *   resolvePlanFirstPayment(clientPrice, source) → the first part before GST (0 when there is no plan)
  */
 
+import { readProjectGstRate } from "./project-gst.js"; // round 8 (B4): a project billed without GST (export of services)
+
 export const PLAN_GST_RATE = 0.18;
 
 const LEGACY_PARTS = Object.freeze([
@@ -56,8 +58,10 @@ const partsOf = (source) => {
 export const carryProposalPlan = (project = null) => {
   if (!project || typeof project !== "object") return {};
   const raw = [project.paymentPlanSnapshot, project.paymentPlan].map(parseJson).find((candidate) => validParts(candidate?.parts));
+  // round 8 (B4): the export decision (no GST) rides along with the parts.
+  const gst = [project.paymentPlanSnapshot, project.paymentPlan].map(parseJson).map((candidate) => candidate?.gst).find((value) => value && typeof value === "object");
   return {
-    ...(raw ? { paymentPlanSnapshot: { parts: raw.parts, ...(raw.billing?.mode === "monthly" ? { billing: { mode: "monthly" } } : {}) } } : {}),
+    ...(raw ? { paymentPlanSnapshot: { parts: raw.parts, ...(raw.billing?.mode === "monthly" ? { billing: { mode: "monthly" } } : {}), ...(gst ? { gst } : {}) } } : {}),
     ...(project.paymentPlanVersion ? { paymentPlanVersion: String(project.paymentPlanVersion) } : {}),
   };
 };
@@ -67,6 +71,13 @@ export const isMonthlyPlan = (source = null) =>
   [source?.paymentPlanSnapshot, source?.paymentPlan, source?.project?.paymentPlanSnapshot, source?.project?.paymentPlan]
     .map(parseJson)
     .some((candidate) => candidate?.billing?.mode === "monthly");
+
+/** round 8 (B4): the GST rate of a plan source (0 for a project billed without GST, else 18%). */
+export const planGstRate = (source = null) => {
+  if (!source || typeof source !== "object") return PLAN_GST_RATE;
+  const own = readProjectGstRate(source);
+  return own === 0 ? 0 : source.project && typeof source.project === "object" ? readProjectGstRate(source.project) : own;
+};
 
 /** The schedule of a price for a plan source (a project, a mapped proposal, or a proposal with .project). */
 export const resolvePlanSchedule = (clientPrice, source = null) => {
@@ -81,9 +92,10 @@ export const resolvePlanSchedule = (clientPrice, source = null) => {
   const bases = parts.map((part) => Math.round((price * part.percentage) / 100));
   const others = bases.slice(0, -1).reduce((sum, amount) => sum + amount, 0);
   bases[bases.length - 1] = Math.max(0, price - others);
+  const rate = planGstRate(source); // round 8 (B4)
   return parts.map((part, index) => {
     const base = bases[index];
-    const gst = Math.round(base * PLAN_GST_RATE);
+    const gst = Math.round(base * rate);
     return { sequence: index + 1, percentage: part.percentage, label: part.label, base, gst, total: base + gst };
   });
 };

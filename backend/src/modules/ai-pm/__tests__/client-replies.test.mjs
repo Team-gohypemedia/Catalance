@@ -68,7 +68,8 @@ test("Rules and kinds: 2 change rounds by default, the WS-B1 fields, the new out
     assert.ok(FIXED_TEXT_KINDS.has(kind), kind);
   }
   // PM_REPLY: a person wrote it (WS-C). Round 5 (P5): MONEY_ANSWER and EXTRA_WORK are fixed texts with amounts from code.
-  assert.deepEqual([...MONEY_OK_KINDS].sort(), ["EXTRA_WORK", "HANDOVER", "HOLDING", "MONEY_ANSWER", "PAYMENT_REMINDER", "PAYMENT_REQUEST", "PM_REPLY"]);
+  // Round 8 (P1): POLICY_WARNING is a fixed text that names the payment apps it warns about (no amounts).
+  assert.deepEqual([...MONEY_OK_KINDS].sort(), ["EXTRA_WORK", "HANDOVER", "HOLDING", "MONEY_ANSWER", "PAYMENT_REMINDER", "PAYMENT_REQUEST", "PM_REPLY", "POLICY_WARNING"]);
 });
 
 test("Messages: the hold.* and change.* texts are in the catalog, pass the safety check and have no dashes", () => {

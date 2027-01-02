@@ -11,7 +11,7 @@ import { digitsOnly, lastTenDigits, ADMIN_PAUSE_MS, PHONE_ONLY_EMAIL_DOMAIN } fr
 import { salesKeyFor } from "./pricing-answers.js";
 import { looksLikeRealName } from "./sales/language.js";
 import { resolveServicePaymentPlan } from "../projects/service-plan-lookup.js";
-import { projectPlanForWords } from "../projects/project-payment-plan.js";
+import { isProjectGstExempt, projectPlanForWords, withGstSnapshot } from "../projects/project-payment-plan.js"; // round 8 (B4): GST decision
 import { cleanSoldTime } from "../projects/sold-time.js"; // round 5 (P4)
 import { getServiceWordsStore } from "./service-words.js"; // round 6 (R4): "Words clients use"
 
@@ -463,6 +463,42 @@ export const updateProjectFromDraft = async ({ user, projectId, draft, markdown 
     body: payload,
   });
   return response?.data?.project || response?.data || { id: projectId };
+};
+
+// round 8 (B4): a WhatsApp 20% in these states means money was taken: the project's GST never changes then.
+const PREPAYMENT_MONEY_STATUSES = Object.freeze(["PAID", "APPLIED", "MISMATCH", "REFUND_PENDING", "REFUNDED"]);
+
+/**
+ * round 8 (B4): the GST decision of a new project, kept on its plan copy (Project.paymentPlan.gst,
+ * src/shared/lib/project-gst.js): exempt = a client outside India while "No GST for clients outside India"
+ * is on (export of services). Only while nothing is paid: the client's own DRAFT / OPEN project, spent 0,
+ * no expert hired, no WhatsApp 20% taken. Every payment of the project then follows it (the first link,
+ * installments, AI PM links). → { id, exempt } or null. Never throws.
+ */
+export const setProjectGstDecision = async ({ user, projectId, exempt = false, reason = "export" }) => {
+  try {
+    if (!user?.id || !projectId) return null;
+    const id = String(projectId);
+    const row = await prisma.project.findFirst({
+      where: { id, ownerId: user.id, spent: 0, status: { in: ["DRAFT", "OPEN"] } },
+      select: { id: true, paymentPlan: true, proposals: { where: { status: "ACCEPTED" }, select: { id: true } } },
+    });
+    if (!row || (Array.isArray(row.proposals) && row.proposals.length)) return null;
+    const plan = row.paymentPlan;
+    if (!plan || typeof plan !== "object" || Array.isArray(plan)) return null;
+    const current = isProjectGstExempt({ paymentPlan: plan });
+    if (current === Boolean(exempt)) return { id, exempt: current };
+    if (typeof prisma.whatsAppPrepayment?.count === "function") {
+      const paid = await prisma.whatsAppPrepayment.count({ where: { projectId: id, status: { in: [...PREPAYMENT_MONEY_STATUSES] } } });
+      if (paid) return null;
+    }
+    const next = withGstSnapshot(plan, exempt ? { exempt: true, reason, at: new Date() } : null);
+    const result = await prisma.project.updateMany({ where: { id, ownerId: user.id, spent: 0 }, data: { paymentPlan: next } });
+    return result?.count ? { id, exempt: Boolean(exempt) } : null;
+  } catch (error) {
+    console.warn("[WhatsApp Agent] GST decision not saved:", error?.message || error);
+    return null;
+  }
 };
 
 /**

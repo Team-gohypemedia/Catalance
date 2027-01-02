@@ -332,6 +332,12 @@ Object.assign(ESCALATION_TYPE_LABELS, {
   ALERT_FAILED: "Alerts not reaching anyone",
 });
 
+// round 8 (P1): a person asked for by the client, and an attempt to pay or talk outside Catalance
+Object.assign(ESCALATION_TYPE_LABELS, {
+  PERSON_REQUEST: "Asked for a person",
+  POLICY_BREACH: "Pay or talk outside Catalance",
+});
+
 // A partly failed message did not reach everyone: it must not read as sent.
 OUTBOX_STATUS_LABELS.PARTIAL = "Partly failed";
 

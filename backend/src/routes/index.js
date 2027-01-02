@@ -116,6 +116,11 @@ apiRouter.use(
   lazyRouter(async () => (await import("./site-content.routes.js")).publicSiteContentRouter, "Website content")
 );
 
+// round 8 (W2): page titles and descriptions. Public, cached.
+apiRouter.use(
+  "/page-seo",
+  lazyRouter(async () => (await import("./page-seo.routes.js")).publicPageSeoRouter, "Page titles")
+);
 
 if (env.NODE_ENV !== "production") {
   apiRouter.use("/dev", devRouter);

@@ -231,7 +231,13 @@ export const ESCALATION_LABELS = Object.freeze({
   PAYMENT_OVERDUE: "Payment not made",
   OTHER: "Other",
   EXPERT_TAKEOVER: "Expert silent: take over", // WS-C
+  PERSON_REQUEST: "Asked for a person", // round 8 (P1)
+  POLICY_BREACH: "Pay or talk outside Catalance", // round 8 (P1)
 });
+
+// round 8 (P1): a decision the AI handled alone under "AI only" (Rules, Who handles each event). It is only
+// logged: it never waits in Problems, so the Test lab shows it apart from the ones that asked a person.
+export const handledByAi = (escalation) => escalation?.handledByAi === true || escalation?.handling === "ai";
 
 export const LANGUAGE_LABELS = Object.freeze({ en: "English", hi: "Hindi", hinglish: "Hinglish" });
 export const languageLabel = (code) => LANGUAGE_LABELS[String(code || "").toLowerCase()] || (code ? String(code) : "");
@@ -340,9 +346,13 @@ const DAY_NAMES = { Mon: "Monday", Tue: "Tuesday", Wed: "Wednesday", Thu: "Thurs
 export const dayName = (day) => DAY_NAMES[day] || day;
 
 export function runStats(result) {
-  const stats = { messages: 0, CLIENT: 0, FREELANCER: 0, PM: 0, drafts: 0, blocked: 0, queued: 0, escalations: 0, aiWritten: 0 };
+  const stats = { messages: 0, CLIENT: 0, FREELANCER: 0, PM: 0, drafts: 0, blocked: 0, queued: 0, escalations: 0, handledByAi: 0, aiWritten: 0 };
   for (const step of result?.steps || []) {
-    stats.escalations += step.escalations.length;
+    // round 8 (P1): "asked a person" counts only the decisions a person must look at
+    for (const escalation of step.escalations) {
+      if (handledByAi(escalation)) stats.handledByAi += 1;
+      else stats.escalations += 1;
+    }
     for (const message of step.messages) {
       stats.messages += 1;
       const to = RECIPIENTS[message.to] ? message.to : "PM";

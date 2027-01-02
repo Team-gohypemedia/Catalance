@@ -116,6 +116,8 @@ import { getVisitorId, trackClientActivity } from '@/shared/lib/activityTracker'
 import { getScopedGuestChatStorageKey } from '@/shared/lib/chat-storage';
 import { trackLead } from '@/shared/lib/meta-tracking';
 import { cleanChatTitle, requirementPlaceholderFor } from '@/shared/lib/site-content';
+// round 8 (W3): one price with Accept before the proposal (the WhatsApp rule).
+import { hasPriceCardBefore, parseWebsitePriceCard } from '@/shared/lib/website-price-card';
 
 const { primaryKey: GUEST_CHAT_SIDEBAR_SIZE_KEY } =
     getGuestChatSidebarSizeStorageKeys();
@@ -1614,6 +1616,70 @@ const AssistantMessageBody = ({
         </div>
     );
 };
+
+// round 8 (W3): the price card of the website chat: one price, what's included, and the Accept button. The
+// proposal is written after Accept, with this price. "Talk to a human" opens the WhatsApp help chat.
+const WebsitePriceCard = ({ card, isDark, enabled = false, onAccept = () => { }, onHuman = () => { } }) => (
+    <div className={`space-y-3 rounded-2xl border px-4 py-3.5 ${isDark ? 'border-white/15 bg-white/[0.04]' : 'border-black/10 bg-white'}`}>
+        <div className={`flex items-center gap-1.5 text-xs font-semibold uppercase tracking-widest ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
+            <Sparkles className="h-3 w-3 text-primary" />
+            Your price
+        </div>
+        {card.blocks.map((block, index) => (
+            block.type === 'list' ? (
+                <div key={`list-${index}`} className="space-y-1.5">
+                    {block.title && (
+                        <p className={`text-[13px] font-medium ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>{block.title}</p>
+                    )}
+                    <ul className="space-y-1">
+                        {block.items.map((item, itemIndex) => (
+                            <li key={`${item}-${itemIndex}`} className={`flex items-start gap-2 text-[13px] leading-normal ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                                <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+                                <span>{item}</span>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            ) : (
+                <p
+                    key={`text-${index}`}
+                    className={`whitespace-pre-line text-[13.5px] leading-normal ${index === 0
+                        ? (isDark ? 'font-medium text-white' : 'font-medium text-slate-900')
+                        : (isDark ? 'text-slate-200' : 'text-slate-700')}`}
+                >
+                    {block.text}
+                </p>
+            )
+        ))}
+        <div className={`flex flex-wrap gap-2 border-t pt-3 ${isDark ? 'border-white/15' : 'border-slate-100'}`}>
+            {card.accepts.map((accept, index) => (
+                <Button
+                    key={accept.label}
+                    type="button"
+                    onClick={() => onAccept(accept.label)}
+                    disabled={!enabled}
+                    variant={index === card.accepts.length - 1 ? 'default' : 'outline'}
+                    className="h-9 rounded-xl px-5 text-sm font-medium disabled:cursor-not-allowed"
+                >
+                    <CheckCircle2 className="mr-2 h-3.5 w-3.5" />
+                    {accept.label}
+                </Button>
+            ))}
+            {card.others.map((label) => (
+                <Button
+                    key={label}
+                    type="button"
+                    variant="outline"
+                    onClick={onHuman}
+                    className={`h-9 rounded-xl px-5 text-sm font-medium ${isDark ? 'border-white/15 text-white hover:bg-white/10' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+                >
+                    <WhatsappIcon className="mr-2 h-3.5 w-3.5 fill-current text-emerald-600 dark:text-emerald-400" />
+                    {label}
+                </Button>
+            ))}
+        </div>
+    </div>
+);
 
 const PROPOSAL_META_FIELDS = [
     { key: 'clientName', label: 'Client Name' },
@@ -5020,6 +5086,8 @@ const GuestAIDemo = () => {
                     ...(userPrefillName ? { prefillName: userPrefillName } : {}),
                     ...(Object.keys(sharedAnswers).length > 0 ? { sharedAnswers } : {}),
                     ...(briefPending ? { briefPending: true } : {}),
+                    // round 8 (W3): a one-service chat shows one price with Accept, then the proposal.
+                    ...(flowMode !== SERVICE_SELECTION_MODES.AGENCY ? { priceFirst: true } : {}),
                 })
             });
             const data = unwrapPayload(response);
@@ -8437,6 +8505,7 @@ const GuestAIDemo = () => {
                             );
                             const proposalCardContent = messageContent || msg.content;
                             const proposalCard = msg.role === 'assistant' && isProposalMessage(proposalCardContent);
+                            const priceCard = msg.role === 'assistant' && !proposalCard ? parseWebsitePriceCard(proposalCardContent) : null; // round 8 (W3)
                             const proposalCtaLabel = 'Find an Expert';
                             const messageKey = `${msg.role}-${idx}`;
                             const isLatestAssistantMessage = msg.role === 'assistant' && idx === messages.length - 1;
@@ -8533,7 +8602,9 @@ const GuestAIDemo = () => {
                                                     Proposal ready
                                                 </div>
                                                 <p className={`text-[13.5px] leading-normal ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
-                                                    Your proposal is ready! Trusted experts will now send you their best price.
+                                                    {hasPriceCardBefore(messages, idx)
+                                                        ? 'Your proposal is ready, with the price you accepted.'
+                                                        : 'Your proposal is ready! Trusted experts will now send you their best price.'}
                                                 </p>
                                                 <div className={`text-[13.5px] leading-normal ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
                                                     <ProposalPreview content={messageContent || msg.content} isDark={isDark} />
@@ -8555,6 +8626,14 @@ const GuestAIDemo = () => {
                                                     </Button>
                                                 </div>
                                             </div>
+                                        ) : priceCard ? (
+                                            <WebsitePriceCard
+                                                card={priceCard}
+                                                isDark={isDark}
+                                                enabled={isLatestAssistantMessage && !isTyping}
+                                                onAccept={(label) => handleSendMessage(null, label, { ignorePendingOptionFollowup: true })}
+                                                onHuman={handleOpenWhatsappHelp}
+                                            />
                                         ) : (
                                             <div className={`text-[13.5px] leading-normal ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
                                                 <AssistantMessageBody

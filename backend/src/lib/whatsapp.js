@@ -228,7 +228,8 @@ export const sendWhatsappOtp = async ({
               body: `[Authentication OTP] Verification passcode sent to user`,
               direction: "OUTBOUND",
               status: "DELIVERED",
-              rawPayload: payload || {}
+              // round 8 (P3): the template name, so WhatsApp Analytics can count the spend per template
+              rawPayload: { ...(payload || {}), template: config.templateName }
             }
           }).catch((dbErr) => console.error("[WhatsApp OTP] DB Save Error:", dbErr));
         }
@@ -445,7 +446,7 @@ export const sendWhatsappNotification = async ({
             body: `[${title}]: ${message}`,
             direction: "OUTBOUND",
             status: "DELIVERED",
-            rawPayload: data || {}
+            rawPayload: { ...(data || {}), template: overrideTemplateName } // round 8 (P3): spend per template
           }
         }).catch((dbErr) => console.error("[WhatsApp Notification] DB Save Error:", dbErr));
         console.log(`[WhatsApp Notification] Delivered via ${overrideTemplateName}/${pickedLanguage} to ${maskPhone(cleanPhone)} for "${title}"`);
@@ -572,7 +573,7 @@ export const sendWhatsappNotification = async ({
           body: `[${title}]: ${message}`,
           direction: "OUTBOUND",
           status: "DELIVERED",
-          rawPayload: data || {}
+          rawPayload: { ...(data || {}), template: templateName } // round 8 (P3): spend per template
         }
       }).catch((dbErr) => console.error("[WhatsApp Notification] DB Save Error:", dbErr));
 

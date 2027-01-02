@@ -30,6 +30,7 @@ import BotSettingsEditor from "./whatsapp-bot/BotSettingsEditor";
 import BotSimulator from "./whatsapp-bot/BotSimulator";
 import QuestionFlowEditor from "./whatsapp-bot/QuestionFlowEditor";
 import SalesFlowEditor from "./whatsapp-bot/SalesFlowEditor";
+import TranslationsToUpdate from "./whatsapp-bot/TranslationsToUpdate"; // round 8 (B3)
 import {
   changedSettingSections,
   comparableSettings,
@@ -108,6 +109,7 @@ const normalize = (content, defaults) => ({
   faqs: Array.isArray(content?.faqs) ? content.faqs.map((f) => ({ id: f.id || tempId("faq"), question: f.question || "", answer: f.answer || "" })) : [],
   notes: Array.isArray(content?.notes) ? content.notes.map((n) => ({ id: n.id || tempId("note"), title: n.title || "", text: n.text || "" })) : [],
   messages: Object.fromEntries(Object.entries(isMap(content?.messages) ? content.messages : {}).filter(([, text]) => typeof text === "string")),
+  messageDates: isMap(content?.messageDates) ? { ...content.messageDates } : {}, // round 8 (B3): when each text last changed
   settings: completeSettings(content?.settings, defaults),
   interview: {
     guide: String(content?.interview?.guide || ""),
@@ -129,6 +131,7 @@ const comparable = (content, catalog) =>
     faqs: content.faqs.filter((f) => f.question.trim() || f.answer.trim()).map((f) => [f.question.trim(), f.answer.trim()]),
     notes: content.notes.filter((n) => n.title.trim() || n.text.trim()).map((n) => [n.title.trim(), n.text.trim()]),
     messages: stableJson(effectiveMessages(content.messages, catalog)),
+    messageDates: stableJson(content.messageDates || {}), // round 8 (B3): "Still right" is a change to save
     settings: stableJson(comparableSettings(content.settings)),
     interview: stableJson(comparableInterview(content.interview)),
   });
@@ -693,6 +696,18 @@ export default function AdminWhatsappBotTraining() {
                         </CardDescription>
                       </CardHeader>
                       <CardContent>
+                        {/* round 8 (B3): Hinglish and Hindi texts older than their English text */}
+                        {meta.catalog.length ? (
+                          <div className="mb-4">
+                            <TranslationsToUpdate
+                              catalog={meta.catalog}
+                              groups={meta.groups}
+                              messages={content.messages}
+                              dates={content.messageDates}
+                              onChange={({ messages, messageDates }) => update({ messages, messageDates })}
+                            />
+                          </div>
+                        ) : null}
                         {meta.catalog.length ? (
                           <MessagesEditor
                             catalog={meta.catalog}

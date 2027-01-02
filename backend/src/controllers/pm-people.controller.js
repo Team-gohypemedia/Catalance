@@ -586,7 +586,7 @@ export const summarizeClientPayments = (projects, resolvePlan = resolveProjectPa
         sequence: Number(installment.sequence) || null,
         label: normalizeText(installment.label) || "Payment",
         amount: owed,
-        gst: owed === full && Number.isFinite(Number(installment.gstAmount)) ? Number(installment.gstAmount) : gstFor(owed),
+        gst: owed === full && Number.isFinite(Number(installment.gstAmount)) ? Number(installment.gstAmount) : gstFor(owed, installment.gstRate), // round 8 (B4)
       });
       continue;
     }
@@ -601,7 +601,7 @@ export const summarizeClientPayments = (projects, resolvePlan = resolveProjectPa
       sequence: Number(upcoming.sequence) || null,
       label: normalizeText(upcoming.label) || "Payment",
       amount: Number(upcoming.amount) || 0,
-      gst: Number.isFinite(Number(upcoming.gstAmount)) ? Number(upcoming.gstAmount) : gstFor(Number(upcoming.amount) || 0),
+      gst: Number.isFinite(Number(upcoming.gstAmount)) ? Number(upcoming.gstAmount) : gstFor(Number(upcoming.amount) || 0, upcoming.gstRate), // round 8 (B4)
       afterParts: countOf(upcoming.dueAfterCompletedPhases) || null,
     });
   }

@@ -4,6 +4,8 @@
 //     faqs:  [{ id, question, answer }],          facts customers ask about
 //     notes: [{ id, title, text }],               longer knowledge: policies, service details…
 //     messages: { key: text },                    fixed messages and buttons they changed (messages.js)
+//     messageDates?: { key: ISO time },           round 8 (B3): when each of those texts last changed
+//                                                 (message-dates.js; kept only when there is one)
 //     settings: { section: value },               behaviour they changed (settings.js)
 //     interview: { guide: string,                  how the AI asks the project questions (interview.js)
 //                  services: { serviceId: text } } notes on asking about one service
@@ -18,6 +20,7 @@
 
 import crypto from "crypto";
 import { getMessageEntry, validateMessages } from "./messages.js";
+import { validateMessageDates } from "./message-dates.js"; // round 8 (B3)
 import { SETTING_SECTIONS, changedSections, resolveBotSettings, validateBotSettings } from "./settings.js";
 
 // Settings the AI helper ("Tell the bot what to change") never touches: only an admin changes them.
@@ -119,17 +122,31 @@ export const validateContent = (input) => {
   errors.push(...interview.errors);
   const tests = validateTests(source.tests);
   errors.push(...tests.errors);
+  // round 8 (B3, 3.7): when each text last changed (flags Hinglish / Hindi texts older than their English text).
+  const messageDates = validateMessageDates(source.messageDates);
 
   return {
     ok: errors.length === 0,
-    value: { instructions, faqs, notes, messages: messages.value, settings: settings.stored, interview: interview.value, tests: tests.value },
+    value: {
+      instructions,
+      faqs,
+      notes,
+      messages: messages.value,
+      settings: settings.stored,
+      interview: interview.value,
+      tests: tests.value,
+      ...(Object.keys(messageDates).length ? { messageDates } : {}),
+    },
     errors,
   };
 };
 
-export const TEST_PERSONAS = Object.freeze(["client", "new"]);
+// round 8 (B1): client_live (a client with a project in progress) and expert_live (an expert hired on one), see preview.js.
+export const TEST_PERSONAS = Object.freeze(["client", "new", "client_live", "expert_live"]);
 // A test chat's optional language (the chat must stay in it): English, Hinglish, Hindi.
 export const TEST_LANGUAGES = Object.freeze(["en", "hinglish", "hi"]);
+// round 8 (lead): the extra checks a test can ask for (test-chats.js EXPECT_CHECKS), senior's 2 Jan list 3.10.
+export const TEST_EXPECT_IDS = Object.freeze(["price_kept", "smaller_or_human", "budget_split", "within_budget", "abroad_answer"]);
 export const TEST_STEP_TYPES = Object.freeze(["text", "tap"]);
 
 /**
@@ -175,6 +192,10 @@ export const validateTests = (input) => {
     const budgetOk = budget === null || (Number.isFinite(budget) && budget > 0 && budget <= 100000000);
     if (!budgetOk) errors.push(`${label}: the budget must be an amount in rupees, or empty.`);
     const language = TEST_LANGUAGES.includes(entry.language) ? entry.language : null;
+    // round 8 (lead): what the client types once the price card shows (instead of tapping Accept), and
+    // the extra checks of the launch tests.
+    const afterPrice = clean(entry.afterPrice).replace(/\s*\n\s*/g, " ").slice(0, LIMITS.testReply);
+    const expect = Array.isArray(entry.expect) ? [...new Set(entry.expect.filter((key) => TEST_EXPECT_IDS.includes(key)))] : [];
     const id = ID_RE.test(String(entry.id ?? "")) && !seen.has(String(entry.id)) ? String(entry.id) : newId("test");
     seen.add(id);
     value.push({
@@ -187,6 +208,8 @@ export const validateTests = (input) => {
       ...(businessName ? { businessName } : {}),
       ...(budget && budgetOk ? { budget: Math.round(budget) } : {}),
       ...(language ? { language } : {}),
+      ...(afterPrice ? { afterPrice } : {}),
+      ...(expect.length ? { expect } : {}),
     });
   });
   return { value, errors };

@@ -2,7 +2,7 @@
 // project's payment plan with its amounts, status, link, sent / paid times and reminders. Pure: built from
 // the project's plan, its payment link rows and the AI PM's own payment state (AiPmProject.settings.payments).
 
-import { gstFor } from "../../projects/project-payment-plan.js";
+import { gstFor, rowGstRate } from "../../projects/project-payment-plan.js"; // round 8 (B4): rowGstRate
 import { PAYMENT_LINK_STATUS } from "./installment-links.js";
 // Round 4 (F): the months of a monthly service (project_billing_periods).
 import {
@@ -29,7 +29,7 @@ const MONTH_STATUS_TEXT = Object.freeze({
 /** One month of a monthly service for the Payments card. */
 export const presentBillingPeriod = ({ period, billing, links = [], available = false, now = new Date() }) => {
   const nowMs = new Date(now).getTime();
-  const { amount, gstAmount, totalAmount } = periodAmounts(period.amount);
+  const { amount, gstAmount, totalAmount } = periodAmounts(period.amount, rowGstRate(period)); // round 8 (B4)
   const status = displayStatusOf(period, billing, now);
   const rows = links.filter((row) => Number(row.installment) === periodLinkInstallment(period.periodNumber));
   const open = rows.find((row) => row.status === PAYMENT_LINK_STATUS.CREATED && (!row.expiresAt || new Date(row.expiresAt).getTime() > nowMs)) || null;
@@ -159,7 +159,7 @@ export const presentExtras = ({ links = [], quotes = [], now = new Date() } = {}
     });
   }
   for (const row of rows.filter((item) => !used.has(item.id))) {
-    const { base, gst, total } = extraAmounts(row.baseAmount);
+    const { base, gst, total } = extraAmounts(row.baseAmount, rowGstRate(row)); // round 8 (B4)
     const open = openOf([row]);
     const status = row.status === PAYMENT_LINK_STATUS.PAID ? "paid" : open ? "link_sent" : "closed";
     items.push({
@@ -217,7 +217,7 @@ export const buildPaymentTracker = ({
     const seq = Number(installment.sequence);
     const key = String(seq);
     const base = Math.round(Number(installment.amount) || 0);
-    const gst = gstFor(base);
+    const gst = gstFor(base, installment.gstRate); // round 8 (B4): the project's rate
     const rows = links.filter((row) => Number(row.installment) === seq);
     const open = rows.find((row) => row.status === PAYMENT_LINK_STATUS.CREATED && (!row.expiresAt || new Date(row.expiresAt).getTime() > nowMs)) || null;
     const paidLink = rows.find((row) => row.status === PAYMENT_LINK_STATUS.PAID && ["recorded", "pending", undefined].includes(notesOf(row).recordState)) || null;

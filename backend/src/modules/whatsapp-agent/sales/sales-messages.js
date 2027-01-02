@@ -109,6 +109,8 @@ export const SALES_MESSAGES = Object.freeze([
   { key: "sales.followup_1", group: "sales_followups", kind: "body", label: "Follow-up 1", text: "Hi! Your {service} plan is ready. Shall we start your project? Tap below to continue.", vars: ["service"], hint: "Round 4: one sequence of 3 follow-ups per lead (hours in Admin → Sales Bot → Follow-ups). Each one invites the client to start the project; at the payment link step it comes with the pay button. {service} is the service of their plan." },
   { key: "sales.followup_2", group: "sales_followups", kind: "body", label: "Follow-up 2", text: "Hi! Just checking in about your {service}. Your plan is saved, and we can start your project whenever you're ready.", vars: ["service"], hint: "Round 4: one sequence of 3 follow-ups per lead (hours in Admin → Sales Bot → Follow-ups). Each one invites the client to start the project; at the payment link step it comes with the pay button. {service} is the service of their plan." },
   { key: "sales.followup_3", group: "sales_followups", kind: "body", label: "Follow-up 3 (the last)", text: "Hi! One last note about your {service}: your plan is still saved. Tap below to start your project, or reply here with any question.", vars: ["service"], hint: "Round 4: one sequence of 3 follow-ups per lead (hours in Admin → Sales Bot → Follow-ups). Each one invites the client to start the project; at the payment link step it comes with the pay button. {service} is the service of their plan. Nothing more is sent after this one." },
+  // round 8 (B3, senior's 2 Jan list 3.9): each follow-up names the quote it is about (a client may have more than one).
+  { key: "sales.followup_quote", group: "sales_followups", kind: "line", label: "Follow-up: the quote it is about", text: "Your quote: {title}, {price} + GST.", vars: ["title", "price"], hint: "Added under each follow-up when the client has a price, so a client with more than one quote knows which one it is about. {title} is the project's name (as on the price card and the proposal); {price} is the price of that quote. Follow-ups stop once that quote is paid or cancelled." },
   { key: "sales.tpl_followup_title", group: "sales_followups", kind: "header", label: "Template title: follow-up", text: "Your Catalance plan" },
   { key: "sales.reminder", group: "sales_followups", kind: "body", label: "Reminder they asked for", text: "Hi! Just a reminder, your {service} project is right here. Shall we continue?", vars: ["service"] },
   { key: "sales.tpl_reminder_title", group: "sales_followups", kind: "header", label: "Template title: reminder", text: "Reminder" },
@@ -210,6 +212,7 @@ export const SALES_TRANSLATIONS = Object.freeze({
     "sales.followup_1": "Namaste! Aapka {service} plan ready hai. Kya aapka project shuru karein? Aage badhne ke liye neeche tap kijiye.",
     "sales.followup_2": "Namaste! Aapke {service} ke baare mein poochna tha. Aapka plan save hai, jab aap ready hon tab project shuru kar dete hain.",
     "sales.followup_3": "Namaste! Aapke {service} ke baare mein aakhri baar yaad dila rahe hain: aapka plan abhi bhi save hai. Project shuru karne ke liye neeche tap kijiye, ya koi sawaal ho to yahin reply kijiye.",
+    "sales.followup_quote": "Aapka quote: {title}, {price} + GST.", // round 8 (B3)
     "sales.tpl_followup_title": "Aapka Catalance plan",
     "sales.reminder": "Namaste! Bas yaad dilana tha, aapka {service} project yahin hai. Aage badhein?",
     "sales.tpl_reminder_title": "Reminder",
@@ -306,6 +309,7 @@ export const SALES_TRANSLATIONS = Object.freeze({
     "sales.followup_1": "नमस्ते! आपका {service} प्लान तैयार है। क्या आपका प्रोजेक्ट शुरू करें? आगे बढ़ने के लिए नीचे टैप करें।",
     "sales.followup_2": "नमस्ते! आपके {service} के बारे में पूछना था। आपका प्लान सेव है, जब आप तैयार हों तब प्रोजेक्ट शुरू कर देते हैं।",
     "sales.followup_3": "नमस्ते! आपके {service} के बारे में आख़िरी बार याद दिला रहे हैं: आपका प्लान अभी भी सेव है। प्रोजेक्ट शुरू करने के लिए नीचे टैप करें, या कोई सवाल हो तो यहीं जवाब दें।",
+    "sales.followup_quote": "आपका कोटेशन: {title}, {price} + GST।", // round 8 (B3)
     "sales.tpl_followup_title": "आपका Catalance प्लान",
     "sales.reminder": "नमस्ते! बस याद दिलाना था, आपका {service} प्रोजेक्ट यहीं है। आगे बढ़ें?",
     "sales.tpl_reminder_title": "रिमाइंडर",

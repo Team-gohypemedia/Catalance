@@ -15,6 +15,10 @@
 //
 // The proposal shows its two options and the payment step exactly as on WhatsApp; picking an option
 // shows the payment message and "(Preview) The 20% payment link is sent here." instead of a real link.
+//
+// round 8 (B1): two more people, for the senior's 2 Jan list 2.2: "client_live" (a client whose sample
+// project is in progress) and "expert_live" (an expert hired on a sample project). Their messages go to
+// the sample project's chat in the sandbox (sandbox.chat); no manager is emailed from a preview.
 
 import crypto from "crypto";
 import { createAgent } from "../agent.js";
@@ -22,7 +26,7 @@ import { createEmptySession, createSessionStore } from "../session-store.js";
 import { createWhatsappSender } from "../whatsapp-sender.js";
 
 export const PREVIEW_PHONE = "910000000000";
-export const PERSONAS = Object.freeze(["new", "client", "expert"]);
+export const PERSONAS = Object.freeze(["new", "client", "expert", "client_live", "expert_live"]); // round 8 (B1): client_live, expert_live
 
 const quiet = { info() {}, warn() {}, error() {}, log() {} };
 const MAX_ITEMS = 50;
@@ -30,7 +34,12 @@ const MAX_ITEMS = 50;
 const PERSONA_USERS = {
   client: { id: "preview_client", fullName: "Test Client", role: "CLIENT", roles: ["CLIENT"] },
   expert: { id: "preview_expert", fullName: "Test Expert", role: "FREELANCER", roles: ["FREELANCER"] },
+  client_live: { id: "preview_client", fullName: "Test Client", role: "CLIENT", roles: ["CLIENT"] }, // round 8 (B1)
+  expert_live: { id: "preview_expert", fullName: "Test Expert", role: "FREELANCER", roles: ["FREELANCER"] }, // round 8 (B1)
 };
+
+// round 8 (B1): the sample projects in progress of the live personas (the real check: ai-pm/whatsapp-bridge.js isLiveProject).
+const LIVE_SAMPLE_STATUSES = new Set(["IN_PROGRESS", "AWAITING_PAYMENT"]);
 
 // Clearly invented people, so a preview can never be mistaken for real Catalance experts.
 const SAMPLE_EXPERTS = [
@@ -61,10 +70,18 @@ export const initialPreviewState = (persona = "client") => {
     });
     sandbox.proposals.push({ id: "preview_offer", projectId: "preview_offer_project", freelancerId: user.id, status: "PENDING", amount: 48000 });
   }
+  // round 8 (B1): a client with a project in progress, or an expert hired on one.
+  if (who === "client_live") {
+    sandbox.projects.push({ id: "preview_live_project", ownerId: user.id, title: "Bakery website (sample)", description: "A sample project in progress.", budget: 30000, timeline: "1 month", status: "IN_PROGRESS", serviceType: "Web Development" });
+  }
+  if (who === "expert_live") {
+    sandbox.projects.push({ id: "preview_hired_project", ownerId: "preview_owner", ownerName: "Sample Client", title: "Salon booking website (sample)", description: "A sample project you are hired on.", budget: 40000, timeline: "1 month", status: "IN_PROGRESS", serviceType: "Web Development" });
+    sandbox.proposals.push({ id: "preview_hired", projectId: "preview_hired_project", freelancerId: user.id, status: "ACCEPTED", amount: 32000 });
+  }
   const session = createEmptySession(PREVIEW_PHONE);
   if (user) {
     session.userId = user.id;
-    session.mode = who === "expert" ? "freelancer" : "client";
+    session.mode = who === "expert" || who === "expert_live" ? "freelancer" : "client"; // round 8 (B1): expert_live
   }
   return { v: 1, persona: who, session, sandbox };
 };
@@ -80,6 +97,7 @@ const readState = (raw, persona) => {
   box.projects = (Array.isArray(box.projects) ? box.projects : []).filter(isObject).slice(-MAX_ITEMS);
   box.proposals = (Array.isArray(box.proposals) ? box.proposals : []).filter(isObject).slice(-MAX_ITEMS);
   box.counter = Number.isInteger(box.counter) ? box.counter : 0;
+  box.chat = (Array.isArray(box.chat) ? box.chat : []).filter(isObject).slice(-MAX_ITEMS); // round 8 (B1)
   return state;
 };
 
@@ -214,6 +232,36 @@ export const createPreviewPlatform = ({ base, sandbox }) => {
   };
 };
 
+/**
+ * round 8 (B1): the live project desk of the preview (the real one: ai-pm/whatsapp-bridge.js
+ * createLiveProjectDesk). Reads the sandbox's projects in progress; a message goes to sandbox.chat; nobody
+ * is emailed.
+ */
+export const createPreviewLiveDesk = (sandbox) => {
+  const box = sandbox;
+  return {
+    find: async ({ userId } = {}) => {
+      if (!userId) return [];
+      const entries = [];
+      for (const project of box.projects || []) {
+        if (!LIVE_SAMPLE_STATUSES.has(project.status)) continue;
+        const hired = (box.proposals || []).find((proposal) => proposal.projectId === project.id && proposal.status === "ACCEPTED") || null;
+        const role = project.ownerId === userId ? "CLIENT" : hired?.freelancerId === userId ? "FREELANCER" : null;
+        if (!role) continue;
+        entries.push({ projectId: project.id, title: project.title || "Your project", status: project.status, role, ownerId: project.ownerId, freelancerId: hired?.freelancerId || null, managerId: null, aiProjectId: null, aiStatus: null, aiActive: false, takenOver: false });
+      }
+      return entries.reverse(); // newest first, as live
+    },
+    post: async ({ project, userId, text }) => {
+      box.counter = (Number.isInteger(box.counter) ? box.counter : 0) + 1;
+      const id = `preview_chat_message_${box.counter}`;
+      box.chat = [...(Array.isArray(box.chat) ? box.chat : []), { id, projectId: project?.projectId || null, senderId: userId || null, content: `[via WhatsApp] ${String(text || "").slice(0, 4000)}` }].slice(-MAX_ITEMS);
+      return { chatMessageId: id, conversationId: `preview_chat_${project?.projectId || "project"}` };
+    },
+    alertManager: async () => ({ ok: false, reason: "preview" }), // no manager is emailed from a preview
+  };
+};
+
 /** One preview message through the real agent. Never touches real accounts or sends anything. */
 export const runPreviewTurn = async ({
   basePlatform,
@@ -228,6 +276,8 @@ export const runPreviewTurn = async ({
   getChangeRounds = null,
   // round 4 (B1): Bot Control → Sales flow (async () => { steps }); absent → the built-in flow.
   getSalesFlow = null,
+  // round 8 (lead): Admin → Sales Bot → International clients, so a client abroad is answered as live.
+  getInternational = null,
 }) => {
   const who = PERSONAS.includes(persona) ? persona : "client";
   const current = readState(state, who);
@@ -247,7 +297,9 @@ export const runPreviewTurn = async ({
     getPriceTable, // the real price table (read only), so price answers match the live bot
     getChangeRounds, // the AI PM's change rounds, as promised live
     getSalesFlow, // the admin's Sales flow (the order of the steps), as live
+    getInternational, // round 8 (lead): currencies, no GST for exports, international cards, as live
     preview: true, // the options and the payment step are shown; no payment link is made
+    liveProjects: createPreviewLiveDesk(current.sandbox), // round 8 (B1): the sandbox's projects in progress
   });
   const result = await agent.handleMessage({
     phone: PREVIEW_PHONE,

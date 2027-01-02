@@ -31,6 +31,8 @@ import {
 } from "./constants.js";
 import { TEMPLATE_KINDS } from "./wa-templates.js";
 import { toStoredPhone } from "../stored-phone.js";
+// round 8 (B4): clients outside India (sales/international.js holds the rules that use this setting).
+import { DEFAULT_INTERNATIONAL, INDIA_CALLING_CODE, MAX_COUNTRIES, MAX_CURRENCIES, ROUNDING_STEPS } from "./international.js";
 
 /** Who gets which team alert (talk_to_expert.routes): each route falls back to alertWhatsapp / alertEmails when empty. */
 export const ALERT_TYPES = Object.freeze(["talk", "high_value", "payment_failed", "new_lead"]);
@@ -138,6 +140,10 @@ export const DEFAULT_SETTINGS = deepFreeze({
     judgeModel: "",
     plannerModel: "",
   },
+  // round 8 (B4): a client outside India sees prices in their currency at the admin's rate (a currency with
+  // no rate is not shown) and still pays in rupees. No GST on exports only when the accountant confirmed the
+  // LUT (default off). International cards: only what the bot says (default off).
+  [SETTING_KEYS.INTERNATIONAL]: clone(DEFAULT_INTERNATIONAL),
 });
 
 // ------------------------------------------------------------------ zod schemas
@@ -364,6 +370,58 @@ const followUpSequence = z
     });
   });
 
+// round 8 (B4): International clients.
+const currencyCode = (label = "Currency") =>
+  z.preprocess(
+    (value) => (typeof value === "string" ? value.trim().toUpperCase() : value),
+    z.string({ invalid_type_error: `${label} must be text`, required_error: `${label} is required` }).regex(/^[A-Z]{3}$/, `${label}: 3 letters, like AED`)
+  );
+const currencyRow = z.object({
+  code: currencyCode("Currency code"),
+  symbol: shortText(6, "Symbol")
+    .pipe(z.string().min(1, "Symbol is required"))
+    .refine((value) => !DASH_RE.test(value) && !EMOJI_RE.test(value), "Symbol: no dashes or emojis"),
+  // Rupees for 1 unit ("1 AED = ₹22.70"). Empty = this currency is not shown.
+  rate: z.preprocess(
+    (value) => (value === "" || value === undefined ? null : typeof value === "string" ? Number(value.replace(/[₹,\s]/g, "")) : value),
+    z
+      .union([
+        z
+          .number({ invalid_type_error: "Rate must be a number" })
+          .positive("Rate must be more than 0")
+          .max(100000, "Rate looks too high")
+          .transform((value) => Math.round(value * 10000) / 10000),
+        z.null(),
+      ])
+  ),
+  roundTo: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() ? Number(value) : value),
+    z.number().refine((value) => ROUNDING_STEPS.includes(value), `Rounding must be one of ${ROUNDING_STEPS.join(", ")}`)
+  ),
+});
+const countryRow = z.object({
+  callingCode: z.preprocess(
+    (value) => (typeof value === "number" ? String(value) : typeof value === "string" ? value.replace(/[\s+]/g, "").replace(/^00/, "") : value),
+    z
+      .string({ required_error: "Calling code is required" })
+      .regex(/^\d{1,4}$/, "Calling code: 1 to 4 digits, like 971")
+      .refine((value) => value !== INDIA_CALLING_CODE, "+91 is India: a +91 number is never outside India")
+  ),
+  currency: currencyCode("Currency"),
+  name: shortText(60, "Country name").optional().default(""),
+  // Place names that mean this country when the client writes them ("Dubai", "UAE"). One per line or comma.
+  words: z
+    .preprocess(
+      (value) => {
+        const list = typeof value === "string" ? value.split(/\r?\n|,/) : value;
+        return Array.isArray(list) ? list.map((item) => (typeof item === "string" ? item.trim().toLowerCase() : item)).filter((item) => item !== "") : list;
+      },
+      z.array(shortText(40, "Place name").pipe(z.string().min(2, "Place name: at least 2 letters"))).max(20, "At most 20 place names per country")
+    )
+    .optional()
+    .default([]),
+});
+
 const SCHEMAS = {
   [SETTING_KEYS.PRICE_TABLE]: z
     .object({
@@ -470,6 +528,27 @@ const SCHEMAS = {
       plannerModel: shortText(120, "Planner model"),
     })
     .refine((value) => value.minQuestions <= value.maxQuestions, { path: ["maxQuestions"], message: "Max questions must be ≥ min questions" }),
+  // round 8 (B4): International clients.
+  [SETTING_KEYS.INTERNATIONAL]: z
+    .object({
+      currencies: z.array(currencyRow).max(MAX_CURRENCIES, `At most ${MAX_CURRENCIES} currencies`),
+      countries: z.array(countryRow).max(MAX_COUNTRIES, `At most ${MAX_COUNTRIES} countries`),
+      noGstExport: z.boolean(),
+      internationalCards: z.boolean(),
+    })
+    .superRefine((value, ctx) => {
+      const codes = new Set();
+      value.currencies.forEach((row, index) => {
+        if (codes.has(row.code)) ctx.addIssue({ code: "custom", path: ["currencies", index, "code"], message: `${row.code} is listed twice` });
+        codes.add(row.code);
+      });
+      const calling = new Set();
+      value.countries.forEach((row, index) => {
+        if (calling.has(row.callingCode)) ctx.addIssue({ code: "custom", path: ["countries", index, "callingCode"], message: `+${row.callingCode} is listed twice` });
+        calling.add(row.callingCode);
+        if (!codes.has(row.currency)) ctx.addIssue({ code: "custom", path: ["countries", index, "currency"], message: `+${row.callingCode}: add ${row.currency} to the currencies first` });
+      });
+    }),
 };
 
 const formatIssues = (error) =>

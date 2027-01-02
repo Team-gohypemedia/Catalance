@@ -353,7 +353,7 @@ const SCENARIO_HINT = Object.freeze({
   web_redesign: /redesign/i,
   web_premium: /premium|3d/i,
   web_portal: /portal|web app|login/i,
-  store_basic: /shopify|woocommerce|up to 50/i,
+  store_basic: /shopify|woocommerce|up to 50|online store/i, // round 8 (B3): "online store" too
   store_custom: /custom|food ordering/i,
   app_one: /one platform|android or iphone/i,
   app_both: /android \+ iphone|both/i,
@@ -379,25 +379,12 @@ const SERVICE_HINTS = [
   ["website", /\b(website|web ?site|site|landing page|web page|webpage)\b|वेबसाइट/],
 ];
 
-const parseCount = (text) => {
-  const value = String(text || "").toLowerCase();
-  const more = value.match(/(?:more than|over|above|zyada|से ज़्यादा)\s*(\d[\d,]*)/);
-  if (more) return Number(more[1].replace(/,/g, "")) + 1;
-  const plus = value.match(/(\d[\d,]*)\s*\+/);
-  if (plus) return Number(plus[1].replace(/,/g, "")) + 1;
-  const numbers = [...value.matchAll(/\d[\d,]*/g)].map((m) => Number(m[0].replace(/,/g, ""))).filter(Number.isFinite);
-  return numbers.length ? Math.max(...numbers) : null;
-};
-
-const productCountOf = (haystack, brief) => {
-  const answer = brief?.topics?.product_count?.a;
-  if (answer) {
-    const n = parseCount(answer);
-    if (n !== null) return n;
-  }
-  const match = haystack.match(/(?:more than |over |above )?(\d[\d,]*)\s*\+?\s*(?:products|product|items|designs|skus|dishes)\b/);
-  return match ? parseCount(match[0]) : null;
-};
+// round 8 (B3, senior's 2 Jan list 3.3): a custom store needs custom features. How many products the
+// client sells never moves a store to "Custom store or food ordering" (a saree store with 200 products is
+// an online store, ₹15,000 to ₹40,000): food ordering, a custom checkout or cart, several vendors or
+// sellers, a marketplace, or a store built like Zomato / Amazon do.
+export const CUSTOM_STORE_RE =
+  /\b(custom (store|shop|website|platform|e-?commerce|checkout|cart)|food ordering|ordering (system|app|website|site)|order(ing)? system|multi[- ]?vendors?|multiple (vendors|sellers)|many (vendors|sellers)|sellers? (can )?(sign ?up|register|join)|vendors? (can )?(sign ?up|register|join)|marketplace|like (zomato|swiggy|amazon|flipkart|meesho))\b/;
 
 const STYLE_TOPICS = new Set(["look", "feel", "tone", "colours"]);
 
@@ -435,12 +422,8 @@ const RULES = Object.freeze({
     ["web_landing", (h) => /\b(landing( page)?|one[- ]page(r)?|1[- ]page|single[- ]page|ek page)\b/.test(h) || /लैंडिंग|एक पेज/.test(h)],
   ],
   store: [
-    [
-      "store_custom",
-      (h, brief) =>
-        /\b(custom (store|shop|website|platform|e-?commerce)|food ordering|ordering (system|app|website|site)|order(ing)? system|multi[- ]?vendor|marketplace|like (zomato|swiggy|amazon|flipkart))\b/.test(h) ||
-        (productCountOf(h, brief) ?? 0) > 50,
-    ],
+    // round 8 (B3): custom features only; a big catalogue stays on the online store row.
+    ["store_custom", (h) => CUSTOM_STORE_RE.test(h)],
     ["store_basic", (h) => /\b(shopify|woo ?commerce|woo)\b/.test(h)],
   ],
   app: [
@@ -494,8 +477,9 @@ const resolveRow = (table, priceService, id) => {
 
 /**
  * Picks the price row for the lead's primary service from the service + what they described.
- * Rules: redesign/existing site, premium/3D, login/dashboard/portal, landing/1 page; Shopify/Woo ≤ 50
- * products vs custom/food ordering; Android + iPhone/both; local vs full SEO; logo vs brand kit;
+ * Rules: redesign/existing site, premium/3D, login/dashboard/portal, landing/1 page; online store
+ * (Shopify/Woo, any number of products) vs custom features/food ordering (round 8: the product count
+ * never decides); Android + iPhone/both; local vs full SEO; logo vs brand kit;
  * small fix vs maintenance. Default = the most common row of the service.
  *
  * Shopify / WooCommerce / e-commerce / "sell products" / food ordering always mean an online store
@@ -520,6 +504,35 @@ export const pickRow = (table, { service = null, brief = null, text = "" } = {})
     if (row) return row;
   }
   return resolveRow(table, priceService, DEFAULT_ROW[priceService]) || rows[0];
+};
+
+// round 8 (B3, the lead's note on B2's agreed smaller scope): a feature the client named that only a bigger
+// website or store row covers ("online store", "cart", "200 products" on a 1 page site; "3D" on a business site).
+const STORE_FEATURE_RE = /\b(cart|checkout|order tracking|track(ing)? orders?|\d[\d,]*\s*\+?\s*(products?|items?|skus?))\b/;
+const ONE_PAGE_ROW_RE = /landing|1 page|one page/i;
+
+/** The website or store row a feature's own words ask for by the rules (never the default row); null for any other feature. */
+export const ruleRowOf = (table, text = "") => {
+  const h = String(text || "").toLowerCase().replace(/\b(play|app|google play) ?store\b/g, " ");
+  if (!h.trim()) return null;
+  if (STORE_STRONG.test(h) || STORE_WEAK.test(h) || STORE_FEATURE_RE.test(h)) {
+    for (const [id, test] of RULES.store) if (test(h)) return resolveRow(table, "store", id);
+    return resolveRow(table, "store", DEFAULT_ROW.store);
+  }
+  for (const [id, test] of RULES.website) if (test(h, null)) return resolveRow(table, "website", id);
+  return null;
+};
+
+/**
+ * Whether `row` does not cover a feature: the feature asks for a costlier website or store row, or more
+ * than one page on a 1 page row ("6 pages" on "Landing page or 1 page site").
+ */
+export const beyondRow = (table, row, feature) => {
+  if (!row || !feature) return false;
+  const asked = ruleRowOf(table, feature);
+  if (asked && asked.id !== row.id && Number(asked.low) > Number(row.low)) return true;
+  const pages = /\b(\d+)\s*pages?\b/i.exec(String(feature));
+  return Boolean(pages && Number(pages[1]) > 1 && ONE_PAGE_ROW_RE.test(String(row.scenario || "")));
 };
 
 // ------------------------------------------------------------------ formatting (Indian style)

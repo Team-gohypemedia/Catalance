@@ -89,6 +89,33 @@ const loadAiPmBridge = async (prisma) => {
   return aiPmBridgePromise;
 };
 
+// round 8 (B1), senior's 2 Jan list 2.2: a number with a live project (ai-pm/whatsapp-bridge.js
+// createLiveProjectDesk): its messages go to the project chat and its manager is emailed. Always on (not
+// only with AI_PM_ENABLED); not in dry runs; any failure to load it leaves the agent exactly as it was.
+let liveDeskPromise = null;
+const loadLiveProjectDesk = async ({ prisma, frontendUrl }) => {
+  if (!liveDeskPromise) {
+    liveDeskPromise = (async () => {
+      try {
+        const { createLiveProjectDesk } = await import("../ai-pm/whatsapp-bridge.js");
+        const { createChatContactPrivacy } = await import("../../lib/chat-contact-privacy.js");
+        const chatPrivacy = createChatContactPrivacy({ prisma });
+        const emitChat = async (conversationId, message) => {
+          const { getIo } = await import("../../lib/socket-manager.js");
+          await chatPrivacy.emitToConversation(getIo(), conversationId, message);
+        };
+        const sendEmail = async (payload) => (await import("../../lib/email-service.js")).sendEmail(payload);
+        return createLiveProjectDesk({ prisma, emitChat, sendEmail, frontendUrl });
+      } catch (error) {
+        console.warn("[WhatsApp Agent] Live project desk unavailable:", error?.message || error);
+        liveDeskPromise = null;
+        return null;
+      }
+    })();
+  }
+  return liveDeskPromise;
+};
+
 // WhatsApp sales flow (sales/): only loaded when WHATSAPP_SALES_FLOW_ENABLED=true. Any failure to load
 // it leaves the agent exactly as it was.
 const loadSalesFlow = async ({ prisma, platform, sender, llm, frontendUrl, jwtSecret, store }) => {
@@ -120,6 +147,7 @@ export const buildWhatsappAgent = async ({ dryRun = false, useLlm = true } = {})
     frontendUrl,
     jwtSecret,
     aiPmBridge: dryRun ? null : await loadAiPmBridge(prisma),
+    liveProjects: dryRun ? null : await loadLiveProjectDesk({ prisma, frontendUrl }), // round 8 (B1)
     // Admin training (Admin → WhatsApp bot training), read live; the simulator uses it too.
     brain: { getLive: getLiveBrain },
     // The Sales Bot's price table (admin-editable; its built-in rows until it is changed). Price
@@ -129,6 +157,8 @@ export const buildWhatsappAgent = async ({ dryRun = false, useLlm = true } = {})
     getChangeRounds: () => liveChangeRounds(),
     // round 4 (B1): Bot Control → Sales flow (the order of the steps after the questions; never throws).
     getSalesFlow: async () => (await import("./sales-flow-settings.js")).readSalesFlow({ prisma }),
+    // round 8 (B4): Admin → WhatsApp Sales Bot → International clients (cached 30 s by the settings store).
+    getInternational: async () => (await import("./sales/settings.js")).getSettingsStore().get("international"),
     // Not in dry runs (simulator): the Inbox's "Take over" and the funnel report are about real chats.
     ...(dryRun ? {} : { takeover: { isTakenOver }, recordFunnelStep }),
     ...(sales || {}),

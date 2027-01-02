@@ -22,6 +22,7 @@ import { PaymentLinkError, PAYMENT_LINK_ERROR, loadProjectForPlan, planForProjec
 import { buildPaymentTracker } from "./tracker.js";
 import { formatRupees, installmentAmounts } from "./payment-points.js";
 import { serviceKindOf } from "../brain/messages-payments.js";
+import { NO_GST_KEY, noGstVars } from "../brain/messages.js"; // round 8 (P1): "No GST: export of services"
 // Round 4 (F): the months of a monthly service on the Payments card.
 import { OPEN_PERIOD_STATUSES, PERIOD_STATUS, periodAmounts, readProjectBilling } from "../../projects/monthly-billing/billing-periods.js";
 import { createBillingPeriodStore } from "../../projects/monthly-billing/period-store.js";
@@ -202,6 +203,7 @@ export const createAiPmPaymentsRouters = ({
           gst: formatRupees(amounts.gst),
           total: formatRupees(amounts.total),
           link: created.url,
+          ...noGstVars(amounts, () => t(NO_GST_KEY)), // round 8 (P1)
         });
         await notifyClient(project.ownerId, {
           audience: "client",
@@ -263,7 +265,7 @@ export const createAiPmPaymentsRouters = ({
         if (!links?.ensurePeriodLink) throw new AppError("Payment links are not available right now.", 503);
         const created = await links.ensurePeriodLink({ projectId: project.id, period, createdById: actor.id, projectTitle: project.title });
         const t = await getTexts();
-        const { amount, gstAmount, totalAmount } = periodAmounts(period.amount);
+        const { amount, gstAmount, totalAmount } = periodAmounts(period.amount, Number(period.amount) > 0 && Number(period.gstAmount) === 0 ? 0 : undefined); // round 8 (B4)
         const owner = await prisma.user.findUnique({ where: { id: String(project.ownerId || "") }, select: { id: true, fullName: true } });
         const message = t(period.status === PERIOD_STATUS.OVERDUE ? "month.overdue" : "month.request", {
           name: String(owner?.fullName || "").trim().split(/\s+/)[0] || "there",
@@ -274,6 +276,7 @@ export const createAiPmPaymentsRouters = ({
           gst: formatRupees(gstAmount),
           total: formatRupees(totalAmount),
           link: created.url,
+          ...noGstVars({ base: amount, gst: gstAmount }, () => t(NO_GST_KEY)), // round 8 (P1)
         });
         await notifyClient(project.ownerId, {
           audience: "client",
